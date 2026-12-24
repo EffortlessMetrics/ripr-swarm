@@ -271,20 +271,24 @@ merge base with `main` and selects from them (`cargo policy focused-selection`):
 
 | The branch changes | The run executes |
 | --- | --- |
-| `crates/ripr/**` outside `tests/`, `crates/ripr-contract/**`, `fixtures/**`, `schemas/**`, `ripr.toml.example` or `.github/actions/**` | every `ripr` library unit test |
+| `crates/ripr/**` outside `tests/`, `crates/ripr-contract/**` (which adds that crate's own unit tests), `fixtures/**`, `tests/fixtures/**`, `schemas/**`, `ripr.toml.example`, `.github/actions/**`, or `crates/ripr/tests/{fixtures,data,lsp_lifecycle}/**` | every `ripr` library unit test |
 | `crates/ripr/tests/<name>.rs` or `crates/ripr/tests/<name>/**`, where `<name>.rs` or `<name>/main.rs` is a test target | that integration test binary only |
 | `xtask/**` | every `xtask` test (and every `repo-policy` test for `xtask/src/policy/**`, which that package also compiles) |
 | `tools/repo-policy/**` | every `repo-policy` test |
 | `.github/**` or `policy/**` | every `xtask` and `repo-policy` test |
-| root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | all of the above |
+| root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | every library, `xtask` and `repo-policy` test (no integration test binary) |
 
 With `touched`, the `Focused checks` job also runs `cargo fmt --check`, the
-queue's three Clippy commands and, when `crates/ripr/**`, `crates/ripr-contract/**`
-`fixtures/**` or a workspace manifest changed, `cargo xtask goldens check-with-fixtures`. Each of
+queue's three Clippy commands and, when `crates/ripr/**` outside `tests/`,
+`crates/ripr-contract/**`, `fixtures/**`, `tests/fixtures/**` or a workspace
+input from the last table row changed, `cargo xtask goldens check-with-fixtures`.
+Each of
 those steps runs even when an earlier one failed, so one dispatch reports every
-class. A typical product change costs about 40 runner minutes and finishes in
-about 20. What `touched` does not run: an existing integration test or `xtask`
-test that a library change breaks, tests that embed a changed `docs/**` file,
+class. The checks job took about 12 minutes on its first hosted run (cold,
+without goldens), and every `ripr` library unit test takes about 17. What `touched` does not run: an existing integration test or `xtask`
+test that a library change breaks, tests that embed a changed file outside the
+table (`docs/**`, `AGENTS.md`, `CLAUDE.md`, `packaging/**`, `metrics/**`,
+`benchmarks/**`, `editors/**`),
 a change under shared test support (`crates/ripr/tests/common`, `support`,
 `fixtures`, `data`, or a directory another test file mounts; the selection step
 warns and prints those paths as `unmapped`), doctests, the repository policy

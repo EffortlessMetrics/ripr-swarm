@@ -78,6 +78,15 @@ fn checks_job_formats_before_any_build_and_keeps_reporting_after_a_failure() -> 
         "formatting must not wait for a cache restore"
     );
     assert!(checks.contains("          save-if: false\n"));
+    // The lint steps still run after a formatting failure, so the cache must
+    // too; and the key only matches the hosted gate's with its CARGO_* values.
+    assert!(checks.contains(
+        "d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3\n        if: ${{ !cancelled() }}\n"
+    ));
+    assert!(
+        checks
+            .contains("    env:\n      CARGO_BUILD_JOBS: \"3\"\n      CARGO_TERM_COLOR: always\n")
+    );
     assert!(checks.contains("        run: cargo xtask goldens check-with-fixtures\n"));
     // Each lint step and the goldens step carry a condition that survives an
     // earlier failure; a bare step would hide every later class.

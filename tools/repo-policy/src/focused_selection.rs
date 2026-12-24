@@ -75,6 +75,8 @@ pub fn select(paths: &[String], integration_target: &dyn Fn(&str) -> bool) -> Se
             } else {
                 unmapped.insert(path.to_string());
             }
+            // Library tests embed files from these directories too.
+            ripr_lib |= matches!(stem, "fixtures" | "data" | "lsp_lifecycle");
         } else if path.starts_with("crates/ripr-contract/") {
             ripr_lib = true;
             contract = true;
@@ -86,6 +88,8 @@ pub fn select(paths: &[String], integration_target: &dyn Fn(&str) -> bool) -> Se
             goldens = true;
         } else if path.starts_with("xtask/") {
             xtask = true;
+            // Embedded by the library's schema tests.
+            ripr_lib |= path == "xtask/src/tests/rust_corpus_projection.rs";
             // repo-policy compiles the shared matchers under this directory.
             repo_policy |= path.starts_with("xtask/src/policy/");
         } else if path.starts_with("tools/repo-policy/") {
@@ -96,7 +100,7 @@ pub fn select(paths: &[String], integration_target: &dyn Fn(&str) -> bool) -> Se
             xtask = true;
             repo_policy = true;
             ripr_lib |= path.starts_with(".github/actions/");
-        } else if path.starts_with("fixtures/") {
+        } else if path.starts_with("fixtures/") || path.starts_with("tests/fixtures/") {
             // Library tests read fixtures as well as the golden runner.
             ripr_lib = true;
             goldens = true;
@@ -146,6 +150,14 @@ fn safe_target(stem: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
+/// Whether `stem` names a `ripr` integration test target under `tests`: a
+/// `<stem>.rs` file or a `<stem>/main.rs` directory target.
+fn is_ripr_target(tests: &Path, stem: &str) -> bool {
+    safe_target(stem)
+        && (tests.join(format!("{stem}.rs")).is_file()
+            || tests.join(stem).join("main.rs").is_file())
+}
+
 /// The step-output lines the workflow appends to `GITHUB_OUTPUT`. Invocations
 /// of one leg are joined with `;`, which no accepted argument can contain.
 pub fn render(selection: &Selection) -> String {
@@ -178,16 +190,16 @@ pub fn command(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("focused-selection: could not read changed paths from standard input: {error}; pipe `git diff --name-only <base> HEAD` into the command"))?;
     let paths: Vec<String> = input.lines().map(str::to_string).collect();
     let tests = Path::new(RIPR_TESTS);
-    let selection = select(&paths, &|stem| {
-        safe_target(stem)
-            && (tests.join(format!("{stem}.rs")).is_file()
-                || tests.join(stem).join("main.rs").is_file())
-    });
+    let selection = select(&paths, &|stem| is_ripr_target(tests, stem));
     if !selection.unmapped.is_empty() {
         // Standard error keeps the annotation out of the step-output file.
         eprintln!(
             "::warning title=Focused selection::no test selected for changed test support: {}; run the tests that use it with an explicit filterset",
-            selection.unmapped.join(" ").replace(['\r', '\n'], " ")
+            selection
+                .unmapped
+                .join(" ")
+                .replace(['\r', '\n'], " ")
+                .replace('%', "%25")
         );
     }
     print!("{}", render(&selection));

@@ -1,4 +1,4 @@
-use super::{Selection, render, safe_target, select};
+use super::{Selection, is_ripr_target, render, safe_target, select};
 
 fn paths(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
@@ -52,7 +52,12 @@ fn shared_test_support_is_reported_instead_of_guessed() {
         ]),
         &known,
     );
-    assert!(selection.lib.is_empty() && selection.other.is_empty());
+    // The library tests embed files under `fixtures` and `data`, so those run
+    // the library leg; `common` is integration-only support.
+    assert_eq!(selection.lib, vec!["--package ripr --lib".to_string()]);
+    assert!(selection.other.is_empty());
+    let common = select(&paths(&["crates/ripr/tests/common/mod.rs"]), &known);
+    assert!(common.lib.is_empty() && common.other.is_empty());
     assert_eq!(
         selection.unmapped,
         paths(&[
@@ -101,6 +106,10 @@ fn files_the_library_tests_embed_select_the_library_tests() {
         "schemas/config/ripr-toml.schema.json",
         "ripr.toml.example",
         "fixtures/boundary_gap/input/src/lib.rs",
+        "tests/fixtures/verification/doctor.valid.json",
+        "crates/ripr/tests/data/source-role-corpus/cases/a.toml",
+        "crates/ripr/tests/lsp_lifecycle/gap_corpus_currentness.rs",
+        "xtask/src/tests/rust_corpus_projection.rs",
     ] {
         let selection = select(&paths(&[path]), &known);
         assert_eq!(
@@ -116,9 +125,7 @@ fn files_the_library_tests_embed_select_the_library_tests() {
 fn the_checkout_predicate_knows_file_and_directory_targets() -> Result<(), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let tests = root.join(super::RIPR_TESTS);
-    let exists = |stem: &str| {
-        tests.join(format!("{stem}.rs")).is_file() || tests.join(stem).join("main.rs").is_file()
-    };
+    let exists = |stem: &str| is_ripr_target(&tests, stem);
     // One target of each layout, and the shared directories that are neither.
     for target in ["cli_smoke", "pypi_consumer"] {
         if !exists(target) {
