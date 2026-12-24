@@ -90,7 +90,7 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
             };
             let mut aliases = unambiguous_aliases(&scopes);
             if names_a_reexport {
-                aliases.extend(reexport_aliases(&scopes, &reexported));
+                aliases.extend(reexport_aliases(&scopes, reexported));
             }
             if aliases.is_empty() {
                 continue;
