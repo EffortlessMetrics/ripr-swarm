@@ -5,6 +5,7 @@ use crate::domain::EvidenceState;
 
 pub(crate) mod registered_edge_evidence;
 pub(super) mod shadow;
+#[cfg(test)]
 pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TypeScriptBunArrayBufferFact {

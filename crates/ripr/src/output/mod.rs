@@ -59,7 +59,6 @@ pub use mutation_calibration::{
     CargoMutantsLocationJoin, CargoMutantsOutcomeRecord, CargoMutantsRuntimeSpan,
     CargoMutantsSeamLocation, join_cargo_mutants_location, parse_cargo_mutants_outcomes_json,
 };
-#[cfg(feature = "lang-typescript")]
 pub(crate) mod bun_cross_language_registered_edge;
 pub(crate) mod check_findings;
 pub(crate) mod next_action;

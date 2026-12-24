@@ -449,10 +449,8 @@ fn evidence_static_limit_names(finding: &Finding) -> Vec<&str> {
 }
 
 /// Grips read from registered cross-language edge evidence, or `None` when
-/// the finding carries no such row. The reader of those rows belongs to the
-/// TypeScript adapter, which is their only producer, so a build without that
-/// adapter has no such rows to read.
-#[cfg(feature = "lang-typescript")]
+/// the finding carries no such row. A finding can arrive from JSON, so this
+/// reading is the same in every build.
 fn registered_edge_grips(
     finding: &Finding,
     actionability: &PreviewActionability,
@@ -482,15 +480,6 @@ fn registered_edge_grips(
         })
         .collect();
     Some(grips)
-}
-
-#[cfg(not(feature = "lang-typescript"))]
-fn registered_edge_grips(
-    _finding: &Finding,
-    _actionability: &PreviewActionability,
-    _placements: &[&str],
-) -> Option<Vec<TypeScriptBunCrossLanguageGrip>> {
-    None
 }
 
 fn bun_cross_language_grips(
@@ -895,7 +884,6 @@ fn raw_ref_json(raw_ref: &PreviewRawEvidenceRef) -> Value {
     })
 }
 
-#[cfg(feature = "lang-typescript")]
 pub(crate) fn bun_test_placement_from_evidence(input: &str) -> Option<TypeScriptBunTestPlacement> {
     bun_test_placement(input)
 }

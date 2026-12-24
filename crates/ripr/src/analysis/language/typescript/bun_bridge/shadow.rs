@@ -19,8 +19,7 @@ use sha2::{Digest, Sha256};
 const PRODUCER: &str = "typescript.bun.configured_bridge";
 const FAMILY: BoundaryFamilyV1 = BoundaryFamilyV1::ManualRegisteredBridge;
 
-/// Producer evidence prefix for a single checked [`CrossLanguageEdgeV1`].
-pub(crate) const REGISTERED_EDGE_EVIDENCE_PREFIX: &str = "cross_language_registered_edge_v1: ";
+pub(crate) use crate::analysis::language::registered_edge_evidence::REGISTERED_EDGE_EVIDENCE_PREFIX;
 
 /// Digest of the fixed preview binding descriptor (not a workspace config
 /// snapshot). Identifies the configured-bridge registration the producer owns.
