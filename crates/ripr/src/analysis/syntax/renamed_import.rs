@@ -143,6 +143,56 @@ fn unambiguous_aliases_of(scopes: &NameScopes, shape: AliasShape) -> Vec<Alias> 
     aliases
 }
 
+/// The plain imports visible to the test that name a function its crate
+/// root re-exports under another name (#20212): `use demo::cost;` where
+/// `demo`'s root holds `pub use price as cost;`. `renamed` maps the imported
+/// path to the path of the function it re-exports, or `None`. Each import
+/// passes the same scope checks as a renaming import, so the call it binds
+/// is rewritten to that path only where the import provably binds it.
+pub(crate) fn reexport_aliases(
+    scopes: &NameScopes,
+    renamed: impl Fn(&[String]) -> Option<Vec<String>>,
+) -> Vec<Alias> {
+    let mut visible: Vec<&NameScope> = Vec::new();
+    for scope in &scopes.scopes {
+        visible.push(scope);
+        if !scope.fn_body {
+            break;
+        }
+    }
+    let mut aliases = Vec::new();
+    for (depth, scope) in visible.iter().enumerate() {
+        for import in &scope.imports {
+            let UseBinding::Path(path) = &import.binding else {
+                continue;
+            };
+            let Some(target) = renamed(path) else {
+                continue;
+            };
+            let bound = import.bound.as_str();
+            let Some((_, module)) = target.split_last() else {
+                continue;
+            };
+            if import.conditional
+                || import.absolute_path.is_some()
+                || module.is_empty()
+                || bound.starts_with("r#")
+                || path.last().map(String::as_str) != Some(bound)
+                || !binds_only_through(&visible, bound)
+                || first_segment_is_captured(&visible[..depth], module)
+                || visible[..depth].iter().any(|inner| !inner.globs.is_empty())
+            {
+                continue;
+            }
+            aliases.push(Alias {
+                bound: bound.to_string(),
+                path: target,
+            });
+        }
+    }
+    aliases
+}
+
 /// Whether rewriting the call to the spelled path would let a scope inside
 /// the import's own resolve the path's first segment differently. The path
 /// is read where the `use` is; the rewritten call sits in the test, which
