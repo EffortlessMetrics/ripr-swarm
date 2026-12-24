@@ -1,10 +1,10 @@
 name: sandbox build unreleased ripr
-# SANDBOX ONLY (thread "Check PR comments on real pull requests"): ripr 0.11.0 has
+# SANDBOX ONLY (thread "Recheck RIPR on live pull requests"): ripr 0.11.0 has
 # no release archives yet, so this builds it once from ripr-swarm at a pinned
 # commit and keeps the binary as an artifact for the sandbox sample branches.
 on:
   push:
-    branches: ['claude/project-thread-iz7lry-sandbox/build']
+    branches: ['claude/project-thread-gurabl-sandbox/build']
 permissions:
   contents: read
 jobs:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - run: |
           git clone --quiet --filter=blob:none https://github.com/EffortlessMetrics/ripr-swarm src
-          cd src && git checkout --quiet 60ae23ab0912533451634297bcf37825c3f9542d
+          cd src && git checkout --quiet 8d8b833f7c4d40e6da797af559dba1450ea722d1
           CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release -p ripr --locked
           ./target/release/ripr --version
       - uses: actions/upload-artifact@v4
