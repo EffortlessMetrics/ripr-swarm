@@ -1366,7 +1366,14 @@ pub(crate) fn probes_for_file_with_relations(
             // file keeps its own probe.
             if family == ProbeFamily::StaticUnknown
                 && let Some(literal) = bare_literal_body(text)
-                && replaced_literal_is_paired(removed, text, literal, changed, &probes)
+                && replaced_literal_is_paired(
+                    removed,
+                    text,
+                    literal,
+                    changed,
+                    &counterparts,
+                    &probes,
+                )
             {
                 continue;
             }
@@ -1424,21 +1431,27 @@ pub(crate) fn probes_for_file_with_relations(
     probes
 }
 
-/// Whether an added line that `replaced_line_counterpart` pairs with
-/// `removed` carries a non-static-unknown probe whose `before` is the
-/// removed text, or its literal body when the parser cut `before` to the
-/// literal's span (a trailing `,`/`;`). The `nearby_removed_line` fallback
-/// is not a pairing, so an unpaired deletion fails closed.
+/// Whether an added line that `counterparts` pairs with `removed` carries a
+/// non-static-unknown probe whose `before` is the removed text, or its
+/// literal body when the parser cut `before` to the literal's span (a
+/// trailing `,`/`;`). The `nearby_removed_line` fallback is not a pairing, so
+/// an unpaired deletion fails closed.
+///
+/// `counterparts` is the file's [`ChangedFile::replacement_counterparts`]
+/// map, built once by the caller: asking the file for one line's counterpart
+/// rebuilds the whole map, and doing that per added line per removed literal
+/// made a file of N replaced literals cost N^3 (#17226).
 fn replaced_literal_is_paired(
     removed: &ChangedLine,
     text: &str,
     literal: &str,
     changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
     probes: &[SeededProbe],
 ) -> bool {
     changed.added_lines.iter().any(|added| {
-        changed
-            .replaced_line_counterpart(added.new_side_line)
+        counterparts
+            .get(&added.new_side_line)
             .is_some_and(|counterpart| counterpart.line == removed.line)
             && probes.iter().any(|seeded| {
                 seeded.probe.family != ProbeFamily::StaticUnknown
