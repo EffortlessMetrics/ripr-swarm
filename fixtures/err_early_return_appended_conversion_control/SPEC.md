@@ -32,6 +32,8 @@ conversion is not read and the error-variant pin refuses.
 probe:src_lib.rs:predicate:e99cf1f0 -> infection_unknown
 probe:src_lib.rs:error_path:7a992e1d -> weakly_exposed
 probe:src_lib.rs:return_value:396422e4 -> weakly_exposed
+probe:src_lib.rs:error_path:d16c7ff6 -> weakly_exposed
+probe:src_lib.rs:return_value:f2753287 -> weakly_exposed
 ```
 
 ## Must Not

@@ -28005,7 +28005,7 @@
       "assertions": [
         {
           "type": "expected_finding_count",
-          "count": 1
+          "count": 2
         },
         {
           "type": "must_not_report_clean"

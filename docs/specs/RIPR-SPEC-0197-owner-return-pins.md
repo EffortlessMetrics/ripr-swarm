@@ -2877,10 +2877,13 @@ idx + 1 });` got no pin and read as a gap although
    leave every line of the exit alone: a conversion the diff appends removes
    no line, yet the old exit may have built the pinned error
    (`fixtures/err_early_return_appended_conversion_control`), so without the
-   diff's lines the exit is not read either. Limits: a type from a dependency
-   or an unindexed file (an `include!`), a macro body that writes
-   `. map_err`, and a type the same diff deletes may each declare a method of
-   that name that returns the changed variant; none of them is detected.
+   diff's lines the exit is not read either, nor when a line the diff adds to
+   the owner holds `/*` or `*/`. Limits: a type from a dependency or an
+   unindexed file (an `include!`), a macro body that writes `. map_err`, and a
+   method the same diff removes may each be a converter of that name that
+   returns the changed variant, and `Type::Sibling` may have been an
+   associated constant before the diff; none of them is detected. Every exit
+   above must read the same with its comments blanked.
    The gate reads only the new owner, so every error-variant pin (early
    return, tail arm or chain arm) also refuses when the diff removes lines
    of the owner other than the changed line's own old text: a removed arm or

@@ -95,14 +95,27 @@ pub(super) fn exits_established(
     index: &RustIndex,
     changed_lines: Option<&[usize]>,
 ) -> bool {
-    exits.iter().all(|exit| {
-        changed_lines.is_some_and(|changed| {
-            !changed.iter().any(|line| {
-                line.checked_sub(owner.start_line)
-                    .is_some_and(|line| exit.lines.contains(&line))
-            })
-        }) && !converter_may_be_redefined(exit.method, index)
-    })
+    if exits.is_empty() {
+        return true;
+    }
+    let Some(changed) = changed_lines else {
+        return false;
+    };
+    let changed: Vec<usize> = changed
+        .iter()
+        .filter_map(|line| line.checked_sub(owner.start_line))
+        .collect();
+    // An added `/*` or `*/` switches unchanged lines between code and comment,
+    // so an exit the diff leaves alone may not have been one before.
+    let toggles_comment =
+        owner.body.lines().enumerate().any(|(at, text)| {
+            changed.contains(&at) && (text.contains("/*") || text.contains("*/"))
+        });
+    !toggles_comment
+        && exits.iter().all(|exit| {
+            !changed.iter().any(|line| exit.lines.contains(line))
+                && !converter_may_be_redefined(exit.method, index)
+        })
 }
 
 /// Whether an indexed file may define its own `method`, which could return any

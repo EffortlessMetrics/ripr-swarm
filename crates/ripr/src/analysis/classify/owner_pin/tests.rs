@@ -16662,6 +16662,26 @@ fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> 
     assert!(!established(Some(&[5])));
     assert!(!established(None));
     assert!(converting_exit::exits_established(&[], owner, &index, None));
+    // An added comment delimiter may have uncovered the untouched exit.
+    let toggled = FunctionSummary {
+        body: owner
+            .body
+            .replace("is_empty() {", "is_empty() { /* */")
+            .into(),
+        ..owner.clone()
+    };
+    assert!(!converting_exit::exits_established(
+        &exit,
+        &toggled,
+        &index,
+        Some(&[2])
+    ));
+    assert!(converting_exit::exits_established(
+        &exit,
+        &toggled,
+        &index,
+        Some(&[3])
+    ));
     Ok(())
 }
 

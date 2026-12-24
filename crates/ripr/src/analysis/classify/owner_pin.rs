@@ -11987,13 +11987,7 @@ fn err_variant_gate(
     // #18602: rustfmt spells a long exit over several lines
     // (`Err(\n    E::V(8),\n)`); every exit and the changed value are read
     // in their one-line form, so the trailing comma does not hide a variant.
-    // Comments are blanked first: on one line a `//` would hide the code of
-    // the lines below it (`Err(E::A) // note` over `.or(retry())`).
-    let one_line = |text: &str| {
-        super::arm_selection::without_comments(text)
-            .map(|text| super::text::one_line_call_text(&text))
-            .unwrap_or_default()
-    };
+    let one_line = super::text::one_line_call_text;
     let spans_changed_line =
         |start: usize, end: usize| exit_lines(start, end).contains(&changed_line);
     let changed = one_line(changed);
@@ -12011,28 +12005,37 @@ fn err_variant_gate(
     let siblings = std::cell::RefCell::new(BTreeSet::new());
     let converters = std::cell::RefCell::new(Vec::new());
     let other_exit = |value: &str, (start, end): (usize, usize)| {
+        // On one line a `//` hides the code of the lines below it (`Err(E::A)
+        // // note` over `.or(retry())`), so the exit must read the same with
+        // its comments blanked first.
+        let text = inner_text[start..end].trim();
+        let Some(code) = super::arm_selection::without_comments(text) else {
+            return false;
+        };
+        let code = one_line(&code);
         if constructor_call_span(value, "Ok").is_some() {
-            return true;
+            return constructor_call_span(code.trim(), "Ok").is_some();
+        }
+        if let Some((q, v)) = error_variant_key(value) {
+            let agrees = q == qualifier
+                && v != variant
+                && error_variant_key(code.trim()).is_some_and(|key| key == (q, v.clone()));
+            if agrees {
+                siblings.borrow_mut().insert(v);
+            }
+            return agrees;
         }
         // #15274: `x.map_err(|_| Type::Sibling)` builds `Ok(..)` or that one
         // sibling, so it is read as the `Err(Type::Sibling)` it converts to.
-        let (converter, key) = match error_variant_key(value) {
-            Some(key) => (None, Some(key)),
-            None => match converting_exit::converted_variant(value) {
-                Some((method, key)) => (
-                    Some(converting_exit::ConvertedExit {
+        match converting_exit::converted_variant(text) {
+            Some((method, (q, v))) if q == qualifier && v != variant => {
+                siblings.borrow_mut().insert(v);
+                converters
+                    .borrow_mut()
+                    .push(converting_exit::ConvertedExit {
                         method,
                         lines: exit_lines(start, end),
-                    }),
-                    Some(key),
-                ),
-                None => (None, None),
-            },
-        };
-        match key {
-            Some((q, v)) if q == qualifier && v != variant => {
-                siblings.borrow_mut().insert(v);
-                converters.borrow_mut().extend(converter);
+                    });
                 true
             }
             _ => false,
