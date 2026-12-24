@@ -176,9 +176,10 @@ relation ripr's reach stage treats as reaching the owner
 (`RelationReason::establishes_reach`, #5335): `direct_owner_call`,
 `helper_owner_call`, `re_export_chain_followed`, and
 `assertion_target_affinity`, which diff mode emits only for owners without a
-function. A removed line that sat inside a function body of the old file and
-has no owner in the current tree was function-bodied, so that relation is
-dropped for it (#20220). Proximity, name, import, fixture, and seam-callee relations do not
+function. A removed line that sat on a line of a function item with a body
+in the old file (from its first attribute or keyword to its closing brace)
+and has no owner in the current tree was function-bodied, so that relation
+is dropped for it (#20220). Proximity, name, import, fixture, and seam-callee relations do not
 reach. A relation string ripr does not recognize counts as reaching. The rule
 reads the listed rows (at most eight, highest relation confidence first), so
 a reaching row ranked below the window goes uncounted.

@@ -31,8 +31,8 @@ fn same_symbol_id(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests;
 
-/// Whether an ownerless removed-only probe sat inside a function body of
-/// the old file (#20220). Such a line has no owner in the current tree, but
+/// Whether an ownerless removed-only probe sat on a line of a function
+/// item with a body in the old file (#20220). Such a line has no owner in the current tree, but
 /// it was function-bodied, so it is not a module-level item that an
 /// assertion observes by naming one of its tokens.
 ///
@@ -93,29 +93,67 @@ pub(in crate::analysis) fn removed_function_body_line(
     })
 }
 
-/// One-based inclusive line spans of every `fn` item with a body in `source`.
-fn bodied_function_line_spans(source: &str) -> Vec<std::ops::RangeInclusive<usize>> {
-    use ra_ap_syntax::{AstNode, Edition, SourceFile, ast};
-    let line_of = |offset: usize| {
-        source
-            .as_bytes()
-            .iter()
-            .take(offset)
-            .filter(|byte| **byte == b'\n')
-            .count()
-            + 1
-    };
+/// One-based inclusive line spans of every `fn` item with a body in `source`,
+/// from the item's first attribute or keyword to its closing brace.
+///
+/// The parser attaches the comments before a function to its node, and a
+/// trailing comment of the line above is one of them, so the span starts at
+/// the first token that is not a comment: a constant's row that ends in
+/// `// note` is not a line of the function below it.
+///
+/// One old file is asked about once per ownerless removed probe, from the
+/// worker that classifies it, so the last answer is kept per thread. The
+/// spans are a function of the text alone.
+fn bodied_function_line_spans(source: &str) -> std::rc::Rc<[std::ops::RangeInclusive<usize>]> {
+    type Spans = std::rc::Rc<[std::ops::RangeInclusive<usize>]>;
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(String, Spans)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let cached = LAST.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(text, _)| text == source)
+            .map(|(_, spans)| spans.clone())
+    });
+    if let Some(spans) = cached {
+        return spans;
+    }
+    let spans: Spans = parse_bodied_function_line_spans(source).into();
+    LAST.with(|last| *last.borrow_mut() = Some((source.to_string(), spans.clone())));
+    spans
+}
+
+fn parse_bodied_function_line_spans(source: &str) -> Vec<std::ops::RangeInclusive<usize>> {
+    use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, ast};
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(
+            source
+                .bytes()
+                .enumerate()
+                .filter(|(_, byte)| *byte == b'\n')
+                .map(|(at, _)| at + 1),
+        )
+        .collect();
+    let line_of = |offset: usize| line_starts.partition_point(|start| *start <= offset);
     SourceFile::parse(source, Edition::CURRENT)
         .tree()
         .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
         .filter(|function| function.body().is_some())
-        .map(|function| {
-            let range = function.syntax().text_range();
-            let start = usize::from(range.start());
-            let end = usize::from(range.end()).max(start + 1) - 1;
-            line_of(start)..=line_of(end)
+        .filter_map(|function| {
+            let start = function
+                .syntax()
+                .children_with_tokens()
+                .find(|element| {
+                    !matches!(element.kind(), SyntaxKind::COMMENT | SyntaxKind::WHITESPACE)
+                })?
+                .text_range()
+                .start();
+            let start = usize::from(start);
+            let end = usize::from(function.syntax().text_range().end()).max(start + 1) - 1;
+            Some(line_of(start)..=line_of(end))
         })
         .collect()
 }

@@ -182,6 +182,37 @@ fn default_backoff() {
 }
 "#;
 
+/// Control: a constant's row that ends in a trailing comment, directly above
+/// a documented function. The parser attaches that comment to the function.
+const COMMENT_ROW_LIB: &str = r#"#[derive(Debug, PartialEq)]
+pub struct Limits {
+    pub retries: u32,
+    pub backoff_millis: u32,
+}
+
+pub const DEFAULT: Limits = Limits {
+    retries: 3,
+    ..ZERO };
+/// Keeps.
+pub fn keep() -> u32 {
+    1
+}
+"#;
+
+const COMMENT_ROW_DIFF: &str = r#"diff --git a/src/lib.rs b/src/lib.rs
+index e1974e5..5df1cbd 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -9 +9 @@ pub const DEFAULT: Limits = Limits {
+-    backoff_millis: 250 }; // ms
++    ..ZERO };
+"#;
+
+const COMMENT_ROW_TEST: &str = r#"use demo::DEFAULT;
+#[test]
+fn backoff() { assert_eq!(DEFAULT.backoff_millis, 250); }
+"#;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -309,6 +340,29 @@ fn a_removed_module_level_row_keeps_its_assertion_affinity() -> Result<(), Strin
         test.name == "default_backoff"
             && test.relation_reason == Some(RelationReason::AssertionTargetAffinity)
     });
+    if related && row.class == ExposureClass::WeaklyExposed {
+        Ok(())
+    } else {
+        Err(format!(
+            "the removed constant row lost its reading\n{}",
+            dump(&findings)
+        ))
+    }
+}
+
+#[test]
+fn a_removed_row_with_a_trailing_comment_above_a_function_keeps_its_affinity() -> Result<(), String>
+{
+    let fixture = Fixture::create(COMMENT_ROW_LIB, COMMENT_ROW_TEST, COMMENT_ROW_DIFF)?;
+    let findings = fixture.findings()?;
+    let row = findings
+        .iter()
+        .find(|finding| finding.probe.expression == "backoff_millis: 250 }; // ms")
+        .ok_or_else(|| format!("setup: no finding on the removed row\n{}", dump(&findings)))?;
+    let related = row
+        .related_tests
+        .iter()
+        .any(|test| test.relation_reason == Some(RelationReason::AssertionTargetAffinity));
     if related && row.class == ExposureClass::WeaklyExposed {
         Ok(())
     } else {
