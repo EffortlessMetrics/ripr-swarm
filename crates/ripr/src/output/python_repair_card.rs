@@ -497,7 +497,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             repair.0
         ));
         recommended_test_shape = format!(
-            "Leave only the class build under `pytest.raises`: {}, then assert `{missing_discriminator}` on that build.",
+            "Leave only the class build under the exception assertion: {}, then assert `{missing_discriminator}` on that build.",
             repair.1
         );
     }
@@ -548,12 +548,12 @@ fn raises_first_repair(kind: &str) -> Option<(&'static str, &'static str)> {
             "move the other item out of the `with` header, into its own `with` or before it",
         ),
         "other_statement" => (
-            "another statement in its `pytest.raises` body runs beside the class build",
-            "move the other statements out of the `pytest.raises` body",
+            "another statement in its exception assertion's body runs beside the class build",
+            "move the other statements out of the exception assertion's body",
         ),
         "argument" => (
             "an argument of its class build is computed before the constructor runs",
-            "compute that argument before the `pytest.raises` block and pass it as a plain name",
+            "compute that argument before the exception assertion and pass it as a plain name",
         ),
         _ => return None,
     })

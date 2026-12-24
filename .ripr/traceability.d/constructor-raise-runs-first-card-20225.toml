@@ -4,5 +4,6 @@
 id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/tests/python_constructor_raise_runs_first_card.rs::code_that_runs_before_the_class_build_is_named_on_the_card",
+  "crates/ripr/tests/python_constructor_raise_runs_first_card.rs::a_unittest_test_is_not_told_about_pytest_raises",
   "crates/ripr/tests/python_constructor_raise_runs_first_card.rs::a_build_alone_under_the_assertion_keeps_the_strengthen_shape",
 ]

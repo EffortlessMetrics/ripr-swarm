@@ -177,19 +177,21 @@ fn single_build_call<'s>(statement: &'s Stmt, local: &str) -> Option<&'s ast::Ex
 pub(super) enum RunsFirst {
     /// Another item on the `with` line (`with pytest.raises(E), open(..):`).
     WithItem,
-    /// Another statement in the `pytest.raises` body.
+    /// Another statement in the assertion's body.
     OtherStatement,
     /// A computed argument of the class build (`Config(int("x"))`).
     Argument,
 }
 
+/// The clauses say "the exception assertion", not `pytest.raises`: a unittest
+/// test spells it `self.assertRaisesRegex`.
 impl RunsFirst {
     /// What runs first, as a clause.
     pub(super) fn what(self) -> &'static str {
         match self {
             Self::WithItem => "another item on the `with` line runs before the body",
             Self::OtherStatement => {
-                "another statement in the `pytest.raises` body runs beside the class build"
+                "another statement in the exception assertion's body runs beside the class build"
             }
             Self::Argument => {
                 "an argument of the class build is computed before the constructor runs"
@@ -201,13 +203,13 @@ impl RunsFirst {
     pub(super) fn repair(self) -> &'static str {
         match self {
             Self::WithItem => {
-                "move that item out of the `with` header so only `pytest.raises` stays on it"
+                "move that item out of the `with` header so only the exception assertion stays on it"
             }
             Self::OtherStatement => {
-                "move the other statements out of the `pytest.raises` body so it holds only the class build"
+                "move the other statements out of the exception assertion's body so it holds only the class build"
             }
             Self::Argument => {
-                "compute that argument before the `pytest.raises` block and pass it in as a plain name"
+                "compute that argument before the exception assertion and pass it in as a plain name"
             }
         }
     }

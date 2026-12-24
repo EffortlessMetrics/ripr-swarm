@@ -44,8 +44,8 @@ Start here:
   Verify confidence: high
   Next step — Python preview: an argument of the class build is computed before the constructor
     runs, so the related test's exception assertion is not shown to reach the constructor; compute
-    that argument before the `pytest.raises` block and pass it in as a plain name, then check
-    `raises ValueError matching "retries must not be negative"`
+    that argument before the exception assertion and pass it in as a plain name, then check `raises
+    ValueError matching "retries must not be negative"`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     - reach yes: 2 related Python test(s) found for owner `__init__`
     - infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError("retries must not be negative")`

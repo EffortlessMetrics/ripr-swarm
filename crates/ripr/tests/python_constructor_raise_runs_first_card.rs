@@ -1,7 +1,7 @@
 //! #20225: when a class-building exception assertion gets no constructor
 //! raise credit because other code in it runs first, the repair card and
-//! next step name that code and say to leave only the class build under
-//! `pytest.raises`, instead of asking for a `match=` change the other code
+//! next step name that code and say to leave only the class build under the
+//! exception assertion, instead of asking for a `match=` change the other code
 //! would still decide.
 
 #![cfg(feature = "lang-python")]
@@ -32,8 +32,31 @@ struct Reading {
     evidence: String,
 }
 
-/// The one finding for a test whose `pytest.raises` block is `block`.
+/// The one finding for a pytest function whose `pytest.raises` block is `block`.
 fn read(block: &str) -> Result<Reading, String> {
+    read_test(&format!(
+        "import contextlib\nimport pytest\n\nfrom src.config import Config, check_retries\n\n\ndef test_negative():\n{}",
+        indented(block, "    ")
+    ))
+}
+
+/// The one finding for a unittest method whose exception assertion is `block`.
+fn read_unittest(block: &str) -> Result<Reading, String> {
+    read_test(&format!(
+        "import contextlib\nimport unittest\n\nfrom src.config import Config, check_retries\n\n\nclass ConfigTest(unittest.TestCase):\n    def test_negative(self):\n{}",
+        indented(block, "        ")
+    ))
+}
+
+fn indented(block: &str, indent: &str) -> String {
+    block
+        .lines()
+        .map(|line| format!("{indent}{line}\n"))
+        .collect()
+}
+
+/// The one finding for the test module `test`.
+fn read_test(test: &str) -> Result<Reading, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-py-runs-first-{}-{}",
@@ -45,19 +68,7 @@ fn read(block: &str) -> Result<Reading, String> {
     std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/__init__.py"), "").map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/config.py"), OWNER).map_err(|error| error.to_string())?;
-    let mut body = String::new();
-    for line in block.lines() {
-        body.push_str("    ");
-        body.push_str(line);
-        body.push('\n');
-    }
-    std::fs::write(
-        root.join("tests/test_config.py"),
-        format!(
-            "import contextlib\nimport pytest\n\nfrom src.config import Config, check_retries\n\n\ndef test_negative():\n{body}"
-        ),
-    )
-    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("tests/test_config.py"), test).map_err(|error| error.to_string())?;
     let diff_file = root.join("change.diff");
     std::fs::write(&diff_file, DIFF).map_err(|error| error.to_string())?;
     let mut config = RiprConfig::default();
@@ -96,11 +107,11 @@ fn code_that_runs_before_the_class_build_is_named_on_the_card() -> Result<(), St
     for (block, named) in [
         (
             "with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n    check_retries(-1); Config(retries=-1)",
-            "another statement in its `pytest.raises` body",
+            "another statement in its exception assertion's body",
         ),
         (
             "with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n    check_retries(-1)\n    Config(retries=-1)",
-            "another statement in its `pytest.raises` body",
+            "another statement in its exception assertion's body",
         ),
         (
             "with pytest.raises(ValueError, match=\"retries must be non-negative\"), contextlib.nullcontext(check_retries(-1)):\n    Config(retries=-1)",
@@ -118,7 +129,7 @@ fn code_that_runs_before_the_class_build_is_named_on_the_card() -> Result<(), St
         if !reading.evidence.contains(named)
             || !reading
                 .shape
-                .starts_with("Leave only the class build under `pytest.raises`")
+                .starts_with("Leave only the class build under the exception assertion")
             || !reading
                 .next_step
                 .contains("not shown to reach the constructor")
@@ -127,6 +138,38 @@ fn code_that_runs_before_the_class_build_is_named_on_the_card() -> Result<(), St
                 "{block}: card should name {named}; evidence {:?}, shape {:?}, next step {:?}",
                 reading.evidence, reading.shape, reading.next_step
             ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_unittest_test_is_not_told_about_pytest_raises() -> Result<(), String> {
+    for (block, named) in [
+        (
+            "with self.assertRaisesRegex(ValueError, \"retries must be non-negative\"):\n    n = -1\n    Config(retries=n)",
+            "another statement in its exception assertion's body",
+        ),
+        (
+            "with self.assertRaisesRegex(ValueError, \"retries must be non-negative\"), contextlib.nullcontext(check_retries(-1)):\n    Config(retries=-1)",
+            "another item on its `with` line",
+        ),
+        (
+            "with self.assertRaisesRegex(ValueError, \"retries must be non-negative\"):\n    Config(retries=int(\"-1\"))",
+            "an argument of its class build",
+        ),
+    ] {
+        let reading = read_unittest(block)?;
+        if reading.class != "weakly_exposed" || !reading.evidence.contains(named) {
+            return Err(format!(
+                "premise: {block} reads {} and names {named}; evidence {:?}",
+                reading.class, reading.evidence
+            ));
+        }
+        for text in [&reading.next_step, &reading.shape, &reading.evidence] {
+            if text.contains("pytest.raises") {
+                return Err(format!("{block}: the test has no `pytest.raises`: {text}"));
+            }
         }
     }
     Ok(())
