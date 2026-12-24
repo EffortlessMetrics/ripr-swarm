@@ -152,7 +152,7 @@ sha2 = "0.10"
 # the CLI. Revisit a feature gate when the CLI slice wires it in.
 prost = "0.13"
 toml = "1"
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"
 tokio = { version = "1", features = ["rt-multi-thread", "io-std", "io-util", "time", "macros", "sync", "signal"] }
 tokio-util = { version = "0.7", features = ["codec"] }
