@@ -4,6 +4,11 @@
 //! only smoke-check (`is_ok()`), assert nothing, or assert something unrelated
 //! (`assert!(true)`) keeps `verify=refused`, and so does a limit in a second
 //! function that the exact test only calls without asserting on it.
+//!
+//! #20302: the tests must be ones the analyzed diff adds. The same exact
+//! tests already committed on the base leave the limit as one listed
+//! `unconfirmed_gaps=` row under a non-terminal `open=` line, with
+//! `verify=refused`, so the loop writes a test instead of ending with none.
 use super::{ignore_remove_dir_all, run_command, run_git, unique_temp_workspace};
 use std::path::{Path, PathBuf};
 
@@ -129,9 +134,18 @@ enum Change {
     BoundaryAndRefill,
 }
 
-/// A committed `main` with `LIB_BASE` and `tests`, then a `feature` commit
-/// applying `change`.
-fn fixture(label: &str, tests: &str, change: Change) -> TestResult<PathBuf> {
+/// Which commit carries the test file.
+#[derive(Clone, Copy, PartialEq)]
+enum Tests {
+    /// Committed on `main`, before the change.
+    OnBase,
+    /// Added by the `feature` commit, with the change.
+    AddedWithChange,
+}
+
+/// A committed `main` with `LIB_BASE`, then a `feature` commit applying
+/// `change`; `tests` lands in the commit `placed` names.
+fn fixture(label: &str, tests: &str, change: Change, placed: Tests) -> TestResult<PathBuf> {
     let root = unique_temp_workspace(label);
     std::fs::create_dir_all(root.join("src"))?;
     std::fs::create_dir_all(root.join("tests"))?;
@@ -141,7 +155,9 @@ fn fixture(label: &str, tests: &str, change: Change) -> TestResult<PathBuf> {
     )?;
     std::fs::write(root.join(".gitignore"), "/target/\n")?;
     std::fs::write(root.join("src/lib.rs"), LIB_BASE)?;
-    std::fs::write(root.join("tests/reference.rs"), tests)?;
+    if placed == Tests::OnBase {
+        std::fs::write(root.join("tests/reference.rs"), tests)?;
+    }
     run_git(&root, &["init", "-q", "-b", "main"])?;
     run_git(&root, &["config", "core.autocrlf", "false"])?;
     run_git(&root, &["add", "-A"])?;
@@ -158,6 +174,9 @@ fn fixture(label: &str, tests: &str, change: Change) -> TestResult<PathBuf> {
         );
     }
     std::fs::write(root.join("src/lib.rs"), head)?;
+    if placed == Tests::AddedWithChange {
+        std::fs::write(root.join("tests/reference.rs"), tests)?;
+    }
     run_git(&root, &["add", "-A"])?;
     run_git(
         &root,
@@ -184,7 +203,12 @@ fn last_line(report: &str) -> &str {
 
 #[test]
 fn exact_tests_leaving_only_analyzer_limits_complete_with_limits() -> TestResult {
-    let root = fixture("verify-limits-reference", REFERENCE_TESTS, Change::Boundary)?;
+    let root = fixture(
+        "verify-limits-reference",
+        REFERENCE_TESTS,
+        Change::Boundary,
+        Tests::AddedWithChange,
+    )?;
     let result = agent_report(&root);
     ignore_remove_dir_all(&root);
     let (code, report) = result?;
@@ -201,6 +225,55 @@ fn exact_tests_leaving_only_analyzer_limits_complete_with_limits() -> TestResult
     assert_eq!(
         last_line(&report),
         "verify=complete_with_limits|outcome=complete_with_findings|findings=1|exposed=0|limits=infection_unknown:1",
+        "{report}"
+    );
+    // #20302: the terminal line says the route was taken; it does not name
+    // a co-located test as still to write.
+    assert!(
+        report.contains("\nstop=a test calls the changed function and asserts exact values,")
+            && !report.contains("the documented route is a co-located test")
+            && !report.contains("unconfirmed_gaps=")
+            && !report.contains("\nopen="),
+        "{report}"
+    );
+    Ok(())
+}
+
+/// #20302: the reference tests pin `try_take` exactly, but they were there
+/// before the change, so they say nothing about the changed line. The limit
+/// is listed as work, not as a finished loop.
+#[test]
+fn exact_tests_that_predate_the_change_leave_the_limit_awaiting_a_test() -> TestResult {
+    let root = fixture(
+        "verify-limits-predating",
+        REFERENCE_TESTS,
+        Change::Boundary,
+        Tests::OnBase,
+    )?;
+    let result = agent_report(&root);
+    ignore_remove_dir_all(&root);
+    let (code, report) = result?;
+    assert_eq!(code, Some(0), "{report}");
+    assert!(
+        report.starts_with(
+            "#ripr agent static-advisory base=main findings=1 gaps=0 unconfirmed_gaps=1 infection_unknown=1\n"
+        ),
+        "{report}"
+    );
+    assert!(
+        report.contains("\nopen=ripr cannot tell from reading the code whether a test notices this change, and this diff adds no test that calls the changed function;")
+            && !report.contains("\nstop="),
+        "{report}"
+    );
+    // The class and its count are unchanged; only the loop state differs.
+    assert!(
+        report.contains("\ninfection_unknown|src/lib.rs:")
+            && report.contains("\nlimits=infection_unknown:1\n"),
+        "{report}"
+    );
+    assert_eq!(
+        last_line(&report),
+        "verify=refused|outcome=complete_with_findings|findings=1|exposed=0|reason=unexposed_findings_remain",
         "{report}"
     );
     Ok(())
@@ -234,7 +307,7 @@ fn smoke_unrelated_or_assertion_free_tests_over_the_same_limits_still_refuse() -
             "infection_unknown:1,static_unknown:1",
         ),
     ] {
-        let root = fixture(label, tests, change)?;
+        let root = fixture(label, tests, change, Tests::AddedWithChange)?;
         let result = agent_report(&root);
         ignore_remove_dir_all(&root);
         let (code, report) = result?;
@@ -242,6 +315,13 @@ fn smoke_unrelated_or_assertion_free_tests_over_the_same_limits_still_refuse() -
         // Same premise as the reference tree: gaps=0 and only limits.
         assert!(
             report.contains(" gaps=0 ") && report.contains(&format!("\nlimits={limits}\n")),
+            "{label}: {report}"
+        );
+        // #20302: a test this diff added already calls the changed function,
+        // so the limit is not listed as awaiting one; the refusal stands on
+        // what that test asserts.
+        assert!(
+            !report.contains("unconfirmed_gaps=") && !report.contains("\nopen="),
             "{label}: {report}"
         );
         let findings = if limits.contains(',') { 2 } else { 1 };
@@ -253,5 +333,76 @@ fn smoke_unrelated_or_assertion_free_tests_over_the_same_limits_still_refuse() -
             "{label}: {report}"
         );
     }
+    Ok(())
+}
+
+/// #20302: real crates keep many tests in the module beside the code, so the
+/// bounded related-test list packs rows away (14 matched, 8 kept here). An
+/// exact test the diff adds still finishes the loop: it is the strengthening
+/// a packed-away weak row would have asked for.
+#[test]
+fn an_added_exact_test_finishes_when_older_related_rows_are_packed_away() -> TestResult {
+    let mut older = String::from("\n#[cfg(test)]\nmod tests {\n    use super::*;\n");
+    for capacity in 0..12 {
+        older.push_str(&format!(
+            "\n    #[test]\n    fn capacity_{capacity}_is_available() {{\n        assert_eq!(Bucket::new({capacity}).available(), {capacity});\n    }}\n"
+        ));
+    }
+    let base = format!("{LIB_BASE}{older}}}\n");
+    let added = "\n    #[test]\n    fn drains_exactly_to_zero() {\n        let mut b = Bucket::new(5);\n        assert_eq!(b.try_take(5), Ok(()));\n        assert_eq!(b.try_take(1), Err(TakeError::Insufficient { available: 0 }));\n    }\n";
+    let head = format!(
+        "{}{older}{added}}}\n",
+        LIB_BASE.replace("self.tokens <= cost", "self.tokens < cost")
+    );
+    // Premise: the change and the added test are the whole diff.
+    assert_ne!(base, head);
+    assert!(head.contains("self.tokens < cost") && !base.contains("drains_exactly_to_zero"));
+
+    let root = unique_temp_workspace("verify-limits-packed-rows");
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"ratelimit\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    std::fs::write(root.join(".gitignore"), "/target/\n")?;
+    std::fs::write(root.join("src/lib.rs"), base)?;
+    run_git(&root, &["init", "-q", "-b", "main"])?;
+    run_git(&root, &["config", "core.autocrlf", "false"])?;
+    run_git(&root, &["add", "-A"])?;
+    run_git(
+        &root,
+        &[&COMMITTER[..], &["commit", "-qm", "base"]].concat(),
+    )?;
+    run_git(&root, &["checkout", "-q", "-b", "feature"])?;
+    std::fs::write(root.join("src/lib.rs"), head)?;
+    run_git(&root, &["add", "-A"])?;
+    run_git(
+        &root,
+        &[&COMMITTER[..], &["commit", "-qm", "change"]].concat(),
+    )?;
+    let json = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &["check", "--base", "main", "--json"],
+    );
+    let result = agent_report(&root);
+    ignore_remove_dir_all(&root);
+    let (code, report) = result?;
+    let json = String::from_utf8_lossy(&json?.stdout).into_owned();
+    // Premise: rows really were packed away, and the class is still a limit.
+    assert!(
+        json.contains("\"related_tests_total\": 14") && json.contains("infection_unknown"),
+        "{json}"
+    );
+    assert_eq!(code, Some(0), "{report}");
+    assert!(
+        report.contains(" drains_exactly_to_zero exact_value "),
+        "{report}"
+    );
+    assert_eq!(
+        last_line(&report),
+        "verify=complete_with_limits|outcome=complete_with_findings|findings=1|exposed=0|limits=infection_unknown:1",
+        "{report}"
+    );
     Ok(())
 }

@@ -61,6 +61,15 @@ pub(super) const MAX_GAP_LINES: usize = 10;
 pub(super) fn gap_line_budget(total: usize) -> usize {
     (MIN_GAP_LINES + total / 8).min(MAX_GAP_LINES)
 }
+/// The terminal line for limits with no named cause (#13238).
+const UNTRACED_LIMIT_STOP: &str = "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n";
+/// #20302: the same limits before this diff adds a test that calls the
+/// changed function. Non-terminal, so the documented loop writes that one
+/// test instead of stopping with none.
+const AWAITING_TEST_OPEN: &str = "open=ripr cannot tell from reading the code whether a test notices this change, and this diff adds no test that calls the changed function; not a confirmed gap. Add one test that calls it on the changed line and asserts the exact result (for a changed condition, one input on each side), then run this check again: the rows may stay limits and the loop can still finish; static advisory, not runtime proof\n";
+/// #20302: the same limits once the completion verdict accepts them. The
+/// route the untraced-limit stop names has been taken, so it is not repeated.
+const ACCEPTED_LIMIT_STOP: &str = "stop=a test calls the changed function and asserts exact values, and ripr still cannot tell from reading the code whether it notices the change; these rows are analyzer limits, so finish and report them; static advisory, not runtime proof\n";
 /// Character budget for the changed expression and the oracle text.
 const FIELD_BUDGET: usize = 80;
 
@@ -157,7 +166,7 @@ fn render_report(
     let startable = repair_start
         .as_ref()
         .is_some_and(|start| start.command.is_some());
-    let unconfirmed = unconfirmed_gap_count(&triage, &gaps, incomplete);
+    let unconfirmed = unconfirmed_gap_count(&triage, &gaps, incomplete, output);
     // #14338: one printed row per distinct row. `gaps` stays whole for every
     // membership decision (limits, stop, next), so a folded finding is never
     // re-listed as a non-gap and verification still counts every probe.
@@ -226,15 +235,32 @@ fn render_report(
         // the evidence — the `ripr explain` drill-in, plus a record for each
         // finding with a concrete discriminator (#13594) — instead of a bare
         // terminal line that leaves navigation to the full JSON document.
-        let limited = limited_record_findings(&triage);
+        let mut limited = limited_record_findings(&triage);
         if !limited.is_empty() && !incomplete {
+            // #20302: the app-owned verdict says which limits still await a
+            // first test from this diff; those rows print first, under a
+            // non-terminal line.
+            let awaiting = awaiting_test_findings(&limited, output);
+            limited.sort_by_key(|finding| !awaiting.iter().any(|row| row.id == finding.id));
+            let terminal = if awaiting.is_empty() {
+                let terminal = terminal_line(&triage, output, drill_in);
+                if terminal == UNTRACED_LIMIT_STOP
+                    && output.verification().closable_limits.is_some()
+                {
+                    ACCEPTED_LIMIT_STOP.to_string()
+                } else {
+                    terminal
+                }
+            } else {
+                AWAITING_TEST_OPEN.to_string()
+            };
             return render_limited_records(
                 out,
                 output,
                 &considered,
                 &limited,
                 drill_in,
-                &guard_clean_claim(terminal_line(&triage, output, drill_in), unanalyzed),
+                &guard_clean_claim(terminal, unanalyzed),
                 repair_start
                     .as_ref()
                     .and_then(|start| start.command.as_deref()),
@@ -1163,7 +1189,12 @@ fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
 /// path exactly, so the header never counts a record the body does not list
 /// and never reads `gaps=0` alone beside a listed gap. Zero whenever a
 /// confirmed gap is listed, because those paths print no limited records.
-fn unconfirmed_gap_count(triage: &HumanTriage<'_>, gaps: &[&Finding], incomplete: bool) -> usize {
+fn unconfirmed_gap_count(
+    triage: &HumanTriage<'_>,
+    gaps: &[&Finding],
+    incomplete: bool,
+    output: &CheckOutput,
+) -> usize {
     if !should_emit_stop(gaps) {
         return 0;
     }
@@ -1174,10 +1205,27 @@ fn unconfirmed_gap_count(triage: &HumanTriage<'_>, gaps: &[&Finding], incomplete
     if incomplete {
         return 0;
     }
-    limited_record_findings(triage)
+    let limited = limited_record_findings(triage);
+    // #20302: a limit awaiting its first test is listed work too.
+    let awaiting = awaiting_test_findings(&limited, output);
+    limited
         .into_iter()
-        .filter(|finding| is_unconfirmed_preview_gap(finding))
+        .filter(|finding| {
+            is_unconfirmed_preview_gap(finding) || awaiting.iter().any(|row| row.id == finding.id)
+        })
         .count()
+}
+
+/// The limited records the completion verdict says still await a first test
+/// from this diff ([`CheckOutput::limits_awaiting_a_test`], #20302). The
+/// decision is the app's; this only keeps it to the rows this report lists.
+fn awaiting_test_findings<'a>(limited: &[&'a Finding], output: &CheckOutput) -> Vec<&'a Finding> {
+    let awaiting = output.limits_awaiting_a_test();
+    limited
+        .iter()
+        .copied()
+        .filter(|finding| awaiting.iter().any(|row| row.id == finding.id))
+        .collect()
 }
 
 /// The header's gap facts, each owned by the body path that prints it.
@@ -1334,8 +1382,7 @@ fn terminal_line(
                 .or_else(|| triage.selected.and_then(unresolved_edge_stop))
             {
                 Some(stop) => format!("{stop}\n"),
-                None => "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
-                    .to_string(),
+                None => UNTRACED_LIMIT_STOP.to_string(),
             }
         }
         NextActionCheckCase::PreviewAdvisory => {
