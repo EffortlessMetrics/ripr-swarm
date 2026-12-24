@@ -737,12 +737,13 @@ class QueueGroupCurrent(unittest.TestCase):
                     f.respond([f.row()] if status == "current" else [], status="200 OK" if status == "current" else "503 Error")
                     states = self.run_post_test_clippy(f, {
                         "queue-build-current": "success", "queue-test-current": prior_test_guard,
+                        "queue-perl-current": prior_test_guard,
                     })
                     self.assertEqual(states["queue-clippy-current"], "success")
                     self.assertTrue(f.marker.exists(), "ordinary failed proof must still reach retained lint")
 
     def test_post_test_clippy_withholds_fresh_or_previously_proven_obsolete_work(self):
-        for failed_guard in (None, "queue-build-current", "queue-test-current"):
+        for failed_guard in (None, "queue-build-current", "queue-test-current", "queue-perl-current"):
             with self.subTest(failed_guard=failed_guard):
                 f = Fixture()
                 f.respond([], status="503 Error" if failed_guard else "200 OK")

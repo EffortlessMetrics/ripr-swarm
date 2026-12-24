@@ -881,6 +881,9 @@ and single-platform CI was the root cause enabling both.
 - **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`)
   starts alongside the hosted `rust-gates.yml` job on the same condition.
   Gates delegates its default workspace test run with `test-shards: 2`.
+  Admission issues the [qualification plan](ci/PRODUCT_GATE_PLAN.md#hosted-qualification-plan)
+  from the accepted controller. Result uses the plan artifact ID and the
+  native job listing for that attempt to check each required step.
   The `Rust tests packed workspace` job builds the default products once and
   runs two concurrent `--profile ci --partition hash:N/2` readers on one
   worker. Each uses a private copy-on-write checkout at the original absolute

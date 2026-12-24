@@ -414,12 +414,12 @@ jobs:
       # cannot be re-enabled by a later unavailable currentness read (#16731).
       - name: Check native queue group before Rust-only Clippy
         id: queue-clippy-current
-        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome != 'failure' }}
         uses: ./.github/actions/queue-group-current
 
       - name: Strict Rust-only ripr library Clippy
         id: rust-only-clippy
-        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}
         timeout-minutes: 15
         run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
 
