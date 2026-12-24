@@ -1,0 +1,25 @@
+{
+  "id": "rust_cfg_twin_effect_default_twin_exposed_call_deletion",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_cfg_twin_effect_default_twin_exposed",
+  "vector": "a_deleted_call_in_the_cfg_twin_the_default_build_compiles_keeps_its_exact_assertion_credit",
+  "control": "must_stay_exposed",
+  "probe_family": "call_deletion",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
