@@ -31,6 +31,7 @@ use crate::output::agent_receipt::AgentReceiptReading;
 use crate::output::markdown::{
     PowershellForm, agent_status_shell_disclosure, command_shell_disclosure, powershell_form,
 };
+use crate::output::pilot::RustNotAnalyzed;
 use serde_json::Value;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1799,6 +1800,40 @@ fn pilot_found_no_repair_target(root: &Path) -> bool {
             .is_some_and(Value::is_null)
 }
 
+/// Why the last `ripr pilot` run analyzed no code, when it recorded that
+/// (#20253). The wording is pilot's own.
+fn pilot_analyzed_nothing(root: &Path) -> Option<RustNotAnalyzed> {
+    let summary: Value = serde_json::from_str(&read_pilot_summary_text(root)?).ok()?;
+    let scope = summary.pointer("/analysis_scope")?;
+    if scope.get("limited_scope").and_then(Value::as_str) != Some("no_source_analyzed") {
+        return None;
+    }
+    let count = |name: &str| {
+        scope
+            .get(name)
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or_default()
+    };
+    Some(RustNotAnalyzed {
+        rust_file_count: count("rust_file_count"),
+        generated_file_count: count("generated_file_count"),
+        skipped_by_name_only: scope
+            .get("skipped_by_name_only")
+            .and_then(Value::as_bool)
+            .unwrap_or_default(),
+        generated_files: scope
+            .get("generated_files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take(3)
+            .map(str::to_string)
+            .collect(),
+    })
+}
+
 /// Pilot's recorded corrected-root recovery when its selected scope was
 /// incomplete. `Some(None)` means the summary is honestly incomplete but has
 /// no currently verified ancestor-root fact; status must still not loop the
@@ -2521,6 +2556,31 @@ fn legacy_next_command(
         }
         if let Some(withheld) = pilot_withheld_repair_start(root, root_display) {
             warnings.push(withheld);
+            return None;
+        }
+        if let Some(not_analyzed) = pilot_analyzed_nothing(root) {
+            warnings.push(AgentStatusWarning {
+                kind: "pilot_found_no_code_to_analyze".to_string(),
+                artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                message: format!(
+                    "the last `ripr pilot` run: {} {} To rerun: `{}`",
+                    not_analyzed.verdict(),
+                    not_analyzed.next_step(),
+                    pilot_select_command(root_display)
+                ),
+            });
+            // Pilot's other-language routes still apply.
+            if let Some(routes) = pilot_routed_changed_code_to_check(root) {
+                warnings.push(AgentStatusWarning {
+                    kind: "pilot_routed_to_check_no_repair_target".to_string(),
+                    artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
+                    message: pilot_routed_to_check_message(
+                        &routes,
+                        root_display,
+                        pilot_routed_gap_start(root, root_display, &routes).as_ref(),
+                    ),
+                });
+            }
             return None;
         }
         if let Some(recovery) = pilot_incomplete_scope_recovery(root) {

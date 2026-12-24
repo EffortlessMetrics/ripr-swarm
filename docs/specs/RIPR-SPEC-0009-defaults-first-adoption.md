@@ -374,6 +374,21 @@ An empty actionable ranking does not justify adding an unnamed focused test
 or a whole-repository clean claim. Markdown says the Rust scan did not run
 when Rust is absent or disabled; a numeric zero requires an actual Rust scan.
 
+An empty ranking from a run that analyzed no Rust is not a clean result
+(#20253): with Rust enabled, no production Rust file and no seam, pilot gives
+the reason (the Rust source was skipped as generated, or none of it is library
+or program source) and never says Rust code was checked. The closing line says
+to pass `--root <dir>` if this is the wrong directory or, when every skipped
+file was skipped for its name alone, to list hand-written ones in
+`handwritten_files`. Other languages keep their
+routes. JSON adds `analysis_status: "incomplete"` with
+`analysis_scope.limited_scope: "no_source_analyzed"` and withholds the snapshot
+pair, unless a declined or unreadable file, incomplete scope, a Python repair
+card or (with no Rust source at all) another language already explains the
+ranking. `ripr agent status` gives the same reason. The exit code stays `0`.
+Source that was read but holds no behavior to check keeps the ordinary no-gap
+close.
+
 Pilot's Rust ranking is repository-wide within its disclosed language scope,
 but a developer who just ran `ripr check` on a branch reads its top
 recommendation as the next step for that change. Pilot
@@ -1011,6 +1026,7 @@ baseline failure policy.
 
 Current tests and reports that support the contract:
 
+- `crates/ripr/tests/pilot_subdirectory_scope.rs::pilot_that_analyzed_no_code_is_not_a_clean_result`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::placeholder_shape_is_labelled_a_shape_with_a_fill_in_note`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::concrete_assertion_keeps_its_label_and_gets_no_note`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::empty_and_not_applicable_text_are_not_placeholders`

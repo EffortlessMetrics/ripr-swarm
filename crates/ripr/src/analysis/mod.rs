@@ -269,6 +269,7 @@ pub(crate) use workspace::is_test_surface;
 pub(crate) use workspace::is_test_surface_path;
 pub(crate) use workspace::path_enters_ignored_dir;
 pub(crate) use workspace::seeds_diff_probes;
+pub(crate) use workspace::seeds_repo_seams;
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{normalize_path, package_root, reverse_dependent_scope_expansion};
 

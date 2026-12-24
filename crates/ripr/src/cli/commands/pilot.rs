@@ -711,12 +711,28 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         language_routes = language_routes
             .with_python_check_routes_from_change(&input.root, &python_changed_for_route);
     }
+    // #20253: judged from what the inventory read, not from which files
+    // exist: a stray file outside `src/` is discovered but not analyzed.
+    let rust_not_analyzed = output::pilot::RustNotAnalyzed::from_inventory(
+        &input.root,
+        rust_enabled,
+        analyzed_production_files.len(),
+        classified.len(),
+        rust_files.len(),
+        generated_skip
+            .as_ref()
+            .map_or(&[], |skip| skip.paths.as_slice()),
+        generated_skip
+            .as_ref()
+            .map_or(&[], |skip| skip.naming_only_paths.as_slice()),
+    );
     let language_routes = language_routes
         .with_unanalyzed(
             analysis::workspace_unanalyzed_source_languages(&input.root),
             !rust_files.is_empty(),
         )
         .with_rust_exclusion(rust_excluded)
+        .with_rust_not_analyzed(rust_not_analyzed)
         .with_declined_rust_files(declined_rust_files.clone());
     let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
     timings.record("language_scan", scan_started, None);

@@ -129,6 +129,124 @@ pub(crate) struct PilotLanguageRoutes {
     /// True only when `with_unanalyzed` was told the repository has no Rust
     /// source and pilot found no Rust seam. Default false keeps Rust wording.
     no_rust_source: bool,
+    /// The Rust inventory ran and analyzed nothing (#20253), and why.
+    rust_not_analyzed: Option<RustNotAnalyzed>,
+}
+
+/// Why the Rust inventory analyzed no production file and found no seam
+/// (#20253). Rust files may exist: tests, a build script or a stray file
+/// outside `src/` are discovered but never analyzed. Terminal, Markdown and
+/// `ripr agent status` all take their wording from here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RustNotAnalyzed {
+    /// Rust files found at the root.
+    pub(crate) rust_file_count: usize,
+    /// Skipped generated or vendored Rust files that pilot would otherwise
+    /// have ranked.
+    pub(crate) generated_file_count: usize,
+    /// The first three of them, `/`-separated and otherwise as found.
+    pub(crate) generated_files: Vec<String>,
+    /// Every one of them was skipped for its name alone, so a hand-written
+    /// one can be listed in `handwritten_files`.
+    pub(crate) skipped_by_name_only: bool,
+}
+
+impl RustNotAnalyzed {
+    /// `None` when Rust is off or the inventory analyzed something.
+    pub(crate) fn from_inventory(
+        root: &Path,
+        rust_enabled: bool,
+        analyzed_production_files: usize,
+        classified_seams: usize,
+        rust_file_count: usize,
+        skipped_generated: &[PathBuf],
+        skipped_by_name: &[PathBuf],
+    ) -> Option<Self> {
+        if !rust_enabled || analyzed_production_files > 0 || classified_seams > 0 {
+            return None;
+        }
+        // Only a file the seam inventory would have ranked explains the empty
+        // ranking, so ask the inventory's own rule.
+        let context = crate::analysis::context_for_files(
+            root,
+            skipped_generated.iter().map(PathBuf::as_path),
+        );
+        let generated: Vec<&PathBuf> = skipped_generated
+            .iter()
+            .filter(|path| crate::analysis::seeds_repo_seams(path, &context))
+            .collect();
+        Some(Self {
+            rust_file_count,
+            generated_file_count: generated.len(),
+            skipped_by_name_only: !generated.is_empty()
+                && generated.iter().all(|path| skipped_by_name.contains(path)),
+            generated_files: generated
+                .iter()
+                .take(3)
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .collect(),
+        })
+    }
+
+    pub(crate) fn reason(&self) -> String {
+        self.reason_with(|path| {
+            crate::terminal_text::terminal_safe_inline(crate::terminal_text::prose_path_text(path))
+        })
+    }
+
+    /// The reason for Markdown: repository paths are code spans.
+    pub(crate) fn markdown_reason(&self) -> String {
+        self.reason_with(crate::output::markdown::code_span)
+    }
+
+    fn reason_with(&self, spell_path: impl Fn(&str) -> String) -> String {
+        if self.generated_file_count > 0 {
+            let more = self
+                .generated_file_count
+                .saturating_sub(self.generated_files.len());
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            let listed = self
+                .generated_files
+                .iter()
+                .map(|path| spell_path(path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return format!(
+                "pilot found no library or program source to analyze; Rust skipped as generated or vendored: {listed}{more}"
+            );
+        }
+        let count = match self.rust_file_count {
+            0 => return "pilot found no Rust file to analyze here".to_string(),
+            1 => "the 1 Rust file".to_string(),
+            count => format!("the {count} Rust files"),
+        };
+        format!(
+            "pilot found no library or program source among {count} here (it ranks code under `src/` or a Cargo.toml target, not tests, examples, benches, build scripts or `xtask/`)"
+        )
+    }
+
+    /// The reason as the verdict on an empty ranking.
+    pub(crate) fn verdict(&self) -> String {
+        format!("{}. This is not a clean result.", self.reason())
+    }
+
+    /// [`Self::verdict`] for Markdown.
+    pub(crate) fn markdown_verdict(&self) -> String {
+        format!("{}. This is not a clean result.", self.markdown_reason())
+    }
+
+    /// What to do about it: the closing line after [`Self::verdict`].
+    pub(crate) fn next_step(&self) -> &'static str {
+        if self.skipped_by_name_only {
+            "Those files were skipped for their names alone. If they are hand-written, list their paths in `[languages.rust] handwritten_files` in ripr.toml, then rerun `ripr pilot`."
+        } else {
+            "If this is the wrong directory, pass `--root <dir>`."
+        }
+    }
 }
 
 impl PilotLanguageRoutes {
@@ -190,6 +308,7 @@ impl PilotLanguageRoutes {
             declined_rust_files: Vec::new(),
             rust_seams_present,
             no_rust_source: false,
+            rust_not_analyzed: None,
         }
     }
 
@@ -237,6 +356,17 @@ impl PilotLanguageRoutes {
         self.no_rust_source = !self.rust_seams_present && !rust_source_present;
         self.unanalyzed = unanalyzed;
         self
+    }
+
+    /// Record that the Rust inventory analyzed nothing (#20253).
+    pub(crate) fn with_rust_not_analyzed(mut self, not_analyzed: Option<RustNotAnalyzed>) -> Self {
+        self.rust_not_analyzed = not_analyzed;
+        self
+    }
+
+    /// Why the Rust inventory analyzed nothing, when it did.
+    pub(crate) fn rust_not_analyzed(&self) -> Option<&RustNotAnalyzed> {
+        self.rust_not_analyzed.as_ref()
     }
 
     /// A root where `ripr check` refuses (not a Git work tree, or bare): drop
