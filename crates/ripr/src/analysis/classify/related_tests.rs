@@ -3410,9 +3410,7 @@ fn entry_result_is_read(
         super::call_identity::package_key_in(index, &caller.file)
             == super::call_identity::package_key_in(index, &owner.file)
     });
-    same_package
-        || (probe.family == crate::domain::ProbeFamily::Predicate
-            && super::infection::holds_a_comparison(&probe.expression))
+    same_package || super::infection::probes_a_comparison(probe)
 }
 
 /// [`own_crate_qualified_entry_call`] with the established spelling: the

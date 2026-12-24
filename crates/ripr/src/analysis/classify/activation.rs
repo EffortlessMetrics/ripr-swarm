@@ -12807,28 +12807,32 @@ pub(in crate::analysis) fn changed_comparison_conjunct<'a>(
     if comparisons.next().is_some() {
         return None;
     }
-    let normalized = |text: &str| {
-        let cleaned = clean_operand(text);
-        let in_literal = literal_body_bytes(&cleaned);
-        cleaned
-            .char_indices()
-            .filter(|(at, character)| {
-                !character.is_whitespace() || in_literal.get(*at).copied().unwrap_or(false)
-            })
-            .map(|(_, character)| character)
-            .collect::<String>()
-    };
-    let changed = normalized(comparison);
+    let changed = condition_without_layout(comparison);
     if let Some(before) = before {
         let before_operands = top_level_connective_operands(before)?;
         if before_operands
             .iter()
-            .any(|operand| normalized(operand) == changed)
+            .any(|operand| condition_without_layout(operand) == changed)
         {
             return None;
         }
     }
     Some(comparison)
+}
+
+/// `text` cut to its condition (no leading `if`, no block) with the
+/// whitespace outside string and char literals removed, so two spellings of
+/// one condition compare equal.
+pub(super) fn condition_without_layout(text: &str) -> String {
+    let cleaned = clean_operand(text);
+    let in_literal = literal_body_bytes(&cleaned);
+    cleaned
+        .char_indices()
+        .filter(|(at, character)| {
+            !character.is_whitespace() || in_literal.get(*at).copied().unwrap_or(false)
+        })
+        .map(|(_, character)| character)
+        .collect()
 }
 
 /// #14726: the one comparison an edit added as a new `||` disjunct of a bare
@@ -13033,7 +13037,7 @@ fn top_level_connective_operands(expression: &str) -> Option<Vec<&str>> {
     Some(operands)
 }
 
-fn clean_operand(operand: &str) -> String {
+pub(super) fn clean_operand(operand: &str) -> String {
     let cleaned = operand
         .trim()
         .trim_start_matches("if ")

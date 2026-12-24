@@ -337,6 +337,122 @@ fn a_plain_flag_through_another_package_keeps_the_reach_limit() -> Result<(), St
     Ok(())
 }
 
+/// Which edits of a condition move a boundary the step carries. An edit beside
+/// the comparison moves none, so it keeps the limit. A negated comparison, a
+/// changed comparison the owner returns, and an unchanged condition whose arms
+/// swap are decided by the boundary input and stay credited. Every test here
+/// fails on the old source.
+#[test]
+fn only_an_edit_that_moves_a_comparison_is_read_across_the_step() -> Result<(), String> {
+    let flagged = "price: u32, flag: bool";
+    let cases = [
+        // (parameters, result, old line, new line, wrapper call, limit kept)
+        (
+            flagged,
+            "u32",
+            "if !flag && price >= 100 {",
+            "if flag && price >= 100 {",
+            "(100, true), 1",
+            true,
+        ),
+        (
+            flagged,
+            "u32",
+            "if flag && price >= 100 {",
+            "if flag || price >= 100 {",
+            "(100, false), 1",
+            true,
+        ),
+        (
+            flagged,
+            "u32",
+            "if price >= 100 {",
+            "if price >= 100 && flag {",
+            "(100, false), 2",
+            true,
+        ),
+        (
+            flagged,
+            "u32",
+            "if !flag && price > 100 {",
+            "if flag && price >= 100 {",
+            "(100, true), 1",
+            false,
+        ),
+        (
+            "price: u32",
+            "u32",
+            "if !(price >= 100) {",
+            "if price >= 100 {",
+            "(100), 1",
+            false,
+        ),
+        (
+            "price: u32",
+            "bool",
+            "price > 100",
+            "price >= 100",
+            "(100), true",
+            false,
+        ),
+        (
+            "price: u32",
+            "u32",
+            "if price >= 100 { 1 } else { 2 }",
+            "if price >= 100 { 2 } else { 1 }",
+            "(100), 2",
+            false,
+        ),
+    ];
+    for (parameters, result, old, new, call, limited) in cases {
+        let arms = if new.ends_with('{') {
+            "\n        1\n    } else {\n        2\n    }"
+        } else {
+            ""
+        };
+        let owner = format!("pub fn cut({parameters}) -> {result} {{\n    {new}{arms}\n}}\n");
+        let arguments = if parameters == flagged {
+            "price, flag"
+        } else {
+            "price"
+        };
+        let forward =
+            format!("pub fn pay({parameters}) -> {result} {{\n    tally::cut({arguments})\n}}\n");
+        let diff = format!(
+            "diff --git a/tally/src/lib.rs b/tally/src/lib.rs\n--- a/tally/src/lib.rs\n+++ b/tally/src/lib.rs\n@@ -2,1 +2,1 @@\n-    {old}\n+    {new}\n"
+        );
+        for (manifest, name, package) in [
+            (ROOT_WITH_MEMBER, "app", ""),
+            (WORKSPACE, "ledger", "ledger/"),
+        ] {
+            for test in [
+                wrapper_test(&format!("assert_eq!({name}::pay{call});")),
+                format!("use {name}::pay;\n\n") + &wrapper_test(&format!("assert_eq!(pay{call});")),
+            ] {
+                let scratch = Scratch::create()?;
+                scratch.write("Cargo.toml", manifest)?;
+                if !package.is_empty() {
+                    scratch.write("ledger/Cargo.toml", LEDGER_MANIFEST)?;
+                }
+                scratch.write(&format!("{package}src/lib.rs"), &forward)?;
+                scratch.write(&format!("{package}tests/t.rs"), &test)?;
+                scratch.write("tally/Cargo.toml", TALLY_MANIFEST)?;
+                scratch.write("tally/src/lib.rs", &owner)?;
+                scratch.write("change.diff", &diff)?;
+                let found = changed_line_findings(&scratch)?;
+                let label = format!("{name}: {old} -> {new}: {test}");
+                if limited {
+                    assert_every_limit(&label, &found)?;
+                } else {
+                    assert_every_class(&found, ExposureClass::Exposed)
+                        .map_err(|error| format!("{label}{error}"))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The control: the same tests read `exposed` when the entry and the owner
 /// are items of one package, in the root package and in a member.
 #[test]

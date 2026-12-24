@@ -1035,7 +1035,11 @@ imports the entry (`use ledger::heavy; heavy(5)`). When the chain crosses into
 another package (`ledger::heavy` calling `tally::weight`), the only result read
 across that step is a comparison's boundary input, and only a changed comparison
 relates that way. The entry may spell the crate (`tally::weight(count)`,
-RIPR-SPEC-0407) or import the owner and call it bare (`weight(count)`). Any other
+RIPR-SPEC-0407) or import the owner and call it bare (`weight(count)`). An edit
+beside the comparison (`!flag && a > 1` to `flag && a > 1`, `&&` to `||`, an added
+`&& flag`) leaves every comparison as it was and does not count as changing one.
+Negating a comparison does. A condition that did not change at all keeps its
+predicate reading, so swapped arms on its line are still read. Any other
 change, a condition that compares nothing (`if open`) included, keeps
 `rust_integration_public_api_path_unresolved` rather than reporting the test's
 exact assertion as missing. This holds for an entry in the root package and in
