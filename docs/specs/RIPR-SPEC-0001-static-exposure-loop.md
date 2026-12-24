@@ -1159,10 +1159,17 @@ below. Then:
   and the inclusive form of one direction; and every mention of the owner's
   name in the workspace is its one definition, a plain `use`, or a call that
   spells each guard as `true` or `false` and the compared argument as a
-  plain decimal number. Any other shape, a single call it cannot read, or a
-  call that does hold every guard on the boundary leaves the reading as it
-  was, so the rule never adds credit and never touches a call it has not
-  read;
+  plain decimal number, with nothing in the argument list but names,
+  numbers and commas. An indexed file that uses an `include` family macro,
+  a `path` attribute, or a `mod name;` with no indexed file for it also
+  stops the rule, because a call may sit where the index does not reach.
+  Any other shape, a single call it cannot read, or a call that does hold
+  every guard on the boundary leaves the reading as it was, so the rule
+  never adds credit and never touches a call it has not read. Like every
+  reading, it sees only indexed files: a test in a file the workspace walk
+  leaves out (a generated file, a configured exclusion, a path outside the
+  packages) is not seen, and a second hunk that changes the same function
+  is judged by its own finding;
 - other compound shapes, such as `&&` mixed with `||` and two comparisons,
   retain their existing reading.
 

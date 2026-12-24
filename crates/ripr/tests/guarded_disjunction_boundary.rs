@@ -194,8 +194,9 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
     // Each of these tells the versions apart, and each is outside the rule:
     // an operand that is not a plain parameter, a guard or a compared
     // argument that is not a literal, an earlier branch, an edit that
-    // changes a guard, a second call that does decide, and a call the
-    // reading cannot see through a function value. They read as they did
+    // changes a guard, a second call that does decide (spelled plainly, with
+    // a negated literal, or with a nested call), and a call the reading
+    // cannot see through a function value. They read as they did
     // before the `||` rule.
     expect_class(
         &[
@@ -210,6 +211,18 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
                 "flag || price > 100",
                 "flag || price >= 100",
                 "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(100, !true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(u32::min(100, 200), false), 1);",
             ),
             (
                 IF_OWNER,

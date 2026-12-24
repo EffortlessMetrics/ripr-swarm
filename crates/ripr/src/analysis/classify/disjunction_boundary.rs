@@ -8,6 +8,10 @@
 //! compared argument as a plain decimal number, and none of them holds every
 //! guard false while sitting on the boundary. Anything it cannot read that
 //! way keeps the reading the condition had without it.
+//!
+//! "Every call" means every call in the files the analysis indexed. A file
+//! the workspace walk leaves out by configuration or by its generated
+//! marker is outside every reading, this one included.
 
 use super::super::rust_index::{FunctionSummary, RustIndex};
 use crate::domain::Probe;
@@ -144,7 +148,7 @@ pub(in crate::analysis) fn boundary_no_call_decides(
     let mut calls = 0usize;
     for file in index.files().values() {
         let source: &str = &file.data().source;
-        if source.contains("include!") {
+        if reads_code_outside_the_index(source, index) {
             return None;
         }
         for (start, _) in source.match_indices(owner.name.as_str()) {
@@ -164,19 +168,22 @@ pub(in crate::analysis) fn boundary_no_call_decides(
             let Some(arguments) = after.strip_prefix('(') else {
                 // A plain import is the one mention that is not a call;
                 // a rename, a function value or a macro token may be.
-                let line = source[..start]
-                    .rsplit('\n')
-                    .next()
-                    .unwrap_or("")
-                    .trim_start();
-                let imported = (line.starts_with("use ") || line.starts_with("pub use "))
-                    && after.starts_with([';', ',', '}']);
-                if imported {
+                let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+                let line = source[line_start..].lines().next().unwrap_or("").trim();
+                if is_plain_import(line) && after.starts_with([';', ',', '}']) {
                     continue;
                 }
                 return None;
             };
             let arguments = &arguments[..arguments.find(')')?];
+            // A nested call, a string, a comment or a tuple could hold a
+            // comma or a bracket this split would misplace.
+            if !arguments
+                .chars()
+                .all(|ch| is_word(ch) || ch.is_whitespace() || ch == ',')
+            {
+                return None;
+            }
             let arguments: Vec<&str> = arguments.split(',').map(str::trim).collect();
             let arguments = match arguments.split_last() {
                 Some((last, rest)) if last.is_empty() => rest,
@@ -215,6 +222,70 @@ pub(in crate::analysis) fn boundary_no_call_decides(
         "the changed boundary `{} {} {}` decides the result only when {others}, and no call of `{}` with {others} passes `{compared}` at the boundary value `{boundary}`, so ripr cannot tell whether a test reaches it",
         new.left, new.operator, new.right, owner.name
     ))
+}
+
+/// One whole `use` statement on its line (`use app::{cut, other};`), with
+/// no rename and nothing after it.
+fn is_plain_import(line: &str) -> bool {
+    let path = line.strip_prefix("pub ").unwrap_or(line);
+    path.strip_prefix("use ")
+        .and_then(|path| path.strip_suffix(';'))
+        .is_some_and(|path| {
+            path.chars()
+                .all(|ch| is_word(ch) || matches!(ch, ':' | ',' | '{' | '}' | ' '))
+                && !path
+                    .split([':', ',', '{', '}', ' '])
+                    .any(|word| word == "as")
+        })
+}
+
+/// Whether `source` pulls in code the index may not hold: an `include`
+/// family macro, a `#[path]` module, or a `mod name;` with no indexed
+/// `name.rs` or `name/mod.rs` (the workspace walk skips some directories).
+fn reads_code_outside_the_index(source: &str, index: &RustIndex) -> bool {
+    let word_before = |at: usize| source[..at].chars().next_back().is_some_and(is_word);
+    let includes = ["include", "include_str", "include_bytes"]
+        .iter()
+        .any(|name| {
+            source.match_indices(name).any(|(at, _)| {
+                !word_before(at) && source[at + name.len()..].trim_start().starts_with('!')
+            })
+        });
+    if includes || source.contains("path") && source.contains("#") && attribute_path(source) {
+        return true;
+    }
+    source.match_indices("mod").any(|(at, _)| {
+        let rest = &source[at + 3..];
+        if word_before(at) || !rest.starts_with(char::is_whitespace) {
+            return false;
+        }
+        let rest = rest.trim_start();
+        let name: &str = &rest[..rest.find(|ch: char| !is_word(ch)).unwrap_or(rest.len())];
+        if name.is_empty() || !rest[name.len()..].trim_start().starts_with(';') {
+            return false;
+        }
+        !index.files().iter().any(|(path, _)| {
+            let stem = |path: &std::path::Path| {
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_owned)
+            };
+            if path.file_name().is_some_and(|file| file == "mod.rs") {
+                path.parent().and_then(stem).as_deref() == Some(name)
+            } else {
+                stem(path).as_deref() == Some(name)
+            }
+        })
+    })
+}
+
+/// A `path` attribute, however it is spaced (`#[path = ..]`, `# [ path`,
+/// `cfg_attr(.., path = ..)`).
+fn attribute_path(source: &str) -> bool {
+    source.match_indices("path").any(|(at, _)| {
+        !source[..at].chars().next_back().is_some_and(is_word)
+            && source[at + 4..].trim_start().starts_with('=')
+    })
 }
 
 /// Whether the changed line is `if <the disjunction> {`, the owner's first
