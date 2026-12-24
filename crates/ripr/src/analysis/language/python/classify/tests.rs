@@ -1314,8 +1314,9 @@ fn normal_path_oracle_does_not_credit_the_changed_error_path_summary() -> Result
         "        raise KeyError(\"empty\")",
     )?;
     // The exact value assertion observes another behavior family, so it is
-    // neither the row's oracle nor credited as a strong-but-orthogonal
-    // observer: the finding names the missing exception discriminator (#5572).
+    // not credited as a strong-but-orthogonal observer: the finding names the
+    // missing exception discriminator (#5572) and the row shows the assertion
+    // ungraded (#20254).
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(finding.ripr.reveal.discriminate.state, StageState::Weak);
     assert_eq!(
@@ -1323,7 +1324,14 @@ fn normal_path_oracle_does_not_credit_the_changed_error_path_summary() -> Result
         "Python preview adapter found no strong discriminator; missing proof: `raises KeyError matching \"empty\"`."
     );
     assert_eq!(finding.related_tests.len(), 1);
-    assert_eq!(finding.related_tests[0].oracle, None);
+    assert_eq!(
+        finding.related_tests[0].oracle.as_deref(),
+        Some("assert parse(\"42\") == 42")
+    );
+    assert_eq!(
+        finding.related_tests[0].miss,
+        Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
     assert_eq!(
         finding.related_tests[0].oracle_strength,
         OracleStrength::Unknown

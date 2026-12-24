@@ -131,10 +131,10 @@ fn a_test_with_no_assertion_shows_none() -> Result<(), String> {
     Ok(())
 }
 
-/// A weak assertion on the changed behavior does not make the exact one
-/// elsewhere disappear.
+/// A weak assertion on the changed behavior is the reason for the cap, whatever
+/// else the tests assert exactly: every other line of the finding names it.
 #[test]
-fn a_weak_matching_assertion_does_not_hide_an_exact_one() -> Result<(), String> {
+fn a_weak_matching_assertion_stays_the_reason_beside_an_exact_one() -> Result<(), String> {
     let weak = "    with pytest.raises(Exception):\n        pick([])\n";
     let exact = "    assert pick([1]) == \"some\"\n";
     for tests in [
@@ -143,8 +143,8 @@ fn a_weak_matching_assertion_does_not_hide_an_exact_one() -> Result<(), String> 
     ] {
         let found = finding(&tests)?;
         assert_eq!(found["classification"], "weakly_exposed", "{found}");
-        assert!(!has_cap(&found, "oracle_below_strong"), "{found}");
-        assert!(has_cap(&found, "observation_not_confirmed"), "{found}");
+        assert!(has_cap(&found, "oracle_below_strong"), "{found}");
+        assert!(!has_cap(&found, "observation_not_confirmed"), "{found}");
     }
     assert!(has_cap(&finding(weak)?, "oracle_below_strong"));
     Ok(())

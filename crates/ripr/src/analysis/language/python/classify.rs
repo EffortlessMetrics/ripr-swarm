@@ -3879,10 +3879,11 @@ fn classify_change_for_owner_inner<'a>(
         *cap = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
     }
 
-    // A related test does hold a strong assertion, on another behavior than
-    // the change: the cap is the missing observation, not a weak assertion
-    // (#20254).
-    if !strong_oracle_present
+    // No related test holds a graded assertion on the changed behavior, yet
+    // one does hold a strong assertion on another: the cap is the missing
+    // observation, not a weak assertion (#20254). A graded weak assertion on
+    // the changed behavior stays the reason the finding is capped.
+    if strongest_strength <= OracleStrength::Unknown.rank()
         && related_candidates
             .iter()
             .filter(|candidate| candidate.relation.uses_oracle())
