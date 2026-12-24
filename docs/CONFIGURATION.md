@@ -597,7 +597,7 @@ ripr context [--root PATH] [--base REV] [--worktree | --committed | --diff PATH]
 ### `ripr doctor`
 
 ```text
-ripr doctor [--root PATH] [--json] [--timings] [--profile analysis|source-build]
+ripr doctor [--root PATH] [--json] [--timings] [--quiet] [--profile analysis|source-build]
 ```
 
 Reports local tooling and workspace shape. Takes no analysis-shaping flags.
@@ -611,6 +611,7 @@ pytest is an advisory warning and never changes the exit code. When a project
 `.venv` or `venv` has pytest installed but PATH `python` does not, the warning
 suggests activating the venv before running the printed verify command; the
 virtualenv is read statically and never executed.
+`--quiet` hides the stderr progress lines; stdout and the exit code are unchanged.
 `--profile analysis` (the default) keeps a missing or old toolchain advisory;
 `--profile source-build` makes it a failure. See
 [Exit codes](EXIT_CODES.md#ripr-doctor-exit-codes).
