@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::classify::{PythonNoBehaviorContext, classify_change_with_context};
 use super::super::fixtures_tests::workspace;
 use crate::domain::{ExposureClass, Finding};
