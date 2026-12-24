@@ -301,32 +301,34 @@ impl<'a> Side<'a> {
             .collect::<Vec<_>>();
         // Attributes and trailing comments belong to a statement node but
         // not to its code, so the edges compare code tokens.
-        let whole = !statements.is_empty()
-            && tokens.iter().all(|token| {
-                statements
-                    .iter()
-                    .any(|node| node.text_range().contains_range(token.text_range()))
-            })
+        // Statements and tokens are both in source order, so one pass assigns
+        // each token to its statement.
+        let mut owned = vec![Vec::new(); statements.len()];
+        let mut at = 0;
+        let mut whole = !statements.is_empty()
             && statements.iter().all(|node| {
                 let range = node.text_range();
                 code_start(node).is_some_and(|at| at >= start) && usize::from(range.end()) <= end
             });
+        for token in &tokens {
+            let range = token.text_range();
+            while statements
+                .get(at)
+                .is_some_and(|node| node.text_range().end() <= range.start())
+            {
+                at += 1;
+            }
+            match statements.get(at) {
+                Some(node) if node.text_range().contains_range(range) => {
+                    owned[at].push(token.clone());
+                }
+                _ => whole = false,
+            }
+        }
         if !whole {
             return Some(vec![self.read(&tokens)]);
         }
-        Some(
-            statements
-                .iter()
-                .map(|node| {
-                    let own = tokens
-                        .iter()
-                        .filter(|token| node.text_range().contains_range(token.text_range()))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    self.read(&own)
-                })
-                .collect(),
-        )
+        Some(owned.iter().map(|own| self.read(own)).collect())
     }
 
     /// Non-trivia tokens inside `range`; `None` when one crosses its edge

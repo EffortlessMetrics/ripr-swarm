@@ -241,6 +241,15 @@ fn a_long_run_of_equal_tokens_is_cut_once() {
 }
 
 #[test]
+fn many_statements_on_one_line_are_read_in_one_pass() {
+    // Searching every statement for every token would take minutes here.
+    let half = "g(); ".repeat(10_000);
+    let old = format!("fn f() {{\n    {half}{half}\n}}\n");
+    let new = format!("fn f() {{\n    {half}\n    {half}\n    h();\n}}\n");
+    assert_eq!(kept(&old, &new), (vec![4], vec![]));
+}
+
+#[test]
 fn what_the_parser_cannot_settle_stays_probed() {
     let new = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .filter(|x| ok(x))\n        .flat_map(lower)\n        .collect();\n    out\n}\n";
     // A macro that reads tokens or position sits on one of the lines.
