@@ -1733,6 +1733,15 @@ impl ClassifiedProbeEvidence {
                             )
                     })
             });
+        // #20273: an early `return Err(..);` is the only source of the
+        // pinned error only when the owner's other exits cannot build it
+        // (RIPR-SPEC-0197's early `Err` gates). An assertion that names the
+        // variant does not show that: the tail `s.parse().map_err(|_| E::V)`
+        // returns the same `Err(E::V)`, so the pin passes on both versions.
+        // Where the gates hold, the earlier reading stays.
+        let early_err_pin_required = context.owner_fn.is_some_and(|owner| {
+            crate::analysis::classify::early_err_may_share_its_value(context.probe, owner)
+        });
         let map_callback_pin_required = context.whole_function_arm.is_some()
             || inline_tail_if_arm_pin_required
             || matches!(
@@ -2185,7 +2194,7 @@ impl ClassifiedProbeEvidence {
                 owner_return_pin: &owner_return_pin_admits,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                owner_return_pin_required: map_callback_pin_required,
+                owner_return_pin_required: map_callback_pin_required || early_err_pin_required,
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {
