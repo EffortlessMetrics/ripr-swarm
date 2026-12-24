@@ -6039,30 +6039,7 @@ helper whose parameter or return type differs from the owner's return type, an
 glob and a helper another module imports by name all keep `weakly_exposed`.
 The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
 
-### An asserted operand that reads the owner's value through other code (#17872)
-
-For a changed comparison, an equality whose operand holds the owner call
-inside arithmetic or a method (`assert_eq!(size(100).max(5), 5)`) is
-checked by folding the operand.
-
-When the owner declares a primitive integer return, the call's arguments are
-literals and the operand folds, the operand is evaluated at the owner's
-baseline value and at its changed value. Equal results mean the assertion
-passes on both versions, so it is not an exact observation of the change.
-Different results, or anything that does not fold (a receiver, an unknown
-function), keep the exact reading.
-
-A boolean test of the value is one more folded method, not a rule of its own.
-`assert_eq!(size(100).is_positive(), true)` is capped because both versions
-answer `true`. An `is_*()` test the fold cannot evaluate keeps its reading:
-`assert_eq!(pick(10).is_some(), true)` on an owner that moves from `None` to
-`Some(10)` stays exact, since `is_some` is the bit that tells the versions
-apart.
-
-The rule only withholds the exact reading. The tests are
-`crates/ripr/tests/collapsed_owner_operand.rs`.
-
-#### The operand reads a wrapper's result (#20202)
+### The operand reads a wrapper's result (#20202)
 
 `fn checkout(price: u32) -> u32 { discount(price) }` returns `discount`'s
 result unchanged, so `assert_eq!(checkout(100).min(1), 1)` says no more about
@@ -6072,7 +6049,7 @@ result unchanged, so `assert_eq!(checkout(100).min(1), 1)` says no more about
 The operand's syntax tree is evaluated once per version, starting from its one
 call of the owner or of a function that forwards the owner's result. Every
 integer keeps its own type, so a cast, `to_string().len()` and
-`std::cmp::min(..)` are read as well as the methods above. A test local is
+`std::cmp::min(..)` are read as well as the methods below. A test local is
 read through its `let` when the test binds that name once, immutably, before
 the assertion. If an expression around the call has one value on both versions
 while the call has two, nothing outside that expression can tell the versions
@@ -6108,3 +6085,26 @@ panic fails the test, and the assertion reads `weakly_exposed` as it does on
 the owner's own call.
 
 The tests are `crates/ripr/tests/masked_wrapper_operand.rs`.
+
+### An asserted operand that reads the owner's value through other code (#17872)
+
+For a changed comparison, an equality whose operand holds the owner call
+inside arithmetic or a method (`assert_eq!(size(100).max(5), 5)`) is
+checked by folding the operand.
+
+When the owner declares a primitive integer return, the call's arguments are
+literals and the operand folds, the operand is evaluated at the owner's
+baseline value and at its changed value. Equal results mean the assertion
+passes on both versions, so it is not an exact observation of the change.
+Different results, or anything that does not fold (a receiver, an unknown
+function), keep the exact reading.
+
+A boolean test of the value is one more folded method, not a rule of its own.
+`assert_eq!(size(100).is_positive(), true)` is capped because both versions
+answer `true`. An `is_*()` test the fold cannot evaluate keeps its reading:
+`assert_eq!(pick(10).is_some(), true)` on an owner that moves from `None` to
+`Some(10)` stays exact, since `is_some` is the bit that tells the versions
+apart.
+
+The rule only withholds the exact reading. The tests are
+`crates/ripr/tests/collapsed_owner_operand.rs`.
