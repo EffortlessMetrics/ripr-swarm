@@ -115,6 +115,8 @@ const ELSE_IF_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if
 
 const HELPER_OWNER: &str = "pub fn even(x: u32) -> bool {\n    x % 2 == 0\n}\n\npub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
+const PRODUCTION_CALL_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n\npub fn member() -> u32 {\n    cut(100, true)\n}\n";
+
 /// `(owner, old condition, new condition, test body)`.
 type Case = (&'static str, &'static str, &'static str, &'static str);
 
@@ -277,15 +279,36 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
 }
 
 #[test]
-fn an_owner_no_call_feeds_the_boundary_value_keeps_its_missing_boundary() -> Result<(), String> {
-    // Nothing passes 100, so the missing boundary test is the right advice.
+fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(), String> {
+    // No test passes 100, so the missing boundary test is the right advice,
+    // also when a comment, a string or production code spells such a call.
     expect_class(
-        &[(
-            IF_OWNER,
-            "flag || price > 100",
-            "flag || price >= 100",
-            "assert_eq!(app::cut(99, false), 2);",
-        )],
+        &[
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(99, false), 2);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "// cut(100, true)\n    assert_eq!(app::cut(99, false), 2);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let _call = \"cut(100, true)\";\n    assert_eq!(app::cut(99, false), 2);",
+            ),
+            (
+                PRODUCTION_CALL_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(99, false), 2);",
+            ),
+        ],
         "weakly_exposed",
     )
 }

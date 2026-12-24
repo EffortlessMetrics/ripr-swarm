@@ -8,8 +8,9 @@
 //! compared argument as a plain decimal number, at least one passes the
 //! boundary value, and none of them holds every guard false while sitting on
 //! the boundary. Anything it cannot read that way keeps the reading the
-//! condition had without it. So does an owner no call feeds the boundary
-//! value: "add a boundary test" is then the right advice.
+//! condition had without it. So does a suite whose tests lack the boundary
+//! value: "add a boundary test" is then the right advice, whatever a comment
+//! or production code passes.
 //!
 //! "Every call" means every call in the files the analysis indexed, and the
 //! reading runs only on a complete workspace index. A file the workspace

@@ -981,6 +981,12 @@ fn observed_discriminator_values(
     // its guards. A guarded shape this reading declines gets no boundary
     // row at all: the compound reading below (#9637) would read the
     // comparison without its guards and credit rows that miss them.
+    if let Some(guarded) = guarded_comparison(probe, owner) {
+        return match guarded.reading(probe, owner, related_tests, helper_chain, index) {
+            GuardedReading::Reached(facts) => facts,
+            GuardedReading::Unreached(_) | GuardedReading::Unread => Vec::new(),
+        };
+    }
     // #20206: no call of the owner makes this `||` comparison decide.
     if super::disjunction_boundary::boundary_no_call_decides(
         probe,
@@ -991,12 +997,6 @@ fn observed_discriminator_values(
     .is_some()
     {
         return Vec::new();
-    }
-    if let Some(guarded) = guarded_comparison(probe, owner) {
-        return match guarded.reading(probe, owner, related_tests, helper_chain, index) {
-            GuardedReading::Reached(facts) => facts,
-            GuardedReading::Unreached(_) | GuardedReading::Unread => Vec::new(),
-        };
     }
     let parameters = function_parameters(owner);
     let owner_source = index
@@ -4567,18 +4567,20 @@ fn missing_boundary_discriminator(
     // compound reading (#9637), which ignores the guards. Every shape that
     // is not guarded keeps the reading below unchanged.
     let Some(guarded) = guarded_comparison(probe, owner) else {
-        // #20206: a `||` comparison no call of the owner makes decide is
-        // unresolved, never an actionable missing discriminator.
-        if let Some(reason) = super::disjunction_boundary::boundary_no_call_decides(
-            probe,
-            owner,
-            index,
-            workspace_complete,
-        ) {
-            *unresolved = Some(reason);
-            return None;
+        let missing = legacy(unresolved);
+        // #20206: the reading above takes a boundary row for an observed
+        // boundary. When no call of the owner makes this `||` comparison
+        // decide, that row settles nothing. A boundary value the tests lack,
+        // or a reason already named, stands as it is.
+        if missing.is_none() && unresolved.is_none() {
+            *unresolved = super::disjunction_boundary::boundary_no_call_decides(
+                probe,
+                owner,
+                index,
+                workspace_complete,
+            );
         }
-        return legacy(unresolved);
+        return missing;
     };
     match guarded.reading(probe, owner, related_tests, helper_chain, index) {
         GuardedReading::Reached(_) => None,

@@ -6,7 +6,7 @@ tests = [
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_boundary_call_another_operand_decides_is_not_exposed",
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_boundary_call_the_comparison_decides_stays_exposed",
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_disjunction_the_rule_cannot_place_keeps_its_verdict",
-  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_owner_no_call_feeds_the_boundary_value_keeps_its_missing_boundary",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_suite_without_the_boundary_value_keeps_its_missing_boundary",
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_deciding_call_the_scan_cannot_read_keeps_the_verdict",
 ]
 fixtures = [

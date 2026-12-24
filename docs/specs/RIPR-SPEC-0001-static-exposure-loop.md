@@ -1151,8 +1151,9 @@ below. Then:
   a boundary call that makes another operand true takes the branch on both
   versions. When some call passes the boundary value and no call of the owner
   makes the comparison decide, the boundary is unresolved
-  (`infection unknown`) with the guards named. When no call passes the
-  boundary value, the missing boundary test is reported as before. The
+  (`infection unknown`) with the guards named. When the related tests
+  lack the boundary value, the missing boundary test is reported as before,
+  whatever a comment or production code passes. The
   rule acts only on what it reads in full: the changed line is
   `if <operands> {`, the owner's first decision, in a function without
   `self`; every other operand is a plain parameter or its negation that the
