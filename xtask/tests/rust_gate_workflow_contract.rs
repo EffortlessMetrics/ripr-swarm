@@ -2101,7 +2101,7 @@ fn test_build_script(workflow: &str) -> Result<String, String> {
         .join("\n"))
 }
 
-const PREPARED_CHECK: &str = r"name: Check covered-by with the prepared workspace binary
+const PREPARED_CHECK: &str = r#"name: Check covered-by with the prepared workspace binary
         id: native-policy
         timeout-minutes: 20
         env:
@@ -2110,13 +2110,16 @@ const PREPARED_CHECK: &str = r"name: Check covered-by with the prepared workspac
           set -euo pipefail
           python3 -I tools/ci/packed-nextest.py verify-product
           target/debug/xtask check-covered-by
-          target/debug/xtask ci-policy-native ripr";
+          target/debug/xtask ci-policy-native ripr
+          mkdir "$RUNNER_TEMP/ripr-policy"
+          cp -- target/ripr/reports/file-policy-native-ripr.json target/nextest/ci/prepared/{producer,binaries}.json "$RUNNER_TEMP/ripr-policy/""#;
 
 fn checks_with_prepared_xtask(workflow: &str) -> bool {
     let commands = [
         "          build_phase workspace python3 -I tools/ci/packed-nextest.py produce",
         "          target/debug/xtask check-covered-by",
         "          target/debug/xtask ci-policy-native ripr",
+        "          path: ${{ runner.temp }}/ripr-policy/",
         "          strip --strip-debug -o \"$stripped\" target/debug/xtask",
         "      - name: Required Rust tests (concurrent native partitions)",
     ];
@@ -2164,6 +2167,8 @@ fn shards_reject_missing_early_conditional_or_suppressed_prepared_checks() {
             "",
         ),
         SHARDS.replace("          target/debug/xtask ci-policy-native ripr", ""),
+        SHARDS.replace("{producer,binaries}.json", "binaries.json"),
+        SHARDS.replace("path: ${{ runner.temp }}/ripr-policy/", "path: target/"),
         SHARDS.replace("ci-policy-native ripr", "ci-policy-native ripr || true"),
         SHARDS.replace("ci-policy-native ripr", "ci-policy"),
         SHARDS.replace(

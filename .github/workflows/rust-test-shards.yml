@@ -303,13 +303,15 @@ jobs:
           python3 -I tools/ci/packed-nextest.py verify-product
           target/debug/xtask check-covered-by
           target/debug/xtask ci-policy-native ripr
+          mkdir "$RUNNER_TEMP/ripr-policy"
+          cp -- target/ripr/reports/file-policy-native-ripr.json target/nextest/ci/prepared/{producer,binaries}.json "$RUNNER_TEMP/ripr-policy/"
 
       - name: Retain native ripr policy inventory
         id: native-upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: policy-ripr-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/ripr/reports/file-policy-native-ripr.json
+          path: ${{ runner.temp }}/ripr-policy/
           if-no-files-found: error
           retention-days: 5
 

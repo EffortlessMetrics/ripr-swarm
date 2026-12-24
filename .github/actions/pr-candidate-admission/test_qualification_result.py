@@ -181,17 +181,30 @@ def inventories(root, env, mutate=lambda doc: None):
 
 
 class InventoryTests(unittest.TestCase):
-    def check_pair(self, mutate=lambda doc: None, oversized=None, **overrides):
+    def check_pair(self, mutate=lambda doc: None, oversized=None, damage=None, **overrides):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "issued").mkdir()
             env = dict(packet()[2], PLAN_TREE="c" * 40, PLAN_SHA="e" * 64, PRODUCER="d" * 64,
                        ONE="11", TWO="12", ARTIFACT_ID="10", VERIFIED="verified:13")
             inventories(root, env, mutate)
+            if damage:
+                filename, missing = damage
+                path = root / "policy" / filename
+                if missing:
+                    path.unlink()
+                else:
+                    path.write_bytes(path.read_bytes() + b" ")
             if oversized:
                 with (root / "policy" / f"file-policy-native-{oversized}.json").open("r+b") as stream:
                     stream.truncate(64 * 1024 * 1024 + 1)
             return inventory["verify"](ledger, root / "policy", {**env, **overrides})
+
+    def test_manifests_must_be_present_and_unchanged(self):
+        for filename in ("producer.json", "binaries.json"):
+            for missing in (False, True):
+                with self.subTest(filename=filename, missing=missing), self.assertRaises(ValueError):
+                    self.check_pair(damage=(filename, missing))
 
     def test_oversized_receipts_refused_before_decoding(self):
         for side in ("gate", "ripr"):

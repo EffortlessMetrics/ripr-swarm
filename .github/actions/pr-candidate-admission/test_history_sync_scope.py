@@ -654,10 +654,10 @@ class IssuedPlanTests(WorkflowFixture):
                    TESTS="skipped" if docs else "success", PRODUCER="", ONE="", TWO="", VERIFIED="", EVIDENCE="")
         env.update(GATE_RECEIPT="", RIPR_RECEIPT="", GATE_UPLOAD="", RIPR_UPLOAD="", NATIVE_DOWNLOAD="skipped")
         if not docs:
-            producer = "d" * 64
+            fixture["inventories"](root, env)
+            producer = env["PRODUCER"]
             env.update(PRODUCER=producer, ONE="11", TWO="12", EVIDENCE="produced",
                        VERIFIED=f"verified-v1:{repo}:{HEAD}:123:1:{sha}:{producer}:11:12:13")
-            fixture["inventories"](root, env)
         return step_block(self.source, "Match qualified jobs to the issued plan"), env
 
     def test_qualified_rust_requires_exact_attempt_and_disjoint_native_outputs(self):
