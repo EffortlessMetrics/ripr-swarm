@@ -1,0 +1,58 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_guarded_disjunction_other_operand/input
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 1 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:predicate:4c7dccab
+
+Changed
+  before: member || price_cents > 10_000
+  after:  member || price_cents >= 10_000
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::discounted
+  gap id (for scripts): gap:rust:src/lib.rs:discounted:predicate_boundary:predicate:price_cents==10_000
+
+Static exposure
+  infection_unknown (warning, confidence 0.66)
+
+Evidence
+  - reach yes: Related tests appear to reach discounted: member_order_at_the_threshold_is_discounted
+  - infection unknown: Changed boundary input is unresolved: the changed boundary `price_cents >= 10_000` decides the result only when `member = false`, and no related test row with `member = false` passes `price_cents` at the boundary value `10_000`, so ripr cannot tell whether a test reaches it; activation/infection is unknown
+  - propagation yes: Changed behavior appears to influence returned value: price_cents - price_cents / 10
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  - local flow reaches returned value: price_cents - price_cents / 10 (line 3)
+  - related test tests/discount.rs:4 member_order_at_the_threshold_is_discounted uses strong exact value oracle: assert_eq!(discounted(10_000, true), 9_000);
+  - source assertion argument value 9_000 at line 5
+  - source function argument value member = true at line 5
+  - source function argument value price_cents = 10_000 at line 5
+
+Weakness
+  - Changed boundary input is unresolved: the changed boundary `price_cents >= 10_000` decides the result only when `member = false`, and no related test row with `member = false` passes `price_cents` at the boundary value `10_000`, so ripr cannot tell whether a test reaches it; activation/infection is unknown
+  - No detected boundary input for the changed predicate
+
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+
+Next step
+  Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_guarded_disjunction_other_operand/input --diff <cwd>/fixtures/rust_guarded_disjunction_other_operand/diff.patch --mode fast probe:src_lib.rs:predicate:4c7dccab
+  ripr context --root <cwd>/fixtures/rust_guarded_disjunction_other_operand/input --diff <cwd>/fixtures/rust_guarded_disjunction_other_operand/diff.patch --mode fast --at probe:src_lib.rs:predicate:4c7dccab

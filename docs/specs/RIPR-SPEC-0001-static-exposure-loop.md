@@ -1145,7 +1145,25 @@ below. Then:
   with `express = true`, a row neither version tells apart;
 - when a conjunction includes an unreadable guard such as `ready()`,
   the caller's arguments cannot establish activation;
-- other compound shapes such as `||` and two comparisons retain their existing reading.
+- a condition joined by top-level `||` only (`member || price >= LIMIT`,
+  #20206) is read the same way with the requirement turned around: the
+  comparison decides the result only when every other operand is false, so
+  `member` is the guard `member = false` and `!member` is `member = true`.
+  A boundary call that makes another operand true takes the branch on both
+  versions and activates nothing; when readable rows exist and none of
+  them holds the guards on the boundary, the boundary is unresolved
+  (`infection unknown`). This reading is narrower than the `&&` one and
+  never the last word: it applies only to an `if` or `while` condition that
+  is the owner's first decision, whose other operands are all plain
+  parameters the owner never rebinds, whose boundary is a literal, and whose
+  edit changed just the operator between forms that disagree at equality
+  (or the value of an equality test) with the joiner and guards kept; and a
+  call that does not spell each guard as a `true` or `false` literal is
+  read without the guards. Every disjunction outside those limits, an
+  inserted one included, keeps the reading it had, so the rule only ever
+  withholds credit from a call it can place;
+- other compound shapes, such as `&&` mixed with `||` and two comparisons,
+  retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing

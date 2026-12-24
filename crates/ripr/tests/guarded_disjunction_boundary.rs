@@ -1,0 +1,223 @@
+//! #20206: in `if flag || price >= 100` the comparison decides the result
+//! only when `flag` is false. A boundary test that passes `flag = true`
+//! takes the branch on either version of a `>` to `>=` edit, so it must not
+//! read `exposed`; the same call with `flag = false` tells the versions
+//! apart and keeps `exposed`.
+//!
+//! The owner is `pub fn cut(price: u32, flag: bool) -> u32` with one `if`
+//! whose condition each case gives as its old and new text. Every case
+//! writes a small crate with one integration test and reads the predicate
+//! finding through `check_workspace`.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-guarded-disjunction-boundary-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The guard owns only a directory this call created, and owns it
+        // before anything is written inside.
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn predicate_class(owner: &str, old: &str, new: &str, test_body: &str) -> Result<String, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+    let before = owner.replace("COND", old);
+    let after = owner.replace("COND", new);
+    let changed = before
+        .lines()
+        .zip(after.lines())
+        .enumerate()
+        .find(|(_, (was, is))| was != is)
+        .ok_or("the edit changes no line")?;
+    let (at, (was, is)) = changed;
+    let line = at + 1;
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{was}\n+{is}\n"
+    );
+    std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), &after).map_err(|error| error.to_string())?;
+    std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        scratch.0.join("tests/t.rs"),
+        format!("#[test]\nfn t() {{\n    {test_body}\n}}\n"),
+    )
+    .map_err(|error| error.to_string())?;
+    let diff_file = scratch.0.join("change.diff");
+    std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff_file),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| finding["probe"]["family"] == "predicate")
+        .and_then(|finding| finding["classification"].as_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("no predicate finding: {json}"))
+}
+
+const IF_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+const ELSE_IF_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if price == 7 {\n        3\n    } else if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+const HELPER_OWNER: &str = "pub fn even(x: u32) -> bool {\n    x % 2 == 0\n}\n\npub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+/// `(owner, old condition, new condition, test body)`.
+type Case = (&'static str, &'static str, &'static str, &'static str);
+
+fn expect_class(cases: &[Case], expected: &str) -> Result<(), String> {
+    for (owner, old, new, test_body) in cases {
+        let class = predicate_class(owner, old, new, test_body)?;
+        if class != expected {
+            return Err(format!(
+                "expected {expected} for `{old}` to `{new}` with `{test_body}`, found {class}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_boundary_call_another_operand_decides_is_not_exposed() -> Result<(), String> {
+    // Each call makes another `||` operand true, so the branch is taken on
+    // both versions and the comparison at 100 is never what decides.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "price > 100 || flag",
+                "price >= 100 || flag",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag || price > 100",
+                "!flag || price >= 100",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price < 100",
+                "flag || price <= 100",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+        ],
+        "infection_unknown",
+    )
+}
+
+#[test]
+fn a_boundary_call_the_comparison_decides_stays_exposed() -> Result<(), String> {
+    // Every other operand is false, so the result is the comparison's: 2
+    // before the edit and 1 after it.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "price > 100 || flag",
+                "price >= 100 || flag",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag || price > 100",
+                "!flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = false;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String> {
+    // Each of these tells the versions apart, and each is outside the rule:
+    // an operand that is not a plain parameter, a guard argument that is
+    // not a literal, an earlier branch, and an edit that changes a guard.
+    // They read as they did before the `||` rule.
+    expect_class(
+        &[
+            (
+                HELPER_OWNER,
+                "even(price + 1) || price > 100",
+                "even(price + 1) || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, 1 > 2), 1);",
+            ),
+            (
+                ELSE_IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+        ],
+        "exposed",
+    )
+}
