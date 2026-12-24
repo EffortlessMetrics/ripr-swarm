@@ -7090,9 +7090,9 @@ fn receiver_type_name(call: &ast::MethodCallExpr, function: &ast::Fn) -> Option<
     bound_receiver_types(function, call).and_then(|types| types.get(&name).cloned().flatten())
 }
 
-/// The receiver types the root `let` statements before `call` establish, in
-/// statement order so a later binding of the same name replaces the earlier
-/// one. A binding resolves only from a type annotation spelled as one name,
+/// The receiver types the root `let` statements that end before `call`
+/// establish, in statement order so a later binding of the same name replaces
+/// the earlier one. A binding resolves only from a type annotation spelled as one name,
 /// a value spelled as a type name or a record of one, a borrow of one, or
 /// another bound name; anything else binds the name to no read type.
 fn bound_receiver_types(
@@ -7103,7 +7103,9 @@ fn bound_receiver_types(
     let call_start = call.syntax().text_range().start();
     let mut types: BTreeMap<String, Option<String>> = BTreeMap::new();
     for statement in statements.statements() {
-        if statement.syntax().text_range().start() >= call_start {
+        // The statement that holds the call binds its name only after the call
+        // runs (`let s = s.finish();`), so it does not bind the receiver.
+        if statement.syntax().text_range().end() > call_start {
             break;
         }
         let ast::Stmt::LetStmt(binding) = statement else {

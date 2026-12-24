@@ -687,6 +687,16 @@ fn residual_refusals() -> Vec<Case> {
             UNIT_METHOD_EXIT,
             "let s = &S;\n        s.finish();",
         ),
+        after_halt(
+            "c: exiting method whose result rebinds the receiver's name",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let s = s.finish();\n        let _ = s;",
+        ),
+        after_halt(
+            "c: exiting method whose result destructures over the receiver's name",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let (s, _) = (s.finish(), 0);\n        let _ = s;",
+        ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
         // #19988: the bare namesake of the quiet module function still ends
         // the run; only the qualified spelling is quiet.
@@ -1162,6 +1172,11 @@ fn residual_controls() -> Vec<Case> {
             "let-bound unit struct value destructured to a quiet type",
             OTHER_UNIT_METHOD,
             "let s = S;\n        let (s, _) = (T, 0);\n        s.finish();",
+        ),
+        after_halt(
+            "quiet method whose result rebinds the receiver's name",
+            UNIT_METHOD_QUIET,
+            "let s = S;\n        let s = s.quiet();\n        let _ = s;",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
         // #19988: a quiet `n::finish(0)` beside an exiting top-level
