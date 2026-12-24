@@ -643,8 +643,9 @@ pub(crate) fn expand_pattern(raw: &str) -> Option<Vec<String>> {
 
 /// The globs one Jest `testMatch` entry stands for (#18845). Jest tests the
 /// absolute filename, so a `<rootDir>/` entry keeps every expansion, and any
-/// other entry keeps only the expansions whose leading globstar (after any
-/// `*/` segments) reaches past the directories above the config. A leading
+/// other entry keeps only the expansions that are `**` or whose leading
+/// globstar (after any `*/` segments) reaches past the directories above the
+/// config. A leading
 /// `./` is dropped first, as Jest's matcher does. An expansion that still
 /// holds `//` or `/./` matches no absolute path. `None` when
 /// [`expand_pattern`] refuses the entry.
@@ -664,7 +665,7 @@ fn jest_patterns(raw: &str) -> Option<Vec<String>> {
                 while let Some(rest) = tail.strip_prefix("*/") {
                     tail = rest;
                 }
-                tail.starts_with("**/").then(|| tail.to_string())
+                (tail == "**" || tail.starts_with("**/")).then(|| tail.to_string())
             })
             .collect(),
     )

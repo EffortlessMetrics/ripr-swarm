@@ -421,6 +421,7 @@ fn jest_patterns_must_match_absolute_test_paths() {
     ] {
         assert_eq!(jest(patterns), ["pkg/src/a/tests.ts"], "{patterns}");
     }
+    assert_eq!(jest("'**'"), ["pkg/lib/b/tests.ts", "pkg/src/a/tests.ts"]);
     let vitest = (
         "pkg/vitest.config.ts",
         "export default { test: { include: ['src/**/tests.ts'] } };",
