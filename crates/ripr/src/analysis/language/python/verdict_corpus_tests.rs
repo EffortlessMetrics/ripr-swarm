@@ -3123,6 +3123,54 @@ fn a_shadowed_module_constant_boundary_is_not_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// #20167 item 3: a constructor that rebinds its receiver after the store
+/// (`import defaults as self`, a nested `def self` or `class self`, an
+/// `except ... as self`) makes the guard's `self.retries` read another
+/// object, so the call's arguments are not the guard's input and the
+/// constructor rows must not credit the boundary call.
+#[test]
+fn a_rebound_constructor_receiver_gets_no_constructor_rows() -> Result<(), String> {
+    let old = "        if self.retries < 0:";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let tests = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n";
+    let owner = |rebinding: &str| {
+        format!(
+            "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n{rebinding}        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n"
+        )
+    };
+    // Control: the receiver kept, the on-boundary call is credited.
+    let plain = owner("");
+    let finding = classify_finding_with_source(
+        &plain,
+        4,
+        old,
+        &test_module(imports, tests),
+        false,
+        Some(&plain),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    for rebinding in [
+        "        import defaults as self\n",
+        "        from src import defaults as self\n",
+        "        def self():\n            return None\n",
+        "        class self:\n            retries = 5\n",
+        "        try:\n            pass\n        except ValueError as self:\n            pass\n",
+    ] {
+        let source = owner(rebinding);
+        let line = 4 + rebinding.lines().count();
+        let finding = classify_finding_with_source(
+            &source,
+            line,
+            old,
+            &test_module(imports, tests),
+            false,
+            Some(&source),
+        )?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{source}");
+    }
+    Ok(())
+}
+
 /// #17850: a constructor dunder is reached by building its class, so the
 /// boundary gate reads `Config(retries=...)` as the input to `self.retries`.
 #[test]
