@@ -1034,6 +1034,50 @@ fn sample_bun_multiple_profile_finding() -> Finding {
     finding
 }
 
+/// #18019: the verify command is rooted only at a plain relative package
+/// directory. A root that climbs out of, or is not relative to, the selected
+/// root never becomes a `cd` target, on the card or in its JSON.
+#[test]
+fn nested_verify_cwd_roots_only_at_a_plain_relative_package_directory() -> Result<(), String> {
+    let nested = (!cfg!(windows)).then_some("packages/app");
+    for (package_root, expected) in [
+        ("packages/app", nested),
+        (".", None),
+        ("../outside", None),
+        ("packages/../../outside", None),
+        ("/srv/outside", None),
+    ] {
+        let mut finding = sample_finding(OracleKind::SmokeOnly, OracleStrength::Smoke);
+        finding
+            .evidence
+            .push(format!("typescript_package_root: {package_root}"));
+        finding
+            .evidence
+            .push("typescript_verify_command: npx vitest run".to_string());
+        assert_eq!(
+            super::typescript_nested_verify_cwd(&finding).as_deref(),
+            expected,
+            "{package_root}"
+        );
+        let card = typescript_preview_card(&finding)
+            .ok_or_else(|| format!("expected a preview card for {package_root}"))?;
+        assert_eq!(card.verify_cwd.as_deref(), expected, "{package_root}");
+        let json = typescript_preview_card_json_value(&card);
+        assert_eq!(
+            json["verify"]["command"], "npx vitest run",
+            "{package_root}"
+        );
+        assert_eq!(
+            json["verify"]
+                .get("cwd")
+                .and_then(serde_json::Value::as_str),
+            expected,
+            "{package_root}"
+        );
+    }
+    Ok(())
+}
+
 fn sample_bun_bridge_unknown_finding() -> Finding {
     let mut finding = sample_finding(OracleKind::ExactValue, OracleStrength::Strong);
     finding.evidence = vec![
