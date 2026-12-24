@@ -2573,6 +2573,7 @@ tests = [
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_budget_spent_in_owner_attribution_records_timeout",
   "crates/ripr/src/output/review_comments_receipt.rs::tests::active_step_is_serialized_only_while_a_pass_is_running",
   "crates/ripr/src/output/review_comments_receipt.rs::tests::canonical_analysis_timeout_discloses_progress_and_that_nothing_is_kept",
+  "crates/ripr/src/app/review_comments_receipt/tests.rs::phase_timings_record_completed_steps_and_the_active_timeout_phase",
   "crates/ripr/src/app/agent_brief/bounded/tests.rs::observed_seams_counts_every_classified_seam_not_only_retained_ones",
   "crates/ripr/src/analysis/facts/macro_generated_tests/tests.rs::registration_observes_an_expired_budget_per_file",
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_ordinary_canonical_analysis_failure_records_failed",
@@ -3683,11 +3684,11 @@ tests = [
   "crates/ripr/src/atomic_file/tests.rs::default_output_guard_refuses_a_target_ci_link",
   "crates/ripr/src/cli/commands/gate_tests.rs::gate_evaluate_refuses_a_target_ripr_review_link",
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_refuses_a_target_ripr_review_link",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::existing_refuses_a_target_ripr_review_link_before_writing",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::requests_refuse_a_target_ripr_review_link",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::summary_refuses_a_target_ripr_review_link",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::raw_copy_refuses_a_planted_leaf_link_and_writes_a_normal_leaf",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::manifest_writer_refuses_a_planted_link",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::existing_refuses_a_target_ripr_review_link_before_writing",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::requests_refuse_a_target_ripr_review_link",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::summary_refuses_a_target_ripr_review_link",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::raw_copy_refuses_a_planted_leaf_link_and_writes_a_normal_leaf",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::manifest_writer_refuses_a_planted_link",
   "crates/ripr/src/cli/commands/ci_packet_tests.rs::ripr_to_refuses_a_planted_leaf_link_and_truncates_a_regular_file",
   "crates/ripr/src/cli/commands/ci_packet_tests.rs::copy_refuses_a_planted_destination_link",
   "crates/ripr/src/cli/commands/ci_packet_tests.rs::labels_write_refuses_a_planted_leaf_link",
@@ -8136,7 +8137,11 @@ tests = [
   "crates/ripr/src/output/review_comments/tests.rs::working_set_card_projects_first_related_test_oracle_when_no_strong",
   "crates/ripr/src/output/review_comments/tests.rs::review_comments_gap_ledger_renders_only_eligible_repair_cards",
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_gap_ledger_writes_repair_cards_without_loading_diff",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token"
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token",
+  "crates/ripr/src/output/review_comments/digest/classification_tests.rs::exact_anchor_requires_positive_line_and_nonempty_path",
+  "crates/ripr/src/output/review_comments/digest/classification_tests.rs::outside_changed_lines_includes_unsafe_and_nearby_modes",
+  "crates/ripr/src/output/review_comments/digest/classification_tests.rs::limitation_on_changed_line_rejects_placed_without_anchor",
+  "crates/ripr/src/output/review_comments/digest/classification_tests.rs::bounded_report_respects_cap_may_include_changed_lines_flag"
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -8146,6 +8151,8 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/output/review_comments/mod.rs",
+  "crates/ripr/src/output/review_comments/digest/mod.rs",
+  "crates/ripr/src/output/review_comments/digest/classification.rs",
   "crates/ripr/src/output/evidence_record.rs",
   "crates/ripr/src/output/pr_inline_comment_publish_plan.rs",
   "crates/ripr/src/cli/commands.rs",
@@ -8266,6 +8273,9 @@ name = "Downstream review consumer use case"
 spec = "docs/specs/RIPR-SPEC-0070-downstream-review-consumer-use-case.md"
 tests = [
   "crates/ripr/tests/cli_smoke.rs::review_guidance_windows_preserve_output_and_bound_retained_payloads",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::producer_evaluated_status_round_trips_without_test_side_literals",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::supplementary_status_under_review_evidence_window_is_tolerated",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::evaluated_shape_missing_retained_names_phase_status_and_producer",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_selection_matches_complete_ranking_and_omissions_across_windows",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_selection_rejects_duplicate_identity_across_windows",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_first_stage_threshold_matches_full_selection_with_hidden_ties",
@@ -8276,6 +8286,7 @@ fixtures = []
 code = [
   "crates/ripr/src/app/agent_brief/bounded.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
+  "crates/ripr/src/analysis/latency_phase_status.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0070-downstream-review-consumer-use-case.md",
@@ -12022,6 +12033,8 @@ id = "RIPR-SPEC-0122"
 name = "bounded human check output"
 spec = "docs/specs/RIPR-SPEC-0122-bounded-human-check-output.md"
 tests = [
+  "crates/ripr/src/app/tests/typescript_no_path_repair_start.rs::function_owner_line_repeats_the_inspection_step",
+  "crates/ripr/src/app/tests/typescript_no_path_repair_start.rs::owners_with_another_next_step_keep_the_general_line",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording",
@@ -12463,7 +12476,7 @@ tests = [
   "crates/ripr/src/analysis/seam_cache/tests.rs::integrity_large_full_and_compact_envelopes_preserve_complete_warm_evidence",
   "crates/ripr/src/analysis/facts/build/tests.rs::same_key_valid_json_payload_edit_recomputes_actual_index",
   "crates/ripr/src/analysis/facts/build/tests.rs::cache_inventory_skips_corrupt_only_build",
-  "crates/ripr/src/analysis/seam_inventory/tests.rs::integrity_invalid_classified_payload_recomputes_full_and_compact_consumers",
+  "crates/ripr/src/analysis/seam_inventory/tests.rs::integrity_invalid_classified_payload_recomputes_full_consumers",
   "crates/ripr/src/analysis/seam_inventory/tests.rs::same_key_fingerprint_payload_edit_declines_and_rehashes_source_truth",
   "crates/ripr/src/analysis/seam_inventory/tests.rs::changed_test_inventory_recomputes_only_directly_called_owner_seams",
   "crates/ripr/src/analysis/seam_inventory/tests.rs::changed_test_inventory_selects_one_test_node_within_a_file",
@@ -13268,7 +13281,7 @@ tests = [
   "crates/ripr/tests/lsp_seam_degradation_spawn.rs::spawned_server_saved_edit_refresh_changes_identity_and_retires_obsolete_findings",
   "crates/ripr/tests/lsp_seam_degradation_spawn.rs::retirement_oracle_requires_the_final_publish_for_the_exact_uri",
   "crates/ripr/src/lsp/diagnostics.rs::oversized_diff_error_converts_to_a_committed_limited_snapshot_with_one_warning",
-  "crates/ripr/src/lsp/diagnostics.rs::repo_scope_and_wrapped_guard_errors_do_not_convert",
+  "crates/ripr/src/lsp/diagnostics.rs::diff_scope_snapshot_requires_a_typed_guard_including_through_context",
   "crates/ripr/src/lsp/tests.rs::oversized_diff_warning_snapshot_prepares_commits_and_publishes",
   "crates/ripr/src/lsp/tests/owner_opt_out_tests.rs::mutants_skip_owner_findings_are_withheld_from_the_editor_and_return_with_the_attribute_gone",
   "crates/ripr/src/lsp/backend/delivery_selection_parity_tests.rs::workspace_status_discloses_withheld_owner_opt_out_findings",
@@ -13603,7 +13616,6 @@ tests = [
   "crates/ripr/src/analysis/facts/cfg_predicates/tests.rs::plain_test_gate_excludes_conditional_attribute_expansion",
   "crates/ripr/tests/cache_clear_safety.rs::classified_cache_cargo_config_edit_revert_rename_delete_matches_cold",
   "crates/ripr/tests/cache_clear_safety.rs::classified_cache_saved_test_edit_revert_rename_delete_matches_cold",
-  "crates/ripr/tests/cache_clear_safety.rs::compact_classified_cache_cargo_config_change_matches_cold_and_preserves_revert_hit",
   "crates/ripr/src/analysis/seam_cache/tests.rs::unavailable_cargo_identity_refuses_valid_full_and_compact_cache_payloads",
   "crates/ripr/src/analysis/workspace/cargo_input_identity/tests.rs::unavailable_cargo_inputs_refuse_current_key_without_claiming_corpus_provenance",
   "crates/ripr/src/analysis/workspace/cargo_input_identity/tests.rs::cargo_environment_names_preserve_platform_semantics_and_raw_values",
@@ -13721,7 +13733,6 @@ tests = [
   "crates/ripr/src/analysis/facts/test_styles/tests.rs::long_true_cfg_on_the_lexical_fallback_keeps_the_test",
   "crates/ripr/tests/cache_clear_safety.rs::classified_cache_cargo_config_edit_revert_rename_delete_matches_cold",
   "crates/ripr/tests/cache_clear_safety.rs::classified_cache_saved_test_edit_revert_rename_delete_matches_cold",
-  "crates/ripr/tests/cache_clear_safety.rs::compact_classified_cache_cargo_config_change_matches_cold_and_preserves_revert_hit",
   "crates/ripr/src/analysis/seam_cache/tests.rs::unavailable_cargo_identity_refuses_valid_full_and_compact_cache_payloads",
   "crates/ripr/src/analysis/workspace/cargo_input_identity/tests.rs::unavailable_cargo_inputs_refuse_current_key_without_claiming_corpus_provenance",
   "crates/ripr/src/analysis/workspace/cargo_input_identity/tests.rs::cargo_environment_names_preserve_platform_semantics_and_raw_values",
@@ -15193,7 +15204,8 @@ code = [
   "crates/ripr/src/analysis/witness/parity.rs",
   "crates/ripr/src/analysis/test_grip_evidence/summary.rs",
   "crates/ripr-contract/src/domain/finding_test_evidence.rs",
-  "crates/ripr-contract/src/domain/test_evidence_summary.rs",
+  "crates/ripr-contract/src/domain/test_evidence_summary/mod.rs",
+  "crates/ripr-contract/src/domain/test_evidence_summary/adapter.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
 ]
@@ -19947,6 +19959,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/package_alias_tests.rs::a_chain_through_the_parent_package_initializer_links",
   "crates/ripr/src/analysis/language/python/import_writer_tests.rs::a_call_or_an_alias_of_the_writer_keeps_the_limit",
   "crates/ripr/src/analysis/language/python/module_constants/tests.rs::importing_a_writer_name_is_not_a_dynamic_write",
+  "crates/ripr/src/analysis/language/python/module_constants/tests.rs::module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is",
   "crates/ripr/src/analysis/language/python/assertion_helper_tests.rs::a_same_file_assertion_helper_refuses_deferred_owner_bodies",
   "crates/ripr/src/analysis/language/python/assertion_helper_tests.rs::a_same_file_assertion_helper_observes_the_written_field",
   "crates/ripr/src/analysis/language/python/assertion_helper_tests.rs::a_same_file_assertion_helper_cannot_borrow_a_receiver_or_field",
@@ -21034,6 +21047,9 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::braceless_arms_read_their_head_and_nothing_else",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::switch_clauses_read_a_lone_case_label_and_nothing_else",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::semicolon_free_clauses_share_a_segment_and_read_nothing",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::a_labeled_if_head_reads_its_condition",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_labeled_guard_no_test_input_enters_withdraws_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_labeled_arm_left_through_its_label_keeps_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_switch_clause_no_test_input_selects_withdraws_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/guard_entry_tests.rs::a_switch_clause_some_test_input_can_select_keeps_exposed",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::only_the_outer_registration_root_reads_as_test",

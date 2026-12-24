@@ -3220,7 +3220,7 @@ pub(crate) fn recommended_test_for(entry: &ClassifiedSeam) -> RecommendedTest {
     let name = format!(
         "{}_{}",
         snake_case_token(owner_short),
-        test_name_suffix_for(entry.seam.kind())
+        crate::analysis::test_stub::name_suffix(entry.seam.kind())
     );
     if cross_language_test_target_unresolved(entry) {
         return RecommendedTest {
@@ -3531,18 +3531,6 @@ fn external_language_for_related_test(test: &RelatedTestGrip) -> Option<&'static
 
 fn owner_short(owner: &str) -> &str {
     owner.rsplit("::").next().unwrap_or(owner)
-}
-
-fn test_name_suffix_for(kind: SeamKind) -> &'static str {
-    match kind {
-        SeamKind::PredicateBoundary => "boundary_test",
-        SeamKind::ErrorVariant => "exact_error_variant",
-        SeamKind::ReturnValue => "return_value_test",
-        SeamKind::FieldConstruction => "field_test",
-        SeamKind::SideEffect => "side_effect_observer",
-        SeamKind::MatchArm => "match_arm_test",
-        SeamKind::CallPresence => "call_presence_observer",
-    }
 }
 
 #[cfg(test)]
