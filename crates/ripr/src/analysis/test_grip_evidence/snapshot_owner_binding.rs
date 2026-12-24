@@ -9,6 +9,7 @@
 
 use super::call_text_contains_named_call;
 use super::related_tests::strip_comments_and_strings;
+use crate::analysis::extract::{complete_macro_arguments, group_end, mask_comments_and_strings};
 use crate::analysis::facts::{OracleFact, TestSummary};
 
 /// Whether `oracle` (a snapshot) observes the result of `owner_name`.
@@ -20,6 +21,31 @@ pub(super) fn snapshot_observes_owner_result(
     if owner_name.is_empty() {
         return false;
     }
+    if let Some((path, _)) = mask_comments_and_strings(&oracle.text).split_once('!') {
+        let path = path.split_whitespace().collect::<String>();
+        if matches!(
+            path.rsplit("::").next(),
+            Some("assert_json_snapshot" | "assert_compact_json_snapshot")
+        ) {
+            let Some(args) = complete_macro_arguments(&oracle.text, &format!("{path}!")) else {
+                return false;
+            };
+            let Some(operand) = json_snapshot_operand(&args) else {
+                return false;
+            };
+            let masked = mask_comments_and_strings(operand);
+            let value = json_value_expression(&masked);
+            return whole_owner_call(value, owner_name)
+                || (plain_identifier(value)
+                    && name_is_direct_owner_result(
+                        value,
+                        owner_name,
+                        oracle,
+                        test,
+                        BindingReach::WholeOwnerCall,
+                    ));
+        }
+    }
     let snapshot = squash_whitespace(&strip_oracle_text(&oracle.text));
     if call_text_contains_named_call(&snapshot, owner_name) {
         return true;
@@ -30,8 +56,107 @@ pub(super) fn snapshot_observes_owner_result(
         !binds_by_pattern(&snapshot, name)
             && !borrows_mutably(&snapshot, name)
             && !assigns_name(&snapshot, name)
-            && name_is_direct_owner_result(name, owner_name, oracle, test)
+            && name_is_direct_owner_result(
+                name,
+                owner_name,
+                oracle,
+                test,
+                BindingReach::DirectOwnerCall,
+            )
     })
+}
+
+// Insta 1.49 rewrites an inline expectation into the name slot. The
+// following optional debug expression describes the value without comparing it.
+fn json_snapshot_operand(args: &[String]) -> Option<&str> {
+    let inline = |arg: &str| mask_comments_and_strings(arg).trim_start().starts_with('@');
+    match args {
+        [value] => Some(value),
+        [value, expected] if inline(expected) => Some(value),
+        [value, debug, expected] if inline(expected) && !json_redaction_map(debug) => Some(value),
+        [_, value] => Some(value),
+        [_, value, debug] if !inline(debug) && !json_redaction_map(debug) => Some(value),
+        _ => None,
+    }
+}
+
+// Serialized snapshots accept a map of selector => replacement entries,
+// optionally prefixed with `match ..`. A block expression is also a valid
+// debug description, so a brace by itself does not identify a redaction.
+fn json_redaction_map(arg: &str) -> bool {
+    let (masked, quotes) = crate::analysis::extract::mask_with_string_delimiter_quotes(arg);
+    let Some((prefix, block)) = masked.split_once('{') else {
+        return false;
+    };
+    let prefix = prefix.trim();
+    if !prefix.is_empty()
+        && prefix
+            .strip_prefix("match")
+            .is_none_or(|rest| rest.trim() != "..")
+    {
+        return false;
+    }
+    let Some(body) = block.trim_end().strip_suffix('}') else {
+        return false;
+    };
+    if quotes == 0 && body.trim().is_empty() {
+        return true;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in body.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '=' if depth == 0 && body[at..].starts_with("=>") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+// References and grouping preserve JSON serialization of the underlying value.
+fn json_value_expression(mut text: &str) -> &str {
+    loop {
+        text = text.trim();
+        if let Some(value) = text.strip_prefix('&') {
+            text = value;
+        } else if text.starts_with('(') && group_end(text, 0) == Some(text.len() - 1) {
+            text = &text[1..text.len() - 1];
+        } else {
+            return text;
+        }
+    }
+}
+
+fn plain_identifier(text: &str) -> bool {
+    text.as_bytes()
+        .first()
+        .is_some_and(|&b| is_identifier_start(b))
+        && text.bytes().all(is_identifier_byte)
+}
+
+fn whole_owner_call(text: &str, owner: &str) -> bool {
+    let text = json_value_expression(text.trim_end_matches(';'));
+    let Some((callee, _)) = text.split_once('(') else {
+        return false;
+    };
+    let callee_path = callee.trim().trim_start_matches("::");
+    let path = match callee_path.find("::<") {
+        Some(at)
+            if crate::analysis::extract::turbofish_len(&callee_path[at..])
+                == callee_path.len() - at =>
+        {
+            &callee_path[..at]
+        }
+        _ => callee_path,
+    };
+    let segments = path
+        .split("::")
+        .flat_map(|part| part.split('.'))
+        .map(str::trim);
+    segments.clone().all(plain_identifier)
+        && segments.last() == Some(owner)
+        && group_end(text, callee.len()) == Some(text.len() - 1)
 }
 
 fn strip_oracle_text(text: &str) -> String {
@@ -85,6 +210,8 @@ pub(crate) enum BindingReach {
     /// The initializer is the owner call itself, with an optional `?` or
     /// `.unwrap()`; a `mut` binding withdraws the credit.
     DirectOwnerCall,
+    /// A whole JSON operand, without a result projection such as `.unwrap()`.
+    WholeOwnerCall,
     /// An unqualified owner call with no projection or receiver.
     BareOwnerCall,
     /// The initializer contains an owner call anywhere and the binding may be
@@ -95,6 +222,7 @@ pub(crate) enum BindingReach {
 impl BindingReach {
     pub(crate) fn matches_initializer(self, initializer: &str, owner: &str) -> bool {
         match self {
+            Self::WholeOwnerCall => whole_owner_call(initializer, owner),
             Self::OwnerCallInInitializer => text_calls(initializer, owner),
             Self::DirectOwnerCall | Self::BareOwnerCall => {
                 initializer_is_owner_call(initializer, owner, self)
@@ -112,6 +240,7 @@ fn name_is_direct_owner_result(
     owner_name: &str,
     oracle: &OracleFact,
     test: &TestSummary,
+    reach: BindingReach,
 ) -> bool {
     let oracle_line = oracle.line;
     // The assertion's own line is read up to the assertion macro, so a
@@ -134,13 +263,7 @@ fn name_is_direct_owner_result(
             }
         })
         .collect();
-    walk_bindings(
-        &before.join("\n"),
-        name,
-        owner_name,
-        BindingReach::DirectOwnerCall,
-        true,
-    )
+    walk_bindings(&before.join("\n"), name, owner_name, reach, true)
 }
 
 /// Whether the live binding of `name` at the end of `code` is bound to the
@@ -748,7 +871,9 @@ fn statement_binding_verdict(
             .split_once(':')
             .map_or(pattern, |(pattern, _)| pattern.trim());
         let plain = match reach {
-            BindingReach::DirectOwnerCall | BindingReach::BareOwnerCall => bound == name,
+            BindingReach::DirectOwnerCall
+            | BindingReach::WholeOwnerCall
+            | BindingReach::BareOwnerCall => bound == name,
             BindingReach::OwnerCallInInitializer => {
                 bound == name
                     || bound

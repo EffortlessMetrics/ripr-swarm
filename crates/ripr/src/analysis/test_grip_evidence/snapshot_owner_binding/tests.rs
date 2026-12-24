@@ -188,7 +188,13 @@ fn strict(setup: &str) -> bool {
         observed_tokens: Vec::new(),
         ok_value_observed: None,
     };
-    super::name_is_direct_owner_result("x", "own", &oracle, &test)
+    super::name_is_direct_owner_result(
+        "x",
+        "own",
+        &oracle,
+        &test,
+        super::BindingReach::DirectOwnerCall,
+    )
 }
 
 /// The same, with the assertion sharing its line with `prefix`.
@@ -204,7 +210,13 @@ fn strict_same_line(setup: &str, prefix: &str) -> bool {
         observed_tokens: Vec::new(),
         ok_value_observed: None,
     };
-    super::name_is_direct_owner_result("x", "own", &oracle, &test)
+    super::name_is_direct_owner_result(
+        "x",
+        "own",
+        &oracle,
+        &test,
+        super::BindingReach::DirectOwnerCall,
+    )
 }
 
 #[test]
@@ -556,7 +568,8 @@ fn a_generated_sweep_of_binder_shapes_and_placements_withholds_credit() {
                             None => text,
                         };
                         match reach {
-                            super::BindingReach::DirectOwnerCall => {
+                            super::BindingReach::DirectOwnerCall
+                            | super::BindingReach::WholeOwnerCall => {
                                 blank_literals_and_comments(&text)
                             }
                             super::BindingReach::OwnerCallInInitializer
