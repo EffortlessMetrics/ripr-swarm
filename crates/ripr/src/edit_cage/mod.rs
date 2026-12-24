@@ -1661,7 +1661,8 @@ fn capture_repository_state(
         &ignored,
         MAX_CAPTURE_PATHS,
         |path, ignored_path| {
-            (python_tool_caches && is_python_tool_cache(path))
+            (python_tool_caches
+                && (is_python_tool_cache(path) || (ignored_path && is_python_env_run_output(path))))
                 || (typescript_runner_caches && ignored_path && is_ignored_vitest_cache_path(path))
         },
     )?;
@@ -2067,11 +2068,44 @@ fn is_python_tool_cache(path: &str) -> bool {
         return parents.last() == Some(&"__pycache__");
     }
     if parents.iter().any(|dir| TOOL_CACHE_DIRS.contains(dir)) {
-        const IMPORTABLE: [&str; 5] = [".py", ".pyi", ".so", ".pyd", ".pth"];
-        return !IMPORTABLE.iter().any(|ext| file.ends_with(ext));
+        return !is_importable_non_bytecode(file);
     }
     parents.is_empty()
         && (*file == ".coverage" || file.starts_with(".coverage.") || *file == "coverage.xml")
+}
+
+fn is_importable_non_bytecode(file: &str) -> bool {
+    const IMPORTABLE: [&str; 5] = [".py", ".pyi", ".so", ".pyd", ".pth"];
+    IMPORTABLE.iter().any(|ext| file.ends_with(ext))
+}
+
+/// Whether `path` is run output inside a tox or nox environment tree (`.tox`,
+/// `.nox`): logs, scratch files, built sdists. Anything the environment can
+/// run or import stays observed: importable files and bytecode, an
+/// environment's `bin/` and `Scripts/` contents, and `pyvenv.cfg`. Matching is
+/// by path shape only; the capture applies it only to Git-ignored, untracked
+/// paths (#10801). Bytecode under `__pycache__` is [`is_python_tool_cache`]'s.
+///
+/// Creating or reinstalling into an environment rewrites observed files, so a
+/// verify run that does either is still refused.
+fn is_python_env_run_output(path: &str) -> bool {
+    let components = path.split('/').collect::<Vec<_>>();
+    let Some((file, parents)) = components.split_last() else {
+        return false;
+    };
+    let Some(env_root) = parents
+        .iter()
+        .position(|dir| matches!(*dir, ".tox" | ".nox"))
+    else {
+        return false;
+    };
+    !(parents[env_root + 1..]
+        .iter()
+        .any(|dir| matches!(*dir, "bin" | "Scripts"))
+        || *file == "pyvenv.cfg"
+        || file.ends_with(".pyc")
+        || file.ends_with(".pyo")
+        || is_importable_non_bytecode(file))
 }
 
 /// Whether `path` is inside a Vitest cache directory under a `node_modules`

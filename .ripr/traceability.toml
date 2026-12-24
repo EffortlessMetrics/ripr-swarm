@@ -14947,6 +14947,10 @@ tests = [
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_skip_gate_observes_a_force_added_cache_file",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_test_run_caches_are_not_an_attempt_edit",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_stub_selected_target_also_expects_test_run_caches",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_covers_ignored_tox_and_nox_run_output",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_non_ignored_files_observed",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_runnable_environment_files_observed",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_tracked_tox_file_observed",
 ]
 fixtures = []
 code = [

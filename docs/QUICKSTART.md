@@ -602,7 +602,8 @@ characters) and your root.
    without a receipt, with two exceptions, so the focused test can run now.
    Python: interpreter and tool caches (`__pycache__/*.pyc`, `.pytest_cache`,
    `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `htmlcov`, a root `.coverage`
-   or `coverage.xml`). TypeScript: Vitest's cache under a Git-ignored
+   or `coverage.xml`, and logs under a Git-ignored `.tox/` or `.nox/`; creating
+   or reinstalling an environment during the attempt still counts). TypeScript: Vitest's cache under a Git-ignored
    `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), which
    is why `node_modules/` must already be ignored. Hold other JavaScript runners,
    and anything that writes elsewhere, until after `continue`.

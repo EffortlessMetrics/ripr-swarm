@@ -2054,6 +2054,86 @@ fn python_tool_cache_exemption_keeps_tracked_hypothesis_file_observed() -> Resul
     Ok(())
 }
 
+/// #10801: ignored logs and metadata a tox or nox verify run writes into its
+/// environment tree are run output, at the root or below it.
+#[test]
+fn python_env_exemption_covers_ignored_tox_and_nox_run_output() -> Result<(), String> {
+    let verdict = python_verdict(
+        "python-env-positive",
+        ".tox/\n.nox/\n",
+        &[
+            ("tests/test_pricing.py", "def test_a():\n    assert 1\n"),
+            (".tox/py/log/1-commands[0].log", "log"),
+            (".tox/py/.tox-info.json", "{}"),
+            (".tox/.pkg/dist/demo-0.tar.gz", "sdist"),
+            (".nox/tests/tmp/out.txt", "out"),
+            ("packages/app/.tox/py/log/1.log", "log"),
+        ],
+    )?;
+    assert_eq!(
+        verdict.status,
+        EditCageVerdictStatus::Compliant,
+        "{verdict:?}"
+    );
+    Ok(())
+}
+
+/// #10801: a `.tox`/`.nox` path Git does not ignore stays observed.
+#[test]
+fn python_env_exemption_keeps_non_ignored_files_observed() -> Result<(), String> {
+    assert_violates(
+        &python_verdict(
+            "python-env-not-ignored",
+            "",
+            &[(".tox/notes.txt", "x"), (".nox/notes.txt", "x")],
+        )?,
+        &[".tox/notes.txt", ".nox/notes.txt"],
+    );
+    Ok(())
+}
+
+/// #10801: ignored importable files, environment scripts and interpreter
+/// configuration stay observed, as do look-alike directory names.
+#[test]
+fn python_env_exemption_keeps_runnable_environment_files_observed() -> Result<(), String> {
+    let observed = [
+        ".tox/py/lib/python3.13/site-packages/mod.py",
+        ".tox/py/lib/python3.13/site-packages/hook.pth",
+        ".nox/t/lib/ext.so",
+        ".tox/py/stray.pyc",
+        ".tox/py/bin/pytest",
+        ".nox/t/Scripts/pytest.exe",
+        ".tox/py/pyvenv.cfg",
+        "tox/log.txt",
+        ".toxic/log.txt",
+    ];
+    let files = observed.map(|path| (path, "x"));
+    assert_violates(
+        &python_verdict(
+            "python-env-runnable",
+            ".tox/\n.nox/\ntox/\n.toxic/\n",
+            &files,
+        )?,
+        &observed,
+    );
+    Ok(())
+}
+
+/// #10801: a tracked file under `.tox` stays observed even when an ignore
+/// rule also matches it.
+#[test]
+fn python_env_exemption_keeps_tracked_tox_file_observed() -> Result<(), String> {
+    let (fixture, policy) = python_fixture("python-env-tracked", ".tox/\n")?;
+    write_fixture_file(&fixture, ".tox/tracked.txt", "v1")?;
+    git_ok(&fixture.root, &["add", "-f", "."])?;
+    git_ok(&fixture.root, &["commit", "-qm", "track tox file"])?;
+    let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
+    write_fixture_file(&fixture, ".tox/tracked.txt", "v2")?;
+    let verdict = evaluate_repository_edit_cage(&baseline)?;
+    assert_violates(&verdict, &[".tox/tracked.txt"]);
+    Ok(())
+}
+
 /// Deleting an untracked cache file present at baseline is not an edit.
 #[test]
 fn python_cache_exemption_ignores_deleting_an_untracked_cache_file() -> Result<(), String> {

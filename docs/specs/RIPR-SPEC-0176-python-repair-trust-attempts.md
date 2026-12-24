@@ -513,7 +513,11 @@ test-runner cache output. For an attempt whose selected target is a `.py` or
 - `.pyc`/`.pyo` files directly under a `__pycache__` directory;
 - files inside `.pytest_cache`, `.mypy_cache` and `.ruff_cache` directories
   that are not `.py`, `.pyi`, `.pyc`, `.pyo`, `.so`, `.pyd` or `.pth`;
-- `.coverage` and `.coverage.*` at the repository root.
+- `.coverage` and `.coverage.*` at the repository root;
+- git-ignored, untracked files under a `.tox` or `.nox` directory, except
+  `.py`, `.pyi`, `.pyc`, `.pyo`, `.so`, `.pyd` and `.pth` files, anything under
+  a `bin` or `Scripts` directory inside it, and `pyvenv.cfg`. Creating,
+  recreating or reinstalling into an environment therefore still violates.
 
 Boundaries: a tracked path is never exempt; importable source and extension
 files stay observed everywhere; `.pyc`/`.pyo` outside `__pycache__` stay
@@ -538,6 +542,9 @@ cache filter (tracked in #10801).
   (production edit, importable and misplaced files, positive controls,
   untracked deletion, tracked cache-named files, legacy baselines, Rust
   repair). Listed in `.ripr/traceability.toml` under this spec.
+- `crates/ripr/src/edit_cage/tests.rs` unit tests `python_env_exemption_*`
+  (ignored tox and nox run output, non-ignored files, runnable environment
+  files, tracked files). Listed in `.ripr/traceability.toml` under this spec.
 - `crates/ripr/tests/python_repair_attempt.rs` — the end-to-end driver
   binding case matrix (clean test-only positive, stale packet, wrong target,
   zero and ambiguous target matches, denied surfaces, outside-root manifest,
