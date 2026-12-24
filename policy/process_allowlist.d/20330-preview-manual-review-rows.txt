@@ -1,0 +1,2 @@
+crates/ripr/tests/preview_manual_review_rows.rs|Command::new|2|cli-tests|#20330: runs git (isolated identity, no signing) to build temp two-commit Python and TypeScript fixture repositories, then the built ripr binary (`reports ci-packet`, `pr-comments summary`, `reports ci-summary`) against them to pin the changed-line rows a pull request reader sees. No shell, network, or user-repository mutation.
+crates/ripr/tests/preview_manual_review_rows.rs|use std::process::Command|1|cli-tests|#20330: the import behind the git fixture setup and built ripr binary runs above.

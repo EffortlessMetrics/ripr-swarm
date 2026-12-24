@@ -12084,6 +12084,12 @@ Field contract:
   Verify when the recorded nested package cannot be resolved safely under
   the selected root. The row retains its gap identity and directs the user
   to restore the package directory under that root and regenerate the ledger.
+  Gap-ledger rows also carry `finding` (the record's `finding_summary`:
+  `classification` and, when known, `owner`, `changed` and `may_miss`) for a
+  Python, TypeScript or JavaScript finding, and `gap_state:
+  "already_observed"` when the tests are read as already observing the change.
+  The summary surfaces word a row from `finding` and do not count an
+  already-observed one (#20330, #20331).
   A gap-class seam on a changed line or in a changed owner that selection
   withholds as a static limitation is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary

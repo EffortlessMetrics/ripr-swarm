@@ -228,6 +228,7 @@ pub(crate) fn perl_gap_record_for(finding: &Finding) -> Option<GapRecord> {
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -459,6 +460,7 @@ fn perl_preview_gap_record_from_shared(finding: &Finding, shared: &GapRecord) ->
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 

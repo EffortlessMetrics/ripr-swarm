@@ -1947,6 +1947,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
             .map(ToString::to_string),
         verify_cwd: crate::output::typescript_preview_card::typescript_nested_verify_cwd(finding),
         project_verify: None,
+        finding_summary: None,
     };
     // Receipt command (RIPR-SPEC-0079 `canonical_receipt_command` field rule):
     // the canonical `ripr receipt write …` form built by the shared receipt-write

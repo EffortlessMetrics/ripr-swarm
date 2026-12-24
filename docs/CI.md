@@ -2835,7 +2835,10 @@ configure the workflow, so changing a mode never means editing the file:
   `ripr_omitted_exposed_findings`, so a code-scanning comment always names a
   gap and a well-tested changed line gets none (#18963). `ripr check --format
   sarif` run directly, for example through the `ripr-check` action, still
-  lists both kinds.
+  lists both kinds. On Python, TypeScript and JavaScript files the job summary,
+  summary comment and annotations likewise do not count an `exposed` finding for
+  manual review; a counted row names the class, the changed line and what the
+  tests may miss (#20330, #20331).
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a

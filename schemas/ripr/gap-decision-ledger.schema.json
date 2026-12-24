@@ -277,6 +277,18 @@
             "program": {"type": "string"},
             "args": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 3}
           }
+        },
+        "finding_summary": {
+          "description": "Display-only reading of the source preview finding, absent for `exposed` findings (#20331). It carries no eligibility, route or gate authority.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["classification"],
+          "properties": {
+            "classification": {"type": "string"},
+            "owner": {"type": "string"},
+            "changed": {"type": "string"},
+            "may_miss": {"type": "string"}
+          }
         }
       }
     },

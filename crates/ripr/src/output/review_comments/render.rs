@@ -289,13 +289,22 @@ pub(super) fn seam_claimed_dedupe_keys(
 }
 
 pub(super) fn gap_record_suppressed_json(record: &GapRecord, reason: &str, message: &str) -> Value {
-    json!({
+    let mut row = json!({
         "gap_id": gap_record_id(record),
         "file": record.anchor.as_ref().and_then(|anchor| anchor.file.clone()),
         "line": record.anchor.as_ref().and_then(|anchor| anchor.line),
         "reason": reason,
         "message": message,
-    })
+    });
+    // An already-observed record asks for nothing; the digest reads this to
+    // keep it out of the manual-review count (#20330).
+    if record.gap_state == "already_observed" {
+        row["gap_state"] = json!(record.gap_state);
+    }
+    if let Some(summary) = record.finding_summary.as_ref() {
+        row["finding"] = json!(summary);
+    }
+    row
 }
 
 pub(super) fn gap_record_dedupe_key(record: &GapRecord) -> Option<&str> {

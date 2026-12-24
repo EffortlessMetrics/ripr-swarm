@@ -253,6 +253,18 @@ safe gate predicate; any other record that is not gate-candidate eligible is
 `not_applicable` with a reason naming the ledger state, and its
 `evidence.configured_off` is `false`.
 
+### Changed-line rows without a repair card
+
+A check-output record for a Python, TypeScript or JavaScript finding carries
+`finding_summary`: the classification, the owner, the changed line and what the
+tests may miss (the missing check when there is one, otherwise the first
+sentence of the reported reason), each bounded. It is display text only and
+changes no eligibility, route or gate decision. An `exposed` finding carries
+none. In the job summary, PR summary comment and annotation, a record that
+renders no card is counted for manual review and worded from its summary; an
+already-observed (`exposed`) record is neither counted nor annotated (#20330,
+#20331).
+
 ### Badge Targets
 
 Public badges are repo-scoped trust markers, not PR-local evidence.

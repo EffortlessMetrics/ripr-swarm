@@ -22,6 +22,7 @@ const WORKFLOW_BOT_LOGIN: &str = "github-actions[bot]";
 /// Rows shown before the digest points at the full report.
 const MAX_ROWS: usize = 5;
 const MAX_CELL_CHARS: usize = 160;
+const MAX_LABEL_CHARS: usize = 600;
 
 /// The gate facts of this run the comment depends on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -159,7 +160,7 @@ fn render_body(
         body.push_str(&format!("{note}\n\n"));
     }
     if let Some(row) = digest.limited.first() {
-        body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), code(&crate::output::review_comments::digest::limitation_label(row))));
+        body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), label_code(&crate::output::review_comments::digest::limitation_label(row))));
     }
     if digest.is_clean() {
         body.push_str("RIPR found no weak-evidence spots on the changed lines of this revision (static, advisory; not a statement that the tests are sufficient).\n");
@@ -282,8 +283,12 @@ fn clean(raw: &str) -> String {
 /// backtick (which would end the span) and `|` (which would end the table
 /// cell) are still replaced.
 fn clean_for(raw: &str, in_code_span: bool) -> String {
+    clean_within(raw, in_code_span, MAX_CELL_CHARS)
+}
+
+fn clean_within(raw: &str, in_code_span: bool, limit: usize) -> String {
     let mut out = String::new();
-    for ch in raw.chars().take(MAX_CELL_CHARS) {
+    for ch in raw.chars().take(limit) {
         match ch {
             '`' => out.push('\''),
             '|' => out.push('/'),
@@ -311,6 +316,13 @@ fn code(raw: &str) -> String {
 /// written (#18748). Other code spans (paths, gate text) keep `clean`.
 fn expression_code(raw: &str) -> String {
     format!("`{}`", clean_for(raw, true))
+}
+
+/// A limitation label as a code span. It is bounded where it is built, so it
+/// is not cut at the table-cell limit; `<` and `>` are kept as in
+/// `expression_code`.
+fn label_code(raw: &str) -> String {
+    format!("`{}`", clean_within(raw, true, MAX_LABEL_CHARS))
 }
 
 /// Cleaned plain text for a table cell outside a code span: the emphasis,

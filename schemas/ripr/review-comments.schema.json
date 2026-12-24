@@ -1679,6 +1679,32 @@
               ],
               "minimum": 1
             },
+            "gap_state": {
+              "description": "Present only when the record is already observed; such a row is not an open finding (#20330).",
+              "const": "already_observed"
+            },
+            "finding": {
+              "description": "The ledger record's `finding_summary` (#20331).",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "classification"
+              ],
+              "properties": {
+                "classification": {
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "changed": {
+                  "type": "string"
+                },
+                "may_miss": {
+                  "type": "string"
+                }
+              }
+            },
             "reason": {
               "type": "string",
               "minLength": 1

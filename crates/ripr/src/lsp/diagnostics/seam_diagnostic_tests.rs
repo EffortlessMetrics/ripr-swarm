@@ -1189,6 +1189,7 @@ fn gap_record(lsp_eligible: bool) -> GapRecord {
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     }
 }
 

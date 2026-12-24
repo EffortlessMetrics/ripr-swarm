@@ -19,6 +19,7 @@ use crate::output::review_comments::digest::ReviewDigest;
 use serde_json::Value;
 
 const MAX_CELL_CHARS: usize = 160;
+const MAX_LABEL_CHARS: usize = 600;
 
 /// The block's lines, or none when there is no review-comments report.
 /// `check` is the run's diff check report, when it is readable.
@@ -36,8 +37,9 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
         lines.push(format!(
             "- {}: {}",
             code_span(&format!("{}:{}", text(&row["file"]), row["line"])),
-            code_span(&clean(
-                &crate::output::review_comments::digest::limitation_label(row)
+            code_span(&clean_within(
+                &crate::output::review_comments::digest::limitation_label(row),
+                MAX_LABEL_CHARS
             ))
         ));
         lines.push(
@@ -165,8 +167,12 @@ fn text(value: &Value) -> String {
 
 /// One line, bounded: the text comes from the analyzed pull request.
 fn clean(raw: &str) -> String {
+    clean_within(raw, MAX_CELL_CHARS)
+}
+
+fn clean_within(raw: &str, limit: usize) -> String {
     raw.chars()
-        .take(MAX_CELL_CHARS)
+        .take(limit)
         .filter(|ch| !matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .collect()

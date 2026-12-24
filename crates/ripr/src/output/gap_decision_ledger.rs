@@ -267,6 +267,11 @@ pub(crate) struct GapRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) project_verify: Option<crate::output::python_repair_card::ProjectPytestRoute>,
+    /// What the source preview finding said, so a surface that renders no
+    /// repair card for it can still name the gap (#20331). Display only: it
+    /// carries no eligibility, route or gate authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) finding_summary: Option<GapFindingSummary>,
 }
 
 // An unusable advisory alternative must not invalidate the existing ledger route.
@@ -1528,6 +1533,7 @@ fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, 
                 .get("source_currentness")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            record.finding_summary = finding_summary::from_preview_finding(finding);
             if record.gap_id.is_empty() {
                 return Err(format!("finding {index} produced an empty gap_id"));
             }
@@ -1722,6 +1728,7 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -1956,6 +1963,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         project_verify: card
             .pointer("/verify/project")
             .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        finding_summary: None,
     };
     record.project_verify =
         crate::output::python_repair_card::ProjectPytestRoute::from_record(&record);
@@ -2337,6 +2345,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
             .filter(|cwd| !cwd.trim().is_empty())
             .map(ToString::to_string),
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2485,6 +2494,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2590,6 +2600,7 @@ fn gap_record_from_typescript_no_action_finding(
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2712,6 +2723,7 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         typescript_package_root,
         verify_cwd,
         project_verify,
+        finding_summary,
     } = record;
     let Some(GapRepairRoute {
         route_kind: _,
@@ -2754,6 +2766,7 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         && typescript_package_root.is_none()
         && verify_cwd.is_none()
         && project_verify.is_none()
+        && finding_summary.is_none()
         && inspection_command.is_none()
         && proposed_target.is_none()
         && verification_commands.len() == 1
@@ -2845,6 +2858,7 @@ fn gap_record_from_python_static_limit_finding(finding: &Value, index: usize) ->
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -2934,6 +2948,7 @@ fn gap_record_from_python_no_action_finding(finding: &Value, index: usize) -> Op
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -3105,6 +3120,7 @@ fn gap_record_from_python_no_repair_card_finding(
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -3466,6 +3482,7 @@ fn gap_record_from_finding_alignment_item(item: &Value, index: usize) -> Option<
         typescript_package_root: None,
         verify_cwd: None,
         project_verify: None,
+        finding_summary: None,
     })
 }
 
@@ -4063,6 +4080,8 @@ fn fallback_gap_id(record: &GapRecord) -> String {
     }
 }
 
+mod finding_summary;
+pub(crate) use finding_summary::GapFindingSummary;
 mod markdown;
 pub(crate) use markdown::render_gap_decision_ledger_markdown;
 #[cfg(test)]
