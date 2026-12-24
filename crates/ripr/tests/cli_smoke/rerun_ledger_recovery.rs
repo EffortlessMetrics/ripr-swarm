@@ -75,12 +75,14 @@ fn rerun_missing_gap_ledger_recovery_executes_the_rust_producer() -> TestResult 
             "fixture inventory failed: {inventory:?}"
         );
         let inventory_json: serde_json::Value = serde_json::from_slice(&inventory.stdout)?;
+        // The predicate seam plus the two strongly gripped `return_value`
+        // branch seams (#14385); only the predicate seam carries the gap.
         assert_eq!(
             inventory_json["seams"]
                 .as_array()
                 .ok_or("missing seams")?
                 .len(),
-            1
+            3
         );
         assert_eq!(
             inventory_json["seams"][0]["evidence_record"]["canonical_gap_id"],
@@ -166,13 +168,21 @@ fn rerun_missing_gap_ledger_recovery_executes_the_rust_producer() -> TestResult 
             "printed producer failed: {produced:?}"
         );
         let ledger: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(foreign.join("gap-ledger.json"))?)?;
+            serde_json::from_slice(&std::fs::read(root.join("gap-ledger.json"))?)?;
+        // The predicate gap plus the two already-observed `return_value`
+        // branch records (#14385); the gap stays first.
         assert_eq!(
             ledger["records"].as_array().ok_or("missing records")?.len(),
-            1
+            3
         );
         assert_eq!(ledger["records"][0]["canonical_gap_id"], gap);
-        assert!(stderr.contains("retry with `--gap-ledger gap-ledger.json`"));
+        // The producer wrote the ledger under `--root` (#18181), so the retry
+        // names that location rather than a cwd-relative file.
+        let ledger_arg = format!("{bound_root}/gap-ledger.json");
+        assert!(
+            stderr.contains("retry with `--gap-ledger ") && stderr.contains(&ledger_arg),
+            "retry names the root-anchored ledger: {stderr}"
+        );
         let rerun = run_command(
             bin,
             Some(&foreign),
@@ -183,7 +193,7 @@ fn rerun_missing_gap_ledger_recovery_executes_the_rust_producer() -> TestResult 
                 "--gap",
                 gap,
                 "--gap-ledger",
-                "gap-ledger.json",
+                &ledger_arg,
                 "--json",
             ],
         )?;
@@ -214,7 +224,7 @@ fn rerun_missing_gap_ledger_recovery_executes_the_rust_producer() -> TestResult 
                 "--gap",
                 absent,
                 "--gap-ledger",
-                "gap-ledger.json",
+                &ledger_arg,
                 "--json",
             ],
         )?;
@@ -369,9 +379,11 @@ fn root_binding_fixture_named(
         "default capture failed: {captured:?}"
     );
     let inventory: serde_json::Value = serde_json::from_slice(&captured.stdout)?;
+    // The predicate seam plus the two strongly gripped `return_value` branch
+    // seams (#14385); only the predicate seam carries the gap.
     assert_eq!(
         inventory["seams"].as_array().ok_or("missing seams")?.len(),
-        1
+        3
     );
     assert_eq!(
         inventory["seams"][0]["evidence_record"]["canonical_gap_id"],
@@ -397,9 +409,11 @@ fn root_binding_fixture_named(
         "default producer failed: {produced:?}"
     );
     let ledger: serde_json::Value = serde_json::from_slice(&std::fs::read(&fixture.ledger)?)?;
+    // The predicate gap plus the two already-observed `return_value`
+    // branch records (#14385); the gap stays first.
     assert_eq!(
         ledger["records"].as_array().ok_or("missing records")?.len(),
-        1
+        3
     );
     assert_eq!(ledger["records"][0]["canonical_gap_id"], ROOT_BINDING_GAP);
     assert!(
@@ -579,14 +593,26 @@ fn rerun_gap_ledger_preserves_literal_percent_root_and_refuses_encoded_sibling()
         },
     });
     eprintln!("literal-percent root observations: {observation}");
+    // The producer records its canonical root as text. On Windows that text
+    // uses the stable spelling `ripr check` reports (`/` separators, no `\\?\`
+    // prefix, #19665); on Unix it is the native path. In both, a literal `%`
+    // stays a filename byte and is never display-encoded.
+    let native = expected_root
+        .to_str()
+        .ok_or("native fixture root is not UTF-8")?;
+    let recorded = if cfg!(windows) {
+        let slashed = native.replace('\\', "/");
+        slashed
+            .strip_prefix("//?/")
+            .map_or(slashed.clone(), str::to_string)
+    } else {
+        native.to_string()
+    };
+    assert!(recorded.ends_with("repo%percent"), "{recorded}");
     assert_eq!(
         ledger["root"].as_str(),
-        Some(
-            expected_root
-                .to_str()
-                .ok_or("native fixture root is not UTF-8")?
-        ),
-        "persisted producer identity must be the native path, without display encoding"
+        Some(recorded.as_str()),
+        "persisted producer identity must be the canonical path, without display encoding"
     );
     assert_root_binding_selected(&local, "weakly_gripped")?;
     assert_root_binding_refused(&refused, "stale_gap_ledger", "does not match rerun root")?;
@@ -861,12 +887,14 @@ fn root_binding_lsp_alias_contract(
     )?;
     assert!(captured.status.success(), "B capture failed: {captured:?}");
     let inventory: serde_json::Value = serde_json::from_slice(&captured.stdout)?;
+    // The predicate seam plus the two strongly gripped `return_value` branch
+    // seams (#14385); only the predicate seam carries the gap.
     assert_eq!(
         inventory["seams"]
             .as_array()
             .ok_or("missing B seams")?
             .len(),
-        1
+        3
     );
     assert_eq!(
         inventory["seams"][0]["evidence_record"]["canonical_gap_id"],

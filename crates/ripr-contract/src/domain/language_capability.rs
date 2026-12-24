@@ -17,6 +17,7 @@ use SupportState::{NotProven, SupportedWithRequiredFallback};
 use TierCeiling::{Preview, UsableAlpha};
 use sha2::{Digest, Sha256};
 
+/// Schema version of the `ripr capabilities` JSON document.
 pub const LANGUAGE_CAPABILITIES_SCHEMA_VERSION: &str = "0.1";
 
 /// Framework value for a cell whose semantics do not depend on a test
@@ -26,16 +27,29 @@ pub const FRAMEWORK_ANY: &str = "any";
 /// Closed support vocabulary. There is deliberately no numeric score.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SupportState {
+    /// The capability is established exactly as stated.
     ExactSupported,
+    /// The capability is established through a conservative
+    /// overapproximation.
     ConservativeOverapproximation,
+    /// The capability is established only together with the fallback named in
+    /// the cell's `limit`.
     SupportedWithRequiredFallback,
+    /// The capability is not supported; the cell's `limit` names the typed
+    /// limitation.
     UnsupportedWithTypedLimit,
+    /// The capability does not apply, and the cell names the evidence for that.
     NotApplicableWithEvidence,
+    /// The cell's evidence is out of date, so it does not establish the
+    /// capability.
     Stale,
+    /// The capability has not been shown. A combination with no cell reads as
+    /// this state.
     NotProven,
 }
 
 impl SupportState {
+    /// Every support state, in declaration order.
     pub const ALL: [SupportState; 7] = [
         SupportState::ExactSupported,
         SupportState::ConservativeOverapproximation,
@@ -46,6 +60,7 @@ impl SupportState {
         SupportState::NotProven,
     ];
 
+    /// The stable snake_case label used in output.
     pub fn as_str(self) -> &'static str {
         match self {
             SupportState::ExactSupported => "exact_supported",
@@ -63,11 +78,15 @@ impl SupportState {
 /// support for the same language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AnalysisMode {
+    /// Diff mode: analysis of the changes in a diff.
     Diff,
+    /// Repo mode: repository-wide analysis, which may cover only a bounded
+    /// working set.
     Repo,
 }
 
 impl AnalysisMode {
+    /// The stable lowercase label used in output.
     pub fn as_str(self) -> &'static str {
         match self {
             AnalysisMode::Diff => "diff",
@@ -93,6 +112,7 @@ pub enum CapabilityFamily {
 }
 
 impl CapabilityFamily {
+    /// The stable snake_case label used in output.
     pub fn as_str(self) -> &'static str {
         match self {
             CapabilityFamily::StaticFacts => "static_facts",
@@ -106,11 +126,14 @@ impl CapabilityFamily {
 /// decision; this table never promotes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TierCeiling {
+    /// The cell may be read at the usable alpha tier.
     UsableAlpha,
+    /// The cell may be read at the preview tier at most.
     Preview,
 }
 
 impl TierCeiling {
+    /// The stable snake_case label used in output.
     pub fn as_str(self) -> &'static str {
         match self {
             TierCeiling::UsableAlpha => "usable_alpha",
@@ -122,11 +145,17 @@ impl TierCeiling {
 /// One language/framework/mode/family capability cell.
 #[derive(Clone, Copy, Debug)]
 pub struct CapabilityCell {
+    /// Language the cell describes.
     pub language: LanguageId,
+    /// Test framework the cell describes, or [`FRAMEWORK_ANY`].
     pub framework: &'static str,
+    /// Analysis mode the cell describes.
     pub mode: AnalysisMode,
+    /// Capability family the cell describes.
     pub family: CapabilityFamily,
+    /// What the capability's support is.
     pub state: SupportState,
+    /// Highest tier the cell may be read at.
     pub tier_ceiling: TierCeiling,
     /// Typed fallback or limitation the reader must honor; `None` only when
     /// the state carries no limit.
@@ -478,7 +507,9 @@ pub fn cell_id(cell: &CapabilityCell) -> String {
     )
 }
 
+/// Opening marker of the generated registry block in Markdown.
 pub const REGISTRY_BEGIN: &str = "<!-- capability-registry:begin (generated from domain::language_capability::CAPABILITY_CELLS; do not edit) -->";
+/// Closing marker of the generated registry block in Markdown.
 pub const REGISTRY_END: &str = "<!-- capability-registry:end -->";
 
 /// The generated registry projection, markers included. This is the single
@@ -534,288 +565,4 @@ pub fn semantic_digest(cells: &[CapabilityCell]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repo_mode_no_repair_routing_reason_is_registry_derived() {
-        for (language, name) in [
-            (LanguageId::Python, "python"),
-            (LanguageId::TypeScript, "typescript"),
-            (LanguageId::JavaScript, "javascript"),
-        ] {
-            assert_eq!(
-                cell_state(language, Repo, CapabilityFamily::RepairRouting),
-                NotProven
-            );
-            assert_eq!(
-                repo_mode_no_repair_routing_reason(language),
-                Some(format!(
-                    "repo-mode findings have no repair routing ({name}/any/repo/repair_routing is not_proven)"
-                ))
-            );
-        }
-    }
-
-    /// Rust repo-mode repair routing is absent on purpose (#5531): the Rust
-    /// repair path (RIPR-SPEC-0057) is validated for diff-scoped findings only,
-    /// and repo-mode static facts being established implies nothing about it.
-    #[test]
-    fn rust_repo_repair_routing_is_deliberately_absent_and_fails_closed() {
-        assert_eq!(cell_state(LanguageId::Rust, Repo, RepairRouting), NotProven);
-        assert!(
-            !CAPABILITY_CELLS
-                .iter()
-                .any(|cell| cell.mode == Repo && cell.family == RepairRouting),
-            "no language registers repo-mode repair routing; adding one needs its own validated path and this test updated"
-        );
-        assert!(!family_established_for_any_framework(
-            LanguageId::Rust,
-            Repo,
-            RepairRouting
-        ));
-        assert_eq!(
-            repo_mode_no_repair_routing_reason(LanguageId::Rust),
-            Some(
-                "repo-mode findings have no repair routing (rust/any/repo/repair_routing is not_proven)"
-                    .to_string()
-            )
-        );
-        // Neighbors stay established: absence is not inherited from them, and
-        // they do not imply the absent cell.
-        assert!(state_establishes_capability(cell_state(
-            LanguageId::Rust,
-            Repo,
-            StaticFacts
-        )));
-        assert!(state_establishes_capability(cell_state(
-            LanguageId::Rust,
-            Diff,
-            RepairRouting
-        )));
-    }
-
-    /// Exhaustive on purpose: adding a family is a compile error here until the
-    /// author records which producer/consumer needs it and registers cells.
-    #[test]
-    fn capability_families_are_the_two_backed_by_consumers() {
-        fn backed(family: CapabilityFamily) -> &'static str {
-            match family {
-                CapabilityFamily::StaticFacts => "static_facts",
-                CapabilityFamily::RepairRouting => "repair_routing",
-            }
-        }
-        for cell in CAPABILITY_CELLS {
-            assert_eq!(backed(cell.family), cell.family.as_str());
-        }
-    }
-
-    #[test]
-    fn absent_repo_repair_routing_cells_are_not_proven_and_fail_closed() {
-        for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
-            assert_eq!(
-                cell_state(language, Repo, RepairRouting),
-                NotProven,
-                "{language:?} has no repo repair_routing cell"
-            );
-            assert!(!state_establishes_capability(cell_state(
-                language,
-                Repo,
-                RepairRouting
-            )));
-            assert!(state_establishes_capability(cell_state(
-                language,
-                Diff,
-                RepairRouting
-            )));
-        }
-    }
-
-    #[test]
-    fn current_table_is_consistent() {
-        assert_eq!(
-            capability_violations(CAPABILITY_CELLS),
-            Vec::<String>::new()
-        );
-    }
-
-    /// Independent transcription of `docs/status/SUPPORT_TIERS.md` and
-    /// `docs/LANGUAGE_ADAPTER_PREVIEW.md`: widening any cell must fail here.
-    #[test]
-    fn table_matches_the_documented_support_statement() {
-        const FALLBACK: &str = "supported_with_required_fallback";
-        let expected: [(&str, &str, &str); 16] = [
-            ("rust/any/diff/static_facts", FALLBACK, "usable_alpha"),
-            ("rust/any/repo/static_facts", FALLBACK, "usable_alpha"),
-            ("rust/any/diff/repair_routing", FALLBACK, "usable_alpha"),
-            ("python/any/diff/static_facts", FALLBACK, "preview"),
-            ("python/any/repo/static_facts", FALLBACK, "preview"),
-            (
-                "python/pytest/diff/repair_routing",
-                FALLBACK,
-                "usable_alpha",
-            ),
-            (
-                "python/unittest/diff/repair_routing",
-                FALLBACK,
-                "usable_alpha",
-            ),
-            ("typescript/any/diff/static_facts", FALLBACK, "preview"),
-            ("typescript/any/repo/static_facts", FALLBACK, "preview"),
-            ("typescript/any/diff/repair_routing", FALLBACK, "preview"),
-            ("javascript/any/diff/static_facts", FALLBACK, "preview"),
-            ("javascript/any/repo/static_facts", FALLBACK, "preview"),
-            ("javascript/any/diff/repair_routing", FALLBACK, "preview"),
-            ("perl/any/diff/static_facts", "not_proven", "preview"),
-            ("perl/any/repo/static_facts", "not_proven", "preview"),
-            ("perl/any/diff/repair_routing", "not_proven", "preview"),
-        ];
-        let mut actual: Vec<(String, &str, &str)> = CAPABILITY_CELLS
-            .iter()
-            .map(|cell| {
-                (
-                    format!(
-                        "{}/{}/{}/{}",
-                        cell.language.as_str(),
-                        cell.framework,
-                        cell.mode.as_str(),
-                        cell.family.as_str()
-                    ),
-                    cell.state.as_str(),
-                    cell.tier_ceiling.as_str(),
-                )
-            })
-            .collect();
-        actual.sort();
-        let mut wanted: Vec<(String, &str, &str)> = expected
-            .iter()
-            .map(|(id, state, tier)| (id.to_string(), *state, *tier))
-            .collect();
-        wanted.sort();
-        assert_eq!(actual, wanted);
-    }
-
-    #[test]
-    fn every_routed_language_has_a_cell() {
-        for language in LanguageId::ALL {
-            assert!(
-                cells_for(language).next().is_some(),
-                "missing cells for {}",
-                language.as_str()
-            );
-        }
-    }
-
-    #[test]
-    fn typescript_and_javascript_keep_distinct_identity() {
-        let ts: Vec<_> = cells_for(LanguageId::TypeScript).map(cell_id).collect();
-        let js: Vec<_> = cells_for(LanguageId::JavaScript).map(cell_id).collect();
-        assert_eq!(ts.len(), js.len());
-        assert!(ts.iter().all(|id| id.starts_with("typescript/")));
-        assert!(js.iter().all(|id| id.starts_with("javascript/")));
-    }
-
-    #[test]
-    fn python_repo_repair_routing_is_not_established_but_diff_is() {
-        assert!(family_established_for_any_framework(
-            LanguageId::Python,
-            Diff,
-            RepairRouting
-        ));
-        assert!(!family_established_for_any_framework(
-            LanguageId::Python,
-            Repo,
-            RepairRouting
-        ));
-        assert!(finding_is_repo_scoped(&[
-            REPO_SCOPE_EVIDENCE_LINE.to_string()
-        ]));
-        assert!(!finding_is_repo_scoped(&["owner: f".to_string()]));
-    }
-
-    #[test]
-    fn framework_specific_repair_does_not_widen_to_language_wide() {
-        let python_repair_any = cells_for(LanguageId::Python).any(|cell| {
-            cell.family == CapabilityFamily::RepairRouting && cell.framework == FRAMEWORK_ANY
-        });
-        assert!(!python_repair_any);
-        assert!(cells_for(LanguageId::Python).any(|cell| cell.framework == "pytest"));
-        assert!(cells_for(LanguageId::Python).any(|cell| cell.framework == "unittest"));
-    }
-
-    #[test]
-    fn typescript_repo_cell_is_bounded_preview_with_partial_disclosure() {
-        let state = |mode| {
-            cells_for(LanguageId::TypeScript)
-                .find(|cell| cell.mode == mode && cell.family == CapabilityFamily::StaticFacts)
-                .map(|cell| cell.state)
-        };
-        assert_eq!(
-            state(AnalysisMode::Diff),
-            Some(SupportState::SupportedWithRequiredFallback)
-        );
-        assert_eq!(
-            state(AnalysisMode::Repo),
-            Some(SupportState::SupportedWithRequiredFallback)
-        );
-        let repo_limit = cells_for(LanguageId::TypeScript)
-            .find(|cell| {
-                cell.mode == AnalysisMode::Repo && cell.family == CapabilityFamily::StaticFacts
-            })
-            .and_then(|cell| cell.limit);
-        assert!(repo_limit.is_some_and(|limit| limit.contains("partial_reason")));
-    }
-
-    #[test]
-    fn duplicate_missing_proof_and_missing_limit_are_rejected() {
-        let base = CAPABILITY_CELLS[0];
-        let mut no_proof = base;
-        no_proof.framework = "other";
-        no_proof.proof_refs = &[];
-        let mut no_limit = base;
-        no_limit.framework = "third";
-        no_limit.limit = None;
-        let violations = capability_violations(&[base, base, no_proof, no_limit]);
-        assert!(
-            violations.iter().any(|v| v.contains("duplicate")),
-            "{violations:?}"
-        );
-        assert!(
-            violations.iter().any(|v| v.contains("no proof reference")),
-            "{violations:?}"
-        );
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("no limit or fallback")),
-            "{violations:?}"
-        );
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("has no capability cell")),
-            "{violations:?}"
-        );
-    }
-
-    #[test]
-    fn digest_ignores_row_order_and_tracks_semantics() {
-        let mut reordered = CAPABILITY_CELLS.to_vec();
-        reordered.reverse();
-        assert_eq!(
-            semantic_digest(CAPABILITY_CELLS),
-            semantic_digest(&reordered)
-        );
-        let mut changed = CAPABILITY_CELLS.to_vec();
-        changed[0].state = SupportState::NotProven;
-        assert_ne!(semantic_digest(CAPABILITY_CELLS), semantic_digest(&changed));
-    }
-
-    #[test]
-    fn support_vocabulary_is_closed_and_unique() {
-        let mut wires: Vec<_> = SupportState::ALL.iter().map(|s| s.as_str()).collect();
-        wires.sort_unstable();
-        wires.dedup();
-        assert_eq!(wires.len(), 7);
-    }
-}
+mod tests;

@@ -1,17 +1,22 @@
 use crate::config::RiprConfig;
 use crate::domain::{
-    CALLEE_ONLY_REACH_PREFIX, ExposureClass, Finding, LanguageId, LanguageStatus,
-    MISSING_DISCRIMINATOR_VALUE_PREFIX, ProbeFamily, RelatedTestMiss, RiprEvidence, StageState,
+    ExposureClass, Finding, LanguageId, LanguageStatus, MISSING_DISCRIMINATOR_VALUE_PREFIX,
+    ProbeFamily, RelatedTestMiss, RiprEvidence, StageState,
 };
 use crate::output::agent_seam_packets::{
     allowed_edit_surface_for_gap_route, gap_record_packet_do_not_do,
     validate_agent_gap_record_packet,
 };
+use crate::output::finding_severity::is_callee_only_reach;
+pub(in crate::output::human) use crate::output::finding_severity::reach_claim_is_unsupported;
 use crate::output::next_step::reconcile_next_step;
 use crate::output::path::display_path;
-use crate::output::perl_preview_card::{PerlPreviewCard, PerlRawEvidenceRef, perl_preview_card};
+use crate::output::perl_gap_record_projection::perl_preview_projection_for;
 use crate::output::preview_actionability::{
     PreviewActionability, PreviewRawEvidenceRef, preview_actionability_for,
+};
+use crate::output::preview_card_projection::{
+    PREVIEW_RECEIPT_STATUS, PREVIEW_VERIFY_STATUS, PreviewCardProjection, PreviewCardRawEvidenceRef,
 };
 use crate::output::python_repair_card::{
     PythonRepairCard, manual_python_raw, python_repair_card, rooted_pytest_action,
@@ -19,7 +24,7 @@ use crate::output::python_repair_card::{
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use crate::output::typescript_preview_card::{
     TypeScriptPreviewCard, bun_cross_language_advisory_packet, stable_byte_proof_mode,
-    typescript_preview_card,
+    typescript_preview_card, unactivated_typescript_input,
 };
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
@@ -40,7 +45,13 @@ const TYPED_STATIC_LIMITATION_PREFIX: &str = "Typed static limitation (";
 /// Only a single terminal period is stripped: a value ending in an ellipsis
 /// ("TypeScript preview advisory: ...") or an abbreviation keeps its dots.
 pub(super) fn trim_field_period(value: &str) -> &str {
-    if value.ends_with('.') && !value.ends_with("..") {
+    // A lone `.` after a space or slash is a path (`typescript_package_root: .`,
+    // the repository root), not a sentence period (#17783).
+    if value.ends_with('.')
+        && !value.ends_with("..")
+        && !value.ends_with(" .")
+        && !value.ends_with("/.")
+    {
         value.strip_suffix('.').unwrap_or(value)
     } else {
         value
@@ -62,11 +73,29 @@ pub(crate) const HUMAN_EVIDENCE_LEGEND: &str = concat!(
     "    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;\n",
     "      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused\n",
     "    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;\n",
-    "      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;\n",
+    "      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;\n",
+    "      both can rest on a test link ripr could not confirm; the reach stage says which;\n",
     "      no test path = no test path found; unclear = analysis limited, not a verdict;\n",
     "      found = listed for review; suppressed by your settings = hidden by your suppression policy;\n",
     "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers\n",
 );
+
+/// #18905: static limitations that name why a test's call path to the owner
+/// is unresolved. Their own `Next:` replaces the generic
+/// `transitive_reach_unresolved` line; any other limitation keeps it.
+fn is_reach_limitation(kind: &crate::domain::StaticLimitKind) -> bool {
+    use crate::domain::StaticLimitKind;
+    matches!(
+        kind,
+        StaticLimitKind::RustTransitiveReachUnresolved
+            | StaticLimitKind::RustIntegrationPublicApiPathUnresolved
+            | StaticLimitKind::RustTraitDispatchUnresolved
+            | StaticLimitKind::RustMacroReachUnresolved
+            | StaticLimitKind::RustMacroWrappedTestCallUnresolved
+            | StaticLimitKind::RustSubprocessBinaryReachUnresolved
+            | StaticLimitKind::PythonTransitiveReachUnresolved
+    )
+}
 
 fn next_step_prefix(step: &str) -> &'static str {
     const NEXT_STEP_PREFIX: &str = "  Next step: ";
@@ -82,21 +111,13 @@ fn next_step_prefix(step: &str) -> &'static str {
     }
 }
 
-/// #9004: base-side evidence (`base_deleted`, `moved_or_renamed`) is never a
-/// candidate edit target, so it must not read as an actionable warning. A
-/// configured `warning` is shown as `note`; `off`, `info` and `note` are kept.
-/// Display only: counts, JSON and classification are unchanged.
+/// The severity word the human finding renderer prints: the shared effective
+/// severity (#9004 base-side, #15336 unsupported reach), the same level
+/// GitHub annotations and SARIF use (#17756). It applies wherever this human
+/// finding renderer runs, `check` and `explain` alike, so one finding never
+/// changes severity between the two.
 fn display_severity(finding: &Finding, config: &RiprConfig) -> &'static str {
-    let configured = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
-    if finding.source_currentness.is_base_side()
-        && configured == crate::config::ConfigSeverity::Warning
-    {
-        crate::config::ConfigSeverity::Note.as_str()
-    } else {
-        configured.as_str()
-    }
+    crate::output::finding_severity::effective_finding_severity(finding, config).as_str()
 }
 
 /// Plain name for what kind of change a finding covers (#10691). A display
@@ -106,7 +127,11 @@ fn plain_change_type(family: &ProbeFamily) -> &'static str {
         ProbeFamily::Predicate => "a condition or comparison changed",
         ProbeFamily::ReturnValue => "a returned value changed",
         ProbeFamily::ErrorPath => "error handling changed",
-        ProbeFamily::CallDeletion => "a call was removed",
+        // `call_deletion` names the probe ripr runs on a changed line that
+        // makes a call (would a test notice if the call were gone?), not the
+        // diff's edit: the call itself may be added, changed, removed, or
+        // untouched beside the edit (`f(x) > 0` -> `f(x) > 1`) (#15271).
+        ProbeFamily::CallDeletion => "a line that makes a call changed",
         ProbeFamily::FieldConstruction => "a constructed field changed",
         ProbeFamily::SideEffect => "a side effect changed",
         ProbeFamily::MatchArm => "a match arm changed",
@@ -123,16 +148,43 @@ fn plain_delta(delta: &crate::domain::DeltaKind) -> &'static str {
     }
 }
 
+/// #15320: the digest's analyzer-limit value and `Why` hint for a changed arm
+/// whose match input is computed inside its owner.
+const COMPUTED_ARM_INPUT_LIMIT_LINE: &str = "which arm a test's inputs select is not established: the match input is computed inside the owner";
+const COMPUTED_ARM_INPUT_HINT: &str = "a related test already asserts an exact value on the owner, but ripr cannot tell which arm its inputs select";
+
+fn is_computed_arm_input(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
+}
+
 /// The digest label for the first missing entry: an observed advisory
 /// check, the analyzer naming what it could not bind, or a missing check.
 fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
+    // #11481: the Rust adapter puts the named helper-path limitation in
+    // `missing` when it cannot establish a private helper's reach.
+    let infection_reach_limit = finding.class == ExposureClass::InfectionUnknown
+        && finding.ripr.reach.state == StageState::Weak
+        && finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::TransitiveReachUnresolved)
+        && finding
+            .static_limit_kind
+            .is_some_and(|limit| missing == limit.describe());
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
+    } else if is_computed_arm_input(finding) && finding.activation.missing_discriminators.is_empty()
+    {
+        // #15320: no assertion is missing; the arm selection is unknown.
+        "Analyzer limit"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
+        || finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
-        ) || untraced_reach_weak_finding(finding))
+        ) || infection_reach_limit
+            || untraced_reach_weak_finding(finding))
             && finding.activation.missing_discriminators.is_empty())
     {
         "Analyzer limit"
@@ -141,16 +193,207 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
     }
 }
 
+/// Whether the digest prints this finding's missing entry under the
+/// "Missing check" label (not as an observed check or an analyzer limit).
+/// #19532: the no-repair-card reason must not deny a check this line names.
+/// The label may carry a "(1 of N)" window suffix when the full form lists
+/// several weakness entries; that line still names a missing check.
+pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
+    digest_missing_entry(finding).is_some_and(|(label, _)| label.starts_with("Missing check"))
+}
+
+/// The digest's one missing-evidence line as `(label, value)`.
+fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
+    // #9033: the digest names the first entry the full form's Weakness list
+    // would also show, so a one-line pointer never names an entry that
+    // `--format human-full` dropped as a restatement of its Evidence block.
+    let missing = finding
+        .missing
+        .iter()
+        .find(|missing| !restates_no_static_path_evidence(finding, missing))?;
+    // #2273: preview-language classifiers record an observation rationale
+    // (not a missing discriminator) in this field for `exposed` findings;
+    // label it as observed advisory evidence so the header does not
+    // contradict the machine state. Rust `exposed` findings never carry a
+    // `missing` entry, so this switch only affects advisory preview output.
+    // #3317 follow-up: the unknown-class `missing` entry is
+    // analyzer-limitation prose ("No clear propagation path…"), not a
+    // discriminator a test could supply. Label it as the limitation it
+    // is when no real discriminator is missing; keep the
+    // discriminator label whenever one exists.
+    // #7071: a weak finding whose reach witness ripr could not trace
+    // carries the limit's prose here, not a discriminator.
+    // A typed static limitation is the analyzer naming what it could not
+    // bind, never an assertion a test could add.
+    let label = digest_missing_label(finding, missing);
+    // `decision.rs` builds these entries as `Missing check value:
+    // <value>`, which restates the label the renderer is about to print:
+    // `Missing check: Missing check value: X`. Print the
+    // value alone. Entries that are not value-shaped ("No strong
+    // discriminator was detected") carry no such prefix and are unchanged.
+    // `evidence_lines.rs` strips the same prefix for the same reason.
+    let missing = missing
+        .strip_prefix(MISSING_DISCRIMINATOR_VALUE_PREFIX)
+        .unwrap_or(missing);
+    let missing = &if is_computed_arm_input(finding) && label == "Analyzer limit" {
+        COMPUTED_ARM_INPUT_LIMIT_LINE.to_string()
+    } else {
+        super::evidence_lines::plain_default_missing_for(
+            finding,
+            &super::evidence_lines::plain_internal_wording(missing),
+        )
+    };
+    // #4320: the digest renders one entry while the exhaustive form's
+    // Weakness section may carry several; disclose the window the same way
+    // the evidence window below does, so the reader knows more
+    // missing-discriminator evidence exists in `--format human-full`.
+    let total_weakness_entries = weakness_lines(finding).len();
+    let label = if label == "Missing check" && total_weakness_entries > 1 {
+        format!("Missing check (1 of {total_weakness_entries})")
+    } else {
+        label.to_string()
+    };
+    // #4323 parity: this prose names what is missing and why, and it ends
+    // with the operative classification — a hard `one_line` cut drops that
+    // tail silently (the old clipped card ended "but helper-derived…"
+    // with no pointer to the rest). Wrap like the next-step and
+    // not-credited lines instead of truncating; `--format human-full`
+    // keeps the same text in its Weakness section.
+    let plain_missing = if missing == "No strong discriminator was detected" {
+        "No strong check was detected"
+    } else {
+        missing.as_str()
+    };
+    let value = trim_field_period(
+        &plain_missing
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+    .to_string();
+    // A Python limit's producer label already names the limit, so
+    // `Analyzer limit: Analysis limit (imports not followed): ...` would say
+    // it twice; keep the plain words once.
+    let value = if label == "Analyzer limit" {
+        value
+            .strip_prefix("Analysis limit (")
+            .and_then(|rest| rest.split_once("): "))
+            .map_or(value.clone(), |(limit, detail)| {
+                format!("{limit}; {detail}")
+            })
+    } else {
+        value
+    };
+    Some((label, value))
+}
+
+/// The plain-language `Why <class>: <reason>` line for a finding, shared by
+/// the check digest and the `ripr explain` verdict so both give the same
+/// reason in the same words. `None` when no hint applies or the digest's own
+/// `Analyzer limit` line already states the reason.
+pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
+    if crate::output::python_repair_card::python_missing_activation_input(finding).is_some() {
+        return Some(format!(
+            "Why {}: {}",
+            finding.class.plain_label(),
+            trim_field_period(&finding.ripr.infect.summary)
+        ));
+    }
+    if finding.class == ExposureClass::StaticUnknown
+        && finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated)
+    {
+        let reach = &finding.ripr.reach;
+        let reason = if reach.state == StageState::Unknown && !reach.summary.is_empty() {
+            reach.summary.as_str()
+        } else {
+            "TypeScript workspace discovery stopped at its scan limit before it finished looking for tests"
+        };
+        return Some(format!("Why {}: {reason}", finding.class.plain_label()));
+    }
+    let refused_macro = refused_assertion_macro(finding);
+    // #11519: an owner reached without a placeable call prints an `Analyzer
+    // limit` line and a Next step that already say why ripr could not
+    // decide; the generic "could not determine a static exposure state"
+    // hint restates them and spends a line of the first-view read budget.
+    // Specific hints (unresolved fixture, guard refusal) are never dropped.
+    let limit_names_the_reason = finding.class == ExposureClass::StaticUnknown
+        && finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::RustIndirectOwnerCallUnresolved)
+        && finding
+            .missing
+            .iter()
+            .find(|missing| !restates_no_static_path_evidence(finding, missing))
+            .is_some_and(|missing| digest_missing_label(finding, missing) == "Analyzer limit");
+    let digest_missing = digest_missing_entry(finding);
+    // #14308: an `Analyzer limit` line that repeats the Why hint word for
+    // word states the fact once; the hint is dropped, the limit line stays.
+    let limit_restates_hint = |hint: &str| {
+        digest_missing.as_ref().is_some_and(|(label, value)| {
+            label == "Analyzer limit" && restates_digest_fact(hint, value)
+        })
+    };
+    is_computed_arm_input(finding)
+        .then(|| COMPUTED_ARM_INPUT_HINT.to_string())
+        .or_else(|| {
+            finding
+                .confidence_basis
+                .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+                .then(|| {
+                    crate::domain::ConfidenceCap::BoundaryInputNotEstablished
+                        .summary(finding.language)
+                })
+        })
+        .or_else(|| unresolved_fixture_hint(finding))
+        .or_else(|| {
+            unactivated_typescript_input(finding)
+                .map(|reason| trim_field_period(reason).to_string())
+        })
+        .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
+        .or_else(|| {
+            untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
+        })
+        .or_else(|| {
+            classification_hint(&finding.class, &finding.ripr, refused_macro)
+                .filter(|_| !limit_names_the_reason)
+        })
+        .filter(|hint| !limit_restates_hint(hint))
+        .map(|hint| format!("Why {}: {hint}", finding.class.plain_label()))
+}
+
+/// Two digest values state the same fact: equal after collapsing whitespace,
+/// dropping one terminal period and ignoring ASCII case.
+fn restates_digest_fact(left: &str, right: &str) -> bool {
+    let normalize = |value: &str| {
+        trim_field_period(&value.split_whitespace().collect::<Vec<_>>().join(" "))
+            .to_ascii_lowercase()
+    };
+    normalize(left) == normalize(right)
+}
+
+/// The full Evidence legend to print once above `Start here:`, or `None`
+/// when the run keeps only the pointer line (later runs, #10481). `check`
+/// records its first-run marker only when this block rendered, so a hidden
+/// legend is never recorded as displayed.
+pub(crate) fn evidence_legend_block(config: &RiprConfig) -> Option<&'static str> {
+    (config.reports().human_legend() == crate::config::HumanLegend::Full)
+        .then_some(HUMAN_EVIDENCE_LEGEND)
+}
+
 pub(crate) fn render_finding_digest_with_config(
     finding: &Finding,
     config: &RiprConfig,
     root: &Path,
 ) -> String {
+    name_finding_language(finding, render_finding_digest_block(finding, config, root))
+}
+
+fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Path) -> String {
     let mut out = String::new();
     let severity = display_severity(finding, config);
     out.push_str(&format!(
         "  File: {}:{}\n",
-        crate::analysis::finding_location_text(root, &finding.probe.location.file),
+        crate::output::path::human_location_text(root, &finding.probe.location.file),
         finding.probe.location.line
     ));
     if should_render_language_metadata(finding) {
@@ -173,28 +416,9 @@ pub(crate) fn render_finding_digest_with_config(
     }
     // #2614: add a brief classification hint so the digest reader understands
     // WHY the finding is at this class without reading the full form.
-    let refused_macro = refused_assertion_macro(finding);
-    // #11519: an owner reached without a placeable call prints an `Analyzer
-    // limit` line and a Next step that already say why ripr could not
-    // decide; the generic "could not determine a static exposure state"
-    // hint restates them and spends a line of the first-view read budget.
-    // Specific hints (unresolved fixture, guard refusal) are never dropped.
-    let limit_names_the_reason = finding.class == ExposureClass::StaticUnknown
-        && finding.static_limit_kind
-            == Some(crate::domain::StaticLimitKind::RustIndirectOwnerCallUnresolved)
-        && finding
-            .missing
-            .iter()
-            .find(|missing| !restates_no_static_path_evidence(finding, missing))
-            .is_some_and(|missing| digest_missing_label(finding, missing) == "Analyzer limit");
-    if let Some(hint) = unresolved_fixture_hint(finding)
-        .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
-        .or_else(|| {
-            classification_hint(&finding.class, &finding.ripr, refused_macro)
-                .filter(|_| !limit_names_the_reason)
-        })
-    {
-        out.push_str(&format!("  Why {}: {hint}\n", finding.class.plain_label()));
+    let digest_missing = digest_missing_entry(finding);
+    if let Some(line) = why_class_line(finding) {
+        out.push_str(&format!("  {line}\n"));
     }
     // The refusal names a file and a blocker; a cut would drop the blocker,
     // so it wraps like the next step instead of truncating.
@@ -220,76 +444,16 @@ pub(crate) fn render_finding_digest_with_config(
         .as_deref()
         .or(finding.probe.before.as_deref())
         .unwrap_or(&finding.probe.expression);
+    let changed = crate::output::flow_sink_line::with_arm_result(finding, changed);
+    let changed = evidence_value(finding, crate::domain::TYPESCRIPT_DEFAULT_CONTEXT_PREFIX)
+        .unwrap_or(&changed);
     out.push_str(&format!("  Changed behavior: {}\n", one_line(changed)));
-    // #9033: the digest names the first entry the full form's Weakness list
-    // would also show, so a one-line pointer never names an entry that
-    // `--format human-full` dropped as a restatement of its Evidence block.
-    let first_missing = finding
-        .missing
-        .iter()
-        .find(|missing| !restates_no_static_path_evidence(finding, missing));
-    if let Some(missing) = first_missing {
-        // #2273: preview-language classifiers record an observation rationale
-        // (not a missing discriminator) in this field for `exposed` findings;
-        // label it as observed advisory evidence so the header does not
-        // contradict the machine state. Rust `exposed` findings never carry a
-        // `missing` entry, so this switch only affects advisory preview output.
-        // #3317 follow-up: the unknown-class `missing` entry is
-        // analyzer-limitation prose ("No clear propagation path…"), not a
-        // discriminator a test could supply. Label it as the limitation it
-        // is when no real discriminator is missing; keep the
-        // discriminator label whenever one exists.
-        // #7071: a weak finding whose reach witness ripr could not trace
-        // carries the limit's prose here, not a discriminator.
-        // A typed static limitation is the analyzer naming what it could not
-        // bind, never an assertion a test could add.
-        let label = digest_missing_label(finding, missing);
-        // `decision.rs` builds these entries as `Missing check value:
-        // <value>`, which restates the label the renderer is about to print:
-        // `Missing check: Missing check value: X`. Print the
-        // value alone. Entries that are not value-shaped ("No strong
-        // discriminator was detected") carry no such prefix and are unchanged.
-        // `evidence_lines.rs` strips the same prefix for the same reason.
-        let missing = missing
-            .strip_prefix(MISSING_DISCRIMINATOR_VALUE_PREFIX)
-            .unwrap_or(missing);
-        let missing = &super::evidence_lines::plain_default_missing_for(
-            finding,
-            &super::evidence_lines::plain_internal_wording(missing),
-        );
-        // #4320: the digest renders one entry while the exhaustive form's
-        // Weakness section may carry several; disclose the window the same way
-        // the evidence window below does, so the reader knows more
-        // missing-discriminator evidence exists in `--format human-full`.
-        let total_weakness_entries = weakness_lines(finding).len();
-        let label = if label == "Missing check" && total_weakness_entries > 1 {
-            format!("Missing check (1 of {total_weakness_entries})")
-        } else {
-            label.to_string()
-        };
-        // #4323 parity: this prose names what is missing and why, and it ends
-        // with the operative classification — a hard `one_line` cut drops that
-        // tail silently (the old clipped card ended "but helper-derived…"
-        // with no pointer to the rest). Wrap like the next-step and
-        // not-credited lines instead of truncating; `--format human-full`
-        // keeps the same text in its Weakness section.
-        let plain_missing = if missing == "No strong discriminator was detected" {
-            "No strong check was detected"
-        } else {
-            missing.as_str()
-        };
-        let value = trim_field_period(
-            &plain_missing
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-        .to_string();
+    if let Some((label, value)) = &digest_missing {
         let prefix = format!("  {label}: ");
         if prefix.chars().count() + value.chars().count() <= LINE_BUDGET {
             out.push_str(&format!("{prefix}{value}\n"));
         } else {
-            out.push_str(&wrap_human_prose(&value, &prefix, "    "));
+            out.push_str(&wrap_human_prose(value, &prefix, "    "));
             out.push('\n');
         }
     }
@@ -340,6 +504,8 @@ pub(crate) fn render_finding_digest_with_config(
             test.line,
             test.name
         ));
+    } else if !finding.related_tests.is_empty() {
+        out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
     }
     if let Some(placement) = repair_placement_from_evidence(finding) {
         out.push_str(&format!("  Suggested test file: {}\n", placement.test_file));
@@ -347,9 +513,11 @@ pub(crate) fn render_finding_digest_with_config(
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  Test node: {node_id}\n"));
         }
+        push_project_pytest_forms(&mut out, finding, root);
         if let Some(action) = rooted_pytest_action(finding, root) {
+            out.push_str(&format!("  Verify command (Bash): {action}\n"));
             out.push_str(&format!(
-                "  Verify command (Bash): {action} ({})\n",
+                "  Verify confidence: {}\n",
                 placement.verify_confidence
             ));
         } else if let Some(raw) = manual_python_raw(finding) {
@@ -402,26 +570,39 @@ pub(crate) fn render_finding_digest_with_config(
             finding.ripr.reveal.observe.state.as_str(),
             compact_discriminator_token(finding),
         ));
-        // #9373 item 1: explain the pipeline and its conservative tokens at
-        // the bounded surface; full human and machine evidence stay unchanged.
-        // #10481: after the first run the digest keeps one pointer line; the
-        // definitions stay one flag away.
-        if config.reports().human_legend() == crate::config::HumanLegend::Pointer {
+        // #9373 item 1 / #10481: the digest keeps one pointer line beside the
+        // evidence, never the ten-line glossary between the finding and its
+        // next step. The full block prints once after the top finding on a
+        // first run (see `evidence_legend_block`), so first-run tracking in
+        // `check` still records only a legend that actually rendered.
+        // A run that prints that block (first run, or `--legend` itself)
+        // skips the pointer: telling the reader to rerun with `--legend`
+        // above the legend it already shows is a doubled, circular line.
+        if evidence_legend_block(config).is_none() {
             out.push_str(
                 "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
             );
-        } else {
-            out.push_str(HUMAN_EVIDENCE_LEGEND);
         }
-        for line in evidence.iter().take(2) {
+        // A stage detail that repeats the missing-evidence line above adds
+        // no fact to the two-line window; the full form keeps it.
+        let details: Vec<String> = evidence
+            .iter()
+            .map(|line| super::evidence_lines::plain_internal_wording(line))
+            .filter(|line| {
+                !digest_missing.as_ref().is_some_and(|(_, value)| {
+                    line.split_once(": ")
+                        .is_some_and(|(_, detail)| restates_digest_fact(detail, value))
+                })
+            })
+            .collect();
+        for line in details.iter().take(2) {
             // #7756: list-item values carry no trailing period.
-            let line = super::evidence_lines::plain_internal_wording(line);
-            out.push_str(&format!("    - {}\n", trim_field_period(&one_line(&line))));
+            out.push_str(&format!("    - {}\n", trim_field_period(&one_line(line))));
         }
-        if evidence.len() > 2 {
+        if details.len() > 2 {
             out.push_str(&format!(
                 "    - {} more detail line(s) in --format human-full\n",
-                evidence.len() - 2
+                details.len() - 2
             ));
         }
     }
@@ -461,6 +642,24 @@ pub(super) fn untraced_reach_weak_finding(finding: &Finding) -> bool {
             )
         })
 }
+
+/// A `no_static_path` finding whose producer found a test entry that may
+/// reach the owner through a transitive or macro path it could not trace
+/// (RIPR-SPEC-0114/0117/0118). The class keeps its fail-closed name, but the
+/// plain words must not say no test reaches the change.
+pub(super) fn untraced_reach_no_path_finding(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        && finding.stop_reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                crate::domain::StopReason::TransitiveReachUnresolved
+                    | crate::domain::StopReason::MacroReachUnresolved
+            )
+        })
+}
+
+/// The `Why no path` reason for [`untraced_reach_no_path_finding`].
+pub(super) const UNTRACED_REACH_NO_PATH_HINT: &str = "a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it";
 
 /// Collapse a possibly-multi-line value to one bounded display line.
 ///
@@ -617,7 +816,29 @@ fn match_arm_head_only_note(
     }
     Some(format!(
         "          (arm head only; open the arm at {}:{} to read its new body)\n",
-        crate::analysis::finding_location_text(root, &finding.probe.location.file),
+        crate::output::path::human_location_text(root, &finding.probe.location.file),
+        finding.probe.location.line
+    ))
+}
+
+/// The note under a predicate's `after` row when `after` is only the new
+/// condition but `before` is the whole old line (#15420).
+///
+/// The producer cuts `before` to the old condition only when the edit stays
+/// inside it. When the block body changed too (`if total >= 100 { total - 10 }`
+/// to `if total > 200 { total - 25 }`), `before` stays the whole old line,
+/// because classifiers rebuild the old owner from it and a cut would hide the
+/// body change. The bare condition then reads as if the block were deleted,
+/// so the row says it is the condition and where the new line is. The block
+/// is located on comment/string-masked text, so a `{` inside a literal is not
+/// a block. Display only: `before` and `after` are printed unchanged.
+fn condition_only_note(finding: &Finding, root: &Path) -> Option<String> {
+    if !crate::analysis::before_is_whole_line_over_condition(finding) {
+        return None;
+    }
+    Some(format!(
+        "          (condition only; before is the whole old line; open {}:{} to read the new line)\n",
+        crate::output::path::human_location_text(root, &finding.probe.location.file),
         finding.probe.location.line
     ))
 }
@@ -628,7 +849,156 @@ pub(crate) fn render_finding_with_config(
     root: &Path,
     wording: JsonPointerWording,
 ) -> String {
-    render_finding_with_shared_sections(finding, config, root, wording, None, None, true)
+    render_finding_with_shared_sections(
+        finding,
+        config,
+        root,
+        wording,
+        None,
+        None,
+        FindingBlockStyle {
+            plain_repair_card_wording: true,
+            full_record_command: None,
+        },
+    )
+}
+
+/// Per-surface choices for one rendered finding block.
+#[derive(Clone, Copy)]
+pub(crate) struct FindingBlockStyle<'a> {
+    /// Plain wording on the Python repair card (explain and single-finding
+    /// renders) instead of check's listing wording.
+    pub(crate) plain_repair_card_wording: bool,
+    /// `explain` (#18348): the scoped `ripr check ... --format human-full`
+    /// command that prints the preview actionability record the explain
+    /// block trims. `None` renders that record in full.
+    pub(crate) full_record_command: Option<&'a str>,
+}
+
+/// #15325: the TypeScript preview adapter also analyzes JavaScript, and its
+/// producers phrase evidence and advice as "TypeScript preview ...". A
+/// finding whose own language is JavaScript names JavaScript in the human
+/// block; TypeScript findings and every other language keep their text. JSON
+/// and agent contracts keep the producer strings byte-identical, because the
+/// adapter identity is part of those contracts (consumers match prefixes
+/// such as `TypeScript preview advisory:`).
+///
+/// Only an adapter-phrase `TypeScript` is renamed: a whole word, not part of
+/// `TypeScript/JavaScript` or `Bun/TypeScript`, whose next word or previous
+/// word is one of the adapter's own phrase words. Whitespace between the two
+/// words may include a wrap break, because this runs on the wrapped block;
+/// both names have the same length, so the wrap layout is unchanged.
+///
+/// Text the analyzed project wrote is never renamed: a backtick-quoted span,
+/// and every occurrence of the finding's own source values (changed
+/// expressions, owner, file, related test names, files and oracles, flow
+/// sinks and sink texts) that contain `TypeScript`. A source value that the
+/// renderer wraps across lines is protected per line only where a whole
+/// value line appears; that residual is limited to values over a line long.
+pub(super) fn name_finding_language(finding: &Finding, rendered: String) -> String {
+    if finding.language != Some(LanguageId::JavaScript) || !rendered.contains("TypeScript") {
+        return rendered;
+    }
+    const NAME: &str = "TypeScript";
+    const NEXT_WORDS: [&str; 6] = [
+        "preview",
+        "repair",
+        "evidence",
+        "test",
+        "discriminator",
+        "discriminators",
+    ];
+    const PREVIOUS_WORDS: [&str; 6] = [
+        "changed",
+        "complete-contract",
+        "heuristic",
+        "related",
+        "external",
+        "bounded",
+    ];
+    let protected = project_text_ranges(finding, &rendered, NAME);
+    let word_char = |c: char| c.is_alphanumeric() || c == '/' || c == '_';
+    let mut named = String::with_capacity(rendered.len());
+    let mut rest = rendered.as_str();
+    while let Some(at) = rest.find(NAME) {
+        let absolute = rendered.len() - rest.len() + at;
+        let (before, from) = rest.split_at(at);
+        let after = &from[NAME.len()..];
+        named.push_str(before);
+        let previous_text = named.trim_end();
+        let whole_word = !named.ends_with(word_char) && !after.starts_with(word_char);
+        let next_word = after
+            .trim_start()
+            .split(|c: char| !(c.is_alphanumeric() || c == '-'))
+            .next()
+            .unwrap_or("");
+        let previous_word = previous_text
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '-'))
+            .next()
+            .unwrap_or("");
+        let separated = after.starts_with(char::is_whitespace);
+        let previous_separated = named.ends_with(char::is_whitespace);
+        let adapter_phrase = (separated && NEXT_WORDS.contains(&next_word))
+            || (previous_separated && PREVIOUS_WORDS.contains(&previous_word));
+        let project_text = protected.iter().any(|range| range.contains(&absolute));
+        named.push_str(if whole_word && adapter_phrase && !project_text {
+            "JavaScript"
+        } else {
+            NAME
+        });
+        rest = after;
+    }
+    named.push_str(rest);
+    named
+}
+
+/// Byte ranges of `rendered` that quote the analyzed project's own text and
+/// contain `name`: backtick spans on one line, and occurrences of the
+/// finding's source values (#15325).
+fn project_text_ranges(
+    finding: &Finding,
+    rendered: &str,
+    name: &str,
+) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    for line_start in std::iter::once(0).chain(rendered.match_indices('\n').map(|(at, _)| at + 1)) {
+        let line = rendered[line_start..].split('\n').next().unwrap_or("");
+        let mut ticks = line.match_indices('`').map(|(at, _)| at);
+        while let (Some(open), Some(close)) = (ticks.next(), ticks.next()) {
+            if line[open..close].contains(name) {
+                ranges.push(line_start + open..line_start + close + 1);
+            }
+        }
+    }
+    let probe = &finding.probe;
+    let mut values: Vec<String> = vec![
+        probe.expression.clone(),
+        probe.location.file.display().to_string(),
+    ];
+    values.extend(probe.before.iter().cloned());
+    values.extend(probe.after.iter().cloned());
+    values.extend(probe.owner.iter().map(|owner| owner.0.clone()));
+    for test in &finding.related_tests {
+        values.push(test.name.clone());
+        values.push(test.file.display().to_string());
+        values.extend(test.oracle.iter().cloned());
+    }
+    values.extend(finding.flow_sinks.iter().map(|sink| sink.text.clone()));
+    values.extend(finding.changed_sink.iter().cloned());
+    values.extend(finding.observed_sink.iter().cloned());
+    for value in values.iter().filter(|value| value.contains(name)) {
+        for piece in std::iter::once(value.as_str()).chain(value.lines()) {
+            let piece = piece.trim();
+            if piece.contains(name) {
+                ranges.extend(
+                    rendered
+                        .match_indices(piece)
+                        .map(|(at, matched)| at..at + matched.len()),
+                );
+            }
+        }
+    }
+    ranges
 }
 
 pub(super) fn render_finding_with_shared_sections(
@@ -638,8 +1008,27 @@ pub(super) fn render_finding_with_shared_sections(
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
     files: Option<&[Option<std::path::PathBuf>]>,
-    plain_repair_card_wording: bool,
+    style: FindingBlockStyle<'_>,
 ) -> String {
+    name_finding_language(
+        finding,
+        render_finding_block(finding, config, root, wording, shared, files, style),
+    )
+}
+
+fn render_finding_block(
+    finding: &Finding,
+    config: &RiprConfig,
+    root: &Path,
+    wording: JsonPointerWording,
+    shared: Option<&super::shared::SharedSections>,
+    files: Option<&[Option<std::path::PathBuf>]>,
+    style: FindingBlockStyle<'_>,
+) -> String {
+    let FindingBlockStyle {
+        plain_repair_card_wording,
+        full_record_command,
+    } = style;
     let mut out = String::new();
     let severity = display_severity(finding, config);
     out.push_str(&format!(
@@ -666,10 +1055,18 @@ pub(super) fn render_finding_with_shared_sections(
     let before_text = finding.probe.before.as_deref();
     if let Some(before) = &finding.probe.before {
         out.push_str(&wrapped_fragment("  before: ", before));
+        // #15420: the old condition at the granularity of `after`, when the
+        // whole old line has one readable `if`/`while` head.
+        if let Some(condition) = crate::analysis::old_condition_of_whole_line(finding) {
+            out.push_str(&wrapped_fragment("          old condition: ", &condition));
+        }
     }
     if let Some(after) = &finding.probe.after {
         out.push_str(&wrapped_fragment("  after:  ", after));
         if let Some(note) = match_arm_head_only_note(finding, before_text, after, root) {
+            out.push_str(&note);
+        }
+        if let Some(note) = condition_only_note(finding, root) {
             out.push_str(&note);
         }
     } else {
@@ -716,7 +1113,17 @@ pub(super) fn render_finding_with_shared_sections(
     }
 
     if let Some(actionability) = preview_actionability_for(finding) {
-        push_preview_actionability(&mut out, &actionability);
+        // #18348 trims the blocked record for TypeScript/JavaScript, the
+        // languages its spec note covers; other preview languages keep it.
+        // The trimmed block points at the explain run's own scoped check.
+        let trimmed_full_record = full_record_command.filter(|_| {
+            wording == JsonPointerWording::ExplainNamesCheck
+                && matches!(
+                    finding.language,
+                    Some(LanguageId::TypeScript | LanguageId::JavaScript)
+                )
+        });
+        push_preview_actionability(&mut out, &actionability, trimmed_full_record);
     }
 
     out.push_str("\nStatic exposure\n");
@@ -726,6 +1133,15 @@ pub(super) fn render_finding_with_shared_sections(
         severity,
         finding.confidence
     ));
+    // `ripr explain` is where a reader asks "why this verdict"; give the
+    // plain-language reason the check digest gives, in the same words, next
+    // to the internal token instead of leaving the token unexplained.
+    // `--format human-full` keeps its integrator-facing block unchanged.
+    if wording == JsonPointerWording::ExplainNamesCheck
+        && let Some(line) = why_class_line(finding)
+    {
+        out.push_str(&format!("  {line}\n"));
+    }
     if let Some(line) = crate::domain::why_capped_line(&finding.confidence_basis, finding.language)
     {
         out.push_str(&format!("  {line}\n"));
@@ -767,6 +1183,19 @@ pub(super) fn render_finding_with_shared_sections(
             {
                 continue;
             }
+            // #18905: a reach-family static limitation's `Next:` names the
+            // route-specific recovery (call the returned closure, go through
+            // the public API, ...). The generic reach line above it would
+            // contradict it, for example by saying to call a nested function
+            // a test cannot name.
+            if *reason == crate::domain::StopReason::TransitiveReachUnresolved
+                && finding
+                    .static_limit_kind
+                    .as_ref()
+                    .is_some_and(is_reach_limitation)
+            {
+                continue;
+            }
             out.push_str(&format!("    Next: {}\n", reason.next_step()));
         }
     }
@@ -776,13 +1205,21 @@ pub(super) fn render_finding_with_shared_sections(
     // reader understands *why* ripr could not resolve the path. Fail-closed
     // disclosure only — `describe()` asserts no coverage.
     if let Some(static_limit_kind) = &finding.static_limit_kind {
+        let (description, next) = crate::domain::python_static_limit_guidance(&finding.missing)
+            .map(|(cause, next)| (std::borrow::Cow::Borrowed(cause), next))
+            .unwrap_or_else(|| {
+                (
+                    static_limit_kind.describe_for_family(&finding.probe.family),
+                    static_limit_kind.next_step_for_language(finding.language),
+                )
+            });
         out.push_str("\nStatic limitation\n");
         out.push_str(&format!(
             "  {} \u{2014} {}\n",
             static_limit_kind.as_str(),
-            static_limit_kind.describe_for_family(&finding.probe.family)
+            description
         ));
-        out.push_str(&format!("  Next: {}\n", static_limit_kind.next_step()));
+        out.push_str(&format!("  Next: {next}\n"));
     }
 
     // RIPR-SPEC-0115/0117: when a Rust reach limitation (on a no_static_path
@@ -831,17 +1268,14 @@ pub(super) fn render_finding_with_shared_sections(
         next_step_pushed = true;
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
     } else if let Some(card) = typescript_preview_card(finding) {
-        push_typescript_preview_card(&mut out, &card);
+        let explain = wording == JsonPointerWording::ExplainNamesCheck;
+        push_typescript_preview_card(&mut out, &card, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
-        push_typescript_repair_packet_field_note(&mut out, finding);
-        // ADR-0019 §83-86 bespoke path (Campaign 31 item 6): advisory-only,
-        // hard-pinned to never flip an authority flag. See perl_preview_card.rs
-        // `advisory_only_readiness()` + the invariant test. Decommissioned in
-        // the post-Phase-B PR.
-    } else if let Some(card) = perl_preview_card(finding) {
-        push_perl_preview_card(&mut out, &card);
+        push_typescript_repair_packet_field_note(&mut out, finding, explain);
+    } else if let Some((card, _)) = perl_preview_projection_for(finding) {
+        push_shared_preview_card(&mut out, &card);
     } else if let Some(placement) = finding
         .is_candidate_actionable()
         .then(|| repair_placement_from_evidence(finding))
@@ -856,9 +1290,11 @@ pub(super) fn render_finding_with_shared_sections(
             out.push_str(&format!("  pytest node: {node_id}\n"));
         }
         if finding.language == Some(LanguageId::Python) {
+            push_project_pytest_forms(&mut out, finding, root);
             if let Some(action) = rooted_pytest_action(finding, root) {
+                out.push_str(&format!("  verify (Bash): {action}\n"));
                 out.push_str(&format!(
-                    "  verify (Bash): {action} ({})\n",
+                    "  verify confidence: {}\n",
                     placement.verify_confidence
                 ));
             } else if let Some(raw) = manual_python_raw(finding) {
@@ -930,8 +1366,32 @@ fn limitation_detail_lines(finding: &Finding) -> Vec<(&'static str, &str)> {
     .collect()
 }
 
-fn push_preview_actionability(out: &mut String, actionability: &PreviewActionability) {
+/// `explain` (#18348) is the user's drill-in: for a blocked packet it keeps
+/// that the packet is not ready and why, and leaves the producer's internal record
+/// (authority token, gap state, category, missing field names, the analyzer's
+/// own next capability, raw evidence refs) to `--format human-full` and JSON.
+/// `trimmed_full_record` is the scoped `ripr check ... --format human-full`
+/// command that prints that record; `None` renders the record in full.
+fn push_preview_actionability(
+    out: &mut String,
+    actionability: &PreviewActionability,
+    trimmed_full_record: Option<&str>,
+) {
     out.push_str("\nPreview actionability\n");
+    if let Some(full_record_command) = trimmed_full_record
+        && !actionability.repair_packet_ready
+    {
+        out.push_str("  repair packet ready: false\n");
+        out.push_str(&format!(
+            "  why not actionable: {}\n",
+            actionability.why_not_actionable
+        ));
+        if let Some(unlock_condition) = &actionability.unlock_condition {
+            out.push_str(&format!("  unlock condition: {unlock_condition}\n"));
+        }
+        out.push_str(&format!("  full record: {full_record_command}\n"));
+        return;
+    }
     out.push_str(&format!(
         "  authority: {}\n",
         actionability.authority_boundary
@@ -1016,6 +1476,19 @@ fn push_raw_ref(out: &mut String, raw_ref: &PreviewRawEvidenceRef) {
     }
 }
 
+fn push_project_pytest_forms(out: &mut String, finding: &Finding, root: &Path) {
+    let Some(forms) = crate::output::python_repair_card::ProjectPytestRoute::from_finding(finding)
+        .and_then(|route| route.bound(root))
+    else {
+        return;
+    };
+    for (key, shell) in [("powershell", "PowerShell"), ("bash", "Git Bash")] {
+        if let Some(command) = forms["shells"][key].as_str() {
+            out.push_str(&format!("  verify from project ({shell}): {command}\n"));
+        }
+    }
+}
+
 fn push_python_repair_card(
     out: &mut String,
     card: &PythonRepairCard,
@@ -1059,9 +1532,11 @@ fn push_python_repair_card(
     if let Some(node_id) = &card.suggested_test_node_id {
         out.push_str(&format!("  pytest node: {node_id}\n"));
     }
+    push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
+        out.push_str(&format!("  verify (Bash): {action}\n"));
         out.push_str(&format!(
-            "  verify (Bash): {action} ({})\n",
+            "  verify confidence: {}\n",
             card.verify_command_confidence
         ));
     } else if let Some(raw) = manual_python_raw(finding) {
@@ -1095,7 +1570,7 @@ fn push_python_repair_card(
     }
 }
 
-fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) {
+fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, explain: bool) {
     out.push_str("\nTypeScript preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1235,7 +1710,20 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
         ));
     }
     if let Some(command) = &card.verify_command {
-        out.push_str(&format!("  verify: {command}\n"));
+        out.push_str(&format!(
+            "  verify: {}\n",
+            crate::output::python_repair_card::rooted_verify_display(
+                card.verify_cwd.as_deref(),
+                command
+            )
+        ));
+    }
+    // #18348: in `explain`, the Preview actionability block above already
+    // says a blocked packet is not ready and why; repeating it here (with the
+    // analyzer's own repair route) only restated internal state.
+    if explain && !card.repair_packet_ready {
+        push_card_limits(out, card);
+        return;
     }
     out.push_str(&format!(
         "  repair packet ready: {}\n",
@@ -1254,6 +1742,10 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
         ));
         out.push_str(&format!("  repair route: {}\n", card.repair_route));
     }
+    push_card_limits(out, card);
+}
+
+fn push_card_limits(out: &mut String, card: &TypeScriptPreviewCard) {
     out.push_str("  limits:\n");
     for limit in &card.limits {
         out.push_str(&format!("    - {limit}\n"));
@@ -1266,7 +1758,15 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
 ///
 /// RIPR-SPEC-0088 §PR8: the full work-packet is surfaced ONLY when
 /// `repair_packet_ready: true`; blocked findings get the named limitation.
-pub(crate) fn push_typescript_repair_packet_field_note(out: &mut String, finding: &Finding) {
+///
+/// `explain` (#18348) skips the blocked note unless it carries a target shape:
+/// its limitation repeats the Preview actionability block, and its "next
+/// capability needed" names analyzer work, not a step the user can take.
+pub(crate) fn push_typescript_repair_packet_field_note(
+    out: &mut String,
+    finding: &Finding,
+    explain: bool,
+) {
     // Only emit for TypeScript/JavaScript preview findings.
     if !matches!(
         finding.language,
@@ -1318,7 +1818,13 @@ pub(crate) fn push_typescript_repair_packet_field_note(out: &mut String, finding
             }
             // Verify + receipt commands
             if let Some(verify) = record.verification_commands.first() {
-                out.push_str(&format!("  verify: {verify}\n"));
+                out.push_str(&format!(
+                    "  verify: {}\n",
+                    crate::output::python_repair_card::rooted_verify_display(
+                        record.verify_cwd.as_deref(),
+                        verify
+                    )
+                ));
             }
             if let Some(receipt) = record.receipt_command.as_deref() {
                 out.push_str(&format!("  receipt: {receipt}\n"));
@@ -1346,26 +1852,33 @@ pub(crate) fn push_typescript_repair_packet_field_note(out: &mut String, finding
                     .unwrap_or_else(|| raw_why.to_string());
             let next_capability = evidence_value(finding, "evidence_needed_to_promote: ")
                 .unwrap_or("no further capability information");
-            out.push_str("\nTypeScript repair packet (advisory)\n");
-            out.push_str("  status: not actionable\n");
-            out.push_str(&format!("  limitation: {why}\n"));
             // #4105: when a record WAS projected but the shared validator kept
             // it ineligible, disclose the non-delegatable target shape so the
             // boundary stays visible without presenting a delegatable packet.
-            if let Some(shape) = maybe_record
+            let target_shape = maybe_record
                 .as_ref()
                 .and_then(|record| record.repair_route.as_ref())
                 .and_then(|route| route.assertion_shape.as_deref())
-                .filter(|shape| !shape.trim().is_empty())
-            {
+                .filter(|shape| !shape.trim().is_empty());
+            if explain && target_shape.is_none() {
+                return;
+            }
+            out.push_str("\nTypeScript repair packet (advisory)\n");
+            out.push_str("  status: not actionable\n");
+            if !explain {
+                out.push_str(&format!("  limitation: {why}\n"));
+            }
+            if let Some(shape) = target_shape {
                 out.push_str(&format!("  target shape (not delegatable): {shape}\n"));
             }
-            out.push_str(&format!("  next capability needed: {next_capability}\n"));
+            if !explain {
+                out.push_str(&format!("  next capability needed: {next_capability}\n"));
+            }
         }
     }
 }
 
-fn push_perl_preview_card(out: &mut String, card: &PerlPreviewCard) {
+fn push_shared_preview_card(out: &mut String, card: &PreviewCardProjection) {
     out.push_str("\nPerl preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1422,14 +1935,14 @@ fn push_perl_preview_card(out: &mut String, card: &PerlPreviewCard) {
         card.suggested_assertion
     ));
     out.push_str(&format!(
-        "  verify: {} (preview_fact_only_not_delegated)\n",
-        card.verify_command
+        "  verify: {} ({})\n",
+        card.verify_command, PREVIEW_VERIFY_STATUS
     ));
-    out.push_str("  receipt: preview_available_not_delegated\n");
+    out.push_str(&format!("  receipt: {}\n", PREVIEW_RECEIPT_STATUS));
     out.push_str(&format!("  confidence: {}\n", card.confidence));
     for raw_ref in &card.raw_evidence_refs {
         out.push_str("  raw evidence: ");
-        push_perl_raw_ref(out, raw_ref);
+        push_preview_card_raw_ref(out, raw_ref);
         out.push('\n');
     }
     if !card.stop_if.is_empty() {
@@ -1450,7 +1963,7 @@ fn push_perl_preview_card(out: &mut String, card: &PerlPreviewCard) {
     }
 }
 
-fn push_perl_raw_ref(out: &mut String, raw_ref: &PerlRawEvidenceRef) {
+fn push_preview_card_raw_ref(out: &mut String, raw_ref: &PreviewCardRawEvidenceRef) {
     out.push_str(&format!(
         "{} {}:{}",
         raw_ref.leg, raw_ref.file, raw_ref.line
@@ -1515,13 +2028,21 @@ fn partial_path_hint(ripr: &RiprEvidence) -> &'static str {
 /// `NoStaticPath` hints do.
 const NO_CALLING_TEST_HINT: &str = "no test is seen calling this change";
 const UNESTABLISHED_REACH_HINT: &str = "test reach to this change is not established";
+/// #15336: an `unrevealed` finding whose reach stage is weak sits under the
+/// summary's "reached but not noticed" bucket, so a bare "not established"
+/// contradicts it. Say what the weak reach is instead: a link by shared file
+/// or name, with no test confirmed to reach the change. Only a proximity-only
+/// reach summary supports that wording; any other weak reach keeps the bare
+/// "not established" hint rather than naming a link the evidence lacks.
+const UNREVEALED_WEAK_REACH_HINT: &str = "no test is confirmed to reach this change; related tests are linked only by a shared file or name";
 
-/// Whether the reach stage is callee-only evidence: every related test
-/// exercises the seam's converted callee and none invokes the changed
-/// owner. The summary prefix is the single-source marker shared with the
-/// producer (`analysis::classify::reach`).
-fn is_callee_only_reach(reach: &crate::domain::StageEvidence) -> bool {
-    reach.summary.starts_with(CALLEE_ONLY_REACH_PREFIX)
+/// Whether a weak reach stage comes from file or name proximity alone, read
+/// from the producer's shared summary marker.
+fn is_proximity_only_reach(reach: &crate::domain::StageEvidence) -> bool {
+    reach.state == StageState::Weak
+        && reach
+            .summary
+            .contains(crate::domain::PROXIMITY_ONLY_REACH_MARKER)
 }
 
 /// The macro the finding's "assertion not credited" note names, read back from
@@ -1583,14 +2104,14 @@ fn classification_hint(
     // weak-discriminator shortcut (#7330). Callee-only evidence explicitly
     // disclaims owner invocation even if its state were inconsistent (#7003).
     let callee_only = is_callee_only_reach(&ripr.reach);
-    if matches!(
-        class,
-        ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
-    ) && (ripr.reach.state != StageState::Yes || callee_only)
-    {
+    if reach_claim_is_unsupported(class, ripr) {
         return Some(
             if callee_only {
                 NO_CALLING_TEST_HINT
+            } else if *class == ExposureClass::ReachableUnrevealed
+                && is_proximity_only_reach(&ripr.reach)
+            {
+                UNREVEALED_WEAK_REACH_HINT
             } else {
                 UNESTABLISHED_REACH_HINT
             }
@@ -1683,392 +2204,13 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
 }
 
 #[cfg(test)]
-mod classification_hint_tests {
-    fn classification_hint(class: &ExposureClass, ripr: &RiprEvidence) -> Option<String> {
-        super::classification_hint(class, ripr, None)
-    }
-    use crate::domain::{
-        ASSERTION_CONTEXT_UNESTABLISHED, CALLEE_ONLY_REACH_PREFIX, Confidence, ExposureClass,
-        RevealEvidence, RiprEvidence, StageEvidence, StageState,
-    };
-
-    fn ripr(reach: StageState, observe: StageState) -> RiprEvidence {
-        let stage = |state: StageState| StageEvidence::new(state, Confidence::Low, "fixture");
-        RiprEvidence {
-            reach: stage(reach),
-            infect: stage(StageState::Yes),
-            propagate: stage(StageState::Yes),
-            reveal: RevealEvidence {
-                observe: stage(observe),
-                discriminate: stage(StageState::No),
-            },
-        }
-    }
-
-    fn callee_only_reach() -> StageEvidence {
-        StageEvidence::new(
-            StageState::Weak,
-            Confidence::Low,
-            format!("{CALLEE_ONLY_REACH_PREFIX}: observes_callee_outcome"),
-        )
-    }
-
-    #[test]
-    fn no_static_path_hint_names_the_missing_reach_not_an_output_trace() {
-        let hint = classification_hint(
-            &ExposureClass::NoStaticPath,
-            &ripr(StageState::No, StageState::No),
-        );
-        assert_eq!(
-            hint.as_deref(),
-            Some("no related test was found that reaches this change")
-        );
-    }
-
-    #[test]
-    fn no_static_path_hint_without_missing_reach_does_not_claim_no_test() {
-        let hint = classification_hint(
-            &ExposureClass::NoStaticPath,
-            &ripr(StageState::Weak, StageState::No),
-        );
-        assert_eq!(
-            hint.as_deref(),
-            Some("no static path from a related test to this change was found")
-        );
-    }
-
-    #[test]
-    fn reachable_unrevealed_hint_agrees_with_a_reaching_test() {
-        let hint = classification_hint(
-            &ExposureClass::ReachableUnrevealed,
-            &ripr(StageState::Yes, StageState::No),
-        );
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test reaches this change, but no assertion observes the changed behavior"
-            )
-        );
-        let partial = classification_hint(
-            &ExposureClass::ReachableUnrevealed,
-            &ripr(StageState::Yes, StageState::Weak),
-        );
-        assert!(
-            partial
-                .as_deref()
-                .is_some_and(|hint| !hint.contains("no related test")),
-            "a reaching test must never be described as absent: {partial:?}"
-        );
-    }
-
-    #[test]
-    fn infection_unknown_hint_claims_a_sink_only_when_propagation_is_yes() {
-        let mut evidence = ripr(StageState::Yes, StageState::Yes);
-        evidence.propagate = StageEvidence::new(StageState::Yes, Confidence::Medium, "x");
-        let reached = classification_hint(&ExposureClass::InfectionUnknown, &evidence);
-        assert_eq!(
-            reached.as_deref(),
-            Some(
-                "the change reaches something a test can check, but ripr could not tell which inputs would trigger it"
-            )
-        );
-        for state in [StageState::Unknown, StageState::Weak, StageState::No] {
-            evidence.propagate = StageEvidence::new(state.clone(), Confidence::Low, "x");
-            let hint = classification_hint(&ExposureClass::InfectionUnknown, &evidence);
-            assert!(
-                hint.as_deref()
-                    .is_some_and(|hint| !hint.contains("reaches a sink")),
-                "{state:?}: {hint:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn weakly_exposed_hint_names_the_incomplete_stage() {
-        // Rewalk W4: the boundary gap (infection weak, exact oracle present)
-        // used to read "partially complete — see full form for details".
-        let mut evidence = ripr(StageState::Yes, StageState::Yes);
-        evidence.reveal.discriminate = StageEvidence::new(StageState::Yes, Confidence::High, "x");
-        evidence.infect = StageEvidence::new(StageState::Weak, Confidence::Medium, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                // Assertion-level: the admitted relational case (#10916) has
-                // asserted inputs that evaluate differently, so an
-                // input-level claim would misstate the gap.
-                "a related test reaches this change, but no assertion tells the old and new behavior apart"
-            )
-        );
-
-        evidence.infect = StageEvidence::new(StageState::Yes, Confidence::High, "x");
-        evidence.reveal.observe = StageEvidence::new(StageState::Weak, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test reaches this change, but its assertions observe the result only loosely"
-            )
-        );
-
-        // Unknown is not established evidence, so the hint must not state
-        // the gap as fact.
-        evidence.reveal.observe = StageEvidence::new(StageState::Unknown, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test reaches this change, but whether its assertions observe the result is not established"
-            )
-        );
-        evidence.reveal.observe = StageEvidence::new(StageState::Yes, Confidence::High, "x");
-        evidence.infect = StageEvidence::new(StageState::Unknown, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test reaches this change, but static evidence cannot tell whether any test input tells the old and new behavior apart"
-            )
-        );
-    }
-
-    // #7003: a callee-only finding has no test seen calling the owner, so
-    // no hint may claim "reaches this change" for it — not the
-    // missing-discriminator sentence, not the partial-path hint, not the
-    // unrevealed hint.
-    #[test]
-    fn callee_only_hint_never_claims_a_reaching_test() {
-        let mut evidence = ripr(StageState::Weak, StageState::Yes);
-        evidence.reach = callee_only_reach();
-        evidence.reveal.discriminate = StageEvidence::new(StageState::Weak, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-
-        evidence.reveal.discriminate = StageEvidence::new(StageState::Yes, Confidence::High, "x");
-        evidence.infect = StageEvidence::new(StageState::Weak, Confidence::Medium, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-
-        let mut unrevealed = ripr(StageState::Weak, StageState::No);
-        unrevealed.reach = callee_only_reach();
-        let hint = classification_hint(&ExposureClass::ReachableUnrevealed, &unrevealed);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-
-        unrevealed.reveal.observe = StageEvidence::new(StageState::Weak, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::ReachableUnrevealed, &unrevealed);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-    }
-
-    // #7055 A2: the unestablished-assertion arm is a reach claim ("a related
-    // test asserts here") and must fall back for callee-only evidence the
-    // same way the sibling `observe == No` arm does.
-    #[test]
-    fn callee_only_unestablished_assertion_falls_back_to_no_calling_test_hint() {
-        let mut unrevealed = ripr(StageState::Weak, StageState::No);
-        unrevealed.reach = callee_only_reach();
-        unrevealed.reveal.observe = StageEvidence::new(
-            StageState::No,
-            Confidence::Low,
-            ASSERTION_CONTEXT_UNESTABLISHED,
-        );
-        let hint = classification_hint(&ExposureClass::ReachableUnrevealed, &unrevealed);
-        assert_eq!(hint.as_deref(), Some("no test is seen calling this change"));
-        assert!(
-            hint.as_deref()
-                .is_some_and(|hint| !hint.contains("a related test asserts here")),
-            "callee-only must not imply a reaching test: {hint:?}"
-        );
-
-        // Negative: owner-reaching unestablished assertion keeps the
-        // assertion guidance without inventing a macro identity.
-        let mut reaching = ripr(StageState::Yes, StageState::No);
-        reaching.reveal.observe = StageEvidence::new(
-            StageState::No,
-            Confidence::Low,
-            ASSERTION_CONTEXT_UNESTABLISHED,
-        );
-        let hint = classification_hint(&ExposureClass::ReachableUnrevealed, &reaching);
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test asserts here, but ripr could not establish that the assertion runs and is the intended standard assertion macro"
-            )
-        );
-    }
-
-    // #8927: a refused `assert!` on an effect probe must not be described as
-    // the standard `assert_eq!`; the hint names the macro the refusal names.
-    #[test]
-    fn unestablished_assertion_hint_names_the_refused_macro() {
-        let mut reaching = ripr(StageState::Yes, StageState::No);
-        reaching.reveal.observe = StageEvidence::new(
-            StageState::No,
-            Confidence::Low,
-            ASSERTION_CONTEXT_UNESTABLISHED,
-        );
-        let hint = super::classification_hint(
-            &ExposureClass::ReachableUnrevealed,
-            &reaching,
-            Some("assert"),
-        );
-        assert_eq!(
-            hint.as_deref(),
-            Some(
-                "a related test asserts here, but ripr could not establish that the assertion runs and is the standard `assert!`"
-            )
-        );
-        let hint = super::classification_hint(
-            &ExposureClass::ReachableUnrevealed,
-            &reaching,
-            Some("assert_eq"),
-        );
-        assert!(hint.is_some_and(|hint| hint.ends_with("the standard `assert_eq!`")));
-    }
-
-    // #7330: generic weak reach must not produce a "reaches this change" hint
-    // through partial_path_hint (trait-shadow and similar weak_token_substring
-    // witnesses).
-    #[test]
-    fn generic_weak_reach_never_claims_reaching_test_in_partial_path_hint() {
-        let mut evidence = ripr(StageState::Weak, StageState::No);
-        evidence.reach = StageEvidence::new(
-            StageState::Weak,
-            Confidence::Low,
-            "No test is seen calling render; tests share only its file or a name token: render_is_empty",
-        );
-        for class in [
-            ExposureClass::WeaklyExposed,
-            ExposureClass::ReachableUnrevealed,
-        ] {
-            let hint = classification_hint(&class, &evidence);
-            assert_eq!(
-                hint.as_deref(),
-                Some("test reach to this change is not established"),
-                "{class:?}"
-            );
-            assert!(
-                hint.as_deref()
-                    .is_none_or(|hint| !hint.contains("reaches this change")),
-                "{class:?}: {hint:?}"
-            );
-        }
-    }
-
-    // #7330: weak discriminator evidence must not bypass weak reach.
-    #[test]
-    fn non_callee_weak_reach_with_weak_discriminator_does_not_claim_reach() {
-        let mut evidence = ripr(StageState::Weak, StageState::Yes);
-        evidence.reach = StageEvidence::new(
-            StageState::Weak,
-            Confidence::Low,
-            "No test is seen calling discounted_total; tests share only its file or a name token: neighbour",
-        );
-        evidence.reveal.discriminate = StageEvidence::new(StageState::Weak, Confidence::Low, "x");
-        let hint = classification_hint(&ExposureClass::WeaklyExposed, &evidence);
-        assert_eq!(
-            hint.as_deref(),
-            Some("test reach to this change is not established")
-        );
-    }
-}
+mod classification_hint_tests;
 
 #[cfg(test)]
-mod trim_field_period_tests {
-    use super::trim_field_period;
-
-    #[test]
-    fn strips_a_single_trailing_period() {
-        assert_eq!(
-            trim_field_period("add a co-located test so an assertion can notice if it is wrong."),
-            "add a co-located test so an assertion can notice if it is wrong"
-        );
-    }
-
-    #[test]
-    fn keeps_ellipsis_and_abbreviation_dots() {
-        // Gemini review on #8096: trim_end_matches('.') also ate ellipses.
-        assert_eq!(
-            trim_field_period("TypeScript preview advisory: ..."),
-            "TypeScript preview advisory: ..."
-        );
-        assert_eq!(trim_field_period("ends with two.."), "ends with two..");
-        assert_eq!(trim_field_period("no period"), "no period");
-    }
-}
+mod trim_field_period_tests;
 
 #[cfg(test)]
-mod next_step_prefix_tests {
-    use super::next_step_prefix;
-
-    #[test]
-    fn nested_producer_label_renders_with_dash() {
-        // #7755: "Next step: TypeScript preview advisory: ..." stacks two colons.
-        assert_eq!(
-            next_step_prefix("TypeScript preview advisory: changed behavior is observed"),
-            "  Next step — "
-        );
-        assert_eq!(
-            next_step_prefix("Static limit `unsupported_syntax`: malformed input"),
-            "  Next step — "
-        );
-    }
-
-    #[test]
-    fn plain_prose_and_late_colon_keep_the_colon_form() {
-        assert_eq!(
-            next_step_prefix("add a co-located test that reaches the changed behavior"),
-            "  Next step: "
-        );
-        // A colon deep in the sentence is prose, not a leading label.
-        let late = format!(
-            "verify the assertion observes the boundary: {}",
-            "word ".repeat(12)
-        );
-        assert_eq!(next_step_prefix(&late), "  Next step: ");
-    }
-}
+mod next_step_prefix_tests;
 
 #[cfg(test)]
-mod one_line_tests {
-    use super::{LINE_BUDGET, one_line};
-
-    #[test]
-    fn one_line_closes_a_long_open_code_span_instead_of_dropping_it() {
-        // #4411 review: cutting before a long span's backtick reduced
-        // "see `xxxx…` then" to "see…".
-        let text = format!("see `{}` then", "x".repeat(200));
-        let rendered = one_line(&text);
-        assert!(rendered.starts_with("see `xxxx"), "{rendered}");
-        assert!(rendered.ends_with("…`"), "{rendered}");
-        assert_eq!(rendered.matches('`').count() % 2, 0, "{rendered}");
-    }
-
-    #[test]
-    fn one_line_truncates_at_a_word_boundary() {
-        // Rewalk W4: the Python digest cut "places amount" to "places amo…".
-        let text = format!("{} places amount at the boundary", "word ".repeat(34));
-        let rendered = one_line(&text);
-        assert!(rendered.ends_with("places…"), "{rendered}");
-        assert!(rendered.chars().count() <= LINE_BUDGET + 1);
-    }
-
-    #[test]
-    fn one_line_never_leaves_a_code_span_open() {
-        // Rewalk (TypeScript): the safe-next-action reason ended
-        // "the observed call input `discountedTotal(…" with an open span.
-        let text = format!(
-            "{}missing discriminator `amount == DISCOUNT_THRESHOLD` is absent",
-            "word ".repeat(29)
-        );
-        let rendered = one_line(&text);
-        assert_eq!(rendered.matches('`').count() % 2, 0, "{rendered}");
-        assert!(rendered.ends_with("missing discriminator…"), "{rendered}");
-    }
-
-    #[test]
-    fn one_line_cuts_an_unbroken_token_hard() {
-        let rendered = one_line(&"x".repeat(LINE_BUDGET + 20));
-        assert_eq!(rendered.chars().count(), LINE_BUDGET + 1);
-        assert!(rendered.ends_with('…'));
-    }
-}
+mod one_line_tests;

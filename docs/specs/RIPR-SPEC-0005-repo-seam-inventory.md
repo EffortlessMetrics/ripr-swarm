@@ -94,10 +94,20 @@ One exception is bounded to the owner's own crate (#14036): in an integration
 test that is a test-crate root of the root package, `krate::Type::ctor(..)`
 reads as the owner's type only when `krate` is the root package's library
 identifier, the changed owner is a method of a top-level `impl` of a library file (a
-function-local or inline-module namesake type is not), a constructor of that type is indexed, and
+function-local or inline-module namesake type is not), a constructor of that type is indexed,
+exactly one type of that name is indexed in the workspace (#14083: with `mod a; mod b; pub use b::Rng;`
+the path names `b::Rng`, so a changed `a::Rng` method gets no direct call; two same-named types
+fail closed to a name-only relation even when the path is the owner's), and
 neither the file nor the test body declares, imports, renames or globs `krate`.
 A foreign crate, a shadowing module, a renamed crate and a test module child
 keep the refusal above.
+A bare tuple-constructor head (`Wrap(4).doubled()`) is not the owner's type
+when the owner's `impl` is not a root item of the test's file and that file
+declares its own root `struct`, `enum` or `union` of the name (#18930): a
+root item shadows any glob import, so the head is the file's type and the
+test never runs the owner. A file that also names the type in a non-glob
+`use` keeps the existing reading, since such an import can only sit in a
+nested module. The rule only withholds the direct relation.
 Bare generic annotations retain function-pointer, associated-type and
 const-expression arguments; punctuation inside those arguments cannot truncate
 the type or hide a qualified trailing path.
@@ -136,7 +146,7 @@ A before/after pair with different inclusion policy is not comparable.
 Classified cache reuse binds the effective typed producer-consumed configuration
 through the same canonical identity as repo-exposure artifacts. Changing an oracle
 strength while retaining identical raw configuration text, including absent text,
-invalidates full, compact and count facts. Content-read, fingerprint-rebuilt and
+invalidates full classified and count facts. Content-read, fingerprint-rebuilt and
 current-input export keys agree on that identity. Raw configuration text remains
 an additional conservative invalidator; parser file facts remain oracle-policy-independent.
 
@@ -191,7 +201,7 @@ not restore the disproven relation.
 
 Full evidence carries the indexed test target. Compact evidence intentionally
 omits target details and preserves the five stage states and contradiction count.
-Classified full and compact cache generations change with these semantics.
+Classified full cache generations change with these semantics.
 Persisted entries also bind the producing analyzer's source identity and compiled
 language feature set. Equal numeric generations do not authorize reuse between
 different repair builds or language configurations. Admission checks that identity
@@ -222,6 +232,13 @@ CR shifts nothing while each CRLF pair before the seam shifts the hashed
 coordinate by one. The stored raw offset keeps rendering, span geometry and
 placement indexed to the actual file bytes; only the ID reads the normalized
 coordinate.
+When two seams of one file, owner and kind start at the same origin (a
+one-line `a > 0 && b < 3` condition and its first comparison `a > 0`), the
+one with the shortest expression keeps the origin-only coordinate. Each
+enclosing seam hashes `origin+extent`, where the extent counts the
+non-whitespace characters of its expression, so both seams stay in the
+inventory with distinct IDs (#16996). A seam that shares no origin never uses
+the extended form, so its ID is unchanged.
 5. **Hash**: a deterministic hash (e.g. FxHash) of the concatenation of the
 above fields, encoded as a fixed-length lowercase hex string.
 
@@ -289,8 +306,33 @@ evidence stage, including value-insensitive direct-call activation. An unused
 The older unsuffixed ordinary rows and general resolver are unchanged. An
 off-boundary value, opaque input or shadowed library name cannot borrow the exact
 boundary's strong grade.
-Full, sharded and compact classified cache generations change with this
-reader; old classifications cannot satisfy a warm read (#10839).
+Full and sharded classified cache generations change with this reader; old
+classifications cannot satisfy a warm read (#10839).
+
+### Owner Opt-Outs (#14139, #15000)
+
+The repo-scope formats (`repo-exposure-*`, `repo-seams-*`, `repo-badge*`)
+withhold a seam whose owner cargo-mutants would skip: the owner function
+carries `#[mutants::skip]` (directly or through `cfg_attr`), or it sits inside
+an `impl` block, `trait` block, inline module or function that carries it, or
+in a file whose inner `#![mutants::skip]` skips it. The decision is the one
+diff scope applies to findings (`owner_opt_out::decide_in_file`,
+RIPR-SPEC-0450), made once per production file at extraction, so `ripr check`
+and the repo formats withhold the same owners. It shares diff scope's
+fail-closed rules: only parser-backed attributes count, an owner the parsed
+tree does not name exactly once on its `fn` line gets no enclosing scope, and a
+`#[mutants::skip] mod name;` declaration is not followed into the module's own
+file. Repo scope adds one rule of its own, from its line-based owner lookup: a
+seam on a line another function starts or ends on keeps reporting. A same-named owner outside the skipped scope keeps its seams. Withheld
+seams leave every count and are disclosed in `owner_opt_outs`
+(`docs/OUTPUT_SCHEMA.md`, "Repo scope owner opt-outs").
+
+Evidence: `crates/ripr/tests/repo_scope_enclosing_mutants_skip.rs` drives the
+built binary once per enclosing kind (impl, trait, inline module, file) against
+a byte-identical baseline, checks that diff and repo scope agree on the
+skipped owner and its sibling with and without the attribute, and pins the
+out-of-line `mod` bound in both scopes; `owner_opt_out.rs` unit tests pin the
+same decision on parsed facts.
 
 ### Static-Language Boundaries
 
@@ -337,7 +379,26 @@ what test is missing and why:
   diff-mode rule, `weak` when something could run the owner unseen (a
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
-  `strongly_gripped` from them (#5335)
+  `strongly_gripped` from them (#5335). For a free function, a mention on a
+  line that starts with a plain `//` (with no `*/`, `"` or `\` before the
+  mention and no `\` continuation above, which could make the line code
+  inside a block doc comment), or on a doc-comment line directly after one
+  opening backtick (`` /// See `kb()` ``, `` [`crate::kb()`] ``; a backtick is
+  not a Rust token, so such a name is never code, in or out of a doctest),
+  names nothing that can run, and a primitive-type spelling with no call
+  paren where a type stands (`-> f32`, `as f32`, `x: f32 =`, `Vec<f32>`,
+  `f32::MAX`) does not name a function called `f32`; a call in any position
+  (`x < f32()`), any turbofish (`f32::<T>`), a spelling with a comment
+  directly before or after it, every other doc-line mention (prose without
+  the backtick as much as a doctest call), a string or block-comment line
+  that does not start with `//`, a comment trailing code and every other position still count (#19141). A
+  test whose name or file matches
+  the owner keeps that proximity relation even when it also captures a call
+  to a wrapper seam's converted callee: the callee call runs the callee, not
+  the wrapper, so it must not lift a proximity test onto the callee-only
+  `weak` reach path (#5335). Only a test with no name or file signal relates
+  as `seam_callee_call`, and a call whose explicit qualifier names a
+  different module than the wrapper's callee does not count as that callee.
 - activate evidence: does any test supply the triggering input?
 - propagate evidence: does the test observe the changed state downstream?
 - observe evidence: does the test assert on the visible sink?
@@ -434,6 +495,23 @@ against that module's own items only, so `mod core { pub use core::*; }` does
 not shadow the real root and no longer makes every assertion macro ambiguous
 workspace-wide; a binding of the root name in that module, or an item-position
 macro call that may emit one, keeps the whole-file refusal.
+
+An `extern crate` alias from one standard crate to another standard name
+(`extern crate core as std;`, the common `no_std` shim, or
+`extern crate std as core;`) is not a macro-binding site: every macro it can
+bring is the standard one (#14390). The exemption holds only while the
+manifest proves the aliased crate is the standard one, so a Cargo-renamed
+`core`, an `alloc` alias (which has no such proof) and an alias of any other
+crate (`extern crate other as std;`) still refuse.
+
+`#[macro_use] extern crate std;` or `#[macro_use] extern crate core;` (the
+`no_std` crate's `std` feature gate) is not a macro-binding site either: the
+macros it imports are the standard ones the prelude supplies (#17106). The
+same manifest proof applies, so `alloc`, a Cargo-renamed `core` and any other
+crate keep the refusal. A binding site in an integration test, bench or
+example root that Cargo's automatic discovery makes a crate stays in that
+crate, as a binary root's does: no crate can depend on such a target, so a
+wrapper macro there cannot rebind an assertion macro in the library's tests.
 
 ### Constructor-field observation linkage
 
@@ -594,7 +672,12 @@ headline seam-native unresolved-gap count.
 
 ## Test Mapping
 
-Tests for this spec will be added as the implementation work items land:
+The inventory tests check identity across line endings and traversal order.
+
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::inventory_seam_ids_are_stable_across_crlf_and_lf_line_endings`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::given_same_files_in_different_walk_order_when_repo_inventory_runs_then_seam_ids_are_stable`
+
+The original work items grouped tests by concern.
 
 - `analysis/repo-seam-model-v1`: unit tests for `SeamId` stability,
 `SeamKind` round-trips, `RequiredDiscriminator` construction.
@@ -606,8 +689,8 @@ against fixture repos.
   owner-result field observation completes the producer-owned missing
   `field_value` fact after known activation; exact field equality stays
   already-gripped; wrapper, helper-transfer, shadow, reassignment, sibling
-  field, token coincidence, unknown activation, failed target authority,
-  mutable field borrow, assertion-message-only field credit, assertion-local
+  field (as a weak observation), token coincidence, unknown activation,
+  failed target authority, mutable field borrow, assertion-message-only field credit, assertion-local
   shadow, and same-name local or imported callees stay non-ready. A grouped
   nested-`super` import of the unique owner completes the route; a foreign
   module, cfg-ambiguous same-name pair, or leading `::` extern-prelude import
@@ -615,6 +698,34 @@ against fixture repos.
   refused DirectOwnerCall related test does not fall through to a Proposed
   target; an advisory related observer does not block an independently
   admitted proposal.
+  When the only related test binds the direct owner result once, every
+  other mention of the binding is a plain `binding.<other_field>` read
+  ended by a closing delimiter, a separator or a comparison, logical or
+  arithmetic operator (a call, turbofish, index, assignment, cast, further
+  `.` chain or `..binding` struct-update base refuses), at least one such
+  read appears in the condition of an `assert!` or in the compared
+  operands of an `assert_eq!` or `assert_ne!` that starts on a line after
+  the binding (appearing there, not deciding the assertion), and the test
+  never reads the changed field (#13700), the same fact completes the
+  route if the field's declared visibility reaches that test file (the
+  binding's name in a string literal, a comment, a format or message
+  argument, a `debug_assert!` or another value's field is not such a read;
+  a sibling-field-only
+  assertion is such a test, and an integration test's `use package::owner`
+  import counts when the shared call-identity authority settles it on the
+  owner); a strong or aliased read, a second candidate test, a binding passed
+  elsewhere, shadowed or format-captured, any other mention of the owner's
+  name in the test (a second call compared whole or snapshotted), a `use`
+  alias of the owner anywhere in the test file, a changed field outside the
+  owner's top-level return construction (a nested record such as
+  `Wrapper { inner: Inner { .. } }`), an owner name imported from
+  a rival module or crate, and a field the test file cannot name stay
+  non-ready, as do a changed literal returned from an `async`, `const`,
+  `try` or `gen` block inside the owner and a declared return type that only
+  aliases the constructed struct. Only the test body is scanned: a helper,
+  constant, macro or trait delegation defined outside it that calls the
+  owner is not seen, and neither is an alias re-exported from the
+  production crate (`pub use config::default_config as dc;`).
 - `analysis/related-test-ranking-v2-stabilization`: tests that direct owner
 calls outrank weaker relationship signals, strong oracles outrank smoke-only
 oracles inside the same relation, activation-value overlap breaks remaining
@@ -630,12 +741,15 @@ value grip.
 - `analysis/repo-ripr-classification-v1`: tests for `SeamGripClass`
 classification rules and headline mapping.
 - Weak grip requires established activation:
-  `seam_classification.rs::given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip`
+  `crates/ripr/src/analysis/seam_classification/tests.rs::given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip`
   pins both directions of the rule, and
   `test_grip_evidence/tests.rs::boundary_with_unobserved_activation_is_activation_unknown_and_keeps_its_hint`
   pins it end to end from source.
 
 ## Implementation Mapping
+
+- `crates/ripr/src/analysis/seams.rs` defines seam evidence.
+- `crates/ripr/src/analysis/seam_inventory.rs` builds the inventory.
 
 Planned implementation work items (historical; retired from `.ripr/goals/active.toml` in #1701):
 

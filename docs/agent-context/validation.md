@@ -35,7 +35,7 @@ failure until reconciled.
 PowerShell example, without a pipeline that obscures the native status:
 
 ```powershell
-& cargo xtask check-agent-skills
+& cargo policy check-agent-skills
 $commandExit = $LASTEXITCODE
 if ($null -eq $commandExit) { throw 'Native command exit status missing' }
 if ($commandExit -ne 0) { throw "Cargo exited $commandExit" }
@@ -73,6 +73,75 @@ must `create_dir_all` that root before an exclusive `create_dir` of the child;
 a bare `create_dir` fails with ENOENT and names no path (`agent_stub_compiles`,
 #6712).
 
+## Parallel local Cargo proofs
+
+Two worktrees that compile into one effective Cargo output directory can reuse
+each other's fresh rlibs. Cargo freshness is mtime-based, so an artifact built
+from another worktree's revision can look current and produce phantom
+`E0432`/`E0063`/`E0560` errors or stale passes (#16372, #18026). A shared
+directory on Windows also queues commands behind one file lock that is not
+FIFO, so a deep queue can starve a single waiter for hours.
+
+Allocate one private directory per worktree before the first compile:
+
+```bash
+export CARGO_TARGET_DIR="$HOME/tgt/<worktree-name>"
+cargo xtask check-parallel-build-dir
+```
+
+Verified with `cargo metadata` on Cargo 1.100.0: `CARGO_TARGET_DIR` moves the
+final artifacts, and with no separate `build.build-dir` the reported
+`build_directory` follows it. A separate build directory can exist only when
+one is configured elsewhere (`CARGO_BUILD_BUILD_DIR`, `build.build-dir` in a
+config file such as the global `~/.cargo/config.toml`); in that case also set
+`CARGO_BUILD_BUILD_DIR` to a private directory, and the guard checks both
+reported directories. The `{workspace-path-hash}` template is accepted by that
+setting in 1.100.0 (it expands to a per-workspace-path directory), but this
+guard resolves only the directory Cargo reports. Create the workspace-local
+`target/` directory too when the linker temp redirect applies (see above).
+
+`cargo xtask` compiles the xtask binary into the effective target directory
+before the guard runs, so that first compile already uses whatever directory is
+set. Run the guard from a prebuilt xtask binary, or with the private directory
+already exported, as above.
+
+`cargo xtask check-parallel-build-dir` is the guard. It reads
+`cargo metadata --format-version 1 --no-deps --offline` (`workspace_root`,
+`target_directory`, `build_directory`) and `git worktree list --porcelain`,
+canonicalizes every path so a symlink or junction is judged by its destination,
+and refuses when the effective target or build directory
+
+- lies inside another registered worktree, including its default `target/`;
+- contains a registered worktree, such as a shared `~/wt`; or
+- lies outside every worktree and its `.ripr-build-dir-owner` marker names a
+  different live checkout: an existing directory inside a registered worktree
+  or inside any Git checkout, such as a separate clone (the message names the
+  marker file to delete if the claim is wrong). A marker naming a directory
+  that is gone or is not inside a Git checkout is stale: the directory is re-claimed and the
+  command says so. A passing external directory is claimed by hard-linking a
+  complete marker into place, so only one of two racing worktrees wins and a
+  later worktree pointed at it is refused. On a filesystem without hard links
+  the claim falls back to an exclusive create.
+
+Run it in the same environment as the proof, before compiling. It is an
+operator helper and is not part of `cargo xtask precommit`: it spawns
+`cargo metadata` and `git`, and a single checkout has nothing to guard. Its
+tests run with
+`cargo test -p xtask --bin xtask parallel_build_dir`. Two negative controls
+bind the refusals to their checks: the shared-directory fixture is accepted
+when the path identity check is replaced by one that never matches, and the
+marker fixture passes until the marker names a live foreign owner.
+
+Limits: outside registered worktrees the guard knows only the markers it wrote
+itself, so a clone that never ran the guard is not detected when it shares an
+external directory. Reclaiming a stale marker while three worktrees claim the
+same directory at once can leave two of them believing they own it; the losing
+reclaimer reports the collision. It does not stop a build that
+overrides the directory after the check. Native Windows (junction aliases,
+runner environment) has not had a leaf run of this procedure; that gap stays
+open on #18026 until one is recorded. Linux symlink aliasing is covered by the
+unit tests.
+
 ## Owned background work
 
 Bind a background command to its task/session handle, candidate identity and
@@ -105,6 +174,63 @@ claim. For `check-fast`, independently verify the diff selector and base before
 using it as evidence. An empty or failed selector is not proof that nothing
 needs testing.
 
+On a host with less than 24 GiB of memory and more than one CPU, local
+`precommit` runs its Clippy and `covered_by` Cargo children with
+`CARGO_BUILD_JOBS=1` and says so; set `CARGO_BUILD_JOBS` yourself to override.
+In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
+limit at the default job count and once at two jobs (#13705).
+`CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
+
+### Lib unit tests on a small host
+
+The `ripr` lib test target is one rustc unit that peaks near 14 GB, so a 15 GB
+container cannot build it whole without help (#12726, #17707). Two routes fit.
+
+**One area, no swap (fastest).** Name the area you changed in
+`RIPR_LIB_TEST_AREAS`. The build then compiles the library, the shared test
+helpers and only that area's test modules:
+
+```bash
+RIPR_LIB_TEST_AREAS=lsp CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib -- lsp::
+RIPR_LIB_TEST_AREAS=analysis::language::python,output CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib
+```
+
+A value is a module path. It selects every area inside it (`analysis` selects
+all `analysis::..` areas, which may not fit) or the area containing it
+(`lsp::diagnostics` selects `lsp`). An area is a test file's module path cut to
+one segment, two under `analysis` and three under `analysis::language` and
+`analysis::classify`. `none` builds only the shared helpers. An unknown value
+is a build error. Cargo prints a `partial lib tests` warning on every such
+build: it is focused proof of the named areas, not the whole lib suite, which
+still runs unset in hosted CI and the merge queue. Changing the variable
+rebuilds only `ripr`, not its dependencies.
+
+**Whole suite, with swap.** For the full lib suite, or a step that builds it
+(`cargo xtask check-file-policy`, full `precommit`), add an 8 GB swap file
+first. It uses 8 GB of the session's disk allowance, and it does not survive a
+session restart (run `swapon /swapfile` again):
+
+```bash
+fallocate -l 8G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib
+```
+
+Measured on a 4-core, 15 GB container at `-j1`, warm dependencies:
+
+| Build | rustc peak | Build time | Tests |
+| --- | --- | --- | --- |
+| whole target, no swap | stopped at 13.1 GB | (killed) | none |
+| whole target, 8 GB swap | 13.9 GB, about 2.3 GB swapped | about 7 min | 22,414 in about 3.5 min |
+| one area (`output`, the largest) | 10.1 GB | about 4 min | 3,428 in 8 s |
+| shared helpers only (`none`) | 8.8 GB | about 3.5 min | 1,963 |
+
+Give a new `#[cfg(test)]` module file its area gate as its first line. Without
+it the file still compiles, but in every partial build, so it adds memory to
+all of them. `cargo xtask check-architecture` prints a note with the exact line
+for each ungated file. It refuses a gate with the wrong area, and a gate on a
+file that is not a test module. A helper that other areas use goes in
+`policy/lib-test-area-shared.txt` instead.
+
 ### Local mirror of the required hosted gate
 
 Hosted CI is requested late (merge-ready), so the coding session carries the
@@ -116,13 +242,14 @@ PR-native continuation record's `Validation:` line (see
 
 | Hosted step | Local command | Notes |
 | --- | --- | --- |
-| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. |
-| Evidence promotion honesty | `cargo xtask check-evidence-promotion-honesty` | Not part of `precommit`; run when evidence promotion changes. |
+| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. A selector for a package the diff cannot reach (nothing changed in its directory or in a file it compiles through `#[path]`/`include!`) is not built either; its row says `package_unreached_by_local_change` (#14201). Hosted `ci-policy` and `cargo xtask check-file-policy` always build and list. |
+| Evidence promotion honesty | `cargo xtask check-evidence-promotion-honesty` | Before push, `cargo xtask proof preflight` checks committed evidence against the selected target. Run the full gate when evidence promotion changes. Before requesting `merge-ready` for a corpus or analyzer schema change, run the [composed-PR currentness check](../MERGE_FLOW.md#installed-label-request-procedure). |
 | Strict all-features RIPR Clippy | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` | Lints optional-feature code as well as type-checking it. The default workspace pass below retains disabled-feature branches. The hosted run has no separate `cargo check --workspace --all-targets` step; Strict Clippy builds the same units (#10341). |
 | Strict workspace Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | Hosted always runs the full workspace. |
-| Required Rust tests | `cargo nextest run -p <impacted package>` | Hosted runs `cargo nextest run --workspace --profile ci`. A `-p` run is focused proof, not that run; `cargo-nextest` may need installing, and `.config/nextest.toml` lists `--skip` filters for the slow LSP tests. |
+| Strict Rust-only ripr library Clippy | `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings` | `cargo xtask precommit` runs it whenever it lints `ripr` (#19956); run it by hand after `check-fast`, which does not. It catches code used only by a preview language (#14263). The hosted run carries it in shard 2 of `rust-test-shards.yml`; routes that run tests in `rust-gates.yml` run it there. Library only: Rust-only test targets still warn. |
+| Required Rust tests | `cargo nextest run -p <impacted package>` | Hosted runs `cargo nextest run --workspace --profile ci`. A `-p` run is focused proof, not that run; `cargo-nextest` may need installing, and `.config/nextest.toml` lists `--skip` filters for the slow LSP tests. Its default profile ends a hung test as a named `TIMEOUT` after ten minutes. |
 | Doctests | `cargo test --workspace --doc` | Nextest does not run doctests. |
-| Golden, fixture, verdict contracts | `cargo xtask goldens check`, `cargo xtask fixtures`, `cargo xtask verdict-corpus check-all` | Run when output, fixtures or analysis change. |
+| Golden, fixture, verdict contracts | `cargo xtask goldens check-with-fixtures`, `cargo xtask verdict-corpus check-all` | The combined command runs both golden and fixture obligations from one evaluation and retains both reports. Run when output, fixtures or analysis change. `cargo xtask precommit` runs `goldens check` when the diff touches an output surface, a fixture expectation or production analysis source (#19956). |
 | User-text plain-language gate | `cargo xtask check-user-text` | Runs inside `precommit` and the hosted gate (`--tree`). Run it with `main` fetched: a red `new path, 0 at the merge-base` on a new fixture golden is a dependency, not a fixture bug — see [PR automation](../PR_AUTOMATION.md#user-text-ordering-rule-for-new-fixture-goldens). |
 
 Do not report a row as passed unless it ran to a zero native exit status on the
@@ -157,7 +284,12 @@ developed on Windows and Linux but continuously validated on Linux only, and
 the advisory Windows lane deliberately runs no golden gate and no blessing —
 a Windows lane that blessed or checked goldens would institutionalize the
 #2337 drift it exists to catch (`docs/CI.md`, "Advisory Windows Lane").
-Never bless or hand-edit golden expected-files from a Windows host.
+Never hand-edit or rewrite golden expected-files from a Windows host.
+`goldens bless` preserves existing bytes when every surface is gate-equivalent,
+including the Windows Python verify projection, and reports no change. If any
+surface genuinely differs (or a required golden is missing), it refuses the
+entire Windows write plan before updating expected files or the changelog.
+Use the Linux route below for the actual blessing.
 
 A Windows-rendered bless fails on the arbiter platform in recorded shapes:
 the same tree produced 43 local Windows drift entries and 35 hosted Linux
@@ -167,13 +299,13 @@ committed Linux goldens do not carry (#8525); and a bless from a CRLF working
 tree embedded `input_identity` hashes that no `eol=lf` checkout reproduces,
 failing hosted qualification on PR #8559 (run 39072364336) until the fixtures
 were re-blessed from an LF tree (#8614; that shape is now refused at bless
-time, `xtask/src/reports/fixtures.rs`). The guard cannot catch every platform
-difference; the route below is the discipline.
+time, `xtask/src/reports/fixtures.rs`). The Windows write guard does not attempt
+to reverse lossy projections; the route below supplies canonical output.
 
 The sanctioned local route on a Windows host:
 
-1. Read the pin from `rust-toolchain.toml` (channel `1.95.0` as of this
-   writing; cargo follows the channel).
+1. Read the pin from `rust-toolchain.toml` (channel `1.100.0` as of this
+   writing; cargo follows the channel). The source MSRV is checked separately.
 2. Run the failing `cargo xtask goldens check` under WSL Ubuntu with the
    pinned toolchain, so the arbiter platform — not the host platform —
    observes the drift.
@@ -276,7 +408,7 @@ cargo xtask check-droid-review-config
 
 Run this with `check-workflows` for changes to:
 
-- `.github/workflows/droid.yml` or `droid-security-scan.yml`;
+- `.github/workflows/droid-security-scan.yml` or the retired development-review event boundary;
 - `docs/agent-context/review-invariants.md` or `droid-smoke-tests.md`;
 - `.factory/skills/review-guidelines/SKILL.md` or `.factory/rules/droid-review.md`.
 
@@ -286,3 +418,28 @@ For secrets, workflows, dependency policy, release scripts or command execution,
 inspect permissions, event triggers, fork behavior, artifact/log exposure and
 whether secrets can be printed or written. Routine PR repair does not need to
 read branch-protection or ruleset settings and never authorizes weakening them.
+
+### Native bless-byte parity qualification (#14509/#14510)
+
+The manual `Windows Advisory Shards` workflow accepts `bless_parity_only=true`.
+Dispatch the reviewed candidate branch; omit `candidate_sha` or set it to that
+same full SHA. This mode uses a separate concurrency group and skips the broad
+workspace shards/doctests. Both jobs check out the workflow's exact SHA and
+refuse a different candidate input.
+
+The Windows job executes the production comparison and bless write functions
+with a controlled Python-verify output fixture, including all five golden
+surfaces and CHANGELOG. Two equivalent blesses must preserve bytes; a changed
+mixed plan and a missing destination must refuse before writes. The job exports
+those preserved files and a candidate-bound SHA-256 receipt. The dependent Linux
+job downloads that run's artifact, independently checks canonical bytes, then
+runs the Linux comparison/bless path and rejects wrong-candidate and tampered
+artifact controls. Each job requires exactly one executed passing proof test.
+
+This qualifies the native write contract and cross-platform artifact transport.
+It does not execute the analyzer's full fixture corpus, reproduce the separate
+Windows batch-cache sharing report (#15018), or replace required integration CI.
+The two transport tests are ignored in ordinary suites because they require
+ordered jobs and a real transferred artifact; they must be explicitly selected
+with `--ignored --exact` by this workflow. A synthetic receipt made on Linux is
+only an instrument control, never native Windows evidence.

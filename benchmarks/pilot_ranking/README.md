@@ -47,7 +47,13 @@ spot check's (`xtask/src/reports/mutation_spot_check/pilot.rs`), in order:
 
 Any missed mutant confirms the pick; all caught refutes it; no mutant at any
 tier leaves it unscored. The receipt counts each tier separately because
-`line` and `owner` are coarser than `seam`.
+`line` and `owner` are coarser than `seam`. Three whole-body limits apply at
+the `owner` tier: a pick whose line only timed out stays unscored rather
+than being judged by the whole-body tier, a whole-body mutant cannot refute
+an `error_variant` pick, and it cannot refute a pick whose innermost
+function also has a missed mutant. Timeout labels keep their location for
+this gate; label files written before that preservation need a relabel for
+the timeout gate to see them.
 
 ## What is reported
 
@@ -66,8 +72,15 @@ refuted one can leave the rates inside their floors while adding a wrong
 recommendation. The floors sit just under one pick, because nothing here
 varies between runs. Every row is tagged with the corpus version as its
 repository, so a baseline from another corpus version is listed as
-uncompared rather than compared across different crates. A run that cannot fetch or
-score a crate, or that `--repo` narrowed to a subset, reports every row
+uncompared rather than compared across different crates. Each ranking sample
+also carries the receipt's `scoring_rule_id`. Within each corpus pair, the
+scoreboard compares a row only when each side has one record and both record
+the same nonempty rule ID; distinct corpora may use different rules. Missing,
+duplicate, or changed IDs appear in `gate.uncompared` and fail strict
+completeness. Update the ID when the judging semantics change.
+
+A run that cannot fetch or score a crate, or that `--repo` narrowed to a
+subset, reports every row
 incomplete, which the gate treats as lost completion rather than a comparable
 rate.
 

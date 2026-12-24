@@ -1,0 +1,44 @@
+{
+  "case_id": "py-after-return-constructor-row",
+  "subject_id": "authored-py-pytest-dead-ctor-rows",
+  "diff": "cases/py-after-return-constructor-row.diff",
+  "anchor": {
+    "file": "deadctor/limit.py",
+    "line": 4
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "pytest_exact_pin_assert",
+  "hard_case": "False-credit trap: a constructor boundary call written after the test has returned.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "        if self.size < 0:",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: Limit(size=0) no longer raises; the only call that passes 0 follows a bare `return` and never runs"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "#19737: the only `Limit(...)` call that places the boundary input 0 follows an unconditional `return`, so it never runs and is no constructor boundary witness.",
+  "labeling_observation": {
+    "ripr_commit": "99af1c48",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

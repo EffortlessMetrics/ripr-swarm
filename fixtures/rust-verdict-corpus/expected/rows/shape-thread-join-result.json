@@ -14,6 +14,9 @@
   "observed_classifications": [
     "exposed"
   ],
+  "stop_reasons": [
+    "async_boundary_opaque"
+  ],
   "outcome": "ideal",
   "contradictions": [],
   "findings_scored": 1,

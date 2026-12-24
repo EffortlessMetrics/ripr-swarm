@@ -1,0 +1,2 @@
+crates/ripr/tests/check_skipped_closer_project_note.rs|Command::new|1|cli-tests|#17531: runs the built ripr binary (`check`) from inside a Python package of an isolated temp Cargo workspace to prove stderr names the skipped closer project and its --root spelling, and stays quiet when Python is enabled at the root or --root is explicit. No shell, network, or user-repository mutation.
+crates/ripr/tests/check_skipped_closer_project_note.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

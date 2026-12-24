@@ -218,8 +218,12 @@ impl BudgetCursor {
                 overflow: DiagnosticOverflowReason::WorkspaceItemLimit,
             };
         }
-        let byte_overflow =
-            self.selected_bytes.saturating_add(payload_bytes) > budget.max_serialized_bytes;
+        // Overflow of the machine sum is above every admitted byte limit,
+        // including usize::MAX. Saturation would hide that refusal boundary.
+        let byte_overflow = self
+            .selected_bytes
+            .checked_add(payload_bytes)
+            .is_none_or(|total| total > budget.max_serialized_bytes);
         if byte_overflow && self.selected_len != 0 {
             return BudgetDecision::Omit {
                 reason: OmittedDiagnosticReason::SerializedByteLimit,
@@ -670,7 +674,9 @@ pub fn build_budget_items_from_diagnostics(
                 continue;
             }
             let payload = serde_json::to_vec(diagnostic)?;
-            let payload_bytes = payload.len();
+            let payload_bytes = payload
+                .len()
+                .saturating_sub(session_evidence_identity_bytes(diagnostic)?);
             let canonical_id = diagnostic_canonical_id(diagnostic, &document, &payload);
             items.push(DiagnosticBudgetItem {
                 canonical_id,
@@ -684,13 +690,73 @@ pub fn build_budget_items_from_diagnostics(
                 },
                 selection_key: DiagnosticSelectionKey {
                     repair_route_rank: 128,
-                    causal_rank: 128,
+                    causal_rank: diagnostic_causal_rank(diagnostic),
                     evidence_rank: 128,
                 },
             });
         }
     }
     Ok(items)
+}
+
+/// Causal rank of a finding the analyzed change produced.
+const CHANGE_CAUSED_CAUSAL_RANK: u8 = 0;
+/// Causal rank of everything else: repository seam inventory rows and gap
+/// ledger rows, which exist whether or not the change touched them.
+const INVENTORY_CAUSAL_RANK: u8 = 128;
+
+/// Producer-owned causal rank for the delivery order.
+///
+/// A diff finding carries the `finding_id` of a probe on a changed line and
+/// no `seam_id`. It is the answer to the question the user asked, so it is
+/// selected before the repository-wide seam inventory. With one rank for
+/// every diagnostic the order fell through to the canonical id, where a seam's
+/// hex id sorts before `probe:`: on a repository with more seam rows than the
+/// byte limit holds, a full refresh delivered inventory rows and omitted the
+/// finding on the line just changed, while the interactive refresh of the
+/// same workspace, which defers the inventory, delivered it.
+fn diagnostic_causal_rank(diagnostic: &tower_lsp_server::ls_types::Diagnostic) -> u8 {
+    let Some(data) = diagnostic.data.as_ref() else {
+        return INVENTORY_CAUSAL_RANK;
+    };
+    let names = |key: &str| data.get(key).and_then(|value| value.as_str()).is_some();
+    let from_gap_ledger =
+        data.get("source").and_then(|value| value.as_str()) == Some("gap_decision_ledger");
+    if names("finding_id") && !names("seam_id") && !from_gap_ledger {
+        CHANGE_CAUSED_CAUSAL_RANK
+    } else {
+        INVENTORY_CAUSAL_RANK
+    }
+}
+
+/// Serialized bytes the session-scoped `data.evidence_identity` member adds
+/// to one diagnostic.
+///
+/// That member names the refresh attempt that produced the snapshot
+/// (`snapshot:<generation>`), so its width grows with the age of the server
+/// session: `snapshot:9` becomes `snapshot:10` on the next refresh. It is not
+/// evidence. Counting it would let the same workspace state deliver a
+/// different diagnostic set from a long-lived session than from a fresh one,
+/// because one extra byte per diagnostic moves the serialized-byte cutoff. The
+/// budget therefore measures the payload without it.
+///
+/// The member is only ever inserted next to an existing `seam_id`, so removing
+/// it removes exactly one separating comma as well.
+fn session_evidence_identity_bytes(
+    diagnostic: &tower_lsp_server::ls_types::Diagnostic,
+) -> Result<usize, serde_json::Error> {
+    const KEY: &str = "evidence_identity";
+    let Some(data) = diagnostic.data.as_ref().and_then(|data| data.as_object()) else {
+        return Ok(0);
+    };
+    let Some(identity) = data.get(KEY) else {
+        return Ok(0);
+    };
+    let key_bytes = serde_json::to_vec(KEY)?.len();
+    let value_bytes = serde_json::to_vec(identity)?.len();
+    let separator_bytes = usize::from(data.len() > 1);
+    // key, colon, value, and the comma that separated it from a sibling.
+    Ok(key_bytes + 1 + value_bytes + separator_bytes)
 }
 
 pub(crate) fn diagnostic_canonical_id(
@@ -784,669 +850,7 @@ fn diagnostic_is_actionable(diagnostic: &tower_lsp_server::ls_types::Diagnostic)
 mod kani_proofs;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod budget_composition_tests;
 
-    fn item(
-        id: &str,
-        document: &str,
-        key: DiagnosticSelectionKey,
-        payload_bytes: usize,
-    ) -> DiagnosticBudgetItem {
-        DiagnosticBudgetItem {
-            canonical_id: id.to_string(),
-            document: document.to_string(),
-            payload_bytes,
-            inline_detail_bytes: 0,
-            eligibility: DiagnosticBudgetEligibility::Actionable,
-            selection_key: key,
-        }
-    }
-
-    fn key(route: u8, causal: u8, evidence: u8) -> DiagnosticSelectionKey {
-        DiagnosticSelectionKey {
-            repair_route_rank: route,
-            causal_rank: causal,
-            evidence_rank: evidence,
-        }
-    }
-
-    #[test]
-    fn diagnostic_bridge_preserves_identity_and_actionability() -> Result<(), String> {
-        let uri = "file:///workspace/src/lib.rs"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))?;
-        let first = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "finding:first",
-                "source": "gap_decision_ledger",
-                "canonical_gap_id": "gap:first",
-                "gap_state": "baseline_only",
-                "repairability": "no_action",
-            })),
-            ..Default::default()
-        };
-        let second = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "finding:second",
-                "source": "gap_decision_ledger",
-                "canonical_gap_id": "gap:second",
-                "gap_state": "actionable",
-                "repairability": "repairable",
-            })),
-            ..Default::default()
-        };
-        let diagnostics = std::collections::BTreeMap::from([(uri, vec![first, second])]);
-
-        let items = build_budget_items_from_diagnostics(&diagnostics)
-            .map_err(|err| format!("build budget items: {err}"))?;
-        if items.len() != 2 {
-            return Err(format!("expected two budget items, got {items:?}"));
-        }
-        if items[0].canonical_id != "finding:first" || items[1].canonical_id != "finding:second" {
-            return Err(format!("producer identities were not preserved: {items:?}"));
-        }
-        if items[0].eligibility != DiagnosticBudgetEligibility::ProfileFiltered {
-            return Err("non-actionable canonical gap consumed the budget".to_string());
-        }
-        if items[1].eligibility != DiagnosticBudgetEligibility::Actionable {
-            return Err("actionable canonical gap was profile-filtered".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn diagnostic_bridge_uses_explicit_seam_and_preview_eligibility() -> Result<(), String> {
-        let uri = "file:///workspace/src/lib.rs"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))?;
-        let seam = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "seam:headline",
-                "seam_id": "seam:headline",
-                "headline_eligible": true,
-            })),
-            ..Default::default()
-        };
-        let preview = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "finding:preview",
-                "finding_id": "finding:preview",
-                "canonical_gap_id": "gap:preview",
-                "preview_actionability": {"repair_packet_ready": true},
-            })),
-            ..Default::default()
-        };
-        let diagnostics = std::collections::BTreeMap::from([(uri, vec![seam, preview])]);
-
-        let items = build_budget_items_from_diagnostics(&diagnostics)
-            .map_err(|err| format!("build budget items: {err}"))?;
-        if !items
-            .iter()
-            .all(|item| item.eligibility == DiagnosticBudgetEligibility::Actionable)
-        {
-            return Err(format!(
-                "explicit producer eligibility was not preserved: {items:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn legacy_fallback_identity_is_stable_when_diagnostics_are_reordered() -> Result<(), String> {
-        let uri = "file:///workspace/src/lib.rs"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))?;
-        let first = tower_lsp_server::ls_types::Diagnostic {
-            message: "first legacy diagnostic".to_string(),
-            ..Default::default()
-        };
-        let second = tower_lsp_server::ls_types::Diagnostic {
-            message: "second legacy diagnostic".to_string(),
-            ..Default::default()
-        };
-        let forward =
-            std::collections::BTreeMap::from([(uri.clone(), vec![first.clone(), second.clone()])]);
-        let reversed = std::collections::BTreeMap::from([(uri, vec![second, first])]);
-        let forward_ids = build_budget_items_from_diagnostics(&forward)
-            .map_err(|err| format!("build forward budget items: {err}"))?
-            .into_iter()
-            .map(|item| item.canonical_id)
-            .collect::<std::collections::BTreeSet<_>>();
-        let reversed_ids = build_budget_items_from_diagnostics(&reversed)
-            .map_err(|err| format!("build reversed budget items: {err}"))?
-            .into_iter()
-            .map(|item| item.canonical_id)
-            .collect::<std::collections::BTreeSet<_>>();
-        if forward_ids != reversed_ids {
-            return Err(format!(
-                "legacy fallback identities changed after reordering: forward={forward_ids:?}, reversed={reversed_ids:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn diagnostic_bridge_fails_closed_for_missing_or_negative_eligibility() -> Result<(), String> {
-        let uri = "file:///workspace/src/lib.rs"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))?;
-        let no_metadata = tower_lsp_server::ls_types::Diagnostic::default();
-        let non_headline_seam = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "seam:advisory",
-                "headline_eligible": false,
-            })),
-            ..Default::default()
-        };
-        let incomplete_preview = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "finding:incomplete-preview",
-                "preview_actionability": {"repair_packet_ready": false},
-            })),
-            ..Default::default()
-        };
-        let diagnostics = std::collections::BTreeMap::from([(
-            uri,
-            vec![no_metadata, non_headline_seam, incomplete_preview],
-        )]);
-
-        let items = build_budget_items_from_diagnostics(&diagnostics)
-            .map_err(|err| format!("build budget items: {err}"))?;
-        if items.len() != 3
-            || items
-                .iter()
-                .any(|item| item.eligibility != DiagnosticBudgetEligibility::ProfileFiltered)
-        {
-            return Err(format!(
-                "missing or negative producer eligibility was over-credited: {items:?}"
-            ));
-        }
-        if !items[0]
-            .canonical_id
-            .starts_with("location:file:///workspace/src/lib.rs:")
-        {
-            return Err(format!(
-                "legacy diagnostic identity was not deterministic: {items:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn diagnostic_bridge_reads_ordinary_eligibility_after_family_authority() -> Result<(), String> {
-        let uri = "file:///workspace/src/lib.rs"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))?;
-        let ordinary = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "finding:ordinary",
-                "delivery_eligible": true,
-            })),
-            ..Default::default()
-        };
-        let family_override = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "finding:family-override",
-                "headline_eligible": false,
-                "delivery_eligible": true,
-            })),
-            ..Default::default()
-        };
-        let diagnostics =
-            std::collections::BTreeMap::from([(uri, vec![ordinary, family_override])]);
-
-        let items = build_budget_items_from_diagnostics(&diagnostics)
-            .map_err(|err| format!("build budget items: {err}"))?;
-        if items[0].eligibility != DiagnosticBudgetEligibility::Actionable
-            || items[1].eligibility != DiagnosticBudgetEligibility::ProfileFiltered
-        {
-            return Err(format!(
-                "ordinary eligibility or family precedence regressed: {items:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// #6847 discriminating test (red before the fix): a production preview
-    /// diagnostic carries the shared validator's fail-closed packet verdict
-    /// (`repair_packet_ready: false`) next to the producer's unconditional
-    /// `delivery_eligible: true` stamp (applied after profile admission).
-    /// The packet verdict gates the repair-packet surface, not delivery, so
-    /// the item must be selected — never omitted as `profile_filtered` — and
-    /// its listed id must be the producer probe id that
-    /// `ripr.collectContext` resolves (#6848), not the projection-local
-    /// `finding:<hash>`. The unstamped control stays fail-closed: a
-    /// withheld item is exactly one the producer did not admit.
-    #[test]
-    fn producer_stamp_delivers_packet_not_ready_preview_finding() -> Result<(), String> {
-        let uri = "file:///workspace/src/pricing.ts"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))?;
-        let preview = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "schema_version": "0.1",
-                "diagnostic_id": "finding:7a904c15d4d16974",
-                "finding_id": "probe:src_pricing.ts:typescript_preview:bd772dc8",
-                "delivery_eligible": true,
-                "preview_actionability": {"repair_packet_ready": false},
-            })),
-            ..Default::default()
-        };
-        let unstamped_control = tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": "finding:7a904c15d4d16974",
-                "finding_id": "probe:src_pricing.ts:typescript_preview:bd772dc8",
-                "preview_actionability": {"repair_packet_ready": false},
-            })),
-            ..Default::default()
-        };
-
-        let stamped = std::collections::BTreeMap::from([(uri.clone(), vec![preview.clone()])]);
-        let items = build_budget_items_from_diagnostics(&stamped)
-            .map_err(|err| format!("build budget items: {err}"))?;
-        if items.len() != 1 || items[0].eligibility != DiagnosticBudgetEligibility::Actionable {
-            return Err(format!(
-                "a producer-stamped preview finding must stay deliverable regardless of \
-                 packet readiness, got {items:?}"
-            ));
-        }
-        if items[0].canonical_id != "probe:src_pricing.ts:typescript_preview:bd772dc8" {
-            return Err(format!(
-                "the listed id must be the producer probe id collectContext resolves, got {}",
-                items[0].canonical_id
-            ));
-        }
-        let selection = DiagnosticDeliverySelection::evaluate(
-            &stamped,
-            &DiagnosticBudget::default(),
-            "snapshot:s1:profile:full",
-            "evidence:e1",
-        );
-        let DiagnosticDeliveryOutcome::Applied { result, .. } = &selection.outcome else {
-            return Err("expected an applied delivery selection".to_string());
-        };
-        if result.selected.len() != 1 || !result.omitted.is_empty() {
-            return Err(format!(
-                "the stamped preview finding must be selected with nothing omitted: \
-                 selected={:?}, omitted={:?}",
-                result.selected, result.omitted
-            ));
-        }
-        if selection
-            .diagnostics_for_document(uri.as_str(), &stamped[&uri])
-            .len()
-            != 1
-        {
-            return Err("the selection must deliver the stamped preview finding".to_string());
-        }
-
-        let control = std::collections::BTreeMap::from([(uri, vec![unstamped_control])]);
-        let control_items = build_budget_items_from_diagnostics(&control)
-            .map_err(|err| format!("build control budget items: {err}"))?;
-        if control_items[0].eligibility != DiagnosticBudgetEligibility::ProfileFiltered {
-            return Err(format!(
-                "the same payload without the producer stamp must stay fail-closed: {:?}",
-                control_items
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn scope_guard_disclosure_delivers_only_through_the_producer_signal() -> Result<(), String> {
-        // #4325: the scope-guard warning reaches editors only through the
-        // producer-owned `delivery_eligible` stamp. The governed catalog code
-        // is an identity, not an eligibility authority: the same warning
-        // without the stamp — and any lookalike code — must stay
-        // profile-filtered and serve an empty delivered surface.
-        let uri = "file:///workspace"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))?;
-        let scope_code = crate::lsp::diagnostic_catalog::DIFF_SCOPE_OVERSIZED_CODE;
-        let with_code = |code: &str, stamped: bool| tower_lsp_server::ls_types::Diagnostic {
-            range: tower_lsp_server::ls_types::Range::default(),
-            severity: Some(tower_lsp_server::ls_types::DiagnosticSeverity::WARNING),
-            code: Some(tower_lsp_server::ls_types::NumberOrString::String(
-                code.to_string(),
-            )),
-            source: Some("ripr".to_string()),
-            message: "diff_scope_oversized: bounded guard message".to_string(),
-            data: stamped.then_some(serde_json::json!({ "delivery_eligible": true })),
-            ..Default::default()
-        };
-        let delivered_for = |diagnostic: tower_lsp_server::ls_types::Diagnostic| {
-            let diagnostics = std::collections::BTreeMap::from([(uri.clone(), vec![diagnostic])]);
-            let selection = DiagnosticDeliverySelection::evaluate(
-                &diagnostics,
-                &DiagnosticBudget::default(),
-                "snapshot:s1:profile:actionable",
-                "evidence:e1",
-            );
-            let served = selection.diagnostics_for_document(uri.as_str(), &diagnostics[&uri]);
-            (selection, served)
-        };
-
-        let (stamped_selection, stamped_served) = delivered_for(with_code(scope_code, true));
-        if stamped_served.len() != 1 {
-            return Err(format!(
-                "the producer-stamped scope-guard disclosure must deliver: {stamped_served:?}"
-            ));
-        }
-        let DiagnosticDeliveryOutcome::Applied { result, .. } = &stamped_selection.outcome else {
-            return Err("expected an applied delivery selection".to_string());
-        };
-        if result.selected.len() != 1 || !result.omitted.is_empty() {
-            return Err(format!(
-                "the stamped disclosure must be the one selected item: selected={:?}, omitted={:?}",
-                result.selected, result.omitted
-            ));
-        }
-
-        for (code, label) in [
-            (scope_code, "the governed code without the producer stamp"),
-            ("ripr-scope-diff-oversized-lookalike", "a lookalike code"),
-        ] {
-            let (selection, served) = delivered_for(with_code(code, false));
-            if !served.is_empty() {
-                return Err(format!("{label} must not deliver: {served:?}"));
-            }
-            let DiagnosticDeliveryOutcome::Applied { result, .. } = &selection.outcome else {
-                return Err("expected an applied delivery selection".to_string());
-            };
-            if result.eligible_items != 0 {
-                return Err(format!("{label} must not count as eligible: {result:?}"));
-            }
-            if result.selected.len() != 1
-                && result
-                    .omitted
-                    .iter()
-                    .any(|item| item.reason != OmittedDiagnosticReason::ProfileFiltered)
-            {
-                return Err(format!(
-                    "{label} must be omitted as profile-filtered, not budget-overflowed: {:?}",
-                    result.omitted
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn selection_is_deterministic_and_uses_evidence_owned_order() -> Result<(), String> {
-        let budget = DiagnosticBudget {
-            max_items_per_document: 2,
-            max_items_per_workspace_response: 2,
-            max_serialized_bytes: 100,
-            max_inline_detail_bytes: 10,
-        };
-        let first = evaluate_diagnostic_budget(
-            [
-                item("gap:b", "src/b.rs", key(1, 0, 0), 10),
-                item("gap:a", "src/a.rs", key(0, 1, 0), 10),
-                item("gap:c", "src/c.rs", key(0, 1, 0), 10),
-            ],
-            &budget,
-            "snapshot:s1:profile:actionable",
-            "evidence:e1",
-        )
-        .map_err(|error| error.to_string())?;
-        let second = evaluate_diagnostic_budget(
-            [
-                item("gap:c", "src/c.rs", key(0, 1, 0), 10),
-                item("gap:a", "src/a.rs", key(0, 1, 0), 10),
-                item("gap:b", "src/b.rs", key(1, 0, 0), 10),
-            ],
-            &budget,
-            "snapshot:s1:profile:actionable",
-            "evidence:e1",
-        )
-        .map_err(|error| error.to_string())?;
-        assert_eq!(first, second);
-        assert_eq!(
-            first.selected_ids().collect::<Vec<_>>(),
-            vec!["gap:a", "gap:c"]
-        );
-        assert_eq!(first.omitted_ids().collect::<Vec<_>>(), vec!["gap:b"]);
-        assert!(first.overflowed);
-        assert!(
-            first
-                .overflow_reasons
-                .contains(&DiagnosticOverflowReason::WorkspaceItemLimit)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn document_and_byte_limits_record_each_omission() -> Result<(), String> {
-        let budget = DiagnosticBudget {
-            max_items_per_document: 1,
-            max_items_per_workspace_response: 10,
-            max_serialized_bytes: 15,
-            max_inline_detail_bytes: 10,
-        };
-        let result = evaluate_diagnostic_budget(
-            [
-                item("gap:a", "src/a.rs", key(0, 0, 0), 10),
-                item("gap:b", "src/a.rs", key(0, 0, 1), 10),
-                item("gap:c", "src/b.rs", key(0, 0, 2), 10),
-            ],
-            &budget,
-            "snapshot:s1:profile:actionable",
-            "evidence:e1",
-        )
-        .map_err(|error| error.to_string())?;
-        assert_eq!(result.selected_ids().collect::<Vec<_>>(), vec!["gap:a"]);
-        assert_eq!(
-            result.omitted,
-            vec![
-                OmittedDiagnosticItem {
-                    canonical_id: "gap:b".to_string(),
-                    reason: OmittedDiagnosticReason::DocumentItemLimit,
-                },
-                OmittedDiagnosticItem {
-                    canonical_id: "gap:c".to_string(),
-                    reason: OmittedDiagnosticReason::SerializedByteLimit,
-                },
-            ]
-        );
-        assert!(
-            result
-                .overflow_reasons
-                .contains(&DiagnosticOverflowReason::DocumentItemLimit)
-        );
-        assert!(
-            result
-                .overflow_reasons
-                .contains(&DiagnosticOverflowReason::SerializedByteLimit)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn first_item_over_byte_budget_stays_selected_and_marks_overflow() -> Result<(), String> {
-        let result = evaluate_diagnostic_budget(
-            [item("gap:oversized", "src/a.rs", key(0, 0, 0), 10)],
-            &DiagnosticBudget {
-                max_serialized_bytes: 5,
-                ..DiagnosticBudget::default()
-            },
-            "snapshot:s1:profile:actionable",
-            "evidence:e1",
-        )
-        .map_err(|error| error.to_string())?;
-        assert_eq!(
-            result.selected_ids().collect::<Vec<_>>(),
-            vec!["gap:oversized"]
-        );
-        assert!(result.overflowed);
-        assert!(
-            result
-                .overflow_reasons
-                .contains(&DiagnosticOverflowReason::SerializedByteLimit)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn oversized_inline_detail_stays_selected_with_explicit_omission() -> Result<(), String> {
-        let mut candidate = item("gap:a", "src/a.rs", key(0, 0, 0), 10);
-        candidate.inline_detail_bytes = 100;
-        let result = evaluate_diagnostic_budget(
-            [candidate],
-            &DiagnosticBudget {
-                max_inline_detail_bytes: 10,
-                ..DiagnosticBudget::default()
-            },
-            "snapshot:s1:profile:actionable",
-            "evidence:e1",
-        )
-        .map_err(|error| error.to_string())?;
-        assert_eq!(result.selected.len(), 1);
-        assert!(result.selected[0].inline_detail_omitted);
-        assert!(
-            result
-                .overflow_reasons
-                .contains(&DiagnosticOverflowReason::InlineDetailLimit)
-        );
-        Ok(())
-    }
-
-    fn preview_withheld_marker(code: &str, source: &str) -> tower_lsp_server::ls_types::Diagnostic {
-        tower_lsp_server::ls_types::Diagnostic {
-            severity: Some(tower_lsp_server::ls_types::DiagnosticSeverity::HINT),
-            code: Some(tower_lsp_server::ls_types::NumberOrString::String(
-                code.to_string(),
-            )),
-            source: Some(source.to_string()),
-            message: "preview: 1 preview python finding(s) not shown".to_string(),
-            data: Some(serde_json::json!({"kind": "preview_findings_withheld"})),
-            ..Default::default()
-        }
-    }
-
-    /// #11296: the passive preview-withheld marker neither consumes a budget
-    /// slot nor crowds out an eligible diagnostic, and the cap behavior for
-    /// eligible findings is unchanged.
-    #[test]
-    fn preview_withheld_marker_is_budget_exempt() -> Result<(), String> {
-        let uri = "file:///workspace/a.py"
-            .parse::<tower_lsp_server::ls_types::Uri>()
-            .map_err(|err| format!("parse test URI: {err}"))?;
-        let eligible = |id: &str| tower_lsp_server::ls_types::Diagnostic {
-            data: Some(serde_json::json!({
-                "diagnostic_id": id,
-                "delivery_eligible": true,
-            })),
-            ..Default::default()
-        };
-        let code = crate::lsp::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE;
-        let marker = preview_withheld_marker(code, "ripr");
-        let budget = DiagnosticBudget {
-            max_items_per_document: 1,
-            max_items_per_workspace_response: 1,
-            ..DiagnosticBudget::default()
-        };
-        let diagnostics = std::collections::BTreeMap::from([(
-            uri.clone(),
-            vec![
-                marker.clone(),
-                eligible("finding:one"),
-                eligible("finding:two"),
-            ],
-        )]);
-        let selection =
-            DiagnosticDeliverySelection::evaluate(&diagnostics, &budget, "profile", "evidence");
-        let DiagnosticDeliveryOutcome::Applied { result, .. } = &selection.outcome else {
-            return Err("expected an applied selection".to_string());
-        };
-        if result.total_canonical_items != 2 || result.eligible_items != 2 {
-            return Err(format!("marker must not be a budget item: {result:?}"));
-        }
-        if result.selected.len() != 1 || result.omitted.len() != 1 {
-            return Err(format!(
-                "eligible cap behavior must be unchanged: {result:?}"
-            ));
-        }
-        let served = selection.diagnostics_for_document(uri.as_str(), &diagnostics[&uri]);
-        let markers = served.iter().filter(|d| d.code == marker.code).count();
-        if served.len() != 2 || markers != 1 {
-            return Err(format!("one eligible plus the marker expected: {served:?}"));
-        }
-
-        // The marker alone is still served (zero budget items).
-        let alone = std::collections::BTreeMap::from([(uri.clone(), vec![marker.clone()])]);
-        let selection =
-            DiagnosticDeliverySelection::evaluate(&alone, &budget, "profile", "evidence");
-        if selection
-            .diagnostics_for_document(uri.as_str(), &alone[&uri])
-            .len()
-            != 1
-        {
-            return Err("a lone marker must be served".to_string());
-        }
-
-        // Negative controls: a lookalike code or a foreign source gets no
-        // exemption and stays profile-filtered like any unstamped diagnostic.
-        for (control_code, source) in [
-            ("ripr-diagnostic-preview-withheld-x", "ripr"),
-            (code, "other"),
-        ] {
-            let control = std::collections::BTreeMap::from([(
-                uri.clone(),
-                vec![preview_withheld_marker(control_code, source)],
-            )]);
-            let selection =
-                DiagnosticDeliverySelection::evaluate(&control, &budget, "profile", "evidence");
-            if !selection
-                .diagnostics_for_document(uri.as_str(), &control[&uri])
-                .is_empty()
-            {
-                return Err(format!("{control_code}/{source} must not be exempt"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn profile_filtered_items_never_consume_the_budget() -> Result<(), String> {
-        let mut filtered = item("gap:filtered", "src/a.rs", key(0, 0, 0), 10);
-        filtered.eligibility = DiagnosticBudgetEligibility::ProfileFiltered;
-        let result = evaluate_diagnostic_budget(
-            [
-                filtered,
-                item("gap:actionable", "src/b.rs", key(1, 1, 1), 10),
-            ],
-            &DiagnosticBudget {
-                max_items_per_document: 1,
-                max_items_per_workspace_response: 1,
-                max_serialized_bytes: 10,
-                max_inline_detail_bytes: 10,
-            },
-            "snapshot:s1:profile:actionable",
-            "evidence:e1",
-        )
-        .map_err(|error| error.to_string())?;
-        assert_eq!(
-            result.selected_ids().collect::<Vec<_>>(),
-            vec!["gap:actionable"]
-        );
-        assert!(!result.overflowed);
-        assert_eq!(result.total_canonical_items, 2);
-        assert_eq!(result.eligible_items, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_budget_is_fail_closed() {
-        let error = DiagnosticBudget {
-            max_items_per_document: 0,
-            ..DiagnosticBudget::default()
-        }
-        .validate();
-        assert_eq!(
-            error,
-            Err(DiagnosticBudgetError::ZeroLimit("max_items_per_document"))
-        );
-    }
-}
+#[cfg(test)]
+mod tests;

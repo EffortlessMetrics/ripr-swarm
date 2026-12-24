@@ -1,0 +1,2 @@
+tools/repo-policy/tests/dependency_seed.rs|Command::new|1|dependency-seed-proof|#7827: Linux GNU timeout bounds the actual dependency helper controls and small offline native Cargo freshness discriminator; no hosted network or qualification dispatch.
+tools/repo-policy/tests/dependency_seed.rs|use std::process::Command|1|dependency-seed-proof|#7827: import for the same bounded required dependency transport controls.

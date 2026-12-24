@@ -1,0 +1,9 @@
+# Registers the #19721 raise-line reading of the argument-raise gate under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_argument_raise_first.rs::a_changed_raise_line_counts_its_old_message",
+]
+fixtures = [
+  "fixtures/python_raise_line_argument_call_no_credit",
+]

@@ -34,13 +34,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # 1.95
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview
 
       - name: Install CI tools
-        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: nextest
 
@@ -112,14 +112,30 @@ jobs:
 
       # The four partition lists must be pairwise disjoint and their union must be
       # the full workspace list: equal-sized omissions and duplicates would pass a
-      # summed JUnit count.
+      # summed JUnit count. A shard that was cancelled or lost its runner uploads
+      # nothing, so the inputs are checked first and a missing one is reported as
+      # "not measured" with the shard named, never as a broken partition (#17206).
       - name: Check the shards are a disjoint cover
         run: |
-          cat shards/linux-shard-*/list-[1-4].txt | sort > union.txt
+          set -o pipefail
+          all=shards/linux-shard-1/list-all.txt
+          absent=""
+          for n in 1 2 3 4; do
+            [ -s "shards/linux-shard-$n/list-$n.txt" ] || absent="$absent $n"
+          done
+          [ -s "$all" ] || absent="$absent workspace-list(shard 1)"
+          echo "### Partition cover" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$absent" ]; then
+            message="partition-check: no test list received for:$absent. A shard that is interrupted uploads nothing, so the partition was not measured."
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$message"
+            exit 1
+          fi
+          sort shards/linux-shard-*/list-[1-4].txt > union.txt
           dup=$(uniq -d union.txt | wc -l)
           uniq union.txt > union-unique.txt
-          missing=$(comm -13 union-unique.txt shards/linux-shard-1/list-all.txt | wc -l)
-          extra=$(comm -23 union-unique.txt shards/linux-shard-1/list-all.txt | wc -l)
-          total=$(wc -l < shards/linux-shard-1/list-all.txt)
-          { echo "### Partition cover"; echo "workspace tests listed: $total"; echo "duplicated across shards: $dup"; echo "missing from shards: $missing"; echo "not in workspace list: $extra"; } >> "$GITHUB_STEP_SUMMARY"
+          missing=$(comm -13 union-unique.txt "$all" | wc -l)
+          extra=$(comm -23 union-unique.txt "$all" | wc -l)
+          total=$(wc -l < "$all")
+          { echo "workspace tests listed: $total"; echo "duplicated across shards: $dup"; echo "missing from shards: $missing"; echo "not in workspace list: $extra"; } >> "$GITHUB_STEP_SUMMARY"
           [ "$dup" -eq 0 ] && [ "$missing" -eq 0 ] && [ "$extra" -eq 0 ]

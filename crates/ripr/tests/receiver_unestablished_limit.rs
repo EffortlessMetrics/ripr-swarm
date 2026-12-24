@@ -156,7 +156,17 @@ impl Workspace {
         )?;
         write(
             "a/Cargo.toml",
-            &package("a", "\n[lib]\ntest = false\ndoctest = false\n"),
+            // #14962: with `[lib] test = false` only `b`'s mount of
+            // `shared.rs` runs its tests. `PlainStd` has no `b`, so there
+            // `cargo test` would run 0 tests; it leaves `test` on instead.
+            &package(
+                "a",
+                if placement == Placement::PlainStd {
+                    "\n[lib]\ndoctest = false\n"
+                } else {
+                    "\n[lib]\ntest = false\ndoctest = false\n"
+                },
+            ),
         )?;
         write("a/src/lib.rs", "mod shared;\n")?;
         let before = shared_source(shape, test_statement, "4");
@@ -426,6 +436,129 @@ fn is_gap(finding: &Value) -> Result<bool, String> {
     ))
 }
 
+const ASSERTION_NOT_CREDITED: &str = "assertion not credited: ";
+const MACRO_SITE_MARK: &str = "defines a macro named `assert_eq`";
+const FAKESTD_STUB: &str = "#![no_std]\npub fn _ripr_fixture_stub() {}\n";
+
+fn read_workspace_file(workspace: &Workspace, rel: &str) -> Result<String, String> {
+    std::fs::read_to_string(workspace.root.join(rel))
+        .map_err(|error| format!("read {rel} failed: {error}"))
+}
+
+fn package_name_from_manifest(text: &str) -> Result<String, String> {
+    let mut in_package = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line == "[package]" {
+            in_package = true;
+            continue;
+        }
+        if line.starts_with('[') {
+            in_package = false;
+        }
+        if in_package && let Some(rest) = line.strip_prefix("name = ") {
+            let name = rest.trim().trim_matches('"').trim_matches('\'').to_string();
+            if !name.is_empty() {
+                return Ok(name);
+            }
+        }
+    }
+    Err("manifest has no [package].name".to_string())
+}
+
+fn assert_manifest_package_name(
+    workspace: &Workspace,
+    manifest_rel: &str,
+    expected: &str,
+) -> Result<(), String> {
+    let name = package_name_from_manifest(&read_workspace_file(workspace, manifest_rel)?)?;
+    if name != expected {
+        return Err(format!(
+            "premise: {manifest_rel} names package {name:?}, expected {expected:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_dependency_line(workspace: &Workspace, dependency: &str) -> Result<(), String> {
+    let manifest = read_workspace_file(workspace, "a/Cargo.toml")?;
+    if !manifest.contains(dependency) {
+        return Err(format!(
+            "premise: a/Cargo.toml does not declare dependency {dependency:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn assertion_not_credited_note(finding: &Value) -> Result<&str, String> {
+    finding
+        .get("evidence")
+        .and_then(Value::as_array)
+        .and_then(|lines| {
+            lines
+                .iter()
+                .filter_map(Value::as_str)
+                .find_map(|line| line.strip_prefix(ASSERTION_NOT_CREDITED))
+        })
+        .ok_or_else(|| format!("missing {ASSERTION_NOT_CREDITED:?} note in {finding}"))
+}
+
+fn assert_refusal_names_indexed_macro_site(
+    note: &str,
+    macro_path: &str,
+    label: &str,
+) -> Result<(), String> {
+    let path = macro_path.replace('\\', "/");
+    if !note.contains(&format!("{path}:")) || !note.contains(MACRO_SITE_MARK) {
+        return Err(format!(
+            "premise, {label}: indexed macro site {path} not named in refusal: {note}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_refusal_names_named_macro_import(note: &str, label: &str) -> Result<(), String> {
+    if note.contains("imports a different `assert_eq` by name") && note.contains("a/src/lib.rs:1") {
+        return Ok(());
+    }
+    Err(format!(
+        "premise, {label}: named `assert_eq` import at a/src/lib.rs not reflected in refusal: {note}"
+    ))
+}
+
+fn assert_indexed_macro_premise_note(
+    note: &str,
+    macro_path: &str,
+    label: &str,
+    named_import_at_a_lib: bool,
+) -> Result<(), String> {
+    if assert_refusal_names_indexed_macro_site(note, macro_path, label).is_ok() {
+        return Ok(());
+    }
+    if named_import_at_a_lib {
+        return assert_refusal_names_named_macro_import(note, label);
+    }
+    assert_refusal_names_indexed_macro_site(note, macro_path, label)
+}
+
+fn assert_owner_resolves_for_gap_control(finding: &Value, label: &str) -> Result<(), String> {
+    if limit(finding) == Some(LIMIT) {
+        return Err(format!(
+            "premise, {label}: owner call must resolve when the macro gate is lifted, got {finding}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_macro_source_exports(path: &str, source: &str, label: &str) -> Result<(), String> {
+    if !source.contains("macro_rules! assert_eq") {
+        return Err(format!(
+            "premise, {label}: {path} must export assert_eq via macro_rules!"
+        ));
+    }
+    Ok(())
+}
+
 /// The statement a test body asserts through `std::assert_eq!`.
 const CONTROL: &str = "std::assert_eq!(Widget::new().read(), 4);";
 
@@ -459,6 +592,22 @@ fn draft_mode_withholds_the_unplaced_generated_mount_control() -> Result<(), Str
     let relative = workspace.finding_from(&workspace.run_with_relative_root(true, "draft")?)?;
     assert_eq!(text(&relative, "/classification")?, "static_unknown");
     assert_eq!(limit(&relative), Some(LIMIT), "{relative}");
+    Ok(())
+}
+
+/// Draft mode leaves `b` unindexed. Its literal `#[path]` mount of
+/// `shared.rs` withholds placement from that one file (#14116), so the
+/// mounted test's receiver still reads the named limitation, not a gap.
+#[test]
+fn draft_mode_names_the_limit_for_a_test_an_unindexed_member_mounts() -> Result<(), String> {
+    let workspace = Workspace::create(Placement::Resolved, CONTROL)?;
+    let finding = workspace.finding_from(&workspace.run_with_mode(true, "draft")?)?;
+    assert_eq!(
+        text(&finding, "/classification")?,
+        "static_unknown",
+        "{finding}"
+    );
+    assert_eq!(limit(&finding), Some(LIMIT), "{finding}");
     Ok(())
 }
 
@@ -627,11 +776,17 @@ fn an_unauthoritative_inherent_factory_declaration_keeps_the_gap() -> Result<(),
 }
 
 /// With placement available a rebound root keeps its gap; a plain macro is credited.
+/// The resolved placement mounts the owner's file into `b` by `#[path]`,
+/// so the shared base-owner gate decision also withholds the integer tail's
+/// propagation (#15104): the rebound finding may read `propagation_unknown`
+/// for that reason, and never stronger than a gap.
 #[test]
 fn available_placement_keeps_the_rebound_root_gap_and_the_plain_credit() -> Result<(), String> {
     let rebound = Workspace::create(Placement::Resolved, CONTROL)?.finding()?;
     assert_ne!(limit(&rebound), Some(LIMIT), "{rebound}");
-    assert!(is_gap(&rebound)?, "{rebound}");
+    let mount_gated = text(&rebound, "/classification")? == "propagation_unknown"
+        && text(&rebound, "/ripr/propagate/summary")?.contains("(cfg_gated_owner)");
+    assert!(is_gap(&rebound)? || mount_gated, "{rebound}");
     let plain = Workspace::create(Placement::PlainStd, CONTROL)?.finding()?;
     assert_ne!(limit(&plain), Some(LIMIT), "{plain}");
     assert_eq!(
@@ -720,6 +875,36 @@ impl Workspace {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         std::fs::write(file, text).map_err(|error| error.to_string())
+    }
+
+    fn clear_cache(&self) -> Result<(), String> {
+        match std::fs::remove_dir_all(self.root.join("cache")) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("failed to clear cache directory: {err}")),
+        }
+    }
+
+    /// Stub `fakestd` so a refusal must name the intended indexed macro file.
+    fn assert_indexed_macro_site(
+        &self,
+        macro_path: &str,
+        label: &str,
+        named_import_at_a_lib: bool,
+    ) -> Result<(), String> {
+        const REL: &str = "fakestd/src/lib.rs";
+        let saved = read_workspace_file(self, REL)?;
+        self.write_file(REL, FAKESTD_STUB)?;
+        self.clear_cache()?;
+        let outcome = self.finding().and_then(|finding| {
+            assert_owner_resolves_for_gap_control(&finding, label)?;
+            assertion_not_credited_note(&finding).and_then(|note| {
+                assert_indexed_macro_premise_note(note, macro_path, label, named_import_at_a_lib)
+            })
+        });
+        self.write_file(REL, &saved)?;
+        self.clear_cache()?;
+        outcome
     }
 }
 
@@ -853,7 +1038,11 @@ fn a_macro_site_in_the_test_packages_own_files_keeps_the_bare_assertion_gap() ->
         let workspace = Workspace::create(Placement::Generated, BARE)?;
         workspace.write_file("a/src/lib.rs", lib)?;
         workspace.write_file(path, source)?;
-        assert_keeps_gap(label, &workspace.finding()?)?;
+        assert_macro_source_exports(path, source, label)?;
+        workspace.assert_indexed_macro_site(path, label, false)?;
+        let finding = workspace.finding()?;
+        assert_owner_resolves_for_gap_control(&finding, label)?;
+        assert_keeps_gap(label, &finding)?;
     }
     Ok(())
 }
@@ -948,7 +1137,26 @@ fn a_dependency_macro_in_the_test_packages_import_scope_keeps_the_gap() -> Resul
             workspace.write_file(&format!("{directory}/src/lib.rs"), source)?;
         }
         workspace.write_file("a/src/lib.rs", &format!("{lib_head}\nmod shared;\n"))?;
-        assert_keeps_gap(label, &workspace.finding()?)?;
+        let macro_path = if dependency.contains("../mac") {
+            "mac/src/lib.rs"
+        } else {
+            "other/src/lib.rs"
+        };
+        assert_dependency_line(&workspace, dependency)?;
+        for (directory, package, source) in [
+            ("mac", mac_package, mac_source),
+            ("other", other_package, exports),
+        ] {
+            assert_manifest_package_name(&workspace, &format!("{directory}/Cargo.toml"), package)?;
+            if source.contains("macro_rules! assert_eq") {
+                assert_macro_source_exports(&format!("{directory}/src/lib.rs"), source, label)?;
+            }
+        }
+        let named_import_at_a_lib = lib_head.contains("use mac::assert_eq");
+        workspace.assert_indexed_macro_site(macro_path, label, named_import_at_a_lib)?;
+        let finding = workspace.finding()?;
+        assert_owner_resolves_for_gap_control(&finding, label)?;
+        assert_keeps_gap(label, &finding)?;
     }
     Ok(())
 }

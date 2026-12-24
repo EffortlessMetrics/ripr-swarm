@@ -12,9 +12,9 @@ use crate::output::agent_seam_packets::{
     allowed_edit_surface_for_gap_route, gap_record_packet_do_not_do,
     suggested_assertion_for_classified_seam, targeted_test_brief_outline_for_classified_seam,
 };
-use crate::output::evidence_record::repair_start_command_for;
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
+use crate::output::markdown::code_span;
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -65,6 +65,9 @@ pub(super) enum NoEvidenceState {
     AnalyzedNoScope {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
+        /// The whole disclosure when the saved diff only deleted files
+        /// (#16992): it names the deletion and drops the base retry.
+        deletion_only: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
     Analyzed,
@@ -156,7 +159,7 @@ pub(super) fn hover_response_without_evidence(
         NoEvidenceState::AnalyzedNoChanges { base } => {
             let base_text = base.map_or_else(
                 || "the base ref".to_string(),
-                |base| format!("the base ref `{base}`"),
+                |base| format!("the base ref {}", code_span(&base.to_string())),
             );
             format!(
                 "**ripr** found no changed lines against {base_text} at its last analysis, so there is nothing to grade. ripr estimates static RIPR exposure for changed {language_text} behavior; findings appear here after a change against the base is saved and analyzed."
@@ -167,8 +170,13 @@ pub(super) fn hover_response_without_evidence(
         // `empty_scope_hint` carries; only the surface wrapper differs, so a
         // no-scope session never dead-ends in the generic analyzed advice.
         NoEvidenceState::AnalyzedNoScope {
+            deletion_only: Some(disclosure),
+            ..
+        } => format!("**ripr** {disclosure}"),
+        NoEvidenceState::AnalyzedNoScope {
             kind,
             requested_base,
+            deletion_only: None,
         } => {
             let cause = kind.empty_scope_cause_sentence(
                 requested_base.as_deref(),
@@ -205,18 +213,66 @@ pub(super) fn diagnostic_hover_response(diagnostic: &Diagnostic) -> Hover {
             kind: MarkupKind::Markdown,
             value: diagnostic_hover_markdown(diagnostic),
         }),
-        range: Some(hover_range(diagnostic.range)),
+        range: Some(hover_range(diagnostic)),
     }
 }
 
+#[cfg(test)]
 pub(super) fn finding_hover_response(finding: &Finding, diagnostic: &Diagnostic) -> Hover {
+    finding_hover_response_among(finding, diagnostic, &[])
+}
+
+/// Hover for a finding whose diagnostic shares the cursor position with
+/// other finding diagnostics (#15335). Every line of one removed run is
+/// projected onto the same current-file position, so the hover of the first
+/// finding would otherwise hide the rest: the other removed code is listed
+/// under it with its old-file line.
+pub(super) fn finding_hover_response_among(
+    finding: &Finding,
+    diagnostic: &Diagnostic,
+    others: &[&Finding],
+) -> Hover {
+    let mut value = finding_hover_markdown(diagnostic, finding);
+    if let Some(note) = other_removed_code_note(others) {
+        value.push_str("\n\n");
+        value.push_str(&note);
+    }
     Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
-            value: finding_hover_markdown(diagnostic, finding),
+            value,
         }),
-        range: Some(hover_range(diagnostic.range)),
+        range: Some(hover_range(diagnostic)),
     }
+}
+
+/// The removed findings among `others` that name an old-file line, as a
+/// bounded list. `None` when there are none, so an ordinary hover is unchanged.
+fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
+    let removed: Vec<(usize, &Finding)> = others
+        .iter()
+        .filter(|finding| finding.source_currentness.is_base_side())
+        .filter_map(|finding| finding.base_line.map(|line| (line, *finding)))
+        .collect();
+    if removed.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["## Other removed code at this position".to_string()];
+    for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
+        lines.push(format!(
+            "- old line {line}: {} ({}, finding {})",
+            code_span(&finding.probe.expression),
+            code_span(finding.class.as_str()),
+            code_span(&finding.id)
+        ));
+    }
+    if removed.len() > MAX_LINE_HOVER_FINDINGS {
+        lines.push(format!(
+            "- {} more removed finding(s) at this position are not shown.",
+            removed.len() - MAX_LINE_HOVER_FINDINGS
+        ));
+    }
+    Some(lines.join("\n"))
 }
 
 /// Bound on findings rendered in one line hover; the rest are counted.
@@ -274,12 +330,16 @@ pub(super) fn line_findings_hover_response(
     for finding in findings.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(String::new());
         lines.push(format!(
-            "### `{}` {} `{}`",
+            "### `{}` {} {}",
             finding.class.as_str(),
             finding.probe.family.as_str(),
-            finding.probe.expression
+            // #14420: a head-only arm names its result (`Size::Medium => 450`).
+            code_span(&crate::output::flow_sink_line::with_arm_result(
+                finding,
+                &finding.probe.expression
+            ))
         ));
-        lines.push(format!("Finding: `{}`", finding.id));
+        lines.push(format!("Finding: {}", code_span(&finding.id.to_string())));
         lines.extend([
             stage_line("reach", &finding.ripr.reach),
             stage_line("infection", &finding.ripr.infect),
@@ -320,7 +380,7 @@ pub(super) fn classified_seam_hover_response(
             kind: MarkupKind::Markdown,
             value: classified_seam_hover_markdown(seam, snapshot),
         }),
-        range: Some(hover_range(diagnostic.range)),
+        range: Some(hover_range(diagnostic)),
     }
 }
 
@@ -382,40 +442,73 @@ pub(super) fn diagnostic_at_position<'a>(
     // Prefer a column-precise diagnostic over a line-level one.
     let mut covering = diagnostics
         .iter()
-        .filter(|diagnostic| position_in_range(position, &diagnostic.range));
+        .filter(|diagnostic| diagnostic_covers_position(diagnostic, position));
     let first = covering.next()?;
-    if !is_line_level_range(&first.range) {
+    if !is_line_level_diagnostic(first) {
         return Some(first);
     }
     covering
-        .find(|diagnostic| !is_line_level_range(&diagnostic.range))
+        .find(|diagnostic| !is_line_level_diagnostic(diagnostic))
         .or(Some(first))
 }
 
-/// A line-level range carries no column evidence: it is either zero-width
-/// (a coarse origin published verbatim) or the projected full-line span
-/// that coarse origins, seams and gaps use (`line_span_range`). Hover must
-/// not let one shadow a column-precise diagnostic the cursor is on.
-pub(super) fn is_line_level_range(range: &Range) -> bool {
-    range.start == range.end || *range == line_span_range(range.start.line)
+/// Precision belongs to the diagnostic producer, not its numeric endpoints.
+/// An empty range is line-level whatever its metadata says (a half-open
+/// empty range could never be hovered); older diagnostics without metadata
+/// keep that zero-width whole-line behavior, and a nonempty 0..120 span alone
+/// never establishes coarse provenance.
+pub(super) fn is_line_level_diagnostic(diagnostic: &Diagnostic) -> bool {
+    diagnostic.range.start == diagnostic.range.end
+        || diagnostic
+            .data
+            .as_ref()
+            .and_then(|data| data.get("line_level"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
 }
 
 /// The range a hover highlights. A zero-width diagnostic is hoverable across
 /// its whole line, so its hover highlights that line rather than an empty
 /// span the cursor is never inside.
-fn hover_range(range: Range) -> Range {
+fn hover_range(diagnostic: &Diagnostic) -> Range {
+    let range = diagnostic.range;
     if range.start == range.end {
         line_span_range(range.start.line)
     } else {
-        range
+        precise_hover_extent(diagnostic)
     }
+}
+
+/// The range hover matches for a precise diagnostic: its range, with the end
+/// moved to the producer's `data.hover_end_character` when the display range
+/// was capped short of a longer expression (#6799). Only an end on the same
+/// line and past the range end is honored, so the metadata can extend the
+/// expression's own span but never shrink it or reach another line.
+fn precise_hover_extent(diagnostic: &Diagnostic) -> Range {
+    let mut range = diagnostic.range;
+    let hover_end = diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| data.get("hover_end_character"))
+        .and_then(Value::as_u64)
+        .and_then(|end| u32::try_from(end).ok());
+    if let Some(end) = hover_end
+        && range.start.line == range.end.line
+        && end > range.end.character
+    {
+        range.end.character = end;
+    }
+    range
 }
 
 /// True if `diagnostic`'s range covers `position`. Useful for callers
 /// that need to scan all overlapping diagnostics (e.g., backend hover
 /// preferring seam-bearing diagnostics over finding-bearing ones).
 pub(super) fn diagnostic_covers_position(diagnostic: &Diagnostic, position: &Position) -> bool {
-    position_in_range(position, &diagnostic.range)
+    if is_line_level_diagnostic(diagnostic) {
+        return position.line == diagnostic.range.start.line;
+    }
+    position_in_range(position, &precise_hover_extent(diagnostic))
 }
 
 pub(super) fn is_gap_diagnostic(diagnostic: &Diagnostic) -> bool {
@@ -451,7 +544,7 @@ fn hover_header(classification: &str) -> String {
     if EXPOSURE_CLASSIFICATIONS.contains(&classification) {
         format!("**ripr** finding: {}", class_header_label(classification))
     } else {
-        format!("**ripr** `{classification}`")
+        format!("**ripr** {}", code_span(classification))
     }
 }
 
@@ -484,16 +577,16 @@ fn diagnostic_hover_markdown(diagnostic: &Diagnostic) -> String {
     if let Some(data) = &diagnostic.data {
         if let Some(finding_id) = data.get("finding_id").and_then(|value| value.as_str()) {
             lines.push(String::new());
-            lines.push(format!("Finding: `{finding_id}`"));
+            lines.push(format!("Finding: {}", code_span(finding_id)));
         }
         if let Some(probe_id) = data.get("probe_id").and_then(|value| value.as_str()) {
-            lines.push(format!("Probe: `{probe_id}`"));
+            lines.push(format!("Probe: {}", code_span(probe_id)));
         }
         if let Some(gap_id) = data
             .get("canonical_gap_id")
             .and_then(|value| value.as_str())
         {
-            lines.push(format!("Canonical gap: `{gap_id}`"));
+            lines.push(format!("Canonical gap: {}", code_span(gap_id)));
         }
     }
     lines.join("\n")
@@ -605,7 +698,7 @@ fn push_gap_repair_route(lines: &mut Vec<String>, data: &Value) {
             target.push(':');
             target.push_str(&line.to_string());
         }
-        lines.push(format!("- target: `{target}`"));
+        lines.push(format!("- target: {}", code_span(&target)));
     }
     push_optional_data_line(lines, "related test", route, &["related_test"]);
     push_optional_data_line(lines, "assertion shape", route, &["assertion_shape"]);
@@ -665,7 +758,7 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
     lines.push(String::new());
     lines.push("## Verify and receipt".to_string());
     for command in verify_commands {
-        lines.push(format!("- verify: `{command}`"));
+        lines.push(format!("- verify: {}", code_span(command)));
     }
     for spec in &regeneration_specs {
         let Some(mode) = spec.get("execution_mode").and_then(string_value) else {
@@ -674,22 +767,22 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
         let Some(display) = spec.get("human_display").and_then(string_value) else {
             continue;
         };
-        lines.push(format!("- regenerate ({mode}): `{display}`"));
+        lines.push(format!("- regenerate ({mode}): {}", code_span(display)));
     }
     for command in regeneration_commands {
-        lines.push(format!("- regenerate: `{command}`"));
+        lines.push(format!("- regenerate: {}", code_span(command)));
     }
     if let Some(path) = receipt
         .and_then(|receipt| value_at(receipt, &["path"]))
         .and_then(string_value)
     {
-        lines.push(format!("- receipt artifact: `{path}`"));
+        lines.push(format!("- receipt artifact: {}", code_span(path)));
     }
     if let Some(movement) = receipt
         .and_then(|receipt| value_at(receipt, &["movement"]))
         .and_then(string_value)
     {
-        lines.push(format!("- receipt movement: `{movement}`"));
+        lines.push(format!("- receipt movement: {}", code_span(movement)));
     }
 }
 
@@ -705,7 +798,7 @@ fn push_gap_hover_limits(lines: &mut Vec<String>) {
 
 fn push_optional_data_line(lines: &mut Vec<String>, label: &str, value: &Value, path: &[&str]) {
     if let Some(text) = value_at(value, path).and_then(string_value) {
-        lines.push(format!("- {label}: `{text}`"));
+        lines.push(format!("- {label}: {}", code_span(text)));
     }
 }
 
@@ -715,8 +808,8 @@ fn push_optional_data_line(lines: &mut Vec<String>, label: &str, value: &Value, 
 fn push_optional_spoken_line(lines: &mut Vec<String>, label: &str, value: &Value, path: &[&str]) {
     if let Some(text) = value_at(value, path).and_then(string_value) {
         lines.push(format!(
-            "- {label}: `{}`",
-            super::diagnostics::camel_case_words(text)
+            "- {label}: {}",
+            code_span(&super::diagnostics::camel_case_words(text))
         ));
     }
 }
@@ -755,7 +848,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
     if let Some(gap) = &finding.canonical_gap {
         lines.push(String::new());
         lines.push("## Gap ID".to_string());
-        lines.push(format!("ID: `{}`", gap.id));
+        lines.push(format!("ID: {}", code_span(&gap.id.to_string())));
     }
     if let Some(mut witness) = DiagnosticWitness::from_finding(finding) {
         // The diagnostic carries the session-bound drill-in (#3948); the
@@ -768,11 +861,22 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
         {
             witness.explain_command = command.to_string();
         }
+        // #14420: a head-only arm names the result the flow model read on its
+        // line (`Size::Medium => 450`), the value a test must pin. Hover text
+        // only: the diagnostic's data and identity keep the head.
+        if let std::borrow::Cow::Owned(joined) =
+            crate::output::flow_sink_line::with_arm_result(finding, &witness.changed_expression)
+        {
+            witness.changed_expression = joined;
+        }
         push_diagnostic_witness(&mut lines, &witness);
         let summary = crate::domain::FixInstructionSummary::from_witness(&witness);
+        // A blank line ends the witness list; without it Markdown folds this
+        // line into the last bullet (#14464).
+        lines.push(String::new());
         lines.push(format!(
             "**Fix instruction:** {}",
-            fix_instruction_label(&summary)
+            fix_instruction_label(&summary, finding)
         ));
     }
 
@@ -794,8 +898,10 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
             let label = crate::output::related_test_miss::related_test_miss_label(test);
             let oracle_text = match (&why, &test.oracle) {
                 (Some(why), Some(oracle)) if test.is_examined_only() => format!(
-                    " {label}: {why}; checked `{}`",
-                    crate::output::related_test_miss::checked_assertion_text(oracle)
+                    " {label}: {why}; checked {}",
+                    code_span(&crate::output::related_test_miss::checked_assertion_text(
+                        oracle
+                    ))
                 ),
                 (Some(why), None) => format!(" {label}: {why}"),
                 (why, Some(oracle)) => {
@@ -817,10 +923,9 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
                 (None, None) => String::new(),
             };
             lines.push(format!(
-                "- `{}:{}` `{}`{}",
-                test.file.display(),
-                test.line,
-                test.name,
+                "- {} {}{}",
+                code_span(&format!("{}:{}", test.file.display(), test.line)),
+                code_span(&test.name.to_string()),
                 oracle_text
             ));
         }
@@ -837,18 +942,41 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
     lines.join("\n")
 }
 
-fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> String {
+fn fix_instruction_label(
+    summary: &crate::domain::FixInstructionSummary,
+    finding: &Finding,
+) -> String {
     use crate::domain::FixInstructionState;
     match summary.state {
+        // #17835: plain words. These lines are read by editor users, so they
+        // say what to do, not which internal state produced the line.
         FixInstructionState::FixSiteReady => {
-            "fix site ready — navigate to the test and inspect the oracle"
+            "test location found — open the related test and check what it asserts"
+        }
+        // `from_witness` also files an unresolved missing discriminator under
+        // this state, which keeps repair actions fail-closed. Only a finding
+        // that names a static limit is one; calling the rest a limit of
+        // static analysis contradicted the fix site and related tests the
+        // same hover lists (#17414, a Python weakly_exposed finding). A
+        // finding that is not a candidate edit target (base-side or
+        // unresolved source) keeps the limitation label: pointing it at
+        // related tests would offer a repair route the other surfaces
+        // withhold (#11821).
+        FixInstructionState::StaticLimitation
+            if finding.static_limit_kind.is_some() || !finding.is_candidate_actionable() =>
+        {
+            "none — this is a limit of static analysis, so ripr offers no repair step"
+        }
+        FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
+            "none — ripr could not work out exactly which check is missing"
         }
         FixInstructionState::StaticLimitation => {
-            "static limitation — no bounded repair instruction available"
+            "none — ripr could not work out exactly which check is missing; \
+             compare the related tests below with the changed behavior"
         }
-        FixInstructionState::Stale => "stale — refresh analysis before acting",
-        FixInstructionState::InspectOnly => "inspect only — informational, nothing to fix",
-        FixInstructionState::Unavailable => "unavailable — no producer-owned witness",
+        FixInstructionState::Stale => "out of date — refresh the analysis before acting",
+        FixInstructionState::InspectOnly => "nothing to fix — this is for information only",
+        FixInstructionState::Unavailable => "none — ripr has no evidence to base a fix on",
     }
     .to_string()
 }
@@ -856,53 +984,70 @@ fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> Stri
 fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness) {
     lines.push(String::new());
     lines.push("## Missing check details".to_string());
-    lines.push(format!("- kind: `{}`", witness.kind));
-    lines.push(format!("- probe family: `{}`", witness.probe_family));
+    lines.push(format!("- kind: {}", code_span(&witness.kind)));
     lines.push(format!(
-        "- changed expression: `{}`",
-        witness.changed_expression
+        "- probe family: {}",
+        code_span(&witness.probe_family)
     ));
+    // #17414: producers can carry source indentation (a leading tab) into
+    // these fields; an inline code span shows it as stray whitespace.
+    let changed = witness.changed_expression.trim();
+    lines.push(format!("- changed expression: {}", code_span(changed)));
     if let Some(before) = &witness.before {
-        lines.push(format!("- before: `{before}`"));
+        lines.push(format!("- before: {}", code_span(before.trim())));
+    }
+    if let Some(condition) = &witness.before_condition {
+        lines.push(format!("- old condition: {}", code_span(condition.trim())));
     }
     if let Some(after) = &witness.after {
-        lines.push(format!("- after: `{after}`"));
+        // #17414: with no old side to compare against, an `after` that only
+        // repeats the changed expression reads as a second, different fact.
+        let has_old_side = witness.before.is_some() || witness.before_condition.is_some();
+        if has_old_side || after.trim() != changed {
+            lines.push(format!("- after: {}", code_span(after.trim())));
+        }
     }
     if let Some(expected_sink) = &witness.expected_sink {
-        lines.push(format!("- expected sink: `{expected_sink}`"));
+        lines.push(format!("- expected sink: {}", code_span(expected_sink)));
     }
     for missing in &witness.missing_discriminators {
         lines.push(format!(
-            "- missing value or check: `{}` — {}",
-            missing.value,
+            "- missing value or check: {} — {}",
+            code_span(&missing.value),
             plain_observation_wording(&missing.reason)
         ));
     }
     if let Some(fix_site) = &witness.fix_site {
         lines.push(format!(
-            "- fix site: `{}:{}` `{}`",
-            fix_site.file, fix_site.line, fix_site.test_name
+            "- fix site: {} {}",
+            code_span(&format!("{}:{}", fix_site.file, fix_site.line)),
+            code_span(&fix_site.test_name)
         ));
         if let Some(oracle) = &fix_site.current_oracle {
             lines.push(format!(
-                "- current oracle: `{oracle}` ({}/{})",
-                fix_site.oracle_kind, fix_site.oracle_strength
+                "- current oracle: {} ({}/{})",
+                code_span(oracle),
+                fix_site.oracle_kind,
+                fix_site.oracle_strength
             ));
         }
         if let Some(location) = &fix_site.oracle_location {
             lines.push(format!(
-                "- oracle source: `{}:{}`",
-                location.file, location.line
+                "- oracle source: {}",
+                code_span(&format!("{}:{}", location.file, location.line))
             ));
         }
     }
     if let Some(assertion) = &witness.suggested_assertion {
-        lines.push(format!("- suggested assertion: `{assertion}`"));
+        lines.push(format!("- suggested assertion: {}", code_span(assertion)));
         if let Some(note) = fill_in_note_line("  ", assertion) {
             lines.push(note);
         }
     }
-    lines.push(format!("- explain: `{}`", witness.explain_command));
+    lines.push(format!(
+        "- explain: {}",
+        code_span(&witness.explain_command)
+    ));
     if let Some(value) = witness.confidence.value {
         lines.push(format!(
             "- confidence: {value:.2} ({})",
@@ -916,8 +1061,9 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     }
     for limitation in &witness.limitations {
         lines.push(format!(
-            "- limitation: `{}` — {}",
-            limitation.kind, limitation.detail
+            "- limitation: {} — {}",
+            code_span(&limitation.kind),
+            limitation.detail
         ));
     }
 }
@@ -954,49 +1100,41 @@ fn push_preview_actionability(lines: &mut Vec<String>, finding: &Finding) {
         return;
     };
     lines.push("## Preview Actionability".to_string());
+    // The hover is read by a person at the code. A preview finding with no
+    // complete repair packet gets one line on why, not the packet contract's
+    // state, category, route, field list and promotion criteria: those are
+    // machine fields that diagnostic `data`, check JSON and the context packet
+    // still carry in full. "Advisory only" is already in Preview Boundary
+    // (#14353).
+    if !actionability.repair_packet_ready {
+        lines.push(format!(
+            "Repair instructions for an AI agent: not ready \u{2014} {}",
+            actionability.why_not_actionable
+        ));
+        lines.push(String::new());
+        return;
+    }
     lines.push(format!("State: {}", actionability.gap_state));
     lines.push(format!(
         "Category: {}",
         actionability.actionability_category
     ));
-    lines.push(format!(
-        "Repair instructions for an AI agent: {}",
-        if actionability.repair_packet_ready {
-            "ready"
-        } else {
-            "not ready"
-        }
-    ));
+    lines.push("Repair instructions for an AI agent: ready".to_string());
     // RIPR-SPEC-0088 §PR8: relabel for the actionable case so the hover does
     // not show blocked-case "Why not actionable" / "Evidence needed" lines that
     // contradict the complete packet.
-    if actionability.repair_packet_ready {
-        lines.push(format!(
-            "Why actionable: {}",
-            actionability.why_not_actionable
-        ));
-        lines.push(format!("Repair action: {}", actionability.repair_route));
-        push_missing_actionability_fields(lines, &actionability);
-    } else {
-        lines.push(format!(
-            "Why not actionable: {}",
-            actionability.why_not_actionable
-        ));
-        lines.push(format!("Repair route: {}", actionability.repair_route));
-        push_missing_actionability_fields(lines, &actionability);
-        lines.push(format!(
-            "Evidence needed: {}",
-            actionability.evidence_needed_to_promote
-        ));
-    }
+    lines.push(format!(
+        "Why actionable: {}",
+        actionability.why_not_actionable
+    ));
+    lines.push(format!("Repair action: {}", actionability.repair_route));
+    push_missing_actionability_fields(lines, &actionability);
     lines.push("Authority: preview advisory only".to_string());
     lines.push(String::new());
 
-    // §PR8 (RIPR-SPEC-0088): when repair_packet_ready, add a "Repair packet"
-    // section with the full work-packet from the shared GapRecord projection.
-    if actionability.repair_packet_ready {
-        push_ts_repair_packet_section(lines, finding);
-    }
+    // §PR8 (RIPR-SPEC-0088): a ready packet adds a "Repair packet" section
+    // with the full work-packet from the shared GapRecord projection.
+    push_ts_repair_packet_section(lines, finding);
 }
 
 /// Push a `## Repair instructions (TypeScript preview, advisory)` hover section for
@@ -1007,10 +1145,15 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
     };
     lines.push("## Repair instructions (TypeScript preview, advisory)".to_string());
     if let Some(verify) = record.verification_commands.first() {
-        lines.push(format!("Verify: `{verify}`"));
+        // #18019: a nested package's command runs from its package directory.
+        let verify = crate::output::python_repair_card::rooted_verify_display(
+            record.verify_cwd.as_deref(),
+            verify,
+        );
+        lines.push(format!("Verify: {}", code_span(&verify)));
     }
     if let Some(receipt) = &record.receipt_command {
-        lines.push(format!("Receipt: `{receipt}`"));
+        lines.push(format!("Receipt: {}", code_span(receipt)));
     }
     if let Some(route) = &record.repair_route {
         let edit_surface = allowed_edit_surface_for_gap_route(route);
@@ -1021,7 +1164,10 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
     let must_not = gap_record_packet_do_not_do(&record);
     lines.push(format!("Must not change: {} item(s)", must_not.len()));
     if !record.canonical_gap_id.trim().is_empty() {
-        lines.push(format!("Canonical gap: `{}`", record.canonical_gap_id));
+        lines.push(format!(
+            "Canonical gap: {}",
+            code_span(&record.canonical_gap_id)
+        ));
     }
     lines.push("Authority: preview advisory only".to_string());
     lines.push(String::new());
@@ -1066,11 +1212,90 @@ const SOURCE_TEXT_AFTER_COLON_PREFIXES: &[&str] = &[
     "Detected test input literal matching changed boundary",
 ];
 
+/// Producer phrases whose "discriminator" or "seam" the hover may rewrite
+/// (#12284). A word is rewritten only inside one of these phrases, so an
+/// unlisted producer that appends source text without backticks is left
+/// verbatim instead of being rewritten: the failure is a producer word shown
+/// as-is, never a name the user's code does not contain. Every phrase has a
+/// space, so no single identifier, test name or path can match one. A new
+/// producer phrase that reaches a fixture stage summary fails
+/// `every_fixture_stage_summary_vocabulary_word_is_rewritten` until listed.
+const PRODUCER_VOCABULARY_PHRASES: &[&str] = &[
+    "Discriminator unconfirmed",   // user-text-exempt: matches producer text
+    "no strong discriminator",     // user-text-exempt: matches producer text
+    "No strong discriminator",     // user-text-exempt: matches producer text
+    "error variant discriminator", // user-text-exempt: matches producer text
+    "safe Python discriminator claim", // user-text-exempt: matches producer text
+    "Missing discriminator",       // user-text-exempt: matches producer text
+    "missing discriminator",       // user-text-exempt: matches producer text
+    "missing discriminators",      // user-text-exempt: matches producer text
+    "without a discriminator",     // user-text-exempt: matches producer text
+    "No equality-boundary discriminator", // user-text-exempt: matches producer text
+    "concrete discriminator",      // user-text-exempt: matches producer text
+    "the changed discriminator",   // user-text-exempt: matches producer text
+    "confirm the discriminator",   // user-text-exempt: matches producer text
+    "ArrayBuffer discriminator",   // user-text-exempt: matches producer text
+    "ArrayBuffer discriminators",  // user-text-exempt: matches producer text
+    "SharedArrayBuffer discriminator", // user-text-exempt: matches producer text
+    "copy discriminator",          // user-text-exempt: matches producer text
+    "stable-byte discriminators",  // user-text-exempt: matches producer text
+    "TypeScript discriminators",   // user-text-exempt: matches producer text
+    "has discriminators",          // user-text-exempt: matches producer text
+    "wrapper seam's",              // user-text-exempt: matches producer text
+    "the configured Rust seam",    // user-text-exempt: matches producer text
+    "to the Rust seam",            // user-text-exempt: matches producer text
+];
+
+/// The rewritten vocabulary: a phrase word in this set is the one the hover
+/// says in plain words.
+fn is_vocabulary_word(word: &str) -> bool {
+    matches!(
+        word,
+        "discriminator" // user-text-exempt: names the producer word
+            | "Discriminator" // user-text-exempt: names the producer word
+            | "discriminators" // user-text-exempt: names the producer word
+            | "Discriminators" // user-text-exempt: names the producer word
+            | "seam" // user-text-exempt: names the producer word
+            | "Seam" // user-text-exempt: names the producer word
+            | "seams" // user-text-exempt: names the producer word
+            | "Seams" // user-text-exempt: names the producer word
+    )
+}
+
+/// A hyphen joins an id such as `seam-happy`, so it does not end a phrase.
+fn is_phrase_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Byte offsets of the vocabulary words that sit inside a whole-word match of
+/// a [`PRODUCER_VOCABULARY_PHRASES`] entry.
+fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    for phrase in PRODUCER_VOCABULARY_PHRASES {
+        for (at, _) in text.match_indices(phrase) {
+            let before = text[..at].chars().next_back();
+            let after = text[at + phrase.len()..].chars().next();
+            if before.is_some_and(is_phrase_word_char) || after.is_some_and(is_phrase_word_char) {
+                continue;
+            }
+            let mut offset = 0;
+            for word in phrase.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                if is_vocabulary_word(word) {
+                    starts.push(at + offset);
+                }
+                offset += word.len() + 1;
+            }
+        }
+    }
+    starts
+}
+
 /// Hover-only glossary pass over a producer stage summary (#12213). The
 /// summary strings are shared with JSON, SARIF and the CLI Evidence line (which
 /// the glossary exempts), so they are not rewritten at the source; the editor
 /// hover shows "check" where the producer wrote "discriminator". Whole words
-/// only, so identifiers like `missing_discriminators` are never touched.
+/// only, so identifiers like `missing_discriminators` are never touched, and
+/// only inside a known producer phrase (#12284).
 ///
 /// Backticked spans, bracketed literal lists and the source-text tail of the known producer forms
 /// above are never rewritten: a hover must not tell someone to look for a name
@@ -1092,6 +1317,7 @@ fn plain_hover_summary(text: &str) -> String {
     let mut word = String::new();
     let mut in_code = false;
     let mut bracket_depth = 0usize;
+    let phrase_words = producer_vocabulary_word_starts(text);
     let flush = |word: &mut String, out: &mut String, verbatim: bool| {
         match word.as_str() {
             _ if verbatim => out.push_str(word),
@@ -1117,7 +1343,10 @@ fn plain_hover_summary(text: &str) -> String {
         flush(
             &mut word,
             &mut out,
-            in_code || bracket_depth > 0 || word_start >= tail_start,
+            in_code
+                || bracket_depth > 0
+                || word_start >= tail_start
+                || !phrase_words.contains(&word_start),
         );
         match c {
             '`' => in_code = !in_code,
@@ -1132,7 +1361,10 @@ fn plain_hover_summary(text: &str) -> String {
     flush(
         &mut word,
         &mut out,
-        in_code || bracket_depth > 0 || word_start >= tail_start,
+        in_code
+            || bracket_depth > 0
+            || word_start >= tail_start
+            || !phrase_words.contains(&word_start),
     );
     out
 }
@@ -1152,7 +1384,7 @@ fn discriminator_stage_line(finding: &Finding) -> String {
         .activation
         .missing_discriminators
         .iter()
-        .map(|fact| format!("`{}`", fact.value))
+        .map(|fact| code_span(&fact.value))
         .collect::<Vec<_>>();
     if missing.is_empty() {
         format!(
@@ -1177,16 +1409,6 @@ fn number_or_string_label(value: &NumberOrString) -> String {
 }
 
 fn position_in_range(position: &Position, range: &Range) -> bool {
-    // A zero-width range is a coarse line-level origin: the producer refused
-    // column precision (`OriginKind::CoarseZeroWidth`: stale currentness, no
-    // parser span, lexical fallback) or the input was missing.
-    // Editors render it on that line, so the whole line must reach its hover;
-    // a half-open check would make it unhoverable at every position. The
-    // projected full-line span (`line_span_range`, 0..120) is the same
-    // line-level claim, so columns past its fixed width also reach it.
-    if is_line_level_range(range) {
-        return position.line == range.start.line;
-    }
     position_is_after_or_equal(position, &range.start) && position_is_before(position, &range.end)
 }
 
@@ -1209,7 +1431,7 @@ fn classified_seam_hover_markdown(
     let mut lines = vec![
         "**ripr** changed behavior".to_string(),
         String::new(),
-        format!("`{}`", seam.expression()),
+        code_span(seam.expression()),
         String::new(),
         "## How well tests check this".to_string(),
         super::diagnostics::seam_class_phrase(entry.class).to_string(),
@@ -1232,7 +1454,7 @@ fn classified_seam_hover_markdown(
         lines.push(String::new());
         lines.push("## Observed values".to_string());
         for value in evidence.observed_values.iter().take(5) {
-            lines.push(format!("- `{}`", value.value));
+            lines.push(format!("- {}", code_span(&value.value)));
         }
     }
 
@@ -1241,8 +1463,8 @@ fn classified_seam_hover_markdown(
         lines.push("## Missing value or check".to_string());
         for missing in &evidence.missing_discriminators {
             lines.push(format!(
-                "- `{}` — {}",
-                missing.value,
+                "- {} — {}",
+                code_span(&missing.value),
                 plain_observation_wording(&missing.reason)
             ));
         }
@@ -1256,10 +1478,9 @@ fn classified_seam_hover_markdown(
             // Density chosen for hover; full per-field detail belongs
             // in repo exposure JSON or the agent packet.
             lines.push(format!(
-                "- `{}:{}` `{}` — {} / {} · {} / {}",
-                display_hover_path(&grip.file),
-                grip.line,
-                grip.test_name,
+                "- {} {} — {} / {} · {} / {}",
+                code_span(&format!("{}:{}", display_hover_path(&grip.file), grip.line)),
+                code_span(&grip.test_name),
                 grip.oracle_kind.as_str(),
                 grip.oracle_strength.as_str(),
                 grip.relation_reason.as_str(),
@@ -1335,10 +1556,10 @@ fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     if let Some(selected) = selected_new_test_proposal(entry) {
         lines.push(format!("- proposed new test: {}", selected.statement()));
     }
-    lines.push(format!("- file: `{}`", outline.suggested_file));
-    lines.push(format!("- name: `{}`", outline.suggested_name));
+    lines.push(format!("- file: {}", code_span(&outline.suggested_file)));
+    lines.push(format!("- name: {}", code_span(&outline.suggested_name)));
     if let Some(candidate) = outline.candidate_value {
-        lines.push(format!("- candidate value: `{candidate}`"));
+        lines.push(format!("- candidate value: {}", code_span(&candidate)));
     }
     lines.push(format!("- assertion shape: {}", outline.assertion_shape));
     if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
@@ -1351,7 +1572,7 @@ fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     if let Some(assertion) = suggested_assertion_for_classified_seam(entry)
         && assertion != outline.assertion_shape
     {
-        lines.push(format!("- assertion shape: `{assertion}`"));
+        lines.push(format!("- assertion shape: {}", code_span(&assertion)));
         if let Some(note) = fill_in_note_line("  ", &assertion) {
             lines.push(note);
         }
@@ -1361,26 +1582,29 @@ fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
 fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulActionHover) {
     lines.push(String::new());
     lines.push("## First useful action".to_string());
-    lines.push(format!("- status: `{}`", first_action.status));
-    lines.push(format!("- action: `{}`", first_action.action_kind));
+    lines.push(format!("- status: {}", code_span(&first_action.status)));
+    lines.push(format!(
+        "- action: {}",
+        code_span(&first_action.action_kind)
+    ));
     lines.push(format!("- title: {}", first_action.title));
     if let Some(location) = &first_action.selected_location {
-        lines.push(format!("- location: `{location}`"));
+        lines.push(format!("- location: {}", code_span(location)));
     }
     if let Some(missing) = &first_action.missing_discriminator {
-        lines.push(format!("- missing value or check: `{missing}`"));
+        lines.push(format!("- missing value or check: {}", code_span(missing)));
     }
     if let Some(target) = &first_action.target {
-        lines.push(format!("- target: `{target}`"));
+        lines.push(format!("- target: {}", code_span(target)));
     }
     if let Some(related_test) = &first_action.related_test {
-        lines.push(format!("- related test: `{related_test}`"));
+        lines.push(format!("- related test: {}", code_span(related_test)));
     }
     if let Some(verify) = &first_action.verify_command {
-        lines.push(format!("- verify: `{verify}`"));
+        lines.push(format!("- verify: {}", code_span(verify)));
     }
     if let Some(receipt) = &first_action.receipt_command {
-        lines.push(format!("- receipt: `{receipt}`"));
+        lines.push(format!("- receipt: {}", code_span(receipt)));
     }
 }
 
@@ -1409,16 +1633,44 @@ fn push_editor_commands(
     // Only a seam `agent repair` would accept (the fail-closed repair-packet
     // flip, RIPR-SPEC-0087 §8, plus a test-surface target) names the repair
     // start; any other seam's hover stays as it was (#3906).
-    if let Some(repair) = repair_start_command_for(entry, &root) {
-        lines.push(format!("- repair (start here): `{repair}`"));
+    if let Some(repair) = super::actions::seam_repair_start_command(entry, snapshot, &root) {
+        // #13636: the start refuses a dirty production premise; name the
+        // commit step first, as the inert "Start repair" action does.
+        match super::actions::seam_start_step(&snapshot.root, &root, entry) {
+            super::actions::SeamStartStep::Commit(commit) => {
+                lines.push(format!(
+                    "- commit first (the repair start refuses to begin while source files are uncommitted): {}",
+                    code_span(&commit)
+                ));
+                lines.push(format!("- then repair: {}", code_span(&repair)));
+            }
+            // #16518: no path commit records the dirty files as they are.
+            super::actions::SeamStartStep::UnsafeCommit(unsafe_commit) => lines.push(format!(
+                "- repair: no start offered while no commit ripr can print records your files as they are: {}; inspect them with {}",
+                unsafe_commit.reasons,
+                code_span(&unsafe_commit.inspect)
+            )),
+            // #16381: a dirty file whose name breaks a line can be named in
+            // no printed commit, and the start refuses until it is committed.
+            super::actions::SeamStartStep::Withheld => lines.push(
+                "- repair: no start offered while a dirty file whose name holds a line break is uncommitted"
+                    .to_string(),
+            ),
+            super::actions::SeamStartStep::Unreadable => lines.push(
+                "- repair: could not validate the prerequisites for the repair start".to_string(),
+            ),
+            super::actions::SeamStartStep::Runnable => {
+                lines.push(format!("- repair (start here): {}", code_span(&repair)));
+            }
+        }
     }
     lines.push(format!(
-        "- packet: `{}`",
-        loop_commands::agent_packet_command(
+        "- packet: {}",
+        code_span(&loop_commands::agent_packet_command(
             &root,
             seam_id,
             loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-        )
+        ))
     ));
     // Gate the brief handoff rather than reroute or annotate it: `ripr
     // agent brief --seam-id` already refuses static-limitation classes
@@ -1428,40 +1680,40 @@ fn push_editor_commands(
     // packets still render `inspect_static_limitation` for those seams.
     if !entry.class.is_static_limitation() {
         lines.push(format!(
-            "- brief: `{}`",
-            loop_commands::agent_brief_command(
+            "- brief: {}",
+            code_span(&loop_commands::agent_brief_command(
                 &root,
                 seam_id,
                 loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-            )
+            ))
         ));
     }
     lines.push(format!(
-        "- after snapshot: `{}`",
-        loop_commands::check_repo_exposure_command_with_base(
+        "- after snapshot: {}",
+        code_span(&loop_commands::check_repo_exposure_command_with_base(
             &root,
             base,
             mode,
             loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-        )
+        ))
     ));
     lines.push(format!(
-        "- verify: `{}`",
-        loop_commands::agent_verify_command(
+        "- verify: {}",
+        code_span(&loop_commands::agent_verify_command(
             &root,
             loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
             loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
             Some(loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT),
-        )
+        ))
     ));
     lines.push(format!(
-        "- receipt: `{}`",
-        loop_commands::agent_receipt_command(
+        "- receipt: {}",
+        code_span(&loop_commands::agent_receipt_command(
             &root,
             loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
             seam_id,
             Some(loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT),
-        )
+        ))
     ));
 }
 
@@ -1668,8 +1920,8 @@ fn push_classification_explanation(
     for missing in &evidence.missing_discriminators {
         has_gap_evidence = true;
         lines.push(format!(
-            "- missing value or check `{}`: {}",
-            missing.value,
+            "- missing value or check {}: {}",
+            code_span(&missing.value),
             plain_observation_wording(&missing.reason)
         ));
     }
@@ -1762,1477 +2014,22 @@ fn seam_next_step_for(entry: &ClassifiedSeam) -> String {
 }
 
 #[cfg(test)]
-mod seam_hover_tests {
-    use super::*;
-    use crate::analysis::seams::{
-        ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
-    };
-    use crate::analysis::test_grip_evidence::{RelatedTestGrip, TestGripEvidence};
-    use crate::app::Mode;
-    use crate::domain::DiscriminatorShape;
-    use crate::domain::{
-        Confidence, MissingDiscriminatorFact, OracleKind, OracleStrength, StageEvidence,
-        StageState, ValueContext, ValueFact,
-    };
-    use std::collections::BTreeMap;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    use tower_lsp_server::ls_types::{NumberOrString, Position, Range};
-
-    fn stage(state: StageState, summary: &str) -> StageEvidence {
-        StageEvidence::new(state, Confidence::Medium, summary)
-    }
-
-    fn weakly_gripped_classified() -> ClassifiedSeam {
-        let seam = RepoSeam::new(
-            "src/pricing.rs",
-            "pricing::discounted_total",
-            SeamKind::PredicateBoundary,
-            42,
-            88,
-            "amount >= discount_threshold",
-            RequiredDiscriminator::BoundaryValue {
-                description: "amount >= discount_threshold".to_string(),
-            },
-            ExpectedSink::ReturnValue,
-        )
-        .with_owner_call(crate::analysis::seams::OwnerCallShape::Free);
-        let evidence = TestGripEvidence {
-            seam_id: seam.id().clone(),
-            related_tests: vec![std::sync::Arc::new(RelatedTestGrip {
-                test_name: "below_threshold_has_no_discount".to_string(),
-                file: PathBuf::from("tests/pricing.rs"),
-                line: 12,
-                test_target: Some(
-                    crate::analysis::test_grip_evidence::TestTargetEvidence::fixture(
-                        "below_threshold_has_no_discount",
-                        std::path::Path::new("tests/pricing.rs"),
-                        12,
-                    ),
-                ),
-                oracle_kind: OracleKind::ExactValue,
-                oracle_strength: OracleStrength::Strong,
-                evidence_summary: "exact value assertion".to_string(),
-                relation_reason:
-                    crate::analysis::test_grip_evidence::RelationReason::DirectOwnerCall,
-                relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
-            })],
-            reach: stage(StageState::Yes, "Related tests reach discounted_total"),
-            activate: stage(StageState::Yes, "Observed amount = 50, amount = 10000"),
-            propagate: stage(StageState::Yes, "Seam flows to return_value"),
-            observe: stage(StageState::Yes, "Exact value assertion exists"),
-            discriminate: stage(StageState::Weak, "Equality boundary missing"),
-            observed_values: vec![
-                ValueFact {
-                    line: 12,
-                    text: "discounted_total(50, 100)".to_string(),
-                    value: "50".to_string(),
-                    context: ValueContext::FunctionArgument,
-                }
-                .into(),
-            ],
-            missing_discriminators: vec![MissingDiscriminatorFact {
-                value: "discount_threshold (equality boundary)".to_string(),
-                reason: "observed values do not include the equality-boundary case".to_string(),
-                flow_sink: None,
-                shape: DiscriminatorShape::Other,
-                drafted_boundary: None,
-            }],
-            new_test_target: None,
-            statically_contradicted_related_tests: 0,
-        };
-        ClassifiedSeam {
-            seam,
-            evidence,
-            class: SeamGripClass::WeaklyGripped,
-        }
-    }
-
-    /// #12061: the hover words a field write by the receiver mode the seam
-    /// records: a borrowed receiver is read on the value it was called on, a
-    /// by-value receiver (a moved copy) on the value the call returns, and an
-    /// unrecorded mode names neither.
-    #[test]
-    fn field_write_next_step_follows_the_receiver_mode() {
-        let step = |borrows: Option<bool>| {
-            let mut entry = weakly_gripped_classified();
-            entry.seam = RepoSeam::new(
-                "src/req.rs",
-                "req::Req::timeout",
-                SeamKind::FieldConstruction,
-                10,
-                11,
-                "self.timeout = t * 2",
-                RequiredDiscriminator::FieldValue {
-                    field: "self.timeout = t * 2".to_string(),
-                },
-                ExpectedSink::ReturnValue,
-            )
-            .with_owner_borrows_receiver(borrows);
-            seam_next_step_for(&entry)
-        };
-        let borrowed = step(Some(true));
-        assert!(
-            borrowed.contains("on the value it was called on"),
-            "{borrowed}"
-        );
-        let by_value = step(Some(false));
-        assert!(
-            by_value.contains("on the value the call returns") && !by_value.contains("called on"),
-            "{by_value}"
-        );
-        let unrecorded = step(None);
-        assert!(
-            !unrecorded.contains("called on") && !unrecorded.contains("call returns"),
-            "{unrecorded}"
-        );
-    }
-
-    #[test]
-    fn localized_collection_push_side_effect_hover_names_contents_check_not_mock() {
-        use crate::analysis::repair_route::COLLECTION_CONTENTS_CHECK_NEXT_STEP;
-
-        let seam = RepoSeam::new(
-            "src/lib.rs",
-            "log_line",
-            SeamKind::SideEffect,
-            5,
-            6,
-            "buf.push(msg.to_string())",
-            RequiredDiscriminator::Effect {
-                sink: "buf.push(msg.to_string())".to_string(),
-            },
-            ExpectedSink::SideEffect,
-        );
-        let evidence = TestGripEvidence {
-            seam_id: seam.id().clone(),
-            related_tests: Vec::new(),
-            reach: stage(StageState::Yes, "test reaches owner"),
-            activate: stage(StageState::Yes, "test activates change"),
-            propagate: stage(
-                StageState::Yes,
-                &format!(
-                    "Static propagation to `side_effect` sink is yes; {}",
-                    crate::analysis::test_grip_evidence::PUSHED_COLLECTION_COUNT_PINNED
-                ),
-            ),
-            observe: stage(StageState::Yes, "count read observes"),
-            discriminate: stage(StageState::Weak, "count read is weak"),
-            observed_values: Vec::new(),
-            missing_discriminators: Vec::new(),
-            new_test_target: None,
-            statically_contradicted_related_tests: 0,
-        };
-        let entry = ClassifiedSeam {
-            seam,
-            evidence,
-            class: SeamGripClass::WeaklyGripped,
-        };
-        let step = seam_next_step_for(&entry);
-        assert_eq!(step, COLLECTION_CONTENTS_CHECK_NEXT_STEP);
-        assert!(!step.contains("mock"), "{step}");
-
-        // Stage states and the push shape alone are not the repair route's
-        // precondition (#12456): without the count-pinned marker (aliased,
-        // conditional or unfollowed receiver) the mock wording stays.
-        let mut unmarked = entry;
-        unmarked.evidence.propagate = stage(StageState::Yes, "push follows to local");
-        assert_eq!(
-            seam_next_step_for(&unmarked),
-            "Add a mock expectation, event observer, or persistence assertion."
-        );
-    }
-
-    fn sample_diagnostic() -> Diagnostic {
-        Diagnostic {
-            range: Range {
-                start: Position {
-                    line: 87,
-                    character: 0,
-                },
-                end: Position {
-                    line: 87,
-                    character: 120,
-                },
-            },
-            severity: None,
-            code: Some(NumberOrString::String(
-                "ripr-seam-weakly-gripped".to_string(),
-            )),
-            code_description: None,
-            source: Some("ripr".to_string()),
-            message: "Tests only loosely check this".to_string(),
-            related_information: None,
-            tags: None,
-            data: Some(serde_json::json!({"seam_id": "f3c9e4d21a0b7c88"})),
-        }
-    }
-
-    fn sample_gap_diagnostic() -> Diagnostic {
-        Diagnostic {
-            range: Range {
-                start: Position {
-                    line: 41,
-                    character: 0,
-                },
-                end: Position {
-                    line: 41,
-                    character: 120,
-                },
-            },
-            severity: None,
-            code: Some(NumberOrString::String(
-                "ripr-gap-MissingBoundaryAssertion".to_string(),
-            )),
-            code_description: None,
-            source: Some("ripr".to_string()),
-            message: "ripr gap: MissingBoundaryAssertion; repair route: AddBoundaryAssertion; changed behavior: amount >= threshold; suggested check: assert_eq!(price(threshold), expected); preview advisory evidence".to_string(),
-            related_information: None,
-            tags: None,
-            data: Some(serde_json::json!({
-                "schema_version": "0.1",
-                "source": "gap_decision_ledger",
-                "gap_ledger": "target/ripr/reports/gap-decision-ledger.json",
-                "gap_id": "gap:py:pricing:threshold",
-                "canonical_gap_id": "gap:py:pricing:threshold",
-                "gap_kind": "MissingBoundaryAssertion",
-                "language": "python",
-                "language_status": "preview",
-                "scope": "pr_local",
-                "evidence_class": "predicate_boundary",
-                "gap_state": "actionable",
-                "policy_state": "new",
-                "repairability": "repairable",
-                "static_limit_kind": "missing_import_graph",
-                "static_limit_detail": "Imported owner targets were not resolved in preview mode.",
-                "repair_route": {
-                    "route_kind": "AddBoundaryAssertion",
-                    "target_file": "tests/test_pricing.py",
-                    "target_line": 33,
-                    "related_test": "tests/test_pricing.py::test_discount_boundary",
-                    "assertion_shape": "assert price(threshold) == expected",
-                    "changed_behavior": "amount >= threshold",
-                    "stop_conditions": ["Stop if the target owner moved."]
-                },
-                "anchor": {
-                    "file": "src/pricing.py",
-                    "line": 42,
-                    "owner": "pricing.discounted_total"
-                },
-                "verification_commands": ["ripr agent verify --root . --json"],
-                "regeneration_commands": ["cargo xtask ripr-pr --check"],
-                "receipt": {
-                    "path": "target/ripr/agent/agent-receipt.json",
-                    "movement": "improved"
-                },
-                "authority_boundary": "advisory"
-            })),
-        }
-    }
-
-    fn sample_snapshot(mode: Mode) -> AnalysisSnapshot {
-        AnalysisSnapshot {
-            root: PathBuf::from("/workspace"),
-            rust_consumed_sources: Default::default(),
-            input_identity: None,
-            base: None,
-            mode,
-            refresh: super::super::state::RefreshMetadata::default(),
-            findings: Vec::new(),
-            analysis_outcome: None,
-            diagnostic_profile: crate::config::LspDiagnosticProfile::Full,
-            classified_seams: Vec::new(),
-            repair_card_candidate_seams: None,
-            gap_artifacts: Vec::new(),
-            gap_artifact_rejections: Vec::new(),
-            harness_facts: super::super::state::HarnessFactsOnSnapshot::NotRegistered,
-            diagnostics_by_uri: BTreeMap::new().into(),
-            diagnostic_uri_index: None,
-            delivery_selection: None,
-            seams_deferred: false,
-            partial_scope: None,
-            component_outcomes: Vec::new(),
-            out_of_scope_test_file_findings: 0,
-            unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
-            language_view: None,
-            rust_diagnostic_origins: Default::default(),
-        }
-    }
-
-    #[test]
-    fn gap_diagnostic_hover_renders_the_python_stop_condition_in_plain_words() -> Result<(), String>
-    {
-        // The real producer sentence (pinned against the producer in
-        // `python_repair_card`'s drift test), rendered through the hover.
-        let mut diagnostic = sample_gap_diagnostic();
-        if let Some(data) = diagnostic.data.as_mut() {
-            data["repair_route"]["stop_conditions"] = serde_json::json!([
-                "Stop if the expected value for the missing discriminator is ambiguous."
-            ]);
-        }
-        let hover = diagnostic_hover_response(&diagnostic);
-        let md = extract_markup(&hover)?;
-        if !md.contains("Stop if the expected value for the missing check is ambiguous.") {
-            return Err(format!("plain stop condition missing from hover:\n{md}"));
-        }
-        if md.contains("missing discriminator") {
-            return Err(format!("jargon stop condition reached the hover:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn gap_diagnostic_hover_projects_repair_route_with_preview_limits_first() -> Result<(), String>
-    {
-        let hover = diagnostic_hover_response(&sample_gap_diagnostic());
-        let md = extract_markup(&hover)?;
-        for needle in [
-            "**ripr** test gap",
-            "## Evidence boundary",
-            "- Language: `python`",
-            "- Status: `preview`",
-            "Evidence: syntax-first",
-            "Static limit: missing_import_graph",
-            "Static limit detail: Imported owner targets were not resolved in preview mode.",
-            "Action: advisory only",
-            "## Gap",
-            "- gap ID (for scripts): `gap:py:pricing:threshold`",
-            "- state: `actionable`",
-            "- authority: `advisory`",
-            "## Why this matters",
-            "validated ripr gap record",
-            "## Repair route",
-            "- route: `Add boundary assertion`",
-            "- changed behavior: `amount >= threshold`",
-            "- target: `tests/test_pricing.py:33`",
-            "- related test: `tests/test_pricing.py::test_discount_boundary`",
-            "- assertion shape: `assert price(threshold) == expected`",
-            "- stop if:",
-            "## Verify and receipt",
-            "- verify: `ripr agent verify --root . --json`",
-            "- regenerate: `cargo xtask ripr-pr --check`",
-            "- receipt artifact: `target/ripr/agent/agent-receipt.json`",
-            "- receipt movement: `improved`",
-            "## Limits",
-            "does not run analysis, mutation testing, providers, or policy gates",
-            "does not edit source or generate tests",
-        ] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        let static_limit_index = md
-            .find("Static limit: missing_import_graph")
-            .ok_or_else(|| format!("missing static limit in:\n{md}"))?;
-        let action_index = md
-            .find("Action: advisory only")
-            .ok_or_else(|| format!("missing advisory action in:\n{md}"))?;
-        let route_index = md
-            .find("## Repair route")
-            .ok_or_else(|| format!("missing repair route in:\n{md}"))?;
-        if !(static_limit_index < action_index && action_index < route_index) {
-            return Err(format!(
-                "preview limit must appear before action and repair route in:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn generic_diagnostic_hover_still_renders_non_gap_diagnostic_data() -> Result<(), String> {
-        let hover = diagnostic_hover_response(&sample_diagnostic());
-        let md = extract_markup(&hover)?;
-        if md.contains("## Repair route") || md.contains("test gap") {
-            return Err(format!(
-                "non-gap diagnostic should not render gap hover:\n{md}"
-            ));
-        }
-        if !md.contains("Probe:") && !md.contains("**ripr**") {
-            return Err(format!("expected generic diagnostic hover in:\n{md}"));
-        }
-        Ok(())
-    }
-
-    /// A scope or budget limitation is not an exposure finding: its hover must
-    /// keep the stable diagnostic code in the header instead of claiming an
-    /// `unknown`-class finding (#9367 review).
-    #[test]
-    fn limitation_diagnostic_hover_keeps_its_code_instead_of_finding_unknown() -> Result<(), String>
-    {
-        let mut diagnostic = sample_diagnostic();
-        diagnostic.code = Some(NumberOrString::String(
-            "ripr-diagnostic-budget-omitted".to_string(),
-        ));
-        diagnostic.message =
-            "Some current diagnostics were omitted; re-run with --verbose.".to_string();
-        let hover = diagnostic_hover_response(&diagnostic);
-        let md = extract_markup(&hover)?;
-        if md.contains("finding: unknown") || md.contains("finding:") {
-            return Err(format!(
-                "limitation diagnostic must not masquerade as a finding:\n{md}"
-            ));
-        }
-        if !md.contains("`ripr-diagnostic-budget-omitted`") {
-            return Err(format!(
-                "limitation diagnostic hover must keep its stable code:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// FIX #1617 slice 2: typed regeneration specs render an execution-mode
-    /// marker before the legacy display strings, and the legacy lines stay
-    /// for human parity.
-    #[test]
-    fn gap_diagnostic_hover_renders_typed_regeneration_spec_modes() -> Result<(), String> {
-        let mut diagnostic = sample_gap_diagnostic();
-        let data = diagnostic
-            .data
-            .as_mut()
-            .ok_or("gap diagnostic must carry data")?;
-        let object = data
-            .as_object_mut()
-            .ok_or("gap diagnostic data must be an object")?;
-        object.insert(
-            "regeneration_command_specs".to_string(),
-            serde_json::json!([
-                {
-                    "command_id": "ripr:reports:gap-ledger",
-                    "role": "regeneration",
-                    "execution_mode": "direct",
-                    "human_display": "ripr reports gap-ledger --repo-exposure repo.json --out ledger.json --out-md ledger.md"
-                },
-                {
-                    "command_id": "ripr:check:repo-exposure",
-                    "role": "regeneration",
-                    "execution_mode": "shell_required",
-                    "human_display": "ripr check --root . --mode instant --format repo-exposure-json > repo.json"
-                }
-            ]),
-        );
-
-        let hover = diagnostic_hover_response(&diagnostic);
-        let md = extract_markup(&hover)?;
-        let direct = "- regenerate (direct): `ripr reports gap-ledger --repo-exposure repo.json --out ledger.json --out-md ledger.md`";
-        let shell_required = "- regenerate (shell_required): `ripr check --root . --mode instant --format repo-exposure-json > repo.json`";
-        let legacy = "- regenerate: `cargo xtask ripr-pr --check`";
-        for needle in [direct, shell_required, legacy] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        let direct_index = md
-            .find(direct)
-            .ok_or_else(|| format!("missing direct marker in:\n{md}"))?;
-        let shell_index = md
-            .find(shell_required)
-            .ok_or_else(|| format!("missing shell_required marker in:\n{md}"))?;
-        let legacy_index = md
-            .find(legacy)
-            .ok_or_else(|| format!("missing legacy regenerate line in:\n{md}"))?;
-        if direct_index > legacy_index || shell_index > legacy_index {
-            return Err(format!(
-                "typed spec markers must precede the legacy lines in:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-
-    /// FIX (round-1 review): the marker contract must hold for a real
-    /// serialized `CommandSpec`, not only hand-built JSON — the hover reads
-    /// the serde field names (`human_display`, `execution_mode`) exactly as
-    /// the domain type serializes them.
-    #[test]
-    fn gap_diagnostic_hover_recognizes_serialized_command_spec() -> Result<(), String> {
-        let spec = crate::agent::command_specs::report_regeneration_command_spec_from_display(
-            "ripr reports gap-ledger --repo-exposure repo.json --out ledger.json --out-md ledger.md", std::path::Path::new(".")
-        )
-        .ok_or("canonical gap-ledger route was not recoverable")?;
-        let serialized = serde_json::to_value(&spec)
-            .map_err(|error| format!("serialize command spec failed: {error}"))?;
-        if serialized.get("human_display").and_then(string_value) != Some(spec.display.as_str()) {
-            return Err(format!(
-                "serialized spec must expose the display as `human_display`: {serialized}"
-            ));
-        }
-        if serialized.get("execution_mode").and_then(string_value) != Some("direct") {
-            return Err(format!(
-                "serialized spec must expose `execution_mode` as a string: {serialized}"
-            ));
-        }
-
-        let mut diagnostic = sample_gap_diagnostic();
-        let data = diagnostic
-            .data
-            .as_mut()
-            .ok_or("gap diagnostic must carry data")?;
-        let object = data
-            .as_object_mut()
-            .ok_or("gap diagnostic data must be an object")?;
-        object.insert(
-            "regeneration_command_specs".to_string(),
-            serde_json::json!([serialized]),
-        );
-
-        let hover = diagnostic_hover_response(&diagnostic);
-        let md = extract_markup(&hover)?;
-        let marker = format!("- regenerate (direct): `{}`", spec.display);
-        if !md.contains(&marker) {
-            return Err(format!(
-                "missing serialized-spec marker {marker:?} in:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-
-    fn unique_hover_root(label: &str) -> Result<PathBuf, String> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| format!("system time before epoch: {err}"))?;
-        Ok(std::env::temp_dir().join(format!(
-            "ripr-lsp-hover-{label}-{}-{}",
-            std::process::id(),
-            now.as_nanos()
-        )))
-    }
-
-    fn write_first_action_report(
-        root: &Path,
-        report_root: &str,
-        seam_id: &str,
-    ) -> Result<(), String> {
-        let report_path = root.join(DEFAULT_FIRST_USEFUL_ACTION_OUT);
-        let parent = report_path
-            .parent()
-            .ok_or_else(|| format!("missing parent for {}", report_path.display()))?;
-        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
-        let report = serde_json::json!({
-            "schema_version": "0.1",
-            "tool": "ripr",
-            "kind": "first_useful_action",
-            "root": report_root,
-            "status": "actionable",
-            "audience": "developer",
-            "action_kind": "write_focused_test",
-            "title": "Add equality-boundary discriminator test",
-            "selected": {
-                "seam_id": seam_id,
-                "path": "src/pricing.rs",
-                "line": 88,
-                "missing_discriminator": "discount_threshold (equality boundary)"
-            },
-            "target": {
-                "file": "tests/pricing.rs",
-                "related_test": "tests/pricing.rs::below_threshold_has_no_discount"
-            },
-            "commands": {
-                "verify": "ripr agent verify --root . --json",
-                "receipt": "ripr agent receipt --root . --json"
-            },
-            "warnings": []
-        });
-        fs::write(&report_path, format!("{report}\n"))
-            .map_err(|err| format!("write {}: {err}", report_path.display()))
-    }
-
-    fn extract_markup(hover: &Hover) -> Result<&str, String> {
-        match &hover.contents {
-            HoverContents::Markup(content) => Ok(content.value.as_str()),
-            other => Err(format!("expected MarkupContent, got {other:?}")),
-        }
-    }
-
-    // #9929: the seam hover's Strong/Weak evidence lists, evidence stage lines
-    // and missing-discriminator reasons spell the producer marker in words;
-    // embedded source text with the token is left alone.
-    #[test]
-    fn reachable_unrevealed_hover_states_reach_conservatively() -> Result<(), String> {
-        let mut seam = weakly_gripped_classified();
-        seam.class = SeamGripClass::ReachableUnrevealed;
-        let hover = classified_seam_hover_response(&seam, &sample_diagnostic(), None);
-        let md = extract_markup(&hover)?;
-        for needle in [
-            "Tests appear to reach this code, but nothing found would notice a change",
-            "tests appear to reach this code, but no check that would notice a change was found.",
-        ] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        if md.contains("Tests run this code") || md.contains("tests reach this code") {
-            return Err(format!("hover states reach as fact:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn seam_hover_labels_an_error_variant_as_a_value_or_check_not_an_input() -> Result<(), String> {
-        let mut seam = weakly_gripped_classified();
-        seam.evidence.missing_discriminators = vec![MissingDiscriminatorFact {
-            value: "PricingError::Boundary".to_string(),
-            reason: "no test asserts this error variant".to_string(),
-            flow_sink: None,
-            shape: DiscriminatorShape::Other,
-            drafted_boundary: None,
-        }];
-        let hover = classified_seam_hover_response(&seam, &sample_diagnostic(), None);
-        let md = extract_markup(&hover)?;
-        for needle in [
-            "## Missing value or check",
-            "- `PricingError::Boundary` \u{2014} no test asserts this error variant",
-            "- missing value or check `PricingError::Boundary`:",
-        ] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        if md.contains("test input") {
-            return Err(format!("an error variant is not a test input:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn seam_hover_spells_the_unconfirmed_observation_in_words() -> Result<(), String> {
-        let mut seam = weakly_gripped_classified();
-        seam.evidence.observe = stage(
-            StageState::Yes,
-            "assertion reads the value (observation_unverified)",
-        );
-        seam.evidence.discriminate = stage(
-            StageState::Weak,
-            "changed value never named (observation_unverified)",
-        );
-        seam.evidence.missing_discriminators = vec![
-            MissingDiscriminatorFact {
-                value: "a".to_string(),
-                reason: "input unexecuted (observation_unverified)".to_string(),
-                flow_sink: None,
-                shape: DiscriminatorShape::Other,
-                drafted_boundary: None,
-            },
-            MissingDiscriminatorFact {
-                value: "b".to_string(),
-                reason: "missing proof: `raise ValueError(\"observation_unverified\")`."
-                    .to_string(),
-                flow_sink: None,
-                shape: DiscriminatorShape::Other,
-                drafted_boundary: None,
-            },
-        ];
-        let hover = classified_seam_hover_response(&seam, &sample_diagnostic(), None);
-        let md = extract_markup(&hover)?;
-        if md.contains("(observation_unverified)") {
-            return Err(format!("seam hover kept the producer marker:\n{md}"));
-        }
-        for needle in [
-            "- observation yes: assertion reads the value\n",
-            "- discrimination weak: changed value never named\n",
-            "* observation yes: assertion reads the value\n",
-            "- missing value or check `a`: input unexecuted\n",
-            "`raise ValueError(\"observation_unverified\")`.",
-        ] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn given_seam_diagnostic_when_hover_is_requested_then_hover_renders_grip_evidence_path()
-    -> Result<(), String> {
-        let seam = weakly_gripped_classified();
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        for needle in [
-            "changed behavior",
-            "amount >= discount_threshold",
-            "## How well tests check this",
-            "Tests only loosely check this",
-            "## Why this diagnostic?",
-            "the tests found check this loosely, or a specific value or check is missing.",
-            "Strong evidence:",
-            "Weak / missing evidence:",
-            "Recommended next move:",
-            "## Evidence",
-            "reach yes:",
-            "activation yes:",
-            "propagation yes:",
-            "observation yes:",
-            "discrimination weak:",
-        ] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        // #10695: static evidence is not stated as a test outcome.
-        if md.contains("would not notice") {
-            return Err(format!("hover predicts a test outcome:\n{md}"));
-        }
-        // #10695: no internal jargon or machine class names in hover prose.
-        for banned in [
-            "Grip",
-            "grip class",
-            "behavioral seam",
-            "weakly_gripped",
-            "Missing discriminator",
-            "missing discriminator",
-        ] {
-            if md.contains(banned) {
-                return Err(format!("hover prose leaks {banned:?}:\n{md}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn given_weakly_gripped_boundary_when_hover_is_rendered_then_missing_boundary_discriminator_is_shown()
-    -> Result<(), String> {
-        let seam = weakly_gripped_classified();
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        if !md.contains("## Missing value or check") {
-            return Err(format!("missing section header in:\n{md}"));
-        }
-        if !md.contains("discount_threshold (equality boundary)") {
-            return Err(format!("missing boundary value in:\n{md}"));
-        }
-        if !md.contains("missing value or check `discount_threshold (equality boundary)`") {
-            return Err(format!("missing classification explanation in:\n{md}"));
-        }
-        if !md.contains("## Next step") {
-            return Err(format!("missing next-step in:\n{md}"));
-        }
-        if !md.contains("equality boundary") {
-            return Err(format!(
-                "next-step should mention the equality boundary in:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn given_seam_with_related_tests_when_hover_is_rendered_then_oracle_kind_and_strength_appear()
-    -> Result<(), String> {
-        let seam = weakly_gripped_classified();
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        if !md.contains("## Related tests") {
-            return Err(format!("missing related-tests section in:\n{md}"));
-        }
-        if !md.contains("tests/pricing.rs:12") {
-            return Err(format!("missing related test location in:\n{md}"));
-        }
-        if !md.contains("below_threshold_has_no_discount") {
-            return Err(format!("missing related test name in:\n{md}"));
-        }
-        if !md.contains("exact_value / strong") {
-            return Err(format!("missing oracle kind/strength in:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn given_seam_hover_when_rendered_then_suggested_test_shape_is_visible() -> Result<(), String> {
-        let seam = weakly_gripped_classified();
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        for needle in [
-            "## Suggested test shape",
-            "- file: `tests/pricing.rs`",
-            "- name: `discounted_total_boundary_discriminator`",
-            "- candidate value: `discount_threshold (equality boundary)`",
-            "- assertion shape: assert_eq!(discounted_total",
-            "  (replace each /* ... */ comment with a real value from your test before using it)",
-        ] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        if md.contains("assertion template") {
-            return Err(format!(
-                "placeholder assertion must not be labelled a template:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn given_seam_hover_with_snapshot_when_rendered_then_verify_and_receipt_commands_match_mode()
-    -> Result<(), String> {
-        let seam = weakly_gripped_classified();
-        let diagnostic = sample_diagnostic();
-        let snapshot = sample_snapshot(Mode::Ready);
-        let hover = classified_seam_hover_response(&seam, &diagnostic, Some(&snapshot));
-        let md = extract_markup(&hover)?;
-        // #3999/#4001: every handoff command binds the snapshot's selected
-        // workspace root — `--root` and the redirect target alike — never
-        // the language-server process working directory.
-        let workspace = snapshot.root.to_string_lossy();
-        let root = loop_commands::shell_arg(&loop_commands::bound_root(&workspace));
-        let anchored = |tail: &str| {
-            loop_commands::shell_arg(&loop_commands::anchored_redirect_target(&workspace, tail))
-        };
-        for needle in [
-            "## Handoff, verify, and receipt commands".to_string(),
-            format!("- packet: `ripr agent packet --root {root} --seam-id"),
-            format!("- brief: `ripr agent brief --root {root} --seam-id"),
-            format!(
-                "- after snapshot: `ripr check --root {root} --mode ready --format repo-exposure-json > "
-            ),
-            format!(
-                "- verify: `ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > "
-            ),
-            format!(
-                "ripr agent receipt --root {root} --verify-json target/ripr/agent/agent-verify.json --seam-id"
-            ),
-            "--json --out target/ripr/agent/agent-receipt.json".to_string(),
-            format!(
-                "--json > {}",
-                anchored("target/ripr/agent/agent-packet.json")
-            ),
-            format!(
-                "--json > {}",
-                anchored("target/ripr/agent/agent-brief.json")
-            ),
-            format!(
-                "--format repo-exposure-json > {}",
-                anchored("target/ripr/pilot/after.repo-exposure.json")
-            ),
-            format!(
-                "--json > {}",
-                anchored("target/ripr/agent/agent-verify.json")
-            ),
-        ] {
-            if !md.contains(&needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        // Discriminator: the process working directory is not the
-        // workspace, and no handoff command may name it.
-        let process_root = loop_commands::bound_root(".");
-        if process_root != loop_commands::bound_root(&workspace) && md.contains(&process_root) {
-            return Err(format!("hover named the process working directory:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn given_matching_first_action_report_when_hover_is_rendered_then_hover_projects_action()
-    -> Result<(), String> {
-        let root = unique_hover_root("matching-action")?;
-        let seam = weakly_gripped_classified();
-        let seam_id = seam.seam.id().as_str().to_string();
-        write_first_action_report(&root, ".", &seam_id)?;
-        let diagnostic = sample_diagnostic();
-        let mut snapshot = sample_snapshot(Mode::Ready);
-        snapshot.root = root.clone();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, Some(&snapshot));
-        let md = extract_markup(&hover)?;
-        for needle in [
-            "## First useful action",
-            "- status: `actionable`",
-            "- action: `write_focused_test`",
-            "- title: Add equality-boundary discriminator test",
-            "- location: `src/pricing.rs:88`",
-            "- missing value or check: `discount_threshold (equality boundary)`",
-            "- target: `tests/pricing.rs`",
-            "- related test: `tests/pricing.rs::below_threshold_has_no_discount`",
-            "- verify: `ripr agent verify --root . --json`",
-            "- receipt: `ripr agent receipt --root . --json`",
-        ] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        fs::remove_dir_all(root).map_err(|err| format!("remove temp hover root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn given_wrong_root_or_seam_first_action_report_when_hover_is_rendered_then_action_is_ignored()
-    -> Result<(), String> {
-        let matching_seam = weakly_gripped_classified();
-        let matching_seam_id = matching_seam.seam.id().as_str().to_string();
-        for (label, report_root, seam_id) in [
-            ("wrong-root", "other-workspace", matching_seam_id.as_str()),
-            ("wrong-seam", ".", "deadbeef00000000"),
-        ] {
-            let root = unique_hover_root(label)?;
-            let seam = weakly_gripped_classified();
-            write_first_action_report(&root, report_root, seam_id)?;
-            let diagnostic = sample_diagnostic();
-            let mut snapshot = sample_snapshot(Mode::Ready);
-            snapshot.root = root.clone();
-            let hover = classified_seam_hover_response(&seam, &diagnostic, Some(&snapshot));
-            let md = extract_markup(&hover)?;
-            if md.contains("## First useful action") {
-                return Err(format!("{label} should fail closed, got:\n{md}"));
-            }
-            fs::remove_dir_all(root).map_err(|err| format!("remove temp hover root: {err}"))?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn given_seam_hover_when_rendered_then_static_limits_are_explicit() -> Result<(), String> {
-        let seam = weakly_gripped_classified();
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        for needle in [
-            "## Limits",
-            "Static evidence only; this hover does not run mutation testing or prove runtime adequacy.",
-            "Suggested assertions are work-order guidance, not generated tests or source edits.",
-        ] {
-            if !md.contains(needle) {
-                return Err(format!("missing {needle:?} in:\n{md}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn given_lsp_hover_with_related_tests_when_rendered_then_relation_reason_is_visible()
-    -> Result<(), String> {
-        // Pin the terse trailing tag format chosen for hover:
-        //   `test_name — oracle_kind/oracle_strength · reason/confidence`.
-        let seam = weakly_gripped_classified();
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        if !md.contains("· direct_owner_call / high") {
-            return Err(format!("hover should carry terse relation tag; got:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn seam_hover_class_reason_covers_each_grip_class() -> Result<(), String> {
-        let mut seam = weakly_gripped_classified();
-        for class in SeamGripClass::ALL {
-            seam.class = class;
-            let reason = seam_class_reason(&seam);
-            if reason.is_empty() {
-                return Err(format!("missing reason for {}", class.as_str()));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn strongly_gripped_seam_hover_explains_when_no_gap_evidence_is_recorded() -> Result<(), String>
-    {
-        let mut seam = weakly_gripped_classified();
-        seam.class = SeamGripClass::StronglyGripped;
-        seam.evidence.discriminate = stage(StageState::Yes, "Exact boundary assertion exists");
-        seam.evidence.missing_discriminators.clear();
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        if !md.contains("no weak or missing stage evidence recorded") {
-            return Err(format!("expected no-gap explanation in:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn ungripped_seam_hover_explains_when_no_yes_stage_evidence_is_recorded() -> Result<(), String>
-    {
-        let mut seam = weakly_gripped_classified();
-        seam.class = SeamGripClass::Ungripped;
-        seam.evidence.reach = stage(StageState::No, "No related test reaches discounted_total");
-        seam.evidence.activate = stage(StageState::No, "No activation evidence recorded");
-        seam.evidence.propagate = stage(StageState::No, "No propagation evidence recorded");
-        seam.evidence.observe = stage(StageState::No, "No observation evidence recorded");
-        seam.evidence.discriminate = stage(StageState::No, "No discriminator evidence recorded");
-        seam.evidence.missing_discriminators.clear();
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        if !md.contains("no yes-stage evidence recorded in the current snapshot") {
-            return Err(format!("expected no-yes-stage explanation in:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn opaque_seam_hover_advises_inspecting_static_limitation() -> Result<(), String> {
-        let mut seam = weakly_gripped_classified();
-        seam.class = SeamGripClass::Opaque;
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        if !md.contains("Inspect the static limitation") {
-            return Err(format!("expected opaque next-step text in:\n{md}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn unknown_class_seam_hover_advises_inspecting_static_limitation() -> Result<(), String> {
-        let mut seam = weakly_gripped_classified();
-        seam.class = SeamGripClass::ActivationUnknown;
-        let diagnostic = sample_diagnostic();
-        let hover = classified_seam_hover_response(&seam, &diagnostic, None);
-        let md = extract_markup(&hover)?;
-        let next_step = md
-            .split("## Next step")
-            .nth(1)
-            .ok_or_else(|| format!("missing Next step section in unknown-class hover:\n{md}"))?;
-        if !next_step.contains(
-            "Inspect the static limitation: helper, macro, or fixture that hides evidence.",
-        ) {
-            return Err(format!(
-                "unknown-class next-step should inspect the static limitation:\n{md}"
-            ));
-        }
-        if next_step.contains("Add an exact-value assertion") {
-            return Err(format!(
-                "unknown-class next-step must not advise adding an assertion:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn unknown_class_seam_hover_omits_brief_handoff_and_keeps_packet() -> Result<(), String> {
-        let mut seam = weakly_gripped_classified();
-        seam.class = SeamGripClass::ActivationUnknown;
-        let diagnostic = sample_diagnostic();
-        let snapshot = sample_snapshot(Mode::Ready);
-        let hover = classified_seam_hover_response(&seam, &diagnostic, Some(&snapshot));
-        let md = extract_markup(&hover)?;
-        let handoff = md
-            .split("## Handoff, verify, and receipt commands")
-            .nth(1)
-            .ok_or_else(|| format!("missing Handoff section in unknown-class hover:\n{md}"))?;
-        if !handoff.contains("- packet: `ripr agent packet --root") {
-            return Err(format!(
-                "unknown-class hover must keep the packet handoff:\n{md}"
-            ));
-        }
-        if handoff.contains("- brief:") {
-            return Err(format!(
-                "unknown-class hover must omit the brief handoff:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn ordinary_seam_hover_still_offers_brief_handoff() -> Result<(), String> {
-        let seam = weakly_gripped_classified();
-        let diagnostic = sample_diagnostic();
-        let snapshot = sample_snapshot(Mode::Ready);
-        let hover = classified_seam_hover_response(&seam, &diagnostic, Some(&snapshot));
-        let md = extract_markup(&hover)?;
-        let handoff = md
-            .split("## Handoff, verify, and receipt commands")
-            .nth(1)
-            .ok_or_else(|| format!("missing Handoff section in ordinary-seam hover:\n{md}"))?;
-        if !handoff.contains("- brief: `ripr agent brief --root") {
-            return Err(format!(
-                "ordinary gap-class hover must keep the brief handoff:\n{md}"
-            ));
-        }
-        if !handoff.contains("- packet: `ripr agent packet --root") {
-            return Err(format!(
-                "ordinary gap-class hover must keep the packet handoff:\n{md}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod seam_hover_tests;
 
 #[cfg(all(test, not(windows)))]
-mod root_identity_tests {
-    use super::root_matches_report;
-    use std::path::Path;
-
-    /// A Windows-produced report root spelled with `\` fails closed on Unix
-    /// instead of aliasing `<root>/sub/proj`.
-    #[test]
-    fn backslash_report_root_does_not_alias_slash_root_on_unix() {
-        let root = Path::new("/w/sub/proj");
-        assert!(root_matches_report(root, Some("/w/sub/proj")));
-        assert!(!root_matches_report(root, Some("/w\\sub\\proj")));
-    }
-}
+mod root_identity_tests;
 
 #[cfg(test)]
-mod unanalyzed_file_cause_tests {
-    use super::*;
-
-    #[test]
-    fn classification_follows_observed_state_in_order() {
-        use AnalysisAttemptState::{Cancelled, Failed, Queued, Running, Stopped, Succeeded};
-        assert_eq!(
-            classify_unanalyzed_file(false, Running, true),
-            UnanalyzedFileCause::NotOnDisk
-        );
-        for state in [Queued, Running] {
-            assert_eq!(
-                classify_unanalyzed_file(true, state, true),
-                UnanalyzedFileCause::AttemptInProgress
-            );
-        }
-        for state in [Failed, Succeeded, Stopped] {
-            assert_eq!(
-                classify_unanalyzed_file(true, state, true),
-                UnanalyzedFileCause::SnapshotDidNotRecordFile
-            );
-        }
-        assert_eq!(
-            classify_unanalyzed_file(true, Failed, false),
-            UnanalyzedFileCause::LatestAttemptFailed
-        );
-        // Negative control: an attempt that ended without a snapshot and
-        // without a failure is neither reported as a failure nor in progress.
-        for state in [Cancelled, Stopped, Succeeded] {
-            assert_eq!(
-                classify_unanalyzed_file(true, state, false),
-                UnanalyzedFileCause::NoCommittedAnalysis
-            );
-        }
-    }
-
-    #[test]
-    fn every_cause_has_distinct_static_wording_without_unobserved_claims() {
-        let causes = [
-            UnanalyzedFileCause::NotOnDisk,
-            UnanalyzedFileCause::AttemptInProgress,
-            UnanalyzedFileCause::SnapshotDidNotRecordFile,
-            UnanalyzedFileCause::LatestAttemptFailed,
-            UnanalyzedFileCause::NoCommittedAnalysis,
-        ];
-        let texts: Vec<&str> = causes
-            .iter()
-            .map(|cause| unanalyzed_file_hover_route(*cause))
-            .collect();
-        for (index, text) in texts.iter().enumerate() {
-            assert!(!text.contains("in this session"), "{text}");
-            assert!(!text.contains("evidence appears"), "{text}");
-            assert!(!text.contains("exposed"), "{text}");
-            for other in &texts[index + 1..] {
-                assert_ne!(text, other);
-            }
-        }
-    }
-}
+mod unanalyzed_file_cause_tests;
 
 /// #11821: the top limitation of one finding reads the same on every surface
 /// the shared owner feeds — MCP `ripr_get_top_limitation`, the LSP hover and
 /// the CLI explanation — and none renders a stronger claim than the MCP result.
 #[cfg(test)]
-mod top_limitation_parity_tests {
-    use super::*;
-    use crate::domain::{ProbeFamily, StaticLimitKind};
-    use crate::mcp::gaps::{GapItem, test_finding};
-    use tower_lsp_server::ls_types::{Position, Range};
-
-    fn hover_text(finding: &Finding) -> String {
-        let diagnostic = Diagnostic {
-            range: Range {
-                start: Position {
-                    line: 0,
-                    character: 0,
-                },
-                end: Position {
-                    line: 0,
-                    character: 1,
-                },
-            },
-            source: Some("ripr".to_string()),
-            message: "limited".to_string(),
-            ..Diagnostic::default()
-        };
-        match finding_hover_response(finding, &diagnostic).contents {
-            HoverContents::Markup(markup) => markup.value,
-            HoverContents::Scalar(_) | HoverContents::Array(_) => String::new(),
-        }
-    }
-
-    fn limitation_field(finding: &Finding, field: &str) -> Result<String, String> {
-        let item = GapItem::from_finding(finding, Path::new("."))?;
-        let document = item.limitation_document("snap");
-        document
-            .pointer(&format!("/limitation/{field}"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| format!("limitation document has no {field}: {document}"))
-    }
-
-    #[test]
-    fn one_limitation_reads_the_same_on_mcp_hover_and_cli() -> Result<(), String> {
-        // `RustAssertionContextUnresolved` on a match arm is the one kind whose
-        // wording depends on the probe family, so it catches a surface that
-        // describes the kind without the family.
-        for (family, kind) in [
-            (
-                ProbeFamily::MatchArm,
-                StaticLimitKind::RustAssertionContextUnresolved,
-            ),
-            (
-                ProbeFamily::Predicate,
-                StaticLimitKind::RustAssertionContextUnresolved,
-            ),
-            (ProbeFamily::Predicate, StaticLimitKind::UnsupportedSyntax),
-        ] {
-            let mut finding = test_finding()?;
-            finding.probe.family = family.clone();
-            finding.static_limit_kind = Some(kind);
-
-            let mcp_kind = limitation_field(&finding, "kind")?;
-            let mcp_reason = limitation_field(&finding, "reason")?;
-            let mcp_recovery = limitation_field(&finding, "recovery")?;
-            let mcp_stage = limitation_field(&finding, "stage")?;
-            assert_eq!(mcp_stage, "producer_static_limit");
-            assert_eq!(mcp_kind, kind.as_str());
-
-            let hover = hover_text(&finding);
-            let hover_line = format!("Static limit: {mcp_kind} \u{2014} {mcp_reason}");
-            assert!(
-                hover.contains(&hover_line),
-                "hover must carry the MCP kind and reason for {family:?}/{kind:?}\nexpected line: {hover_line}\nhover:\n{hover}"
-            );
-
-            let cli = crate::output::human::render_finding(&finding);
-            let cli_line = format!("  {mcp_kind} \u{2014} {mcp_reason}\n");
-            assert!(
-                cli.contains(&cli_line),
-                "CLI must carry the MCP kind and reason for {family:?}/{kind:?}\nexpected: {cli_line}\ncli:\n{cli}"
-            );
-            assert!(
-                cli.contains(&format!("  Next: {mcp_recovery}\n")),
-                "CLI next step must equal the MCP recovery for {family:?}/{kind:?}\n{cli}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_base_side_finding_is_never_offered_as_a_repair_route_on_any_surface() -> Result<(), String>
-    {
-        // #11821: a finding whose source is not a candidate edit target
-        // (`base_deleted`) must not become a stronger route on any surface.
-        let mut finding = test_finding()?;
-        finding.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
-
-        let item = GapItem::from_finding(&finding, Path::new("."))?;
-        let document = item.limitation_document("snap");
-        let kind = document
-            .pointer("/limitation/kind")
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("no limitation kind: {document}"))?;
-        assert_eq!(kind, "not_candidate_actionable");
-        assert_ne!(
-            document
-                .pointer("/limitation/stage")
-                .and_then(Value::as_str),
-            Some("none"),
-            "a base-side item must carry a limitation on MCP"
-        );
-
-        let cli = crate::output::human::render_finding(&finding);
-        assert!(
-            cli.contains("base_deleted \u{2014} base-side evidence, not a candidate edit target"),
-            "the CLI must say the source is not a candidate edit target:\n{cli}"
-        );
-
-        let hover = hover_text(&finding);
-        assert!(
-            hover.contains("no bounded repair instruction available"),
-            "hover must not offer a repair instruction for a base-side item:\n{hover}"
-        );
-        assert!(
-            !hover.contains("ripr repair"),
-            "hover must not offer a repair command for a base-side item:\n{hover}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_limited_finding_never_reads_as_repair_ready_on_any_surface() -> Result<(), String> {
-        let mut finding = test_finding()?;
-        finding.static_limit_kind = Some(StaticLimitKind::UnsupportedSyntax);
-        let item = GapItem::from_finding(&finding, Path::new("."))?;
-        assert_ne!(
-            item.limitation_document("snap")
-                .pointer("/limitation/kind")
-                .and_then(Value::as_str),
-            Some("no_limitation_established"),
-            "a producer static limit must outrank the absence of a limitation"
-        );
-        let hover = hover_text(&finding);
-        assert!(
-            hover.contains("Static limit: unsupported_syntax"),
-            "hover must disclose the same limit the MCP result names:\n{hover}"
-        );
-        Ok(())
-    }
-
-    /// A ledger-derived limitation item (no repair route, analyzer limitation)
-    /// reaches the editor through two stored-field readers: hover and the
-    /// code-action note. They must name the same kind and detail, and neither
-    /// may turn the limitation into a repair offer.
-    #[test]
-    fn a_ledger_limitation_reads_the_same_in_hover_and_the_code_action_note() {
-        let data = serde_json::json!({
-            "source": "gap_decision_ledger",
-            "gap_state": "static_limitation",
-            "repairability": "analyzer_limitation",
-            "static_limit_kind": "rust_assertion_context_unresolved",
-            "static_limit_detail": "The assertion macro could not be read.",
-            "repair_route": Value::Null,
-        });
-        let diagnostic = Diagnostic {
-            source: Some("ripr".to_string()),
-            message: "limited".to_string(),
-            data: Some(data.clone()),
-            ..Diagnostic::default()
-        };
-        let hover = gap_diagnostic_hover_markdown(&diagnostic, &data);
-        let note = crate::lsp::actions::static_limit_note(&data).unwrap_or_default();
-        for surface in [&hover, &note] {
-            assert!(
-                surface.contains("Static limit: rust_assertion_context_unresolved"),
-                "kind missing:\n{surface}"
-            );
-            assert!(
-                surface.contains("The assertion macro could not be read."),
-                "stored detail missing:\n{surface}"
-            );
-            assert!(
-                !surface.contains("ripr repair"),
-                "a limitation must not offer a repair command:\n{surface}"
-            );
-        }
-        assert!(
-            note.contains("Boundary: static evidence only; advisory action."),
-            "the code-action note keeps its advisory boundary:\n{note}"
-        );
-    }
-}
+mod top_limitation_parity_tests;
 
 #[cfg(test)]
-mod plain_hover_summary_tests {
-    use super::plain_hover_summary;
+mod plain_hover_summary_tests;
 
-    #[test]
-    fn rewrites_producer_prose_but_not_user_source_text() {
-        assert_eq!(
-            plain_hover_summary("the equality-boundary check is missing"),
-            "the equality-boundary check is missing"
-        );
-        // Known forms that append source text: the tail stays verbatim.
-        assert_eq!(
-            plain_hover_summary("Complete propagation witness reaches return value: discriminator"),
-            "Complete propagation witness reaches return value: discriminator"
-        );
-        assert_eq!(
-            plain_hover_summary(
-                "Related tests appear to reach f: discriminator_holds, discriminator"
-            ),
-            "Related tests appear to reach f: discriminator_holds, discriminator"
-        );
-        // Backticked source text stays verbatim.
-        assert_eq!(
-            plain_hover_summary("no strong discriminator for `discriminator`"),
-            "no strong check for `discriminator`"
-        );
-        // A lone backtick may belong to source text: leave the line alone.
-        assert_eq!(
-            plain_hover_summary("no strong discriminator for `x"),
-            "no strong discriminator for `x"
-        );
-    }
-
-    #[test]
-    fn says_spot_where_the_producer_says_seam() {
-        assert_eq!(
-            plain_hover_summary(
-                "Related tests exercise the wrapper seam's converted callee (the changed owner is not invoked by them): seam_helper, seam"
-            ),
-            "Related tests exercise the wrapper spot's converted callee (the changed owner is not invoked by them): seam_helper, seam"
-        );
-        assert_eq!(
-            plain_hover_summary("no test reaches this seam; other seams are fine"),
-            "no test reaches this spot; other spots are fine"
-        );
-    }
-
-    #[test]
-    fn protects_bracketed_literals_and_name_token_tails() {
-        assert_eq!(
-            plain_hover_summary(
-                "Tests have literals [\"discriminator\", 3], but no detected value matches changed boundary [4]; no discriminator found"
-            ),
-            "Tests have literals [\"discriminator\", 3], but no detected value matches changed boundary [4]; no check found"
-        );
-        assert_eq!(
-            plain_hover_summary(
-                "No test is seen calling f; tests share only its file or a name token: discriminator_ok, discriminator"
-            ),
-            "No test is seen calling f; tests share only its file or a name token: discriminator_ok, discriminator"
-        );
-    }
-
-    #[test]
-    fn every_source_text_prefix_still_appears_in_a_producer() {
-        // The prefix list is a reviewed allowlist; if a producer rewords its
-        // summary the entry stops protecting anything, so fail loudly (#12284).
-        // Production code only: test fixtures in the same files repeat the
-        // wording and would mask a production reword.
-        let producers = [
-            include_str!("../analysis/classify/flow.rs"),
-            include_str!("../analysis/classify/reach.rs"),
-            include_str!("../analysis/classify/infection.rs"),
-            include_str!("../../../ripr-contract/src/domain/classification.rs"),
-        ]
-        .map(|source| {
-            // Cut at the real test module: producers carry earlier item-level
-            // `#[cfg(test)]` attributes that a bare first-match cut would hit.
-            source
-                .split("#[cfg(test)]\nmod tests {")
-                .next()
-                .unwrap_or(source)
-        })
-        .join("\n");
-        for prefix in super::SOURCE_TEXT_AFTER_COLON_PREFIXES {
-            assert!(
-                producers.contains(prefix),
-                "no producer emits {prefix:?}; update SOURCE_TEXT_AFTER_COLON_PREFIXES"
-            );
-        }
-    }
-
-    #[test]
-    fn rewrites_producer_prose_after_a_label_colon() {
-        // Real producer summaries (boundary_pairing.rs, Python static limit):
-        // the colon separates a label from producer prose, which is rewritten.
-        assert_eq!(
-            plain_hover_summary(
-                "Discriminator unconfirmed: no admitted discriminating oracle is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact oracle do not establish that discriminator"
-            ),
-            "Check unconfirmed: no admitted discriminating oracle is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact oracle do not establish that check"
-        );
-        assert_eq!(
-            plain_hover_summary(
-                "Static limit `x`: cannot prove whether the generated cases include the changed discriminator."
-            ),
-            "Static limit `x`: cannot prove whether the generated cases include the changed check."
-        );
-        // A Rust path colon is not a label colon.
-        assert_eq!(
-            plain_hover_summary("std::cmp::max discriminator"),
-            "std::cmp::max check"
-        );
-    }
-}
+#[cfg(test)]
+mod witness_change_lines_tests;

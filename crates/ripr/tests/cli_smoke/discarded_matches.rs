@@ -1,5 +1,6 @@
 use super::{
-    Digest, Sha256, run_matcher_calibration_with_deadline, unique_temp_workspace, workspace_root,
+    Digest, Sha256, commit_clean_fixture, isolated_fixture_workspace, run_matcher_calibration_in,
+    unique_temp_workspace, workspace_root,
 };
 
 /// Classification reports pin findings, not the check-JSON canonical
@@ -88,15 +89,29 @@ const BOUNDED_EVIDENCE_LEGEND: &str = concat!(
     "    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;\n",
     "      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused\n",
     "    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;\n",
-    "      partly noticed = tests appear to notice it only partly; reached but not noticed = tests reach it but nothing appears to notice;\n",
+    "      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;\n",
+    "      both can rest on a test link ripr could not confirm; the reach stage says which;\n",
     "      no test path = no test path found; unclear = analysis limited, not a verdict;\n",
     "      found = listed for review; suppressed by your settings = hidden by your suppression policy;\n",
     "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers\n",
 );
 
-/// Project only the new, exact selected-digest legend out of current human
-/// output. Refuse old/malformed output rather than letting normalization hide
-/// a missing legend or another rendering change. JSON/full never use this.
+/// The digest's one-line pointer to `--legend`. Later runs print it after the
+/// selected Evidence line (#10481); a run that prints the legend block, such
+/// as these first-run captures, must not, since it would tell the reader to
+/// rerun for the legend already shown.
+const BOUNDED_EVIDENCE_POINTER: &str =
+    "    Terms: rerun with `--legend` for the stage, state and summary definitions\n";
+
+/// Heading of the first-run legend block, printed once above `Start here:`
+/// (#10481, #17835).
+const EVIDENCE_TERMS_HEADING: &str = "  Evidence terms:\n";
+
+/// Project the current selected-digest legend surface out of human output:
+/// the one `Evidence terms:` block above the selected Evidence line (#17835).
+/// Refuse old/malformed output, including a `--legend` pointer beside the
+/// block it duplicates, rather than letting normalization hide a missing
+/// legend or another rendering change. JSON/full never use this.
 fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let value = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let mut offset = 0;
@@ -110,17 +125,22 @@ fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
         offset += line.len();
     }
     let start = selected_end.ok_or("missing selected Evidence line")?;
-    if value.matches(BOUNDED_EVIDENCE_LEGEND).count() != 1
+    let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
+    let refused = || {
+        "expected no pointer and exactly one literal Evidence terms block before selected Evidence"
+            .to_string()
+    };
+    if value.contains("rerun with `--legend`")
+        || value.matches(EVIDENCE_TERMS_HEADING).count() != 1
+        || value.matches(BOUNDED_EVIDENCE_LEGEND).count() != 1
         || value.matches("    Stages (static evidence):").count() != 1
         || value.matches("    States: yes =").count() != 1
-        || !value[start..].starts_with(BOUNDED_EVIDENCE_LEGEND)
     {
-        return Err(
-            "expected exactly one literal legend immediately after selected Evidence".to_string(),
-        );
+        return Err(refused());
     }
-    let mut projected = value[..start].to_string();
-    projected.push_str(&value[start + BOUNDED_EVIDENCE_LEGEND.len()..]);
+    let block_at = value[..start].find(&block).ok_or_else(refused)?;
+    let mut projected = value[..block_at].to_string();
+    projected.push_str(&value[block_at + block.len()..]);
     Ok(projected.into_bytes())
 }
 
@@ -131,8 +151,11 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
         "  Evidence: reach yes · infection weak · propagation no · observation no · assertion missing\n",
     );
     let after = "    - reach detail\n    - infection detail\n    - 3 more detail line(s) in --format human-full\n";
-    let retained = format!("{before}{after}");
-    let current = format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}");
+    let routes = "\nNext: drill into the top finding:\n  ripr explain x\n";
+    let tail = "\nMore:\n  Full evidence: rerun with --format human-full\n";
+    let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
+    let retained = format!("{before}{after}{routes}{tail}");
+    let current = format!("{block}{before}{after}{routes}{tail}");
     assert_eq!(
         strip_bounded_evidence_legend(current.as_bytes())?,
         retained.as_bytes()
@@ -161,12 +184,20 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
             "",
         ),
         current.replace("weak = partial evidence", "weak = proof"),
-        format!("{before}{after}{BOUNDED_EVIDENCE_LEGEND}"),
-        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{BOUNDED_EVIDENCE_LEGEND}{after}"),
-        format!("unrelated prose:\n{BOUNDED_EVIDENCE_LEGEND}{retained}"),
+        // The old layout: the legend inline after Evidence.
+        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}{routes}{tail}"),
+        // The pointer beside the block it duplicates, wherever it sits, and
+        // the pointer without the block.
+        format!("{block}{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        format!("{block}{before}{after}{BOUNDED_EVIDENCE_POINTER}{routes}{tail}"),
+        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        // Block after the routes (the layout before #17835).
+        format!("{before}{after}{routes}{block}{tail}"),
+        // Repeated block, repeated legend, repeated Evidence.
+        format!("{block}{block}{before}{after}{routes}{tail}"),
         format!("{current}unrelated prose:\n{BOUNDED_EVIDENCE_LEGEND}"),
-        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}{before}"),
-        BOUNDED_EVIDENCE_LEGEND.to_string(),
+        format!("{current}{before}"),
+        block.clone(),
     ] {
         assert!(
             strip_bounded_evidence_legend(malformed.as_bytes()).is_err(),
@@ -174,6 +205,32 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
         );
     }
     Ok(())
+}
+
+/// #15313 added two plain-Summary spellings that carry no new count: an
+/// " on N candidate line(s)" clause after `checked`, and `No test gap: N
+/// listed` for `N found` on an all-clear run. Fold both back so the positional
+/// count parse below reads the same numbers.
+fn plain_summary_without_15313_wording(body: &str) -> String {
+    let mut out = body.to_string();
+    if let Some(start) = out.find(" checked on ")
+        && let Some(colon) = out[start..].find(':')
+    {
+        let clause = &out[start + " checked".len()..start + colon];
+        if clause.ends_with(" candidate line") || clause.ends_with(" candidate lines") {
+            out.replace_range(start + " checked".len()..start + colon, "");
+        }
+    }
+    if let Some(start) = out.find("No test gap: ")
+        && let Some(end) = out[start..].find(" listed")
+    {
+        let count = out[start + "No test gap: ".len()..start + end].to_string();
+        out.replace_range(
+            start..start + end + " listed".len(),
+            &format!("{count} found"),
+        );
+    }
+    out
 }
 
 /// Project a Summary line, in the historical or the plain-language spelling,
@@ -192,7 +249,8 @@ fn canonical_summary(line: &str) -> String {
             "Summary: behaviors={behaviors} buckets={buckets:?} reported={reported} total={total}\n"
         )
     };
-    let body = line.trim_end_matches('\n');
+    let body = plain_summary_without_15313_wording(line.trim_end_matches('\n'));
+    let body = body.as_str();
     // Historical human-full / current human-full: tokens unchanged.
     if body.contains("reachable_unrevealed") {
         let head =
@@ -384,6 +442,8 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
         "  no repair start offered: ripr found no repairable spot in this finding's file to bind it to,",
         "  no repair start offered: ripr found no spot in this finding's file to bind it to,",
     ];
+    const SUBDIRECTORY_WITHHELD_START: &str =
+        "  no repair start offered: this root is not the exact Git top-level (";
     const EXPOSED_ADVISORY: &str = "  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)";
     const COUNTED_START: &str = "  no repair start offered: ripr found ";
     const COUNTED_REST: &str =
@@ -460,8 +520,14 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
     // rather than claiming detection. Start-to-gap binding is established
     // producer-side (`repair_route_for` answers only for its own finding
     // id); multi-finding captures stay exact per the equal-count control.
-    let is_start_line =
-        |line: &str| line.starts_with("  ripr repair ") && line.contains(" --root ");
+    // The subjects run from a copy below the checkout's Git top-level, where
+    // the repair attempt refuses, so the live producer withholds that start
+    // and names the top-level instead (#16428). In the same 1/1 shape the
+    // withheld start takes the start's slot; any other shape stays exact.
+    let is_start_line = |line: &str| {
+        (line.starts_with("  ripr repair ") && line.contains(" --root "))
+            || line.starts_with(SUBDIRECTORY_WITHHELD_START)
+    };
     let value_gaps_only = !gaps.is_empty()
         && value_gaps == 1
         && gaps.len() == 1
@@ -491,6 +557,13 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
             }
         })
         .collect::<String>()
+        // A withheld start prints no spot-id header (#16428); the slot's
+        // header goes on both sides so the line after it is the only
+        // difference the slot absorbs.
+        .replace(
+            &format!("  (spot id, for repair)\n{MOVED_GAP_SLOT}"),
+            MOVED_GAP_SLOT,
+        )
         .into_bytes();
     (projected, normalized)
 }
@@ -522,6 +595,25 @@ fn moved_repair_start_projection_masks_only_the_single_shape() {
         assert_eq!(slots, 0, "{other}");
         assert!(String::from_utf8_lossy(&kept).contains(start), "{other}");
     }
+    // #16428: a start withheld below the Git top-level takes the same slot
+    // in the same shape, and the spot-id header before the slot drops on
+    // both sides; beside a boundary gap it stays exact.
+    let withheld = "  no repair start offered: this root is not the exact Git top-level (/x), and a repair attempt starts only there; rerun `ripr check` from /x, then use the start it prints there\n";
+    let (headed, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:return_value:r:x\n  (spot id, for repair)\n{start}").as_bytes(),
+    );
+    assert_eq!(slots, 1);
+    let (bare, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:return_value:r:x\n{withheld}").as_bytes(),
+    );
+    assert_eq!(slots, 1);
+    assert_eq!(headed, bare);
+    let (kept, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:predicate_boundary:p:x > 1\n{withheld}")
+            .as_bytes(),
+    );
+    assert_eq!(slots, 0);
+    assert!(String::from_utf8_lossy(&kept).contains(withheld));
     let (mixed, slots) = normalize_moved_repair_advisories(
         format!(
             "  <gap-id-label>: gap:rust:a.rs:f:return_value:r:x\n  Canonical gap: gap:rust:a.rs:g:predicate_boundary:p:y\n{start}"
@@ -572,6 +664,28 @@ fn moved_repair_start_projection_masks_only_the_single_shape() {
     assert_eq!(kept.as_slice(), equal_counts.as_bytes());
 }
 
+/// Subject setup shares the matcher batch deadline (#16827 review): once it
+/// has passed, no Git launch is attempted and the error names the refused
+/// operation.
+#[test]
+fn matcher_subject_setup_starts_no_git_after_the_batch_deadline() -> Result<(), String> {
+    let root = unique_temp_workspace("matcher-late-setup");
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let result = commit_clean_fixture(&root, Some(std::time::Instant::now()));
+    let created = root.join(".git").exists();
+    let _ = std::fs::remove_dir_all(&root);
+    match result {
+        Ok(()) => Err("setup ran after the batch deadline".to_string()),
+        Err(error) if error.contains("\"init\"") && error.contains("(not spawned)") => {
+            if created {
+                return Err("refused setup must not create a repository".to_string());
+            }
+            Ok(())
+        }
+        Err(error) => Err(format!("unexpected late setup error shape: {error}")),
+    }
+}
+
 /// The independent contract is score(1) == 2. Original/wrong sources differ
 /// only in the returned offset; their patches each describe the actual source.
 /// Discarding a matcher accepts either value, while exact/guarded assertions
@@ -588,18 +702,30 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
             root.file_name()
                 .ok_or("missing control invocation identity")?,
         );
+    // The subjects run in a copy under their own configuration boundary at
+    // the same relative path: in place they would inherit the checkout's
+    // root `ripr.toml` (#16130), which the canonical reports predate.
+    let isolated = isolated_fixture_workspace(
+        "discarded-matcher-subjects",
+        "fixtures/evidence-promotion-honesty-corpus/discarded-matcher-subjects",
+    )?;
     let result = (|| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_mins(2);
         let run = |args: &[&str]| {
-            let budget = deadline
-                .saturating_duration_since(std::time::Instant::now())
-                .min(std::time::Duration::from_secs(10));
+            let start = std::time::Instant::now();
+            let remaining = deadline.saturating_duration_since(start);
+            let budget = remaining.min(std::time::Duration::from_secs(10));
             if budget.is_zero() {
-                return Err(
-                    "current CLI control batch exceeded its 120s instrument budget".to_string(),
-                );
+                return Err(format!(
+                    "120s matcher batch budget exhausted before {args:?}"
+                ));
             }
-            run_matcher_calibration_with_deadline(args, budget).map_err(|error| error.to_string())
+            run_matcher_calibration_in(isolated.path(), args, budget).map_err(|error| {
+                format!(
+                    "{args:?} failed after {:?} (child budget {budget:?}, batch remaining at launch {remaining:?}): {error}",
+                    start.elapsed()
+                )
+            })
         };
         let mut binary =
             std::fs::File::open(env!("CARGO_BIN_EXE_ripr")).map_err(|error| error.to_string())?;
@@ -640,6 +766,11 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
                     "fixtures/evidence-promotion-honesty-corpus/discarded-matcher-subjects",
                 )
                 .join(&id);
+                // Repair-route checks query Git at the CLI root. Give each subject
+                // its own HEAD so Git never diffs the enclosing RIPR checkout.
+                // Setup shares the batch deadline: no Git launch is attempted after it.
+                commit_clean_fixture(&isolated.path().join(&fixture), Some(deadline))
+                    .map_err(|error| format!("{id}: commit matcher repository: {error}"))?;
                 let fixture_path = workspace_root().join(&fixture);
                 let source = format!(
                     "pub fn score(value: i32) -> i32 {{\n    value + {offset}\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn observes_score() {{\n        let value = super::score(1);\n        {oracle}\n    }}\n}}\n"
@@ -743,7 +874,7 @@ fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> 
                 // historical capture bytes and all other human fields stay exact.
                 let bound_prefix = format!(
                     "{}/",
-                    workspace_root().display().to_string().replace('\\', "/")
+                    isolated.path().display().to_string().replace('\\', "/")
                 );
                 let project = |bytes: &[u8]| {
                     String::from_utf8_lossy(bytes)

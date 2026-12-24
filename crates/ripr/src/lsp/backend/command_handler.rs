@@ -147,7 +147,7 @@ pub(super) fn source_subject_sentinel(
         "regenerate from fresh analysis in the selected workspace: capture ripr check --format repo-exposure-json as target/ripr/reports/repo-exposure.json then {regenerate}"
     );
     match crate::lsp::gap_artifacts::validate_gap_artifact(artifact, &context) {
-        Ok(validated) if validated.kind == kind => None,
+        Ok(validated) if validated.kind() == kind => None,
         Ok(_) => Some(repair_packet_sentinel(&format!(
             "unsupported_kind: expected {artifact_name}"
         ))),
@@ -211,13 +211,13 @@ pub(super) fn collect_receipt_status_fields(
         // Limitation surface — never show receipt command.
         not_available
     } else {
-        let has_verify = !artifact.verify_commands.is_empty();
-        let has_receipt = !artifact.receipt_commands.is_empty();
+        let has_verify = !artifact.verify_commands().is_empty();
+        let has_receipt = !artifact.receipt_commands().is_empty();
         if has_verify && has_receipt {
             // Use the existing first_safe_receipt_command path from actions.rs
             // by reading it directly from the artifact.
             let cmd = artifact
-                .receipt_commands
+                .receipt_commands()
                 .first()
                 .map(String::as_str)
                 .unwrap_or("");
@@ -247,7 +247,7 @@ pub(super) fn receipt_status_from_ledger(
 ) -> (serde_json::Value, serde_json::Value) {
     let not_available = "not_available".to_string();
 
-    let contents = match fs::read_to_string(ledger_path) {
+    let contents = match crate::bounded_input::read_repository_artifact(ledger_path) {
         Ok(c) => c,
         Err(_) => {
             return (
@@ -271,7 +271,7 @@ pub(super) fn receipt_status_from_ledger(
 
     // Match the ledger record to the top artifact using canonical_gap_id.
     let canonical_gap_id = artifact
-        .identities
+        .identities()
         .first()
         .and_then(|id| id.canonical_gap_id.as_deref())
         .unwrap_or("");
@@ -327,7 +327,7 @@ pub(super) fn read_latest_attempt_outcome(
     let not_available = serde_json::Value::String("not_available".to_string());
 
     // Artifact absent → not_available (do not fabricate).
-    let contents = match fs::read_to_string(ledger_path) {
+    let contents = match crate::bounded_input::read_repository_artifact(ledger_path) {
         Ok(c) => c,
         Err(_) => return not_available,
     };
@@ -337,7 +337,7 @@ pub(super) fn read_latest_attempt_outcome(
     };
 
     let canonical_gap_id = top_gap
-        .and_then(|a| a.identities.first())
+        .and_then(|a| a.identities().first())
         .and_then(|id| id.canonical_gap_id.as_deref())
         .unwrap_or("");
 
@@ -377,7 +377,7 @@ pub(super) fn read_latest_attempt_outcome(
 pub(super) fn read_route_quality_summary(path: &std::path::Path) -> serde_json::Value {
     let not_available = serde_json::Value::String("not_available".to_string());
 
-    let contents = match fs::read_to_string(path) {
+    let contents = match crate::bounded_input::read_repository_artifact(path) {
         Ok(c) => c,
         Err(_) => return not_available,
     };
@@ -746,6 +746,7 @@ pub(super) fn collect_repair_packet_from_ledger(
     });
     let ledger_record = serde_json::json!({
         "typescript_package_root": record.typescript_package_root,
+        "verify_cwd": record.verify_cwd,
     });
     if let Some(clipboard) = crate::output::markdown::verify_command_clipboard_for_record(
         root,
@@ -757,7 +758,13 @@ pub(super) fn collect_repair_packet_from_ledger(
     serde_json::from_value(result).ok()
 }
 
-pub(super) fn no_repair_packet_reason(gap_id: Option<&str>) -> String {
+pub(super) fn no_repair_packet_reason(root: &Path, gap_id: Option<&str>) -> String {
+    no_repair_packet_reason_for(root, gap_id, cfg!(windows))
+}
+
+/// Host-parameterised core of [`no_repair_packet_reason`], so a Linux run
+/// proves the Windows console quoting too.
+fn no_repair_packet_reason_for(root: &Path, gap_id: Option<&str>, windows: bool) -> String {
     let subject = match gap_id {
         Some(id) => {
             let mut echoed: String = id.chars().take(ECHOED_ID_MAX_CHARS).collect();
@@ -768,11 +775,29 @@ pub(super) fn no_repair_packet_reason(gap_id: Option<&str>) -> String {
         }
         None => "no repair packet".to_string(),
     };
+    // #13636 item 3: point at the per-change loop (`ripr check`, then the
+    // repair start it prints), not the whole-repo pilot or gap-ledger
+    // recipes. `ripr repair <id>` resolves Rust seams only; Python and
+    // TypeScript gaps start through the gap-bound command `check` prints.
+    // #16984: that route does not write either packet source, so the reason
+    // says so instead of reading as a way to make this command answer.
+    // #18179: the commands name the server's workspace root, because an
+    // editor terminal is not necessarily open there (multi-root, a
+    // subfolder). A root the editor could not copy is named in words instead
+    // of falling back to a portable `--root .`.
+    let route = match crate::lsp::gap_artifacts::workspace_root_flag_for(root, windows) {
+        Some(flag) => format!(
+            "run `ripr check {flag}` to list the gaps on your change, then run the repair start \
+it prints for one (`ripr repair <id> {flag}` for Rust)"
+        ),
+        None => "run `ripr check` from the workspace root to list the gaps on your change, then \
+run the repair start it prints for one (`ripr repair <id>` from the same directory for Rust)"
+            .to_string(),
+    };
     format!(
         "{subject}: neither {DEFAULT_ACTIONABLE_GAPS_OUT} nor {DEFAULT_GAP_DECISION_LEDGER_OUT} \
-holds one; run `ripr pilot --root .` for gaps with their repair commands, or write the gap \
-ledger with `ripr reports gap-ledger --check-output PATH` from saved `ripr check --format json` \
-output"
+holds one, and this command reads only those files (`ripr check` writes neither); to repair \
+from the CLI instead, {route}"
     )
 }
 
@@ -803,6 +828,7 @@ pub(super) fn gap_record_matches(record: &GapRecord, gap_id: &str) -> bool {
 pub(super) fn evidence_context_packet(
     snapshot: &AnalysisSnapshot,
     entry: &ClassifiedSeam,
+    config: Option<&crate::config::RiprConfig>,
 ) -> LSPAny {
     // #4001/#3999: loop commands bind the snapshot's selected workspace root,
     // not the language-server process working directory; the packet's
@@ -812,7 +838,7 @@ pub(super) fn evidence_context_packet(
     let evidence = &entry.evidence;
     let seam_id = seam.id().as_str();
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    let related_test = evidence.related_tests.first();
+    let related_test = crate::analysis::test_grip_evidence::related_test_to_follow(evidence);
     let missing_discriminator = evidence
         .missing_discriminators
         .first()
@@ -877,8 +903,12 @@ pub(super) fn evidence_context_packet(
         },
         // The repair start only for a seam `agent repair` would accept (the
         // fail-closed repair-packet flip, RIPR-SPEC-0087 §8, plus a
-        // test-surface target); `null` otherwise (#3906).
-        "repair_command": repair_start_command_for(entry, &root),
+        // test-surface target, and a class and file the configuration keeps
+        // in agent results, #19062); `null` otherwise (#3906).
+        "repair_command": crate::lsp::actions::seam_repair_start_command(entry, snapshot, &root)
+            .filter(|_| {
+                !crate::output::evidence_record::repair_start_configured_off(entry, config)
+            }),
         "agent_packet_command": loop_commands::agent_packet_command(
             &root,
             seam_id,
@@ -921,3 +951,9 @@ pub(super) fn evidence_stage_status(evidence: &StageEvidence) -> &'static str {
         StageState::NotApplicable => "not_applicable",
     }
 }
+
+// Unix-only: these roots are absolute only on Unix; the `windows` argument
+// still proves the console quoting form from a Linux run.
+#[cfg(all(test, unix))]
+#[path = "no_repair_packet_reason_tests.rs"]
+mod no_repair_packet_reason_tests;

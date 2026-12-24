@@ -1,4 +1,5 @@
-use super::{dedupe_key, existing_comments, is_code_span, publish_requests};
+#![cfg(not(ripr_lib_test_skip = "output"))]
+use super::{compact_body, dedupe_key, existing_comments, is_code_span, publish_requests};
 use serde_json::json;
 
 #[test]
@@ -78,6 +79,81 @@ fn an_unsafe_plan_publishes_nothing_and_says_why() {
 }
 
 #[test]
+fn a_blocked_plan_with_nothing_publishable_still_says_not_safe() {
+    let plan = json!({
+        "summary": {"safe_to_publish": false, "publishable": 0, "skipped": 1, "blocked": 1},
+        "skipped": [{"skip_reason": "not_publishable"}],
+        "blocked": [{"blocked_reason": "fork_pull_request", "message": "fork"}]
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert!(requests.requests.is_empty());
+    assert_eq!(
+        requests.notes,
+        vec![
+            "RIPR inline comments were not published because the publish plan is not safe."
+                .to_string(),
+            "- fork_pull_request: fork".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn an_all_skipped_plan_says_there_is_nothing_to_post() {
+    // #17809: nothing blocked and nothing publishable is not a safety
+    // problem; the note counts the skips by reason instead.
+    let skip = |reason: &str| json!({"skip_reason": reason});
+    let plan = json!({
+        "summary": {"safe_to_publish": false, "publishable": 0, "skipped": 4, "blocked": 0},
+        "skipped": [skip("not_publishable"), skip("summary_only"),
+                    skip("not_publishable"), skip("not_publishable")],
+        "blocked": []
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert!(requests.requests.is_empty());
+    assert_eq!(
+        requests.notes,
+        vec![
+            "No RIPR inline comments to post: 4 recommendations were skipped \
+             (3 not_publishable, 1 summary_only); see comment-publish-plan.md."
+                .to_string()
+        ]
+    );
+
+    let one = json!({
+        "summary": {"safe_to_publish": false, "publishable": 0},
+        "skipped": [{"skip_reason": "line\nbreak"}]
+    });
+    assert_eq!(
+        publish_requests(&one, "7", "abc").notes,
+        vec![
+            "No RIPR inline comments to post: 1 recommendation was skipped \
+             (1 line break); see comment-publish-plan.md."
+                .to_string()
+        ]
+    );
+
+    let empty = json!({"summary": {"safe_to_publish": false, "publishable": 0}});
+    assert_eq!(
+        publish_requests(&empty, "7", "abc").notes,
+        vec![
+            "No RIPR inline comments to post: the publish plan has no recommendations; \
+             see comment-publish-plan.md."
+                .to_string()
+        ]
+    );
+
+    // Publishable cards held back outside inline mode are still "not safe".
+    let held = json!({"summary": {"safe_to_publish": false, "publishable": 2}});
+    assert_eq!(
+        publish_requests(&held, "7", "abc").notes,
+        vec![
+            "RIPR inline comments were not published because the publish plan is not safe."
+                .to_string()
+        ]
+    );
+}
+
+#[test]
 fn updates_come_before_one_review_that_creates_the_new_cards() {
     let plan = json!({
         "summary": {"safe_to_publish": true, "publishable": 2, "summary_only": 1},
@@ -121,55 +197,69 @@ fn updates_come_before_one_review_that_creates_the_new_cards() {
 }
 
 #[test]
-fn an_update_only_rerun_posts_a_summary_review_only_when_something_is_left_over() {
+fn an_update_only_rerun_sends_only_patches_whatever_is_left_over() {
+    // #17654: a count-only review on every push was a new timeline entry and
+    // notification; the summary comment already carries the counts.
     let update = json!({"operation": "update", "safe_to_publish": true,
         "existing_comment_id": 9, "dedupe_key": "k", "body": "card"});
-    let plan = |summary: serde_json::Value| json!({"summary": summary, "operations": [update]});
-    let calls = |plan: &serde_json::Value| {
-        publish_requests(plan, "7", "abc")
-            .requests
-            .iter()
-            .map(|request| (request.method, request.endpoint.clone()))
-            .collect::<Vec<_>>()
-    };
-
-    // Nothing beyond the updated card: no review, so a rerun adds no noise.
-    let quiet = plan(json!({"safe_to_publish": true, "publishable": 1}));
-    assert_eq!(
-        calls(&quiet),
-        vec![("PATCH", "pulls/comments/9".to_string())]
-    );
-
-    // Leftover recommendations or suppressions still get one summary review.
     for summary in [
+        json!({"safe_to_publish": true, "publishable": 1}),
         json!({"safe_to_publish": true, "publishable": 1, "summary_only": 2}),
         json!({"safe_to_publish": true, "publishable": 1, "suppressed": 1}),
     ] {
-        let plan = plan(summary);
-        let requests = publish_requests(&plan, "7", "abc");
+        let plan = json!({"summary": summary, "operations": [update]});
+        let calls: Vec<_> = publish_requests(&plan, "7", "abc")
+            .requests
+            .iter()
+            .map(|request| (request.method, request.endpoint.clone()))
+            .collect();
         assert_eq!(
-            calls(&plan),
-            vec![
-                ("PATCH", "pulls/comments/9".to_string()),
-                ("POST", "pulls/7/reviews".to_string())
-            ]
-        );
-        let review = &requests.requests[1];
-        assert_eq!(
-            review.message,
-            "Created one RIPR review summary after 1 inline comment update(s)."
-        );
-        assert!(
-            review.payload.get("comments").is_none(),
-            "{:?}",
-            review.payload
+            calls,
+            vec![("PATCH", "pulls/comments/9".to_string())],
+            "{summary}"
         );
     }
-    let suppressed = plan(json!({"safe_to_publish": true, "publishable": 1, "suppressed": 1}));
-    let body = publish_requests(&suppressed, "7", "abc").requests[1].payload["body"].clone();
+}
+
+#[test]
+fn the_review_body_agrees_with_its_counts_and_names_where_the_rest_is() {
+    let body = |summary: serde_json::Value| {
+        let plan = json!({"summary": summary, "operations": [
+            {"operation": "create", "safe_to_publish": true, "dedupe_key": "k",
+             "placement": {"path": "a.rs", "line": 1}, "body": "x"}]});
+        publish_requests(&plan, "7", "abc").requests[0].payload["body"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let artifacts = "the generated `target/ripr/review/comments.json` and `target/ripr/review/comments.md` artifacts";
+    let tail = "\n\nAdvisory static evidence only; gate authority remains separate.";
     assert_eq!(
-        body,
-        "RIPR surfaced 1 line-placed recommendation.\n\n1 suppressed recommendation remain visible there with reasons.\n\nAdvisory static evidence only; gate authority remains separate."
+        body(json!({"safe_to_publish": true, "publishable": 1, "summary_only": 1})),
+        format!(
+            "RIPR surfaced 1 line-placed recommendation.\n\n1 additional recommendation remains in {artifacts}.{tail}"
+        )
+    );
+    assert_eq!(
+        body(json!({"safe_to_publish": true, "publishable": 2, "summary_only": 2})),
+        format!(
+            "RIPR surfaced 2 line-placed recommendations.\n\n2 additional recommendations remain in {artifacts}.{tail}"
+        )
+    );
+    // No artifacts sentence before it: the suppressed sentence names them.
+    assert_eq!(
+        body(json!({"safe_to_publish": true, "publishable": 1, "suppressed": 1})),
+        format!(
+            "RIPR surfaced 1 line-placed recommendation.\n\n1 suppressed recommendation is listed in {artifacts} with reasons.{tail}"
+        )
+    );
+    assert_eq!(
+        body(
+            json!({"safe_to_publish": true, "publishable": 1, "summary_only": 1, "suppressed": 2})
+        ),
+        format!(
+            "RIPR surfaced 1 line-placed recommendation.\n\n1 additional recommendation remains in {artifacts}.\n\n2 suppressed recommendations are listed there with reasons.{tail}"
+        )
     );
 }
 
@@ -310,5 +400,130 @@ fn update_messages_and_notes_fold_line_breaks_in_the_key() {
             "Skipped a RIPR inline comment update without a numeric comment id: b ::warning::y"
                 .to_string()
         ]
+    );
+}
+
+/// #14303: the published lead of a card placed on another changed line names
+/// the gap's line too, since the full card that carries it is folded away.
+#[test]
+fn a_displaced_card_names_its_gap_line_in_the_visible_lead() {
+    let full = "### ripr gap: missing boundary assertion\n\nGap at line 5 of this function: `total_cents >= 5_000`. This comment sits on the nearest changed line.\n\nChanged behavior:\n`5_000`\n\nRepair:\nAdd one focused boundary assertion.\n\nVerify:\n`ripr agent verify`";
+    let body = compact_body(&json!({"body": full, "dedupe_key": "k"}));
+    assert!(
+        body.starts_with(
+            "**ripr: missing boundary assertion** — Add one focused boundary assertion.\n\nGap at line 5 of this function: `total_cents >= 5_000`. This comment sits on the nearest changed line.\n\nVerify: `ripr agent verify`\n\n<details>"
+        ),
+        "{body}"
+    );
+    let exact = compact_body(&json!({
+        "body": "### ripr gap: G\n\nChanged behavior:\n`x`\n\nRepair:\nR\n\nVerify:\n`v`",
+        "dedupe_key": "k"
+    }));
+    assert!(
+        exact.starts_with("**ripr: G** — R\n\nVerify: `v`\n\n<details>"),
+        "{exact}"
+    );
+}
+
+#[test]
+fn compact_review_preserves_the_withheld_verification_fallback() {
+    let fallback = crate::output::pr_inline_comment_publish_plan::VERIFY_IN_ARTIFACT;
+    let full = format!("### ripr gap: boundary\n\nRepair:\nAdd a check.\n\n{fallback}");
+    let body = compact_body(&json!({"body": full, "dedupe_key":"k"}));
+    assert_eq!(body.matches(fallback).count(), 2);
+    assert!(!body.contains("ripr agent verify"));
+}
+
+#[test]
+fn a_no_longer_reported_comment_is_patched_to_one_line_and_found_again() {
+    // #17596: the plan's `resolve` becomes a PATCH of the same comment. No
+    // review is posted, and nothing is deleted.
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 0, "planned_resolve": 1},
+        "operations": [{
+            "operation": "resolve", "safe_to_publish": true,
+            "source_collection": "existing_comments",
+            "dedupe_key": "ripr:9c57:src/lib.rs:16", "existing_comment_id": 4847205137u64,
+            "placement": {"path": "src/lib.rs", "line": 16, "side": "RIGHT", "mode": "resolved_existing"},
+            "body": "~~**ripr: missing boundary assertion**~~ No longer reported."
+        }]
+    });
+    let requests = publish_requests(&plan, "7", "0123456789abcdef");
+    assert!(requests.notes.is_empty(), "{:?}", requests.notes);
+    assert_eq!(requests.requests.len(), 1);
+    let request = &requests.requests[0];
+    assert_eq!(request.method, "PATCH");
+    assert_eq!(request.endpoint, "pulls/comments/4847205137");
+    let body = "~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123456`.\n\n<!-- ripr:dedupe=ripr:9c57:src/lib.rs:16 presentation=resolved-v1 -->";
+    assert_eq!(request.payload, json!({ "body": body }));
+    assert_eq!(
+        request.message,
+        "Marked RIPR inline comment as no longer reported: ripr:9c57:src/lib.rs:16"
+    );
+
+    // The next run reads the rewritten comment back with its key and the
+    // flag the plan keeps it on.
+    let bot = json!({"login": "github-actions[bot]", "type": "Bot"});
+    let pages = json!([[{"id": 4847205137u64, "user": bot, "path": "src/lib.rs", "line": 16,
+        "position": 3, "body": body}]]);
+    assert_eq!(
+        existing_comments(&pages)["comments"],
+        json!([{"comment_id": 4847205137u64, "dedupe_key": "ripr:9c57:src/lib.rs:16",
+            "path": "src/lib.rs", "line": 16, "side": "RIGHT",
+            "body": "__ripr_resolved_presentation__", "outdated": false, "resolved": true}])
+    );
+}
+
+#[test]
+fn a_dry_or_unaddressed_no_longer_reported_rewrite_and_a_marked_keep_send_nothing() {
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 1},
+        "operations": [
+            {"operation": "resolve", "safe_to_publish": false, "dedupe_key": "dry",
+             "existing_comment_id": 1, "body": "x"},
+            {"operation": "resolve", "safe_to_publish": true, "dedupe_key": "no-id", "body": "x"},
+            {"operation": "keep", "safe_to_publish": true, "dedupe_key": "marked",
+             "placement": {"mode": "resolved_existing"}},
+            {"operation": "delete", "safe_to_publish": true, "dedupe_key": "stale",
+             "existing_comment_id": 2}
+        ]
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert!(requests.requests.is_empty(), "{:?}", requests.requests);
+    assert_eq!(
+        requests.notes,
+        vec![
+            "Skipped a RIPR inline comment update without a numeric comment id: no-id".to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_card_that_quotes_the_rewritten_marker_is_still_a_current_card() {
+    // Repository text inside a card can spell the marker; only the marker
+    // the publisher writes as the last line counts.
+    let bot = json!({"login": "github-actions[bot]", "type": "Bot"});
+    let body = "lead\n\n<details><summary>Full RIPR repair card</summary>\n\ncard `x presentation=resolved-v1 -->`\n\n</details>\n\n<!-- ripr:dedupe=k1 presentation=compact-v1 -->";
+    let pages =
+        json!([[{"id": 1, "user": bot, "path": "a.rs", "line": 3, "position": 1, "body": body}]]);
+    let existing = existing_comments(&pages);
+    assert_eq!(existing["comments"][0].get("resolved"), None, "{existing}");
+    assert_eq!(
+        existing["comments"][0]["body"],
+        "card `x presentation=resolved-v1 -->`"
+    );
+}
+
+#[test]
+fn a_no_longer_reported_rewrite_without_a_plan_body_uses_the_generic_line() {
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 0},
+        "operations": [{"operation": "resolve", "safe_to_publish": true,
+            "dedupe_key": "k", "existing_comment_id": 5}]
+    });
+    let requests = publish_requests(&plan, "7", "abcdef0123");
+    assert_eq!(
+        requests.requests[0].payload["body"],
+        "~~**ripr gap**~~ No longer reported. Checked at commit `abcdef0`.\n\n<!-- ripr:dedupe=k presentation=resolved-v1 -->"
     );
 }

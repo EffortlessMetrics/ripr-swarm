@@ -32,6 +32,13 @@ archive writes nothing. Extraction itself stays delegated to the platform tool
 (`tar -xzf` or PowerShell `Expand-Archive`) and runs only after inspection
 passes.
 
+On Windows the extractor is Windows PowerShell (`powershell.exe`). Its child
+environment omits `PSModulePath` in any spelling, so it loads its own
+`Microsoft.PowerShell.Archive` rather than one inherited from a PowerShell 7
+parent, whose `Expand-Archive` cannot run there. The command sets
+`$ErrorActionPreference = 'Stop'`, so an extraction error fails the install as
+itself instead of surfacing later as a missing executable.
+
 The shared policy:
 
 - the member count must not exceed `ARCHIVE_MAX_MEMBERS` (1000);
@@ -97,6 +104,8 @@ directory, then `assertSafeZipListing`):
 6. A buffer without an end-of-central-directory record, or whose declared
    central directory size exceeds the file, is refused as unreadable or
    malformed.
+7. On a Windows host whose parent process is PowerShell 7, a safe zip
+   extracts; a file that is not an archive rejects and writes nothing.
 
 ## Test Mapping
 
@@ -117,6 +126,12 @@ directory, then `assertSafeZipListing`):
 - \`editors/vscode/test/suite/download_hardening.test.ts::assertSafeTarListing
   rejects traversal, links, and special members before extraction\` - tar
   surface (example 5).
+- \`editors/vscode/test/suite/downloader_manifest_fallback.test.ts::the
+  Windows PowerShell child environment drops an inherited PSModulePath in any
+  spelling\` - the environment filter, on every platform.
+- \`editors/vscode/test/suite/downloader_manifest_fallback.test.ts::an archive
+  the Windows extractor cannot expand is reported as a failure\` and the
+  fixture self-check in \`buildFixtureArchive\` - example 7, Windows only.
 
 ## Implementation Mapping
 
@@ -129,6 +144,8 @@ directory, then `assertSafeZipListing`):
   \`inspectTarArchive\` - the tar contract this mirrors.
 - \`editors/vscode/src/downloader.ts::extractArchive\` - inspection gate for
   both archive kinds.
+- \`editors/vscode/src/downloader.ts::expandZipArchive\` and
+  \`windowsPowerShellEnvironment\` - the Windows extractor and its environment.
 
 ## Metrics
 

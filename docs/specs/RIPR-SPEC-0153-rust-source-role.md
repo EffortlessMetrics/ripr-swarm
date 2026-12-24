@@ -102,12 +102,58 @@ changed-file rule, `seeds_diff_probes`, so the editor keeps every finding
 the CLI reports. Other loose non-`src` files (panel subjects under
 `metrics/`) are data Cargo never compiles and stay evidence.
 
+Repo mode lists the spots of a crate root a manifest declares outside `src/`
+(`[lib] path = "source/entry.rs"`, a `[[bin]] path`) and of the modules that
+root owns, through `seeds_repo_seams` (#16045). Such a root is a library or
+binary target like `src/lib.rs`, its seams are repairable from the package's
+tests, and `ripr check` offers a repair start only for a spot the repo
+inventory lists, so leaving it out produced a weak finding with no start.
+For a library beside its manifest (`[lib] path = "lib.rs"`), the inventory
+follows out-of-line `mod` declarations among the same package's discovered
+files, including unambiguous literal `#[path]` declarations on ordinary and
+inline modules. Each enclosing declaration must be available in a non-test
+build without assuming a target or feature. An uncertain path, a directory
+alias, or an unreferenced neighbor grants no repair spot (#16093).
+A symlinked `src` directory or `src/lib.rs` (and the declared roots) is read
+where the link lands inside the workspace: Git reports the change at the link
+target, and that target is declared as the root and its directory as the
+module directory. Only a root Cargo builds is resolved, by the module walk's
+target rules: a link at an `autobins = false` `src/main.rs`, or at a
+`src/lib.rs` a `[lib] path` replaces, declares nothing. The classified seam
+cache keys on where each built root lands, since a link can move with no
+manifest or Rust file changing. Such a root is no diff-only shape, so pilot
+ranks it rather than naming it as left out. A link that leaves the workspace
+declares nothing, and a
+copy of the library nothing names (`real/lib.rs` beside a plain `src/lib.rs`)
+stays evidence with no start. Build scripts and `xtask/` stay out of the repo
+inventory, since no test target exercises them.
+
 `seeds_diff_probes` also consults module-tree evidence (#4435). A changed
 file seeds only when a Cargo target's module tree reaches it through
 `mod`, `#[path]` or literal `include!` edges, walked from every target
-root (a declared `[lib] path` replaces `src/lib.rs`). The modules of an
+root (a declared `[lib] path` replaces `src/lib.rs`). A `#[path]` file owns
+its directory, as in rustc: its `mod child;` resolves to `child.rs` or
+`child/mod.rs` beside it, never under its stem directory (#15877). `autobins = false`
+drops the undiscovered `src/main.rs` and `src/bin/*` roots, and
+`autolib = false` drops `src/lib.rs` unless a `[lib]` table remains; a
+path-less declaration keeps its default path, including edition 2015's
+`src/<name>.rs`, `src/main.rs` and `src/bin/main.rs` fallback (#15877).
+Edition 2015 (an explicit `"2015"` or no `edition` key) turns discovery of
+one kind off when the manifest declares any `[[bin]]`, `[[test]]`,
+`[[bench]]` or `[[example]]` of that kind and leaves its `auto*` key unset;
+an inherited edition keeps discovery on. A
+`mod` item behind a `#[cfg]` no build satisfies (`any()`, `not(all())`),
+directly or through an enclosing inline module, declares no edge, because
+rustc strips it before loading a file for it; a feature, target or `test`
+gate keeps the edge (#15877). A
+manifest that leaves no library or binary target (`autobins = false`, no
+`[[bin]]` or `[lib]`, no discoverable `src/lib.rs`) lets a completed walk of
+its test, bench and example roots judge the package. The modules of an
 external root (`[lib] path = "../shared/lib.rs"`) seed, and every member
-package that compiles that root keeps its tests in Draft scope. A changed
+package that compiles that root keeps its tests in Draft scope. A file
+outside the layout directories that the owning package's production root
+mounts (`#[path = "../impl/price.rs"]` from `src/lib.rs`) seeds too (#15264);
+one only a test, bench or example root mounts stays evidence. A changed
 file no target reaches seeds nothing; when the layout rule would have
 seeded it, the run records one `language_scope_unsupported` limitation
 naming it, but only when every
@@ -128,19 +174,149 @@ target reaches is never compiled, so diff analysis drops it before
 indexing: a changed file its own orphan check proved unreached, and an
 unchanged file the walk proves unreached. Target roots honor `autotests`,
 `autobenches` and `autoexamples = false`: only declared targets are roots,
-and a name-only declaration keeps its default paths. An incomplete walk
+and a name-only declaration keeps its default paths. An autodiscovered
+`tests/<name>.rs` or `tests/<name>/main.rs` is not a root when an explicit
+`[[test]]` of that exact name has a `path` elsewhere: Cargo gives the name to
+the explicit target and never builds the file (#19189). A same-named entry
+without `path`, or whose `path` is the file, keeps it, and `my-api` is not
+`my_api`. A shadowed file that a built target still declares with `mod` is
+reached by the walk and kept; one loaded only through `#[path]` or `include!`
+reads as any other non-root test file loaded that way does. A file below
+`tests/<name>/` whose `tests/<name>/main.rs` is shadowed is checked by the
+walk even when that unbuilt root names it, so it is dropped when the walk
+proves that no target reaches it (#19212). A shadowed root whose module
+tree resolves completely is checked together with every file that tree
+loads through `mod`, `#[path]` and `include!`, whatever they hold: an
+unbuilt root is not a second parent of a module a built target loads, the
+load edges declared inside that tree reach nothing unless another target
+reaches the declaring file, and what the tree spells spares no file the
+walk. The tree is settled only as a whole: its root and files are dropped
+only when every one of them is either proven unreached or loaded, through
+resolved edges, by an integration-test target `cargo test` runs in the
+shadowed root's own package; a package with a `[[test]]` entry that
+spells `test`, `harness` or `required-features`, or whose inherited
+edition cannot be read, names no such target. Trees that share a file are
+settled together. A tree
+with an edge the walk cannot follow (a `cfg_attr` or macro-made `#[path]`,
+a non-literal `include!`, a path that leaves the analyzed workspace, which
+is then not read), with a file that is a target root of its own
+(a bench, an example, another test, a build script, or the shadowed root
+itself when another explicit target names its path and that target runs),
+with a changed file,
+or with a file that only
+a library, a binary, a bench, an example, a switched-off test, another
+package's `#[path]`/`include!` or an incomplete walk keeps is not
+settled: its root and every file the unsettled tree alone would drop stay
+indexed, so the root is never dropped while a file it may load stays
+indexed. A test-holding file that nothing outside such trees names is
+still dropped whenever the walk proves it unreached (#19642). A `#[path]`
+or `include!` declared in a tree file still compiles its target when a
+target of a package also loads that file, or no package walk can rule
+that out; only a file the shadowed root alone loads declares nothing. The
+same tree rule covers an integration-test root libtest does not run for a
+manifest or root reason (#19999): a `[[test]]` table of any name that places
+a `harness = false`, `test = false` or default-unmet `required-features`
+target on a `tests/<name>/main.rs` (no running table on the same file), a
+`tests/<name>/main.rs` that discovery leaves unbuilt (`autotests = false`
+with no running declared target on it), and a root that declares
+`#![no_main]`. A test-holding file of such a root's tree is dropped unless a
+running integration-test, library or binary target of the package loads it;
+a running table on the same file, a met `required-features`, and a plain
+discovered or `#[path]`-loading root keep their files' credit. An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
 sink/oracle evidence, and selectors. `TestFact` semantics are untouched
 — source role never registers a helper as an executable test selector.
 
+A literal `#[path] mod` declared in a block (a function body, a `const` or
+`static` initializer, a closure) compiles its file, but libtest cannot name
+a test inside a block, so no test of that file, or of a file only it
+loads, is credited (#19920). The file such a declaration names is the one
+rustc loads: beside the declaring file when no inline module encloses the
+block, and below `<module directory>/<inline modules>/` when inline modules
+do, where the module directory is the one the file's default `mod name;`
+children live in (#19984). A block below an inline module that carries a
+`#[path]` of its own is not placed and records nothing. A block in an
+`include!`d fragment that is not an indexed Rust file (`include!("frag.inc")`)
+loads its file the same way: the target gets a block-level edge from the
+including file, a literal outside inline modules resolving beside the
+fragment and one inside them below the includer's module directory or the
+fragment's own directory, and every module walk follows such a nested block
+too (#20044). A production file only such a block loads therefore keeps its
+finding, and because the fragment is part of its includer's compilation
+unit, a call the fragment spells counts as a naming of the called function
+for unseen-reach, exactly as if the fragment were written in the includer:
+the file reads as it does when the same block is written directly in the
+including file.
+A block-level declaration removes no credit from a file libtest certainly
+runs (#19985).
+Within one source file, a block naming a file that an item-level
+declaration of that source file also loads records nothing: the two are
+compared by the file they name, not by their spelling, and an item-level
+declaration inside an inline module, with or without a `#[path]`, counts
+only when neither it nor a module around it carries a `cfg` other than a
+plain `#[cfg(test)]` or a `cfg_attr` that can add a `cfg` or a `path`.
+A top-level declaration is compared this way only with a block outside
+every inline module; against a block inside one, where the file's module
+directory decides whether the two name one file, the pair is left to the
+rule across files, so outside a proven integration-test root it stays
+withheld.
+Across files, the block is set aside only when the run is proven by an
+integration-test root Cargo discovers and runs (`tests/<name>.rs`, or
+`tests/<name>/main.rs` with no `tests/<name>.rs` beside it): an
+item-level declaration of such a root loads the file, or the file is such
+a root itself, and every block naming it sits below that root's `tests/`
+directory. The file, and the files its item-level copy loads, then read as
+they do without the block. An item-level loader in any other file (a
+module, a file nothing loads, a switched-off target, another package)
+proves no run, so the withholding stays.
+
 The suspect prefilter ignores `mod` declarations inside comments and string
 literals (#6979); those mentions cannot spare an unchanged test file the
-authoritative module walk. Literal `#[path]` and `include!` hints still retain
+authoritative module walk. A real `mod` mention spares a test file the walk
+only when the declaring file is itself a target root or is spared the same
+way (#19651), so a file declared only by an unbuilt `tests/common/mod.rs` or
+by a stray file no target builds is checked by the walk and dropped. Literal `#[path]` and `include!` hints still retain
 their conservative over-approximation, and an incomplete walk still keeps
 the file. Ordinary `cfg(test)` declarations and renamed literal-path modules
 retain their eligible tests, including nested fixture directories.
+
+A test file a built test target loads reads as the same source declared with
+`mod` (#19210). A `#[path]` in any `tests/` file leaves every `tests/` helper
+without a placed call identity (the layout cannot say where a remapped module
+sits), so a check helper's call of the owner read `infection_unknown`. A
+same-file call of a free helper needs no placement, so the helper takes the
+same-file lexical identity, but only when the file is proven loaded by a built
+target. That identity answers wherever the placed identity would (entry rows,
+chain edges and the unresolved-identity decline alike), so a loaded helper never
+reads above its `mod`-declared twin. The same proof covers a plain
+`mod`-declared helper file in a package whose other `tests/` file uses
+`#[path]`, which reads as it would without that `#[path]`. The proof: every edge from the file up to its root is a resolved module edge that
+is the file's only parent and an item-level `mod name;` or one literal
+`#[path = ".."]` (no `..` segment, not absolute; a `.` segment or doubled
+separator is refused too), at most four edges deep, with no `cfg` or `cfg_attr`
+on it (an attribute that holds a comment counts as one), directly in the loader's file, outside any inline module, function body
+or macro; no file of the chain is a symbolic link or carries an inner
+`#![cfg(..)]`; and the root is a `tests/<name>.rs` target Cargo discovers
+(`autotests` on, no target `path` in the package or `tests/` directory) that no
+`[[test]]` table of that name replaces (`harness = false`, `test = false`,
+`required-features` and a moved `path` all do), and in edition 2015, or an
+edition not read from the package's own manifest, no `[[test]]` table at all
+unless `autotests = true`. A default `mod name;` vouches for the child only when
+the child is `name.rs` or `name/mod.rs` beside the parent or in the parent's own
+directory, and no `#[path]` of the same parent, gated or not and however its
+literal is spelled (`./`, `..`, doubled separators), lands on that child; and only
+calls that stay inside the file (bare, `self::` or a path into the file's own
+inline modules, never `super::` or `crate::`) take the same-file identity. The package must also have no
+include limitation, lexical-fallback file, unresolved `#[path]` or item-position
+macro that could add an unmodeled load. A loader no target builds (a
+subdirectory of `tests/` nothing loads, `autotests = false`, an explicit list
+that omits it, a shadowing `[[test]]`), a conditional or computed loader, a
+file loaded twice, a bench-only loader, a multi-file `tests/<name>/main.rs`
+root and every `include!` keep the layout reading. An `include!`d fragment
+stays uncredited on two independent grounds: its scopes are its includer's, and
+its assertions are refused as `rust_assertion_context_unestablished`.
 
 At item granularity, the typed `FunctionSourceRole` model (#3531)
 classifies each function: `Production`, `TestAttribute` (exact
@@ -153,7 +329,7 @@ registered `harness = false` target), and
 governed `[analysis.test_harnesses]` registration, #3532), and
 `ParameterizedExpansion` (expansion of a parameterized-test macro
 registration; registers executable tests), and `TestInputGenerator`
-(manifest- and namespace-verified QuickCheck stimulus; registers no
+(manifest- and namespace-verified `Arbitrary` stimulus; registers no
 executable `TestFact`, #11545).
 Direct function gates use the same `cfg_predicates` authority as module
 gates and survive parser/lexical fact normalization without registering
@@ -166,19 +342,67 @@ imports, and macro suffixes never establish that membership.
 
 `TestInputGenerator` uses verified dependency and trait identity instead of
 executable-test membership. Candidate-side changed lines strictly inside an
-unambiguous QuickCheck `Arbitrary` method remain visible as `static_unknown`
+unambiguous hand-written `Arbitrary` method remain visible as `static_unknown`
 (class and probe family), with an explicit test-stimulus explanation. All
 RIPR stages remain unknown; no executable test, reach, oracle, or canonical
 product-test gap is credited. Guidance asks the user to review input
 distribution and shrinking rather than asserting a missing product test.
 
 This bounded route admits conventional single-package `src/lib.rs` and
-`src/main.rs` roots in editions 2018, 2021, or 2024, a sole mandatory verified
-registry QuickCheck dependency, and an unambiguous qualified
-`quickcheck::Arbitrary` trait identity. Unsupported targets, dependencies,
-shadowing, opaque expansions, and compiler/configuration overrides retain
-ordinary analysis. This is not general Rust name resolution: a trait or
-function merely named `Arbitrary` or `arbitrary` establishes no generator role.
+`src/main.rs` roots in editions 2018, 2021, or 2024 whose sole mandatory
+dependency is one verified registry provider: `quickcheck`
+(`quickcheck::Arbitrary`), `proptest` (`proptest::arbitrary::Arbitrary` or
+`proptest::prelude::Arbitrary`), or `arbitrary` (`arbitrary::Arbitrary<'a>`,
+lifetime arguments only). The provider is the dependency key; another
+provider's trait path is not admitted. The trait is spelled either by a
+qualified provider path, with or without a leading `::`, or by a single name
+that a non-glob provider import directly in the impl's own module binds,
+including `use quickcheck::Arbitrary as Arb;` (a same-module item of that name
+would collide with the import). Only module-level impls count, never impls in
+a function body, and never an impl item that carries any attribute itself:
+the parser derives a method's role from the method and its modules, not from
+attributes on the enclosing impl, so `#[cfg(test)] impl quickcheck::Arbitrary
+for T` keeps its methods' ordinary role (the product reading, not the
+stimulus reading).
+
+Files reached from an admitted root through plain top-level out-of-line
+`mod name;` declarations (`dir/name.rs` or `dir/name/mod.rs`, exactly one
+indexed) are admitted the same way, with every file on that chain
+namespace-checked. A refused file taints every file under its module
+directory, whichever root reaches that file: `src/lib.rs` and `src/main.rs`
+may declare the same module, and a file is admitted only when no walk from
+either root refused it or an ancestor. A refused crate root's module
+directory is `src`, so it taints the other crate root as well, which it can
+load as a module (`mod main;` or `mod lib;`). A refused file whose module targets
+cannot be bounded (no parsed syntax, or a module item carrying an attribute
+other than `#[cfg(test)]`, such as `#[path]`) refuses every generator in the
+package. `#[path]` modules, out-of-line children of inline modules, and
+undeclared files establish no role. A method has the role only when it lies
+inside an admitted impl and its own impl names the same trait spelling. A generator in a `#[cfg(test)]` module, inline or out of line, keeps
+its `CfgTestModule` evidence role and stays silent like any other test-only
+helper: the generator role demotes only what would otherwise be product
+source.
+
+The namespace check is file-wide. It refuses any type-namespace binding of
+the provider name (any `fn` named like the provider is value namespace and
+is exempt),
+`extern crate`, `macro_rules!`/macro definitions, macro invocations outside
+function bodies, imports other than non-glob paths rooted at the provider,
+`crate`, or `super` that do not rebind the provider name or a trusted
+built-in (plus `use super::*;` inside an inline module), imports carrying a
+visibility (`pub use`, `pub(crate) use`) or an attribute, and attributes
+other than standard derives, `#[cfg(test)]` and `#[test]`. Compiler/configuration
+overrides retain ordinary analysis. This is not general Rust name
+resolution: a trait or function merely named `Arbitrary` or `arbitrary`
+establishes no generator role.
+
+`#[derive(Arbitrary)]` generates no hand-written generator and establishes no
+role. A derived type is product data shape: a change to its fields or to its
+product methods keeps the ordinary product reading, and the derive is an
+unrecognized attribute that refuses its file, so no hand-written impl in that
+file is admitted either. Glob provider imports (`use proptest::prelude::*;`),
+dev- or target-specific provider dependencies, and multi-dependency crates
+also retain ordinary analysis.
 Removed-only subjects, method boundary lines, shared production lines, and
 nested production helpers retain ordinary analysis. Repo-wide analysis omits
 unambiguous generator evidence from the production subject inventory; adjacent
@@ -414,22 +638,87 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   `tests/data` source, record the limitation; a module only a replaced
   default `src/lib.rs` declares seeds nothing; an external root's module seeds and relates the tests of
   every declaring package; `#[path]`, `include!`, nested inline and
-  raw-identifier edges seed; an unknown tree (`cfg_if!`) keeps seeding;
+  raw-identifier edges seed; a `#[path]` module outside `src/` that the
+  production root mounts seeds while an unmounted sibling and a file only a
+  test target mounts do not (#15264); an undeclared `src/main.rs` (and the
+  module it mounts), `src/bin/*.rs` or `src/lib.rs` under `autobins` or
+  `autolib = false` seeds nothing while the discovered or declared control
+  seeds (#15877); a module mounted only behind `#[cfg(any())]` or a
+  `cfg(any())` inline module seeds nothing while the unconditional and
+  feature-gated controls seed (#15877); an unknown tree (`cfg_if!`) keeps seeding;
   the LSP partition drops the same anchors. Each walk regression pairs a
   reached file with a true orphan so neither direction goes unpinned.
 - Unbuilt tests (#6965): a test in a file no `mod` declares (unchanged,
   or added by the diff) and a `tests/` file that `autotests = false`
   leaves undeclared relate to nothing, while the declared file and the
   name-only `[[test]]` target keep their relation.
+- Shadowed integration tests (#19189): `tests/gate.rs` and
+  `tests/gate/main.rs` beside an explicit `[[test]] name = "gate" path =
+  "checks/gate.rs"` (also under an explicit `autotests = true`) are not
+  evidence, while a same-named entry without `path`, an entry whose `path` is
+  the file, a different name and a hyphen/underscore spelling difference keep
+  the file's relation.
+- Submodules of a shadowed root (#19212): `tests/gate/helpers.rs` declared
+  only by a shadowed `tests/gate/main.rs` is not evidence, while the same
+  layout without the shadowing entry, with an explicit target of another
+  name, or with the built explicit target loading the file keeps its reading.
+- Shadowed-root leftovers (#19642): a `tests/gate/helpers.rs` that both a
+  shadowed `tests/gate/main.rs` and the built explicit target load reads as
+  it does when the shadowed root does not exist, while an unshadowed root
+  keeps it a two-parent module; a `tests/gate/data/h.rs` only the shadowed
+  root loads through `#[path]` is not evidence, also when it sits outside
+  `tests/`, while an unshadowed root or a built loader keeps it related; a
+  file the shadowed root names only through a `cfg_attr`, macro-made,
+  disabled or dangling `#[path]` or a non-literal `include!` does not rise
+  to `exposed`, and neither does one that is also a bench, an example or a
+  `[[test]]` target `cargo test` skips, or whose second loader is such a
+  target; a module the package's library also loads keeps the files its
+  `#[path]` compiles in another package, and a shadowed root naming a file
+  above the workspace causes no read of it.
+- Block-level loaders (#19920, #19984, #19985): `tests/real.rs` with
+  `mod m { fn f() { #[path = "strong.rs"] mod strong; } }` gives the tests
+  of `tests/m/strong.rs` no credit; with `mod m { #[path = "x/s.rs"] mod a; }`
+  and `fn f() { #[path = "x/s.rs"] mod b; }` the block-only `tests/x/s.rs`
+  gets none either, since the item-level declaration loads
+  `tests/m/x/s.rs`; a `tests/N/strong.rs` that `tests/real.rs` loads from a
+  block and `tests/other.rs` loads at item level stays `exposed`, and so
+  does a `tests/other.rs` target another target names from a block.
+- Non-running `main.rs` roots (#19999): `tests/m/c.rs` declared by a
+  `tests/m/main.rs` that a renamed `[[test]] name = "mm" path =
+  "tests/m/main.rs"` table keeps from libtest (`harness = false`,
+  `test = false`, or an unmet `required-features`), a `tests/c/main.rs`
+  holding its test under `autotests = false`, and `tests/h/c.rs` loaded by a
+  `#![no_main]` `tests/b.rs` are not evidence, while the same layouts with a
+  running table on the file, a default-met `required-features`, a declared
+  target under `autotests = false`, or no `#![no_main]` keep their relation.
 - Comment/string module mentions (#6979): an unchanged orphan named only
   inside a block comment, nested block comment, doc comment, plain string or
   raw string supplies no related test; real `cfg(test)` and renamed
   literal-path modules retain their test, and incomplete walks retain credit.
+- Unbuilt declarers (#19651): `tests/common/inner.rs` declared only by a
+  `tests/common/mod.rs` that nothing declares, and `tests/common/mod.rs`
+  declared only by a stray `notes/stray.rs`, are not evidence, while the same
+  files declared through a built `#[path]` module or a nested `mod` chain from
+  `src/lib.rs` stay related.
 - Unresolved `#[path]` routes (#4435): a file reached only through a
   `cfg_attr` path target, its child, or the `cfg_attr`-only default
   resolution records the limitation naming the declaration, while a
   resolved sibling, a comment-only change, a file a plain `#[path]`
   never loads, and a `cfg` predicate's own `path = ".."` do not.
+
+- Loaded test files (#19210): a check-helper test file a built
+  `tests/<name>.rs` loads through a literal `#[path]` module, directly or
+  through up to three loader files (four module edges), reads as the
+  `mod`-declared source, and a plain `mod`-declared helper file in a package
+  whose other `tests/` file uses `#[path]` reads as it does without that
+  `#[path]`; the
+  unloaded, `autotests = false`, explicit-list, shadowed `[[test]]`,
+  `harness = false`, `cfg`-gated loader or file, `cfg_attr` path, computed
+  path, inline-module, function-body, macro-written, doubled, `..`, bench-only,
+  missing-file, comment-only, multi-file-root, symlink, same-stem `mod`
+  beside a gated `#[path]`, commented `cfg`, edition-2015 `[[test]]`,
+  `super::`-qualified call and `include!` controls
+  each keep the class main gives them.
 
 - The repo production contract carries over exactly: `xtask/`, files
   without a `src` component, and `tests.rs` stems stay non-production;
@@ -456,34 +745,54 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
 
 ## Acceptance Examples
 
-1. Accept: `benches/exposure.rs` changed → indexed, counted as a changed
+1. [abstain] Accept: `benches/exposure.rs` changed → indexed, counted as a changed
    file, zero production findings.
 2. Accept: a manifest-built `build.rs` or `xtask/src/main.rs` changed →
    probes seeded and the editor pins them.
-3. Accept: a `build.rs` under `build = false` or outside any package seeds
+3. [abstain] Accept: a `build.rs` under `build = false` or outside any package seeds
    nothing; `fixtures/**/build.rs`, `metrics/**/source.after.rs`, and
    `benches/common/mod.rs` stay evidence.
-4. Accept: `[[test]] path="src/contract_test.rs"` → helper in it is
+4. [abstain] Accept: `[[test]] path="src/contract_test.rs"` → helper in it is
    evidence.
 5. Accept: `src/unconfirmed_test.rs` without a declaration → production.
 6. Accept: `production_like_targets = ["tests/api_contract.rs"]` → that
-   file analyzed as production; `tests/other.rs` stays evidence.
+   file analyzed as production (a sibling target stays evidence; see
+   example 10).
 7. Accept: a `custom_harness` registration on a declared
    `harness = false` target (explicit custom path or name-only entry on
-   the conventional layout) → file-wide evidence role with adapter
-   subjects; the same registration against an undeclared or
-   `harness = true` target → typed limitation, no demotion, and a
-   production-classified target keeps seeding production seams while an
-   evidence-layout target keeps its evidence role (#3608).
+   the conventional layout) → adapter subjects for its registered trials;
+   the same registration against an undeclared or `harness = true` target
+   → typed limitation, no demotion, and a production-classified target
+   keeps seeding production seams (#3608). The evidence role of the
+   target's own helpers is example 11.
 8. Reject: a bench harness call (`criterion_main!`) becoming an
    obligation.
 9. Reject: a `test_*.rs` name alone excluding a production file.
+10. [abstain] Accept: under `production_like_targets =
+    ["tests/api_contract.rs"]`, a helper in `tests/other.rs` stays evidence
+    → zero production findings, even when its test pins the helper.
+11. [abstain] Accept: a helper in a declared `harness = false` target with
+    a `custom_harness` registration (file-wide evidence role), or in an
+    evidence-layout `harness = true` target whose registration is refused,
+    stays evidence → zero production findings (#3608).
 
 ## Test Mapping
 
 `analysis/facts/quickcheck_generator_tests.rs` pins stimulus and shrinking,
 provider/target/configuration identity refusal, lookalikes, nested helpers,
 and shared/boundary-line ownership (#11545).
+`tests/arbitrary_generator_shapes.rs` pins, through the public check
+pipeline, imported and aliased QuickCheck spellings, proptest and `arbitrary`
+providers, sibling and nested module generators, silent `#[cfg(test)]`
+generators, and product readings for glob imports, other-scope imports,
+local trait imports, another provider's trait, `#[cfg(test)]` on the
+generator impl item, `#[path]` and undeclared
+modules, opaque root expansions, a module shared with a refused sibling
+root (positive twin: both roots clean), a child import rebinding the provider
+name, a derive in the generator's file or beside a non-generator trait impl,
+a `#[derive(Arbitrary)]` product method, and a compiler wrapper. The
+rust-verdict-corpus `arbitrary_*` cases pin the same shapes against runtime
+truth.
 `tests/quickcheck_generator_rendered.rs` exercises the public analysis
 pipeline and JSON/human rendering for a verified generator, a local trait
 lookalike, and an ordinary function named `arbitrary`. The Rust adapter repo-mode
@@ -565,28 +874,30 @@ verbatim scan instead of a second lexical authority.
 
 ## Implementation Mapping
 
-- `analysis/facts/quickcheck_generator.rs` and `test_styles.rs` — bounded
+- `crates/ripr/src/analysis/facts/quickcheck_generator.rs` and `test_styles.rs` — bounded
   provider identity and the generator item role (#11545).
-- `analysis/probes/diff.rs` and `analysis/classifier/test_input_generator.rs`
+- `crates/ripr/src/analysis/facts/role_composition.rs` — out-of-line `#[cfg(test)]` module
+  grants override the generator role.
+- `crates/ripr/src/analysis/probes/diff.rs` and `analysis/classifier/test_input_generator.rs`
   — retained generator subjects and explicit stimulus uncertainty.
-- `analysis/language/rust/mod.rs` — preserves the generator canonical-gap
+- `crates/ripr/src/analysis/language/rust/mod.rs` — preserves the generator canonical-gap
   refusal after public-pipeline classification.
 
-- `analysis/workspace/source_role.rs` — the typed file-role model.
+- `crates/ripr/src/analysis/workspace/source_role.rs` — the typed file-role model.
 - `analysis/facts/` — item-role producers: the facts builders, the
   cfg-predicate authority (`cfg_predicates.rs`), the harness registry
   (`harness_registry.rs`, #3532), role composition
   (`role_composition.rs`, #3533), and the test-style normalizers.
-- `analysis/source_role_corpus.rs` — the conformance corpus driver.
-- `analysis/harness_projection.rs` — the typed harness projection.
-- `analysis/workspace/cargo_targets.rs` — manifest enumeration,
+- `crates/ripr/src/analysis/source_role_corpus.rs` — the conformance corpus driver.
+- `crates/ripr/src/analysis/harness_projection.rs` — the typed harness projection.
+- `crates/ripr/src/analysis/workspace/cargo_targets.rs` — manifest enumeration,
   workspace-root-anchored.
-- `analysis/syntax/module_tree.rs` and
+- `crates/ripr/src/analysis/syntax/module_tree.rs` and
   `analysis/workspace/module_graph.rs` — module-tree edges and the
   target-root walk behind the orphan and external-root evidence (#4435).
-- `analysis/language/rust/mod.rs` — diff seeding and repo production set.
-- `analysis/seam_inventory.rs` — inventory and count production sets.
-- `config.rs` + `config/model.rs` — the opt-in, its identity role, and
+- `crates/ripr/src/analysis/language/rust/mod.rs` — diff seeding and repo production set.
+- `crates/ripr/src/analysis/seam_inventory.rs` — inventory and count production sets.
+- `crates/ripr/src/config.rs` + `config/model.rs` — the opt-in, its identity role, and
   the consumed-config list.
 
 ## Metrics

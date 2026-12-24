@@ -1,0 +1,13 @@
+# Read-only registry process custody; no execution or publication authority.
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "xtask/src/run/input_tests.rs::bounded_byte_capture_clears_unselected_environment",
+  "xtask/src/release_crates_io_transaction/observe.rs::endpoint_tests::registry_get_admits_only_literal_fixed_host_paths",
+  "xtask/src/release_crates_io_transaction/observe/process_tests.rs::actual_registry_get_clears_ambient_values_and_preserves_http_bytes",
+  "xtask/src/release_crates_io_transaction/observe/process_tests.rs::registry_get_refuses_unbounded_or_failed_process_observations",
+]
+code = [
+  "xtask/src/run.rs::capture_bytes_in_dir_with_input_clean_env_budget",
+  "xtask/src/release_crates_io_transaction/observe.rs::HttpsGet",
+]

@@ -212,6 +212,28 @@ that ineligibility and remains the sole packet-readiness authority.
   `oracle.rs:575`). A finding whose only oracle is dynamic
   (`expect(x).toBe(someVar)`, snapshot, `toBeDefined`) is **not** eligible —
   it routes to `missing_target_shape`, which stays preview.
+  Two error-path exceptions apply to a bare `toThrow()` / `toThrowError()`
+  test, which carries no expected value. When the missing discriminator names
+  a specific thrown class (#12953), the target is `toThrow(<Class>)`. When it
+  names the generic `Error` with a literal message (#13827), the target is
+  `toThrow('<message>')`, but only when all of these hold:
+  - the changed line is exactly `throw new Error('<message>')`, with that one
+    literal as the whole argument;
+  - the message is plain text (letters, digits, spaces, `_ - , . :`, at most
+    120 characters) containing a word of at least three letters;
+  - the analyzer emits `typescript_error_message_pin: <message>`. It does so
+    only at the owner's sole throw site, and only when the old side cannot
+    satisfy the same substring check: a pure addition, or an old message that
+    does not contain the new one, thrown as a built-in error class with no
+    other call on the old line. Every removed line of the file that could
+    have thrown (a `throw`, `reject`, `Promise` or any call other than a pure
+    `Math` method) must be the changed throw's own paired old line.
+
+  A lookup key, ternary, `||` fallback, concatenation, shortened message,
+  moved or inlined throw, other removed throw, replaced user error class or
+  factory, second throw site, or a test that reaches the owner only through
+  an exported wrapper gets no packet. Such a packet also carries a stop condition
+  for a test that reaches a different `throw`.
 - **G-D. Oracle-eligible, token-aware relation.**
   `has_oracle_eligible_relation == true` — the related test is linked by
   owner-call / import-aware / receiver-aware evidence, not heuristic-only.
@@ -279,12 +301,10 @@ There is no third outcome.
 
 ## 2. Where the flip is implemented
 
-`crates/ripr/src/output/preview_actionability.rs` currently hardcodes
-`repair_packet_ready: false` at line 63. PR 7 replaces that literal with a
-computed value driven by §1:
+`crates/ripr/src/output/preview_actionability.rs` computes readiness from
+the projected record. The TypeScript branch uses the shared validator.
 
 ```rust
-// preview_actionability.rs (PR 7)
 let packet = typescript_gap_record_for(finding); // §3 projection, returns Option<GapRecord>
 let repair_packet_ready = packet
     .as_ref()
@@ -692,23 +712,18 @@ output: repair_packet_ready: false
 
 ## Test Mapping
 
-The §7.4 validator-parity tests live in:
-
-```text
-crates/ripr/src/output/typescript_packet_projection.rs::tests::
-  validator_parity_complete_finding_passes_shared_validator
-  validator_parity_missing_verify_command_returns_none
-  validator_parity_missing_oracle_expected_returns_none
-  validator_parity_dynamic_oracle_returns_none
-  validator_parity_wrong_category_returns_none
-  validator_parity_no_related_tests_returns_none
-  validator_parity_no_missing_discriminators_returns_none
-  validator_parity_cross_language_bridge_returns_none
-  canonical_gap_id_derives_from_finding_id
-  canonical_gap_id_normalizes_backslashes
-  projected_receipt_command_is_canonical_receipt_write
-  must_not_change_includes_preview_clause_via_shared_function
-```
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_complete_finding_passes_shared_validator`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_missing_verify_command_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_missing_oracle_expected_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_dynamic_oracle_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_wrong_category_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_no_related_tests_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_no_missing_discriminators_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::validator_parity_cross_language_bridge_returns_none`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::canonical_gap_id_derives_from_finding_id`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::canonical_gap_id_normalizes_backslashes`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::projected_receipt_command_is_canonical_receipt_write`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs::must_not_change_includes_preview_clause_via_shared_function`
 
 The eight fixtures serve as behavioral integration tests:
 
@@ -736,7 +751,7 @@ xtask/src/main.rs::repair_packet_authority_guard_tests::*
 
 ## Implementation Mapping
 
-The implementation adds two modules and modifies one:
+The projection and its consumers share the packet validator.
 
 ```text
 NEW  crates/ripr/src/output/typescript_packet_projection.rs
@@ -744,7 +759,7 @@ NEW  crates/ripr/src/output/typescript_packet_projection.rs
       canonical_gap_id, receipt_command, route_kind mapping)
 
 MOD  crates/ripr/src/output/preview_actionability.rs
-     (replaces hardcoded false at line 63 with computed repair_packet_ready
+     (uses computed repair_packet_ready
       via typescript_gap_record_for + validate_agent_gap_record_packet)
 
 MOD  crates/ripr/src/output/mod.rs
@@ -769,7 +784,7 @@ MOD  crates/ripr/src/lsp/gap_artifacts.rs
      (single actionable-packet render-field contract:
       require_actionable_packet_render_fields, called by the ingest boundary)
 
-MOD  crates/ripr/src/lsp/backend.rs
+MOD  crates/ripr/src/lsp/backend/command_handler.rs
      (command-time repair-packet renderer calls the shared render-field
       contract instead of re-walking packet fields)
 
