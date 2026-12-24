@@ -4720,6 +4720,34 @@ fn renamed_registration_is_known(
         )
 }
 
+/// #20187: AVA's `test.serial(title, fn)` registers a test that runs like
+/// `test(title, fn)`, only not concurrently. It is read only when the root is
+/// a local the file binds to AVA's default export (`import test from 'ava'`),
+/// since no other runner has a `serial` member, and only through the same
+/// admission authority and skip/todo options fence as the bare spelling.
+/// `test.serial.skip` and every other chain keep their existing reading.
+fn ava_serial_registration_is_known(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    registration: Option<&RegistrationScope>,
+    bindings: &TypeScriptAssertionBindings,
+) -> bool {
+    let Some(resolved) = registration else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+        return false;
+    };
+    let Expression::Identifier(root) = member.object.get_inner_expression() else {
+        return false;
+    };
+    member.property.name == "serial"
+        && bindings.registration_is_ava(Some(root.name.as_str()))
+        && declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+        && resolved
+            .context
+            .registration_is_known_in(call, false, &resolved.names)
+}
+
 /// Whether an alias's callee chain spells an active registration: the bare
 /// alias (`t(...)`) or active modifiers over it (`t.only(...)`). An inactive
 /// modifier (`t.skip`, `t.todo`, `.fails`) and an `.each` / `.skipIf` factory
@@ -4766,6 +4794,7 @@ fn test_name_and_assertions_from_registration(
         && !call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
         && !vitest_for
         && !renamed_registration_is_known(call, registration, TestDeclarationRoot::Test)
+        && !ava_serial_registration_is_known(call, registration, bindings)
     {
         return None;
     }
