@@ -7,5 +7,5 @@
   it tells you to look for, and lists the
   `rust_ungripped_ts_missing_external_oracle` state (#20326)
 - The mutation-operator matrix matches current TypeScript results for
-  default-parameter and module-constant changes, and states the Python
-  module-constant behavior for numbers and strings separately (#20326)
+  default-parameter and module-constant changes, and says how results differ
+  for imported constants and narrower test shapes (#20326)

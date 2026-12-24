@@ -16,7 +16,8 @@ typechecker or test runner, and do not make generated CI blocking.
 
 Name Python test files `test_*.py` or `*_test.py`. For a test in another file,
 such as `tests/checks.py`, ripr may list it as related and still read the
-finding `static_unknown`.
+finding `static_unknown`. A file with another name outside `tests/`, such as a
+root `checks.py` or `spec/m_spec.py`, may not be found at all (`no_static_path`).
 
 ## Capability Registry Projection
 
@@ -144,7 +145,7 @@ layout without probing the shell's PATH. If your shell has no `python`, see
 Exposure classes keep RIPR's conservative vocabulary: `exposed`,
 `weakly_exposed`, `reachable_unrevealed`, `no_static_path`,
 `infection_unknown`, `propagation_unknown`, and `static_unknown`. The default
-human screen uses short labels such as `weak`, `no path` and `unclear`;
+human screen uses short labels such as `weak`, `no path` and `unknown`;
 `--format human-full` and JSON use these names.
 
 ## Interpret Static Limits
@@ -155,8 +156,10 @@ See [Static limits](STATIC_LIMITS.md).
 
 In Python, a finding that carries one of the limits below reads `static_unknown`:
 ripr cannot tell, which does not mean a test is missing. Another strong test can
-settle the finding, but a `decorator_indirection` limit from a custom decorator
-on the changed function holds even when a test asserts the exact value. In
+settle the finding for some limits, such as a mocked module or a Hypothesis
+test. A `decorator_indirection` limit on the changed function is different: a
+custom decorator, `@property` or `@contextlib.contextmanager` can keep the
+finding `static_unknown` even when a test asserts the exact value. In
 TypeScript and JavaScript a limit can sit beside another class, such as
 `weakly_exposed`.
 
@@ -213,9 +216,9 @@ refused files appear as named limitations, never silent skips.
 | `repo-badge-json` / `repo-badge-shields` | full | `limited` (`preview_skipped: ["typescript"]`) when no Rust seam is analyzed; Rust verdict kept on a mixed root | `limited` (`preview_skipped: ["python"]`) when no Rust seam is analyzed; Rust verdict kept on a mixed root; capped/partial runs never badge-eligible |
 | `agent-seam-packets-json` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; evidence via repo analysis result |
 
-`repo-sarif` does not yet carry the `*_diff_first` limitation: on a TypeScript or
-Python project it can report `run_status: "complete"` with empty `results`. Do
-not read or upload that as a clean result; use `repo-exposure-json` to see the
+`repo-sarif` and `repo-sarif-compact` do not yet carry the `*_diff_first`
+limitation: on a TypeScript or Python project they can report
+`run_status: "complete"` with empty `results`. Do not read or upload that as a clean result; use `repo-exposure-json` to see the
 limitation, and `ripr check` for preview findings.
 
 `review-comments` projects only seam-backed findings, so a Python or TypeScript
