@@ -49,10 +49,21 @@ Updated:
 ## Pending — rust_ident_metavariable_flags_vec_contains (5)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless rust_ident_metavariable_flags_vec_contains --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — rust_ident_metavariable_flags_vec_contains (6)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless rust_ident_metavariable_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`

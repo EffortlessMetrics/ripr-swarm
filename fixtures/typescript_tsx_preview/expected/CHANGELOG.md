@@ -889,10 +889,10 @@ Updated:
 ## Pending — typescript_tsx_preview (45)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless typescript_tsx_preview --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`

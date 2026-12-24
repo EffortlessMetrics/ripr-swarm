@@ -1,10 +1,9 @@
 <!-- section: Changed -->
-- A finding now has one severity on every surface. A `weakly_exposed` or
-  `reachable_unrevealed` finding whose test reach is not established, and a
-  base-side finding, already read `note` in human output, GitHub annotations
-  and SARIF; check JSON `findings[].severity`, `ripr context` packets and LSP
-  finding diagnostics now say `note` for them too instead of `warning`.
-  Configured `off`, `info` and `note` are unchanged.
-  **Behavior change:** `ripr gate --mode calibrated-gate` blocks only on a
-  `warning` severity, so it no longer blocks on these unconfirmed-reach or
-  base-side findings; they are reported as advisory (#17794).
+- A finding now has one severity on every surface. Where a configured
+  `warning` already read `note` in human output, GitHub annotations, SARIF and
+  LSP diagnostics (base-side evidence, unconfirmed test reach, and the other
+  cases where the evidence cannot support a test-gap warning), check JSON
+  `findings[].severity` and `ripr context` packets now say `note` too.
+  A script that filters check JSON on `severity == "warning"` sees fewer
+  findings. Configured `off`, `info` and `note`, classification, counts and
+  `ripr gate` decisions are unchanged (#17794).

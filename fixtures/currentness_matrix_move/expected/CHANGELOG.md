@@ -431,10 +431,10 @@ Updated:
 ## Pending — currentness_matrix_move (32)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0156: removal-only next step says what to check (#17401)
 
 Command:
 `cargo xtask goldens bless currentness_matrix_move --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`

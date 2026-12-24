@@ -336,10 +336,10 @@ Updated:
 ## Pending — typescript_module_value_use (28)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless typescript_module_value_use --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`

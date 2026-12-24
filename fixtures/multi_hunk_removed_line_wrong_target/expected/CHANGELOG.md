@@ -844,10 +844,11 @@ Updated:
 ## Pending — multi_hunk_removed_line_wrong_target (52)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
 
 Command:
 `cargo xtask goldens bless multi_hunk_removed_line_wrong_target --reason "..."`
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`

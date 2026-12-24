@@ -560,7 +560,7 @@ Updated:
 ## Pending — rust_field_construction_token_coincidence (47)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0094: #18807 the owner-value connection rule now withdraws this field_construction token match first, so the weak reason names observation_unverified (class unchanged)
 
 Command:
 `cargo xtask goldens bless rust_field_construction_token_coincidence --reason "..."`

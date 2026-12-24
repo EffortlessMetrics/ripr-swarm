@@ -48,7 +48,7 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling decode; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: input.rotate_left(3)", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: input.rotate_left(3) (line 7)", "related test tests/trap_tests.rs:4 bare_decode_names_the_free_function uses strong exact value oracle: assert_eq!(decode(8), 9);", "related test tests/trap_tests.rs:15 negative_input_exits_early uses strong exact error variant oracle: assert_eq!(checked_half(-4), Err(HalfError::Negative));", "source assertion argument value 9 at line 5", "source function argument value input = 8 at line 5", "source assertion argument value -4 at line 16", "source enum variant value HalfError::Negative at line 16"],
+      "evidence_path": ["reach weak: No test is seen calling decode; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: input.rotate_left(3)", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: input.rotate_left(3) (line 7)", "related test tests/trap_tests.rs:4 bare_decode_names_the_free_function uses strong exact value oracle: assert_eq!(decode(8), 9);", "related test tests/trap_tests.rs:15 negative_input_exits_early uses strong exact error variant oracle: assert_eq!(checked_half(-4), Err(HalfError::Negative));", "source assertion argument value 9 at line 5", "source assertion argument value -4 at line 16", "source enum variant value HalfError::Negative at line 16"],
       "flow_sinks": [
         {"kind":"return_value","text":"input.rotate_left(3)","line":7}
       ],
@@ -64,11 +64,6 @@
             "line": 5,
             "value": "9",
             "context": "assertion_argument"
-          },
-          {
-            "line": 5,
-            "value": "input = 8",
-            "context": "function_argument"
           },
           {
             "line": 16,
@@ -89,11 +84,6 @@
           "line": 5,
           "value": "9",
           "context": "assertion_argument"
-        },
-        {
-          "line": 5,
-          "value": "input = 8",
-          "context": "function_argument"
         },
         {
           "line": 16,

@@ -16,10 +16,10 @@ Updated:
 ## Pending — rust_trait_default_override_enum_variant (2)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless rust_trait_default_override_enum_variant --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`

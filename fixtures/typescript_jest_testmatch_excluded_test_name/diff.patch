@@ -1,0 +1,11 @@
+diff --git a/src/scripts/test.js b/src/scripts/test.js
+--- a/src/scripts/test.js
++++ b/src/scripts/test.js
+@@ -1,6 +1,6 @@
+ function watchArgs(args) {
+   const watch =
+-    !args.includes('--no-watch') && !args.includes('--updateSnapshot')
++    !args.includes('--no-watch')
+       ? ['--watch']
+       : []
+   return [...watch, ...args]

@@ -151,10 +151,7 @@ The policy vocabulary is:
   materially stronger than an explicitly supplied baseline.
 - `calibrated-gate` - can fail only on new, policy-eligible, high-confidence
   gaps after recommendation calibration and optional mutation calibration
-  evidence are applied, and only when the source finding's `severity` is
-  `warning`. That is the effective severity check JSON carries: a base-side
-  finding, or a `weakly_exposed`/`reachable_unrevealed` finding whose test
-  reach is not established, reads `note` and does not block (#17794).
+  evidence are applied.
 
 Every mode writes the same JSON and Markdown surfaces. Failing modes still
 preserve all evidence so reviewers can see what blocked, what was
@@ -196,8 +193,8 @@ the generated workflow explicitly maps that label to a gate mode.
 
 A policy-eligible candidate must satisfy all of these conditions:
 
-1. The candidate comes from current PR guidance, repo exposure, or an equivalent
-   changed-seam static evidence surface.
+1. Current PR guidance or a gap ledger supplies the candidate. Repo exposure
+   provides advisory context only. A baseline supplies comparison data.
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
@@ -470,8 +467,7 @@ The gate decision JSON uses schema version `0.1`:
 - `decisions[].gate_reason` - short policy explanation for human summaries.
 - `decisions[].static_class` - source static class copied without rewriting
   seam-grip classes into finding classes.
-- `decisions[].severity` - severity from the source surface (for a finding,
-  the effective severity check JSON carries, #17794).
+- `decisions[].severity` - configured severity from the source surface.
 - `decisions[].policy` - mode, threshold, acknowledgement, and baseline facts
   that affected the candidate.
 - `decisions[].evidence` - static evidence and optional calibration confidence
@@ -612,7 +608,7 @@ Initial implementation should add tests for:
   executing a mutation engine;
 - `impacted_evidence` refusal cleanup keeps outputs a concurrent run wrote,
   removes outputs that predate the run, and reports unreadable stamps
-  (`crates/ripr/src/app/impacted_evidence.rs::tests::output_written_while_evidence_is_read_is_left_by_the_real_run`
+  (`crates/ripr/src/app/impacted_evidence/tests.rs::output_written_while_evidence_is_read_is_left_by_the_real_run`
   and the `refus*`/`*partner*`/`*unreadable*` tests beside it);
 - high-confidence candidate filtering;
 - configured severity and suppression behavior;
@@ -634,15 +630,20 @@ Initial implementation should add tests for:
   A document with both `document_complete: false` and `analysis_complete:
   false` keeps the already-incomplete typed outcome kind in refusals.
 
+These two controls exercise the candidate source boundary.
+
+- `crates/ripr/src/cli/commands/gate_tests.rs::gate_evaluate_refuses_repo_exposure_only_up_front`
+- `crates/ripr/src/cli/commands/gate_tests.rs::gate_evaluate_pr_guidance_with_repo_exposure_still_evaluates`
+
 ## Implementation Mapping
 
-The implementation should map this spec to:
+- `crates/ripr/src/cli/commands/gate.rs` validates the request before writing
+  reports and maps the decision to the command exit status.
+- `crates/ripr/src/output/gate.rs` builds the report and renders the gate
+  decision as JSON and Markdown.
 
-- a CLI adapter for `ripr gate evaluate`;
-- an app/use-case module that reads existing repo exposure, PR guidance, SARIF
-  policy, suppressions, labels, receipts, recommendation calibration, and
-  optional mutation calibration reports;
-- an output module for gate decision JSON and Markdown;
+Additional evidence comes from these surfaces.
+
 - fixture expectations under the boundary-gap corpus;
 - generated workflow opt-in wiring only after the pure evaluator is
   fixture-backed.

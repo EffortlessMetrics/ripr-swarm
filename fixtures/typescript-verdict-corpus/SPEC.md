@@ -6,8 +6,8 @@ TypeScript repositories (re-authored, not copied).
 
 ## Given
 
-Twenty-seven small authored TypeScript packages under `subjects/`, our own code
-under this repository's license, grouped by test runner:
+The authored TypeScript packages under `subjects/` use this repository's
+license. They are grouped by test runner below.
 
 - jest (ts-jest): `authored-ts-jest-checkout` (strict and loose matchers,
   boundaries, `toThrow`, mocks, `.not`, `test.each`), `authored-ts-jest-oracles`
@@ -20,7 +20,8 @@ under this repository's license, grouped by test runner:
   reference, suite factories, copy-versus-identity equality), plus two
   one-test packages for RIPR-SPEC-0258's committed snapshots:
   `authored-ts-jest-snapshot-unwritten` (no committed `.snap` file) and
-  `authored-ts-jest-snapshot-update` (a `jest -u` test script).
+  `authored-ts-jest-snapshot-update` (a `jest -u` test script). The two tests
+  in `authored-ts-jest-snapshot-effect` compare a returned array and its length.
 - vitest: `authored-ts-vitest-orders` (vitest 5) and `authored-ts-vitest-cart`
   (its older cases labeled under vitest 3.2.7; its `package.json` now pins
   4.1.11).
@@ -35,6 +36,11 @@ under this repository's license, grouped by test runner:
   `try`/`catch` and `rejects`, enums, `export *` and `export * as` barrels,
   `as const` tables, nullish chains, default parameters, private helpers,
   generators, arrow-function exports and `reduce`).
+- `authored-ts-vitest-origin` checks a getter by its literal key with
+  `toMatchObject` (RIPR-SPEC-0250 example 8). Removing lowercase
+  normalization preserves the tested hostname. Replacing the input with
+  uppercase text makes the same test detect the edit. Both versions ran
+  with Node 24.22.1 and Vitest 4.0.8.
 - vitest hostile inputs: `authored-ts-vitest-hostile` (a CRLF source, a
   tab-indented source with no final newline, non-ASCII identifiers and
   literals, a single minified line, `it.skip` and `describe.skip` pins,
@@ -76,6 +82,11 @@ TypeScript rules were renumbered; they refer to today's RIPR-SPEC-0243.
 Where the spec says "(today X)", the case keeps today's verdict in its
 labeling observation; where the mutant run contradicts it, the case scores
 it as false and its reasoning names the spec example.
+
+For RIPR-SPEC-0250 example 7, `jest-mined-tomatchobject-name-only`
+covers the valid object control. Jest rejects the scalar alternative
+before comparing any fields. The adapter tests in the spec's test
+mapping check that diagnostic separately.
 
 Each case that labels an acceptance example (hand-numbered or slug-keyed,
 RIPR-SPEC-0245) cites it in
@@ -146,7 +157,7 @@ rule 4 abstains as `static_unknown` rather than claiming a static oracle.
 Generic-call and `this`-member boundaries retain the unit coverage from #9519;
 these corpus rows exercise bare multiline and namespace-import member calls.
 
-The eight `jest-spec0258-*` cases came last and were labeled the same way.
+The original `jest-spec0258-*` cases were labeled the same way.
 Their two own subjects exist because each one's whole-package state is the
 point: a missing snapshot fails every `jest --ci` run of the unedited
 package, so `authored-ts-jest-snapshot-unwritten` runs `jest --ci=false`,
@@ -161,6 +172,12 @@ directory, so `npm test` writes a fresh entry and passes the edited package
 package too); `authored-ts-jest-snapshot-inline-projects` keeps a plain
 inline `projects` object that moves nothing, so the committed entry fails
 the edit.
+
+For RIPR-SPEC-0258 example 9, `authored-ts-jest-snapshot-effect` commits
+two Jest snapshots. Each edit changes one pushed message from `sent 7` to
+`shipped 7`. The snapshot of the array returned by `Outbox.send` fails.
+The snapshot of `enqueue([], 7).length` still reads 1. Both calls run, and
+the difference is which part of the result the snapshot checks.
 
 The 28 `shape-*`, 8 `deco-*`, 12 `pw-*` and 15 `hostile-*` cases are all
 `behavior_change` edits: each edit is its own single mutant, applied by hand

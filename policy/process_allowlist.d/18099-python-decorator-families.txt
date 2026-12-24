@@ -1,0 +1,2 @@
+crates/ripr/tests/python_decorator_families.rs|Command::new|1|18099-python-decorator-families|Spawns only the built ripr binary (CARGO_BIN_EXE_ripr) against an isolated temp workspace (check --diff change.diff --format human-full); fixed argv, no shell or network.
+crates/ripr/tests/python_decorator_families.rs|use std::process::Command|1|18099-python-decorator-families|Imports Command only to spawn the built ripr binary for the #18099 decorator-family checks.

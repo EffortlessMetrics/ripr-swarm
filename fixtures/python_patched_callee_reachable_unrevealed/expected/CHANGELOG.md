@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_patched_callee_reachable_unrevealed (10)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending
 
 Reason:
@@ -96,10 +107,21 @@ Updated:
 ## Pending — python_patched_callee_reachable_unrevealed (8)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0017: annotation titles name the class (#17913)
 
 Command:
 `cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/github.txt`
+
+## Pending — python_patched_callee_reachable_unrevealed (9)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/human.txt`

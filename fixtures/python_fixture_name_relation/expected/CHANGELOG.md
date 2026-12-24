@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_fixture_name_relation (43)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_fixture_name_relation --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending
 
 Reason:
@@ -792,10 +803,10 @@ Updated:
 ## Pending — python_fixture_name_relation (42)
 
 Reason:
-RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless python_fixture_name_relation --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`
