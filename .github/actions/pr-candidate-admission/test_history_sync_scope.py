@@ -6,9 +6,11 @@ protected check publication is involved (#12437, #8198).
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -609,6 +611,77 @@ cargo() {
         self.assertIn('ELIGIBILITY_RESULT: ${{ steps.eligibility.outcome }}', result)
         self.assert_result(self.admitted(), True, 'proof phase: `admission`')
         self.assert_result(self.results(), True, 'proof phase: `qualification`')
+
+
+class IssuedPlanTests(WorkflowFixture):
+    def qualification(self, docs=False):
+        fixture = runpy.run_path(str(Path(__file__).with_name("test_qualification_result.py")))
+        plan, jobs, env = fixture["packet"](docs)
+        tmp = tempfile.TemporaryDirectory(prefix="ripr-qualified-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        controller = root / ".admission-trusted"
+        path = controller / ".github/actions/pr-candidate-admission"
+        path.mkdir(parents=True)
+        for name in ("qualification_result.py", "qualification_inventory.py"):
+            shutil.copyfile(Path(__file__).with_name(name), path / name)
+
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "core.autocrlf=false", "-C", str(controller),
+                                            *args], text=True).strip()
+
+        git("init", "-q")
+        git("add", "-f", ".github")
+        git("-c", "user.name=fixture", "-c", "user.email=test@localhost",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "accepted reader")
+        base = git("rev-parse", "HEAD")
+        plan["scope"].update(protected_main=base, event_base=base)
+        plan.update(tree="c" * 40, reason="candidate_current_unique_bounded", constituents=[],
+                    selection=dict(docs_only=docs, rust=not docs, vscode=False,
+                                   docs_markdown=False, docs_capability=False))
+        (root / "issued").mkdir()
+        (root / "issued/qualification.json").write_bytes(fixture["encoded"](plan, env))
+        (root / "jobs.json").write_bytes(json.dumps(jobs).encode())
+        sha = env["PLAN_SHA"]
+        repo = env["GITHUB_REPOSITORY"]
+        env.update(PROTECTED_MAIN=base, GROUP_BASE=base, RUNNER_TEMP=root.as_posix(),
+                   GITHUB_WORKSPACE=root.as_posix(), ARTIFACT_ID="10", DOWNLOAD="success",
+                   PLAN_TREE=plan["tree"], NATIVE_FRAME="success", MEMBERS="[]", PR_HEAD=HEAD,
+                   PLAN_ID=f"plan-v1:{repo}:{base}:{HEAD}:{plan['tree']}:123:1:{sha}",
+                   ADMISSION_REASON=plan["reason"], DOCS_ONLY=str(docs).lower(), VSCODE="false",
+                   DOCS_MARKDOWN="false", DOCS_CAPABILITY="false", EDITOR="skipped",
+                   GATES="skipped" if docs else "success", DOCS="success" if docs else "skipped",
+                   TESTS="skipped" if docs else "success", PRODUCER="", ONE="", TWO="", VERIFIED="", EVIDENCE="")
+        if not docs:
+            producer = "d" * 64
+            env.update(PRODUCER=producer, ONE="11", TWO="12", EVIDENCE="produced",
+                       VERIFIED=f"verified-v1:{repo}:{HEAD}:123:1:{sha}:{producer}:11:12:13")
+        return step_block(self.source, "Match qualified jobs to the issued plan"), env
+
+    def test_qualified_rust_requires_exact_attempt_and_disjoint_native_outputs(self):
+        script, env = self.qualification()
+        status, summary, log = execute(script, env)
+        self.assertEqual(status, 0, log)
+        self.assertIn("Verified qualification plan", summary)
+        for key, value in (("GITHUB_RUN_ATTEMPT", "2"), ("GROUP_BASE", HEAD), ("VERIFIED", ""),
+                           ("PRODUCER", "e" * 64), ("ONE", "12"), ("TWO", "10"),
+                           ("ARTIFACT_ID", "13"), ("NATIVE_FRAME", "failure"),
+                           ("DOWNLOAD", "skipped"), ("EVIDENCE", "skipped"),
+                           ("GATES", "cancelled"), ("EDITOR", "success"), ("TESTS", "skipped")):
+            with self.subTest(key=key):
+                self.assertNotEqual(execute(script, {**env, key: value})[0], 0)
+        path = Path(env["RUNNER_TEMP"]) / ".admission-trusted/.github/actions/pr-candidate-admission"
+        (path / "qualification_result.py").write_bytes(b"raise SystemExit(0)\n")
+        self.assertNotEqual(execute(script, env)[0], 0)
+
+    def test_qualified_docs_refuse_product_evidence(self):
+        script, env = self.qualification(docs=True)
+        status, summary, log = execute(script, env)
+        self.assertEqual(status, 0, log)
+        self.assertIn("Verified qualification plan", summary)
+        for key in ("ONE", "PRODUCER", "VERIFIED", "EVIDENCE"):
+            with self.subTest(key=key):
+                self.assertNotEqual(execute(script, {**env, key: "unexpected"})[0], 0)
 
 
 class FormattingPreflightTests(WorkflowFixture):
