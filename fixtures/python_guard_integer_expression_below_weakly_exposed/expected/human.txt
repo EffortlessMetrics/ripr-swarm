@@ -41,7 +41,8 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_unit
   Test node: tests/test_lib.py::test_unit
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guard_integer_expression_below_weakly_exposed/input && python -m pytest tests/test_lib.py::test_unit) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guard_integer_expression_below_weakly_exposed/input && python -m pytest tests/test_lib.py::test_unit)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exact return-value
     assertion for the missing check `not (size < 1024) and not (size < 1024**2) and not (size <
     1024**3)`

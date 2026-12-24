@@ -2958,8 +2958,18 @@ fn commit_step_names_deleted_and_inline_test_files_the_start_refuses_over() -> R
         ("src/other.rs", OTHER),
         ("src/plain.rs", PLAIN),
     ];
+    // The crate declares the two edited files: an edited file no `mod` reaches
+    // whose own `mod tests` has unknown gating withholds the owner's
+    // propagation (#15198), so check would print no start to compare.
+    let declared = |source: &str| format!("pub mod other;\npub mod plain;\n{source}");
     let create = |commit_change: bool| {
-        Repo::create_with_base_files(CONST_OLD, CONST_NEW, CONST_TEST, commit_change, &base)
+        Repo::create_with_base_files(
+            &declared(CONST_OLD),
+            &declared(CONST_NEW),
+            CONST_TEST,
+            commit_change,
+            &base,
+        )
     };
 
     // Clean control: the same files, all committed, print no commit step.

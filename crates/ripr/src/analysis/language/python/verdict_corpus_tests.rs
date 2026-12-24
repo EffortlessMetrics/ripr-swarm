@@ -1233,7 +1233,8 @@ fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Resu
 fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<(), String> {
     // `def patch` defines a method; it writes no namespace, so the module's
     // `unittest` import still holds and rule 12 credits (#7567). A module
-    // scope `patch(...)` call can rebind it and still withholds.
+    // scope call to mock's `patch` can rebind it and still withholds; a
+    // `patch(...)` that no import can bind to mock writes nothing (#18112).
     let module = |helper: &str| {
         format!(
             "import unittest\n\n{helper}\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n"
@@ -1246,6 +1247,12 @@ fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<()
         ExposureClass::Exposed
     );
     assert_ne!(
+        fee_class(&module(
+            "from unittest.mock import patch\npatch(\"tests.test_fee.unittest\", None)"
+        ))?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
         fee_class(&module("patch(\"tests.test_fee.unittest\", None)"))?,
         ExposureClass::Exposed
     );
@@ -3925,6 +3932,45 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
                 "{body}"
             );
         }
+    }
+    Ok(())
+}
+
+/// #20167: another item on the `with` line runs before the body and can
+/// raise the expected error itself, so the class-build credit needs a header
+/// that lists the exception assertion alone. An `as` binding keeps it.
+#[test]
+fn another_with_item_gets_no_constructor_raise_credit() -> Result<(), String> {
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let raises = "pytest.raises(ValueError, match=\"retries must be non-negative\")";
+    let withheld = [
+        format!("{raises}, open(check_retries(-1))"),
+        format!("open(check_retries(-1)), {raises}"),
+        format!("{raises}, guard"),
+        format!("{raises} as err, guard()"),
+    ];
+    let credited = [raises.to_string(), format!("{raises} as err")];
+    for (header, expected) in withheld
+        .iter()
+        .map(|header| (header, false))
+        .chain(credited.iter().map(|header| (header, true)))
+    {
+        let test = test_module(
+            imports,
+            &format!("def test_negative():\n    with {header}:\n        Config(retries=-1)\n"),
+        );
+        let finding = classify_finding_with_source(init, 5, old, &test, false, Some(init))?;
+        let credited =
+            finding.alignment_reason.as_deref() == Some("strong_oracle_observes_constructor_call");
+        assert_eq!(credited, expected, "{header}");
+        let class = if expected {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(finding.class, class, "{header}");
     }
     Ok(())
 }

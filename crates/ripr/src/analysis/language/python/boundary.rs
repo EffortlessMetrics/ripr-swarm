@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
@@ -527,6 +528,11 @@ fn boundary_evidence_from_test_calls(
             .as_ref()
             .filter(|_| negated)
             .map(|(old_left, old_right)| [(old_left, old_right), (old_right, old_left)]);
+        // `n == 1` -> `n <= 1` differs below the literal, not at it. A row
+        // that already splits the two versions there leaves nothing to name
+        // at equality, so the skipped rebinding must not place the operand.
+        let split_off_boundary =
+            !equality_gate && predicate_edit::splits_off_boundary(line_text, old_line_text, &rows);
         for (operand, other) in [(left, right), (right, left)]
             .into_iter()
             .chain(old_pairs.into_iter().flatten())
@@ -542,7 +548,8 @@ fn boundary_evidence_from_test_calls(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
-                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
+                && (split_off_boundary
+                    || !guarded_rebinding::never_runs(source, owner, operand, &rows))
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
@@ -817,6 +824,121 @@ fn boundary_evidence_from_test_calls(
                 .iter()
                 .any(|operand| call_bound(operand) && unresolved(operand, row))
         });
+    // A moved constant (`score >= 70` -> `score >= 71`) differs on the
+    // inputs between the two constants, not where the operands are equal
+    // (#18250). A unit-step walk passes every value up to the bound, so it
+    // keeps the equality rule. A discarded call places an input the test does
+    // not observe (#18243).
+    let observed_rows: Vec<&CallRow> = rows
+        .iter()
+        .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
+        .collect();
+    let moved = (!equality_gate && walk.is_none())
+        .then(|| {
+            let old_condition = predicate_condition(old_line_text?);
+            let old_operators = relational_operators(&old_condition);
+            let [(old_start, old_len)] = old_operators.as_slice() else {
+                return None;
+            };
+            let [(start, len)] = operators.as_slice() else {
+                return None;
+            };
+            let (old_left, old_right) =
+                simple_comparison_operands(&old_condition, *old_start, *old_len)?;
+            moved_bound::MovedBound::read(
+                condition.get(*start..start + len)?,
+                (&left, &right),
+                old_condition.get(*old_start..old_start + old_len)?,
+                (&old_left, &old_right),
+            )
+        })
+        .flatten()
+        // `amount >= 100` -> `amount > 99` gives every integer the same
+        // result, so no integer input separates the two versions and the
+        // equality rule keeps reading whether the tests pin the boundary the
+        // new line draws. A call between the bounds (`99.5`) still does.
+        .filter(|moved| {
+            !moved.same_on_integers()
+                || observed_rows.iter().any(|row| {
+                    candidates(&moved.variable, row)
+                        .iter()
+                        .any(|value| moved.splits(value) == Some(true))
+                })
+        });
+    if let Some(moved) = moved {
+        let (old_comparison, new_comparison) = (moved.comparison(false), moved.comparison(true));
+        let mut values = Vec::new();
+        let mut unread = gaps;
+        let mut observed = false;
+        for row in &observed_rows {
+            let found = candidates(&moved.variable, row);
+            unread |= found.is_empty();
+            for value in &found {
+                match moved.splits(value) {
+                    Some(true) => {
+                        observed = true;
+                        record_observed(row);
+                        observed_values.push(ValueFact {
+                            file: Some(row.file.clone()),
+                            line: row.line,
+                            text: format!(
+                                "{} | {}",
+                                row.text,
+                                operand_provenance(&moved.variable, value, &constants)
+                            ),
+                            value: format!("{} == {value}", moved.variable),
+                            context: ValueContext::FunctionArgument,
+                        });
+                    }
+                    Some(false) => {}
+                    None => unread = true,
+                }
+            }
+            values.extend(found);
+        }
+        crate::analysis::classify::sort_value_facts(&mut observed_values);
+        let unplaced_operand = !observed && values.is_empty();
+        let reason = if observed {
+            format!(
+                "A strong related test call places {} where `{old_comparison}` and `{new_comparison}` give different results",
+                moved.variable
+            )
+        } else if let Some(channel) = &setup_side {
+            format!(
+                "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+            )
+        } else if values.is_empty() {
+            format!(
+                "static evidence cannot bind `{}` to a test input, so the boundary cannot become a repair target",
+                moved.variable
+            )
+        } else if unread {
+            format!(
+                "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
+            )
+        } else {
+            format!(
+                "No strong related test call places {variable} where `{old_comparison}` and `{new_comparison}` give different results, as {variable} equal to {bound} does; observed {variable} values: {observed}",
+                variable = moved.variable,
+                bound = moved.separating_bound(),
+                observed = list_or_unresolved(values),
+            )
+        };
+        return Some(PythonBoundaryEvidence {
+            observed_calls,
+            activation: if observed {
+                BoundaryActivation::Observed
+            } else if unplaced_operand {
+                BoundaryActivation::UnplacedOperand
+            } else {
+                BoundaryActivation::Missing
+            },
+            discriminator: (observed || !(unread || unplaced_operand))
+                .then(|| format!("{} == {}", moved.variable, moved.separating_bound())),
+            observed_values,
+            reason,
+        });
+    }
     let mut same_result = false;
     for row in &rows {
         // A call whose result no strong assertion reads places an input the
@@ -2801,6 +2923,16 @@ fn bind_call_arguments(
             .and_then(|start| super::test_local_literal::test_loop_values(test, value, start))
         {
             loop_arguments.push((name, values));
+        } else if let Some(value) = call_start
+            .and_then(|start| super::computed_argument::computed_integer(test, value, start))
+        {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
         } else if is_bare_name(value) {
             unread_name = true;
         }
@@ -3386,6 +3518,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 
 mod constructor_rows;
 mod derived_numeric_local;
+mod moved_bound;
 mod setup_side;
 
 pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;

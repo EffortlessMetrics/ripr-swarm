@@ -440,3 +440,24 @@ fn a_call_with_more_code_after_it_on_its_line_recovers_its_offset() {
         None
     );
 }
+
+#[test]
+fn a_let_that_ends_on_the_call_line_defeats_a_call_known_only_by_line() {
+    let body = "fn probe() {\n    let score = |a| a; score(1);\n    score(2);\n}";
+    let after = body.find("; score").map_or(0, |at| at + 1);
+    let bindings = [LetBindingFact {
+        line: 1,
+        name: "score".to_string(),
+        shadow_after_offset: u32::try_from(after).unwrap_or(0),
+    }];
+    let parsed = ShadowAuthority::ParserBodyFacts {
+        nested_fn_names: &[],
+        let_bindings: &bindings,
+    };
+    for authority in [parsed, ShadowAuthority::LexicalMaskedBody] {
+        assert!(!authority.body_may_shadow_callee_on_line(body, "score", 0));
+        assert!(authority.body_may_shadow_callee_on_line(body, "score", 1));
+        assert!(authority.body_may_shadow_callee_on_line(body, "score", 2));
+        assert!(!authority.body_may_shadow_callee_on_line(body, "other", 1));
+    }
+}

@@ -54,15 +54,18 @@ mod expected_binding;
 mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
+pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
+mod refusal_memo;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
+mod type_name_counts;
 mod unseen_member;
 mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
@@ -191,6 +194,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// every such operand at its chain's identity value runs both versions
     /// to the same result, so it withholds the credit.
     guard_operands: Option<short_circuit::GuardOperandChange>,
+    /// #20124: the changed tail is the owner's only exit and one float
+    /// literal in both versions, so a pinned float equal to neither returned
+    /// value fails on both versions.
+    float_tail: Option<float_tail::FloatTailChange>,
     /// #13005: set only while [`Self::literal_check_withholds`] asks whether
     /// the current-owner literal check is the one gate refusing an assertion.
     skip_current_literal_check: Cell<bool>,
@@ -611,6 +618,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// RIPR-SPEC-0225 decision 9: [`field_builtin_integer`] answers per
     /// [`FieldIntegerKey`]; the index is immutable, so none goes stale.
     field_integer_memo: SyncMemo<BTreeMap<FieldIntegerKey, Option<&'static str>>>,
+    /// #19968: per assertion of an indexed test, the shared admission's
+    /// answer. It depends on no probe, so every probe reads one answer.
+    refusals: refusal_memo::RefusalMemo,
     withheld: WithheldMacroBindings,
 }
 
@@ -1119,6 +1129,8 @@ impl OwnerPinSyntax {
     /// Fold in the macro bindings of files the diff index withheld.
     pub(in crate::analysis) fn with_withheld(mut self, withheld: WithheldMacroBindings) -> Self {
         self.withheld = withheld;
+        // The held answers read the withheld bindings.
+        self.refusals = refusal_memo::RefusalMemo::default();
         self
     }
 
@@ -1775,6 +1787,24 @@ impl OwnerPinSyntax {
         self.context_ambiguities(test, assertion.line, index, None)
             .is_ok_and(|ambiguous| {
                 !["assert", "assert_ne", "matches"]
+                    .iter()
+                    .any(|name| ambiguous.contains(*name))
+            })
+    }
+
+    /// #20124 review: whether no visible binding rebinds `assert_eq!` or
+    /// `debug_assert_eq!` for `assertion` (a `macro_rules! assert_eq` may
+    /// compare anything), under the same reading as
+    /// [`Self::admits_assertion_context`].
+    pub(in crate::analysis) fn admits_equality_macros(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> bool {
+        self.context_ambiguities(test, assertion.line, index, None)
+            .is_ok_and(|ambiguous| {
+                !["assert_eq", "debug_assert_eq"]
                     .iter()
                     .any(|name| ambiguous.contains(*name))
             })
@@ -2833,7 +2863,10 @@ impl OwnerPinSyntax {
         index: &RustIndex,
         matches_context: bool,
     ) -> Option<AssertionRefusal> {
-        self.context_refusal_inner(test, assertion, index, matches_context, None)
+        self.refusals
+            .get_or_read(test, assertion, index, matches_context, || {
+                self.context_refusal_inner(test, assertion, index, matches_context, None)
+            })
     }
 
     /// [`Self::context_refusal`] with only the Module edge that composes the
@@ -6351,6 +6384,20 @@ impl OwnerReturnPin {
         self
     }
 
+    /// #20124 review: the one-exit float tail holds only for the diff's
+    /// strict sole change of the owner (see
+    /// [`float_tail::FloatTailChange::holds_for_sole_change`]).
+    pub(in crate::analysis) fn with_float_tail_sole_change(
+        mut self,
+        sole_change: Option<&str>,
+    ) -> Self {
+        self.float_tail = self
+            .float_tail
+            .take()
+            .filter(|tail| tail.holds_for_sole_change(sole_change));
+        self
+    }
+
     /// #14387: bind a guard-return pin to the diff's real old owner. The
     /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
     /// one-line tail `if` when its condition changed beside the arm. Every
@@ -6758,6 +6805,18 @@ impl OwnerReturnPin {
                     before,
                 )
             });
+        // #20124: read only for the one-exit tail, where the changed float is
+        // every call's returned value.
+        let float_tail = matches!(path, ReturnPathGate::Any)
+            .then(|| {
+                float_tail::FloatTailChange::read(
+                    probe,
+                    owner,
+                    declared_return_type(&owner.body).as_deref(),
+                    owner_file_changed_lines,
+                )
+            })
+            .flatten();
         Some(Self {
             name: name.to_string(),
             call,
@@ -6798,6 +6857,7 @@ impl OwnerReturnPin {
             identity,
             closed_owner,
             guard_operands,
+            float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
         })
@@ -6915,6 +6975,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -7057,6 +7118,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -7165,6 +7227,7 @@ impl OwnerReturnPin {
             tuple_change: None,
             closed_owner: None,
             guard_operands: None,
+            float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
             awaited: declares_async(owner, index),
@@ -7815,6 +7878,8 @@ impl OwnerReturnPin {
         probe.selected.set(substituted.is_some());
         let substituted_expected;
         let helper_expected: String;
+        let tuple_expected: String;
+        let tuple_call: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
@@ -8049,6 +8114,53 @@ impl OwnerReturnPin {
                         })
                         .flatten()
                 });
+            // #19988: `(0u32, owner(q))` compared with a tuple or a
+            // constant-row name pins the call's element the way the bare
+            // call does: every other element on both sides is a literal,
+            // so only that element can tell the versions apart.
+            let tuple_pin = [(0usize, 1usize), (1, 0)]
+                .into_iter()
+                .find_map(|(at, other)| {
+                    // The bare-call readings below own a complete call
+                    // operand; this reading is only for a tuple-held one.
+                    if self
+                        .awaited_call_shape(poll_context, operands[at], &self.name)
+                        .is_some()
+                    {
+                        return None;
+                    }
+                    let fields = tuple_fields(operands[at])?;
+                    let mut owner_fields =
+                        fields.iter().enumerate().filter_map(|(position, field)| {
+                            self.awaited_call_shape(poll_context, field, &self.name)
+                                .map(|_| (position, field.clone()))
+                        });
+                    let (position, call) = owner_fields.next()?;
+                    if owner_fields.next().is_some() {
+                        return None;
+                    }
+                    if fields.iter().enumerate().any(|(field_at, field)| {
+                        field_at != position
+                            && helper_arguments::expected_literal(field, index).is_none()
+                    }) {
+                        return None;
+                    }
+                    let expected = if is_plain_identifier(operands[other].trim()) {
+                        operands[other].trim().to_string()
+                    } else {
+                        let expected_fields = tuple_fields(operands[other])?;
+                        if expected_fields.len() != fields.len()
+                            || expected_fields.iter().enumerate().any(|(field_at, field)| {
+                                field_at != position
+                                    && helper_arguments::expected_literal(field, index).is_none()
+                            })
+                        {
+                            return None;
+                        }
+                        expected_fields.get(position)?.clone()
+                    };
+                    Some((expected, call))
+                });
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
                 let shape = |at: usize| {
                     unwrap_read(operands[at])
@@ -8089,6 +8201,18 @@ impl OwnerReturnPin {
                     };
                     helper_expected = owner_expected;
                     (call, helper_expected.as_str(), Some(inner))
+                }
+                (None, None, None) if tuple_pin.is_some() => {
+                    let Some((expected_owned, inner)) = tuple_pin else {
+                        return false;
+                    };
+                    tuple_expected = expected_owned;
+                    tuple_call = inner;
+                    let Some(call) = self.awaited_call_shape(poll_context, &tuple_call, &self.name)
+                    else {
+                        return false;
+                    };
+                    (call, tuple_expected.as_str(), Some(tuple_call.as_str()))
                 }
                 // #6974: `let result = owner(..); assert_eq!(result, 7);`.
                 // Only a test that names the owner outside this assertion
@@ -8474,6 +8598,24 @@ impl OwnerReturnPin {
                 self.closed_call_text(&call).trim_end_matches(".await"),
                 expected,
             )
+        {
+            return false;
+        }
+        // #20124: the same for a one-exit float literal tail, which the closed
+        // subset does not read: every call returns the old or the new literal,
+        // so an exact pin of a float equal to neither fails on both versions.
+        if helper.is_none()
+            && substituted.is_none()
+            && !unwrapped
+            && !renders
+            && !indexes
+            && !tuple_projected
+            && tolerance_reading.is_none()
+            && call_text.is_some()
+            && self
+                .float_tail
+                .as_ref()
+                .is_some_and(|tail| tail.pin_cannot_notice(expected))
         {
             return false;
         }
@@ -9294,6 +9436,27 @@ struct FreeOwnerBinding<'a> {
 }
 
 impl FreeOwnerBinding<'_> {
+    /// Whether `scope`, read from `file`, holds a twin of the owner. When the
+    /// owner is generated by an owner-macro invocation (no `fn` item spells
+    /// it; `syntax::generated_owner_invocation_start`), that invocation in the
+    /// owner's own file is the owner and is not counted.
+    fn scope_has_owner_twin(&self, scope: &ModuleScope, file: &Path, index: &RustIndex) -> bool {
+        if !scope.has_twin(self.name) {
+            return false;
+        }
+        if file != self.owner_file.as_path() {
+            return true;
+        }
+        let own_invocation = index.files().get(file).and_then(|facts| {
+            crate::analysis::syntax::generated_owner_invocation_start(
+                &facts.data().source,
+                self.owner_start_line,
+                self.name,
+            )
+        });
+        own_invocation.is_none_or(|start| scope.has_twin_beside(self.name, Some(start)))
+    }
+
     /// #6974: whether `prefix::name` can only name the owner. The path must
     /// resolve to exactly the module that declares the owner. An explicit
     /// `fn` there takes the value name from every glob, and any other item
@@ -9541,7 +9704,7 @@ impl FreeOwnerBinding<'_> {
         // glob or lexical resolution, and an explicit `use` takes it from
         // a glob. Ancestor items are invisible without a glob, which the
         // glob rule below places.
-        if scope.has_twin(self.name) {
+        if self.scope_has_owner_twin(scope, &test.file, index) {
             return false;
         }
         let (bindings, globs) = partition_name_uses(&scope.uses, self.name);
@@ -10073,7 +10236,7 @@ impl FreeOwnerBinding<'_> {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        if scope.has_twin(self.name) {
+        if self.scope_has_owner_twin(scope, scope_file, index) {
             return true;
         }
         let context = ScopeContext {
@@ -16015,7 +16178,9 @@ struct ModuleScope {
     uses: Vec<UsePath>,
     conditional_uses: Vec<UsePath>,
     twins: Vec<String>,
-    macro_args: Vec<String>,
+    /// Item-position invocations' token trees, with the invocation's start
+    /// offset.
+    macro_args: Vec<(u32, String)>,
     macro_defs: Vec<String>,
 }
 
@@ -16271,7 +16436,10 @@ impl ModuleScope {
             // only the token tree counts, never the macro's own name.
             ast::Item::MacroCall(call) => {
                 if let Some(tree) = call.token_tree() {
-                    self.macro_args.push(tree.syntax().text().to_string());
+                    self.macro_args.push((
+                        call.syntax().text_range().start().into(),
+                        tree.syntax().text().to_string(),
+                    ));
                 }
             }
             // A definition may hardcode the twin; its text decides, as for
@@ -16297,12 +16465,20 @@ impl ModuleScope {
     /// macro invocation mentioning it, or a macro definition spelling a
     /// twin declaration of it.
     fn has_twin(&self, name: &str) -> bool {
+        self.has_twin_beside(name, None)
+    }
+
+    /// [`Self::has_twin`] that does not count the invocation starting at
+    /// `own_invocation`: the owner-macro invocation that generates the owner
+    /// itself (RIPR-SPEC-0197 generated owners, #9478) is the owner, not a
+    /// twin of it.
+    fn has_twin_beside(&self, name: &str, own_invocation: Option<u32>) -> bool {
         let name = strip_raw(name);
         self.twins.iter().any(|twin| twin == name)
-            || self
-                .macro_args
-                .iter()
-                .any(|text| contains_as_whole_word(&mask_comments_and_strings(text), name))
+            || self.macro_args.iter().any(|(start, text)| {
+                Some(*start) != own_invocation
+                    && contains_as_whole_word(&mask_comments_and_strings(text), name)
+            })
             || self
                 .macro_defs
                 .iter()
@@ -18862,6 +19038,14 @@ fn expected_binding_calls_owner(test: &TestSummary, expected: &str, name: &str) 
                 return true;
             }
             let Some(bindings) = bindings else {
+                // #19988: a name whose only binding is a constant-row
+                // table column (`for (q, e) in [(10, true), (9, false)]`)
+                // is read, not opaque: every cell is constant, so no cell
+                // can hold the owner's output. Non-constant rows stay
+                // refused through `opaque_row_names` in the caller.
+                if crate::analysis::syntax::constant_table_column(&test.body, word).is_some() {
+                    continue;
+                }
                 if binds_outside_let(&masked_body, word) || let_patterns_bind(&masked_body, word) {
                     return true;
                 }
@@ -19629,6 +19813,26 @@ fn split_top_level(text: &str) -> Vec<&str> {
     }
     parts.push(&text[start..]);
     parts
+}
+
+/// The fields of `operand` when it is one tuple expression (`(a, b)`),
+/// each field's own text; `None` for any other shape (#19988).
+fn tuple_fields(operand: &str) -> Option<Vec<String>> {
+    let parse = parse_clean_source_file(&format!("const RIPR: () = {};", operand.trim()))?;
+    let expression = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Const::cast)?
+        .body()?;
+    let ast::Expr::TupleExpr(tuple) = expression else {
+        return None;
+    };
+    let fields: Vec<String> = tuple
+        .fields()
+        .map(|field| field.syntax().text().to_string())
+        .collect();
+    (fields.len() >= 2).then_some(fields)
 }
 
 /// Whether the place expression that continues `rest` (a chain of `.field`,
@@ -21000,39 +21204,60 @@ fn strip_unwrap(initializer: &str) -> (&str, bool) {
 }
 
 /// Whether `type_name::constructor(..)` (unwrapped when `unwrapped`)
-/// evaluates to a `type_name`. `default` and `from` return `Self` by their
-/// traits' signatures and `try_from` returns `Result<Self, _>`; any other
-/// associated function must be the type's one inherent definition of that
-/// name, returning `Self` (or the type) directly, or inside
-/// `Result`/`Option` when unwrapped.
+/// evaluates to a `type_name`. An inherent constructor must uniquely declare
+/// that return type, directly or inside an unwrapped `Result`/`Option`.
+/// With no such declaration, `default`, `from` and `try_from` use the
+/// standard traits' return shapes.
 fn constructor_returns_self(
     type_name: &str,
     constructor: &str,
     unwrapped: bool,
     index: &RustIndex,
 ) -> bool {
-    match constructor {
-        "default" | "from" => return !unwrapped,
-        "try_from" => return unwrapped,
-        _ => {}
-    }
-    let mut definitions = index.functions().iter().filter(|function| {
-        function.name == constructor
-            && !function.item.has_self_param
-            && matches!(
+    let functions = index.functions();
+    let named = index
+        .call_identity_memos
+        .function_positions_named(index, constructor);
+    let mut definitions = named
+        .iter()
+        .map(|&position| &functions[position])
+        .filter(|function| {
+            matches!(
                 &function.item.container,
                 FunctionContainer::Inherent { self_ty } if path_base_name(self_ty) == Some(type_name)
             )
-    });
-    let (Some(definition), None) = (definitions.next(), definitions.next()) else {
-        return false;
+        });
+    let Some(definition) = definitions.next() else {
+        // An inherent member takes priority over the standard trait, even
+        // when its impl names this type through an alias. Exclude a different
+        // spelling only when it binds a different nominal declaration.
+        let standard_return = match constructor {
+            "default" | "from" => !unwrapped,
+            "try_from" => unwrapped,
+            _ => false,
+        };
+        return standard_return
+            && named.iter().all(|&position| {
+                let function = &functions[position];
+                match &function.item.container {
+                    FunctionContainer::Inherent { .. } => {
+                        super::call_identity::inherent_impl_declares_another_type(
+                            index, function, type_name,
+                        )
+                    }
+                    FunctionContainer::Unknown => false,
+                    _ => true,
+                }
+            });
     };
+    if definition.item.has_self_param || definitions.next().is_some() {
+        return false;
+    }
     let Some(returned) = declared_return_type(&definition.body) else {
         return false;
     };
-    // #16976: a return type spelled through another path (`other_crate::Req`)
-    // is a different type that happens to share the base name, so only `Self`,
-    // the bare name or a `crate::`/`self::`/`super::` path names this type.
+    // A qualified return must resolve to this impl type, even within the
+    // same crate: a sibling can re-export a namesake (#17150).
     let names_type = |text: &str| {
         let text = text.trim();
         let unqualified = text
@@ -21041,7 +21266,7 @@ fn constructor_returns_self(
         let own_path = ["crate::", "self::", "super::"]
             .iter()
             .any(|prefix| text.starts_with(prefix))
-            && path_base_name(text) == Some(type_name);
+            && super::call_identity::constructor_return_path_names_impl(index, definition, text);
         text == "Self" || unqualified || own_path
     };
     if unwrapped {
@@ -21377,7 +21602,8 @@ pub(in crate::analysis) fn helper_receiver_named_type(
 }
 
 /// How many `struct`, `enum`, `union` or `type` items named `name` the
-/// workspace declares, across every module and file. The per-name table is
+/// workspace declares, across every module and file. Associated types are
+/// not counted: a bare path never names one (#17827). The per-name table is
 /// built once per index (every file masked once), then looked up.
 pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize {
     index
@@ -21386,20 +21612,8 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for facts in index.files().values() {
                 let masked = mask_comments_and_strings(&facts.source);
-                for keyword in ["struct", "enum", "union", "type"] {
-                    for offset in whole_word_offsets(&masked, keyword) {
-                        let rest = masked[offset + keyword.len()..].trim_start();
-                        let end = rest
-                            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                            .unwrap_or(rest.len());
-                        if end > 0 {
-                            *counts.entry(rest[..end].to_string()).or_default() += 1;
-                        } else if rest.starts_with('$') {
-                            // `type $n = ..;` in a macro body: the generated
-                            // name is unknown, counted under `$` (#7666).
-                            *counts.entry("$".to_string()).or_default() += 1;
-                        }
-                    }
+                for declared in type_name_counts::declared_type_names(&masked) {
+                    *counts.entry(declared.to_string()).or_default() += 1;
                 }
             }
             counts

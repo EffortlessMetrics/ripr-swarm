@@ -148,6 +148,15 @@ fn plain_delta(delta: &crate::domain::DeltaKind) -> &'static str {
     }
 }
 
+/// #15320: the digest's analyzer-limit value and `Why` hint for a changed arm
+/// whose match input is computed inside its owner.
+const COMPUTED_ARM_INPUT_LIMIT_LINE: &str = "which arm a test's inputs select is not established: the match input is computed inside the owner";
+const COMPUTED_ARM_INPUT_HINT: &str = "a related test already asserts an exact value on the owner, but ripr cannot tell which arm its inputs select";
+
+fn is_computed_arm_input(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
+}
+
 /// The digest label for the first missing entry: an observed advisory
 /// check, the analyzer naming what it could not bind, or a missing check.
 fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
@@ -163,6 +172,10 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
             .is_some_and(|limit| missing == limit.describe());
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
+    } else if is_computed_arm_input(finding) && finding.activation.missing_discriminators.is_empty()
+    {
+        // #15320: no assertion is missing; the arm selection is unknown.
+        "Analyzer limit"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
         || finding
             .confidence_basis
@@ -222,10 +235,14 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     let missing = missing
         .strip_prefix(MISSING_DISCRIMINATOR_VALUE_PREFIX)
         .unwrap_or(missing);
-    let missing = &super::evidence_lines::plain_default_missing_for(
-        finding,
-        &super::evidence_lines::plain_internal_wording(missing),
-    );
+    let missing = &if is_computed_arm_input(finding) && label == "Analyzer limit" {
+        COMPUTED_ARM_INPUT_LIMIT_LINE.to_string()
+    } else {
+        super::evidence_lines::plain_default_missing_for(
+            finding,
+            &super::evidence_lines::plain_internal_wording(missing),
+        )
+    };
     // #4320: the digest renders one entry while the exhaustive form's
     // Weakness section may carry several; disclose the window the same way
     // the evidence window below does, so the reader knows more
@@ -316,11 +333,16 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
             label == "Analyzer limit" && restates_digest_fact(hint, value)
         })
     };
-    finding
-        .confidence_basis
-        .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
-        .then(|| {
-            crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+    is_computed_arm_input(finding)
+        .then(|| COMPUTED_ARM_INPUT_HINT.to_string())
+        .or_else(|| {
+            finding
+                .confidence_basis
+                .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+                .then(|| {
+                    crate::domain::ConfidenceCap::BoundaryInputNotEstablished
+                        .summary(finding.language)
+                })
         })
         .or_else(|| unresolved_fixture_hint(finding))
         .or_else(|| {
@@ -493,8 +515,9 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         }
         push_project_pytest_forms(&mut out, finding, root);
         if let Some(action) = rooted_pytest_action(finding, root) {
+            out.push_str(&format!("  Verify command (Bash): {action}\n"));
             out.push_str(&format!(
-                "  Verify command (Bash): {action} ({})\n",
+                "  Verify confidence: {}\n",
                 placement.verify_confidence
             ));
         } else if let Some(raw) = manual_python_raw(finding) {
@@ -1269,8 +1292,9 @@ fn render_finding_block(
         if finding.language == Some(LanguageId::Python) {
             push_project_pytest_forms(&mut out, finding, root);
             if let Some(action) = rooted_pytest_action(finding, root) {
+                out.push_str(&format!("  verify (Bash): {action}\n"));
                 out.push_str(&format!(
-                    "  verify (Bash): {action} ({})\n",
+                    "  verify confidence: {}\n",
                     placement.verify_confidence
                 ));
             } else if let Some(raw) = manual_python_raw(finding) {
@@ -1510,8 +1534,9 @@ fn push_python_repair_card(
     }
     push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
+        out.push_str(&format!("  verify (Bash): {action}\n"));
         out.push_str(&format!(
-            "  verify (Bash): {action} ({})\n",
+            "  verify confidence: {}\n",
             card.verify_command_confidence
         ));
     } else if let Some(raw) = manual_python_raw(finding) {
@@ -1685,7 +1710,13 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, 
         ));
     }
     if let Some(command) = &card.verify_command {
-        out.push_str(&format!("  verify: {command}\n"));
+        out.push_str(&format!(
+            "  verify: {}\n",
+            crate::output::python_repair_card::rooted_verify_display(
+                card.verify_cwd.as_deref(),
+                command
+            )
+        ));
     }
     // #18348: in `explain`, the Preview actionability block above already
     // says a blocked packet is not ready and why; repeating it here (with the
@@ -1787,7 +1818,13 @@ pub(crate) fn push_typescript_repair_packet_field_note(
             }
             // Verify + receipt commands
             if let Some(verify) = record.verification_commands.first() {
-                out.push_str(&format!("  verify: {verify}\n"));
+                out.push_str(&format!(
+                    "  verify: {}\n",
+                    crate::output::python_repair_card::rooted_verify_display(
+                        record.verify_cwd.as_deref(),
+                        verify
+                    )
+                ));
             }
             if let Some(receipt) = record.receipt_command.as_deref() {
                 out.push_str(&format!("  receipt: {receipt}\n"));
