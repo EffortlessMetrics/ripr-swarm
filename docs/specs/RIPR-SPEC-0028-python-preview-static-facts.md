@@ -1770,7 +1770,22 @@ values defined in RIPR-SPEC-0026:
   not records of their own, and a decorator deleted together with its `def`
   belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
-  observed at the related-test call site)
+  observed at the related-test call site). A related test whose every mock
+  site is a single-line literal dotted target sharing no segment with the
+  owner's file's identifiers, callees, imports, re-exporting modules or
+  module stem is not this limit for that owner (#9098), when the owner is an
+  undecorated top-level function that runs only code of its own file: every
+  call in it, and in the functions of that file it names, is of such a
+  function or of a value builtin, and it reads no attribute or imported name.
+  The values it works on are literals too: the test calls the owner by name
+  with literal arguments, defaults are literals, and a module variable it reads
+  is bound once, at the top level, to an immutable literal. Any other value can
+  bring another file's code along, as in `map(fs, [x])` or `t[x]`.
+  The substitution then cannot stand in for the owner. An owner that leaves
+  its file keeps this limit, because code there may reach the patched name.
+  Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,
+  `monkeypatch.setitem`/`delattr`, a patch decorator and an unread owner
+  stay this limit
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed
   owner only through an `assert_*(...)` helper body the adapter does not
   inspect; a same-file helper that is only `assert` statements, called with
