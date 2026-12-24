@@ -18,7 +18,9 @@ use super::*;
 
 mod payload_call;
 
-pub(crate) use payload_call::payload_call_may_reach_owner;
+pub(crate) use payload_call::{
+    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner,
+};
 
 /// One lexical token of a changed line, as far as rule 4 needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1443,6 +1445,33 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
         }
     }
     Some(literal)
+}
+
+/// `true` when the test's error assertion pins the changed throw but its
+/// payload's callback does not call the edited owner (#19535).
+pub(crate) fn test_error_payload_callback_mismatch_owner(
+    test: &super::types::TypeScriptTest,
+    owner_name: &str,
+    owner_aliases: &[&str],
+) -> bool {
+    test.assertions.iter().any(|assertion| {
+        assertion.error_payload.is_some()
+            && assertion.observed_expression.is_some()
+            && matches!(
+                payload_call_reach_owner(
+                    &test.body_text,
+                    assertion.observed_expression.as_deref(),
+                    owner_name,
+                    owner_aliases,
+                    &|name| {
+                        test.imports_in_file
+                            .iter()
+                            .any(|import| import.local == name)
+                    },
+                ),
+                PayloadCallReach::ConfirmedMiss
+            )
+    })
 }
 
 mod exact_message;
