@@ -51,8 +51,10 @@ fn oversized_probe_output_is_refused() -> Result<(), String> {
 #[cfg(windows)]
 #[test]
 fn windows_prefixes_are_rooted_before_inspection() -> Result<(), String> {
-    let drive = inspection_paths(Path::new(r"C:\alpha\beta"))?;
-    assert_eq!(drive.first(), Some(&std::path::PathBuf::from(r"C:\")));
+    let root = Path::new("C:").join(std::path::MAIN_SEPARATOR_STR);
+    assert!(root.is_absolute());
+    let drive = inspection_paths(&root.join("alpha").join("beta"))?;
+    assert_eq!(drive.first(), Some(&root));
     let unc = inspection_paths(Path::new(r"\\server\share\folder"))?;
     assert_eq!(
         unc.first(),
@@ -213,6 +215,37 @@ fn overlapping_write_failure_cleans_only_its_owned_temporary() -> Result<(), Str
     assert_eq!(fs::read(&second).map_err(|e| e.to_string())?, b"second");
     assert_eq!(fs::read_dir(&root).map_err(|e| e.to_string())?.count(), 1);
     fs::remove_file(&second).map_err(|e| e.to_string())?;
+    fs::remove_dir(&root).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn encoded_receipt_is_bounded_before_the_writer_runs() -> Result<(), String> {
+    let root = crate::tests::temp_dir("ripr-native-size");
+    let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let output = root.join(RECEIPT_NAME);
+    let limit = usize::try_from(INPUT_LIMIT).map_err(|e| e.to_string())?;
+    let mut encoded = vec![b' '; limit + 1];
+    encoded[..2].copy_from_slice(b"{}");
+    encoded[limit] = b'\n';
+    let mut invoked = false;
+    let rejected = publish_receipt_with(&output, &encoded, |_, _| {
+        invoked = true;
+        Ok(())
+    });
+    assert!(
+        !invoked && !output.exists(),
+        "oversized bytes reached the writer"
+    );
+    let error = rejected.err().ok_or("oversized inventory accepted")?;
+    assert!(error.contains("exceeds input budget"), "{error}");
+    assert_eq!(fs::read_dir(&root).map_err(|e| e.to_string())?.count(), 0);
+    publish_receipt_with(&output, &encoded[..limit], |file, bytes| {
+        assert_eq!(bytes.len(), limit);
+        file.write_all(b"boundary admitted")
+    })?;
+    assert_eq!(read_input(&output)?, b"boundary admitted");
+    fs::remove_file(&output).map_err(|e| e.to_string())?;
     fs::remove_dir(&root).map_err(|e| e.to_string())?;
     Ok(())
 }

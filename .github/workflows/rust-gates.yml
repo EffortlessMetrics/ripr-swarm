@@ -552,11 +552,9 @@ jobs:
       # a lost runner. It only adds memory: every target and pass stays as it
       # is. The scratch route keeps its own configured capacity.
       #
-      # #19714: the policy preflight builds the same `ripr` lib-test unit for
-      # its covered_by combined build (`cargo test --no-run -p ripr --lib
-      # --test ...`) beside the integration tests, so the swap goes in before
-      # it. On 2026-12-16 five queue groups lost their runner (exit 143) in that
-      # build while the swap still waited for the lint steps.
+      # Five #19714 groups lost a runner building the RIPR lib test during
+      # policy preflight. The packed worker now owns those compatible
+      # listings. Keep swap before the separate policy builds and lint.
       - name: Add swap headroom for the memory-heavy builds
         if: ${{ !inputs.use-scratch }}
         run: |

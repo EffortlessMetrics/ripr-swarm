@@ -567,11 +567,17 @@ fn read_input(path: &Path) -> Result<Vec<u8>, String> {
     file.take(INPUT_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    check_input_budget(path, &bytes)?;
+    Ok(bytes)
+}
+
+fn check_input_budget(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() as u64 > INPUT_LIMIT {
         return Err(format!("{} exceeds input budget", path.display()));
     }
-    Ok(bytes)
+    Ok(())
 }
+
 fn file_hash(path: &str) -> Result<String, String> {
     read_input(Path::new(path)).map(|bytes| hash(&bytes))
 }
@@ -630,6 +636,9 @@ fn publish_receipt_with(
     bytes: &[u8],
     write: impl FnOnce(&mut fs::File, &[u8]) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    // v2 writes exactly the encoded document. Include any trailing bytes
+    // in the same budget as the post-publication readback.
+    check_input_budget(output, bytes)?;
     validate_output_parent(output)?;
     let parent = output.parent().ok_or("receipt has no parent")?;
     fs::create_dir_all(parent).map_err(|e| format!("cannot create receipt directory: {e}"))?;
