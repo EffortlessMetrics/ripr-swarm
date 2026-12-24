@@ -93,6 +93,16 @@ them, and the remaining whole-job time is measured on #17438. The Result require
 skipped on every qualification. G still runs the full gates, so this job proves
 nothing about G and authorizes nothing.
 
+**H formatting check (#17195).** `ci-policy` does not run the formatter, and G's
+`cargo fmt --check` runs only in the qualification phase. An unformatted head was
+therefore admitted green and first refused inside the queue, where it failed
+every merge group that contained it: on 2026-12-04 one such PR (#16382) produced
+81 failed merge-group runs in 74 minutes across 40 tip PRs. The H policy job now
+runs `cargo fmt --check` on the admitted preview before the cache restore and
+the policy command. It needs no build and adds the `rustfmt` component to the
+toolchain that job already installs. It issues no formatting receipt: G keeps
+its own check and receipt, and Result still refuses a receipt on H.
+
 The capability is an output of the existing hash-verified admission action,
 checked out from P's immutable first parent for PRs and G's base for queue runs.
 The candidate action does not activate its own H shortcut. An absent capability

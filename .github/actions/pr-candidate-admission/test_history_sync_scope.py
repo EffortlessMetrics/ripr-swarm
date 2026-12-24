@@ -584,6 +584,44 @@ cargo() {
         self.assertIn("format('rustfmt-v1:{0}:{1}:{2}:{3}:1.100.0', github.repository, "
                       "github.sha, github.run_id, github.run_attempt)", source)
 
+    def check_h_formatting(self, source: str) -> None:
+        # #17195: the H policy job formats the admitted preview itself, since
+        # `ci-policy` does not and G first checks formatting inside the queue.
+        job = source.split('\n  admission-policy:\n', 1)[1].split('\n  rust-github:\n', 1)[0]
+        marker = '      - name: Formatting check for the admitted head\n'
+        self.assertEqual(job.count(marker), 1)
+        block = job[job.index(marker):].split('\n      - ', 1)[0]
+        self.assertEqual(block.split('\n\n', 1)[0],
+                         marker + '        run: cargo fmt --check')
+        self.assertIn('          toolchain: 1.100.0\n'
+                      '          components: llvm-tools-preview, rustfmt\n', job)
+        self.assertIn('          ref: ${{ github.sha }}\n', job)
+        self.assertNotIn('continue-on-error:', job)
+        order = [job.index(f'      - name: {name}\n') for name in (
+            'Verify the admitted preview', 'Verify hosted Rust toolchain',
+            'Formatting check for the admitted head', 'Repository policy preflight')]
+        self.assertEqual(order, sorted(order))
+
+    def test_h_policy_job_refuses_unformatted_source_before_the_queue(self) -> None:
+        self.check_h_formatting(self.source)
+        step = ('      - name: Formatting check for the admitted head\n'
+                '        run: cargo fmt --check\n')
+        for old, new in (
+            (step, ''),
+            (step, step.replace('\n        run:', "\n        if: false\n        run:")),
+            (step, step.replace('cargo fmt --check', 'cargo fmt --check || true')),
+            (step, step.replace('cargo fmt --check', 'cargo fmt')),
+            ('components: llvm-tools-preview, rustfmt', 'components: llvm-tools-preview'),
+        ):
+            with self.subTest(old=old, new=new):
+                changed = self.source.replace(old, new)
+                self.assertNotEqual(changed, self.source)
+                with self.assertRaises(AssertionError):
+                    self.check_h_formatting(changed)
+        # The job's failure is what refuses the request (#17438 result rule).
+        self.assert_result(NativeAdmissionTests.admitted(self, ADMISSION_POLICY_RESULT='failure'),
+                           False, 'repository policy preflight')
+
     def test_formatter_wiring_blocks_product_fanout(self) -> None:
         self.check_wiring(self.source)
         for old, new in (

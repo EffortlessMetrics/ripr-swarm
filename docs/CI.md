@@ -1340,7 +1340,9 @@ For admitted non-docs qualification, the admission job first installs and
 verifies Rust 1.100.0 (the build pin) with rustfmt in its isolated toolchain home, then requires
 `cargo fmt --check` on the actual integration checkout (#8198). Formatting
 failure prevents the gate, shard and extension product jobs from allocating.
-H admission and docs-only qualification skip this toolchain and formatting work.
+H admission and docs-only qualification skip this toolchain and formatting work
+in the admission job. H runs its own `cargo fmt --check` in the policy preflight
+job described below (#17195), with no receipt.
 Only exit zero with the same clean tracked checkout before and after the command
 emits a formatting receipt, bound to repository, checkout, run, attempt and
 pinned toolchain. Result requires that exact receipt for full proof and refuses
@@ -1363,6 +1365,9 @@ listing to G (enumerated in full on the Rust route; the docs-only route skips
 only an unaffected change set, which now also means one that deletes or renames no path and changes only valid UTF-8 text), so a PR-local policy finding is refused before
 enqueue instead of failing every deeper queue composition (#17438; rationale and
 numbers in [merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)).
+Before that command the same job runs `cargo fmt --check` on the preview, because
+`ci-policy` does not format and an unformatted head was otherwise first refused
+inside the queue (#17195).
 Its Result requires current metadata verdicts, that preflight to succeed and all
 product children to be skipped, and reports the `admission` proof phase. Every
 qualification requires the preflight job to be skipped. It carries no product evidence. The trusted-base capability keeps the
