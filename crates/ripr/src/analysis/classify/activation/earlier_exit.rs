@@ -59,7 +59,7 @@
 use super::ParameterValue;
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName};
+use ra_ap_syntax::ast::{self, HasAttrs, HasGenericArgs, HasLoopBody, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -685,6 +685,9 @@ struct FileCalls {
     /// The names of those that are not functions: a call to one builds a
     /// value (whose `Drop` may run) instead of calling a function.
     types: BTreeSet<String>,
+    /// #20277: `(enum, variant)` for each tuple variant an enum in this file
+    /// declares, so `Enum::Variant(..)` builds that variant.
+    variants: BTreeSet<(String, String)>,
 }
 
 /// What evaluating one expression node can run.
@@ -801,7 +804,7 @@ fn inert_parameters(function: &ast::Fn, calls: &FileCalls) -> bool {
 /// [`crate::analysis::test_stub::TEXT_METHODS`] on a `&str` parameter, with
 /// no turbofish and only char or string literal arguments.
 fn str_method_on_parameter(call: &ast::MethodCallExpr, scope: &Scope) -> bool {
-    use ast::{HasArgList, HasGenericArgs};
+    use ast::HasArgList;
     let named = call.name_ref().is_some_and(|name| {
         crate::analysis::test_stub::TEXT_METHODS.contains(&name.text().to_string().as_str())
     });
@@ -846,8 +849,20 @@ impl FileCalls {
         let mut glob = false;
         let mut items = BTreeSet::new();
         let mut types = BTreeSet::new();
+        let mut variants = BTreeSet::new();
         let mut functions: Vec<(String, ast::Fn, ast::BlockExpr)> = Vec::new();
         for node in file.syntax().descendants() {
+            if let Some(item) = ast::Enum::cast(node.clone())
+                && let (Some(name), Some(list)) = (item.name(), item.variant_list())
+            {
+                for variant in list.variants() {
+                    if let (Some(variant_name), Some(ast::FieldList::TupleFieldList(_))) =
+                        (variant.name(), variant.field_list())
+                    {
+                        variants.insert((name.text().to_string(), variant_name.text().to_string()));
+                    }
+                }
+            }
             if let Some(name) = item_name(&node) {
                 if node.kind() != SyntaxKind::FN {
                     types.insert(name.clone());
@@ -912,6 +927,7 @@ impl FileCalls {
             glob,
             items,
             types,
+            variants,
         };
         let mut calls = file_calls.calls.clone();
         for (name, function, body) in &functions {
@@ -985,9 +1001,64 @@ impl FileCalls {
                     Purity::Open
                 }
             }
+            ast::Expr::CallExpr(call) if self.returned_constructor(call, scope) => Purity::Pure,
             ast::Expr::CallExpr(call) => self.callee(call, scope),
             ast::Expr::MethodCallExpr(call) if str_method_on_parameter(call, scope) => Purity::Pure,
             _ => Purity::Open,
+        }
+    }
+
+    /// #20277: `Ok(..)`, `Err(..)`, `Some(..)` or a same-file enum's tuple
+    /// variant `Enum::Variant(..)`, where no item, `use`, glob or binding can
+    /// stand for the name, whose value the owner returns at once (it is the
+    /// operand of a `return`, possibly inside other such constructors).
+    /// Building it runs no code, and a value moved out is not dropped here.
+    fn returned_constructor(&self, call: &ast::CallExpr, scope: &Scope) -> bool {
+        let Some(ast::Expr::PathExpr(path)) = call.expr() else {
+            return false;
+        };
+        let Some(path) = path.path() else {
+            return false;
+        };
+        let Some(name) = path
+            .segment()
+            .filter(|segment| segment.generic_arg_list().is_none())
+            .and_then(|segment| segment.name_ref())
+            .map(|name| name.text().to_string())
+        else {
+            return false;
+        };
+        let constructor = match path.qualifier() {
+            None => {
+                matches!(name.as_str(), "Ok" | "Err" | "Some")
+                    && !self.glob
+                    && !self.imported.contains(&name)
+                    && !self.items.contains(&name)
+                    && !scope.bound.contains(&name)
+            }
+            Some(qualifier) => {
+                qualifier.qualifier().is_none()
+                    && qualifier
+                        .segment()
+                        .filter(|segment| segment.generic_arg_list().is_none())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|ty| {
+                            let ty = ty.text().to_string();
+                            !self.imported.contains(&ty)
+                                && self.variants.contains(&(ty, name.clone()))
+                        })
+            }
+        };
+        if !constructor {
+            return false;
+        }
+        match call.syntax().parent() {
+            Some(parent) if parent.kind() == SyntaxKind::RETURN_EXPR => true,
+            Some(parent) if parent.kind() == SyntaxKind::ARG_LIST => parent
+                .parent()
+                .and_then(ast::CallExpr::cast)
+                .is_some_and(|outer| self.returned_constructor(&outer, scope)),
+            _ => false,
         }
     }
 
@@ -1124,29 +1195,12 @@ fn primitive(expr: &ast::Expr, primitives: &BTreeSet<String>) -> bool {
 
 /// Every token in `body` that spells the owner's name, as the node holding
 /// it: a call, a path, a value or a token inside a macro.
-///
-/// #20277: an owner without a `self` parameter cannot be called with method
-/// syntax, so the method name of a method call (`s.parse()` in `fn parse`)
-/// names another function and is no mention.
 fn mentions(name: &str, body: &ast::BlockExpr) -> Vec<SyntaxNode> {
-    let method_syntax_reaches_owner = body
-        .syntax()
-        .parent()
-        .and_then(ast::Fn::cast)
-        .and_then(|function| function.param_list())
-        .is_none_or(|list| list.self_param().is_some());
     body.syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
         .filter_map(|token| token.parent())
-        .filter(|name_ref| {
-            method_syntax_reaches_owner
-                || name_ref.kind() != SyntaxKind::NAME_REF
-                || name_ref
-                    .parent()
-                    .is_none_or(|parent| parent.kind() != SyntaxKind::METHOD_CALL_EXPR)
-        })
         .collect()
 }
 
