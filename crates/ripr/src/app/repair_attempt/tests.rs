@@ -12,6 +12,41 @@ fn explicit_store_traversal_refusal_names_the_flag() -> Result<(), String> {
     assert!(message.contains("pass --store naming"), "{message}");
     Ok(())
 }
+
+#[test]
+fn repair_attempt_id_rejects_command_and_snapshot_wires() {
+    for foreign in ["ripr:agent:verify", "snapshot:3", "gap:0102030405060708"] {
+        assert!(
+            RepairAttemptId::parse(foreign.to_string()).is_err(),
+            "{foreign:?} must not parse as RepairAttemptId"
+        );
+    }
+    let valid = "repair-attempt-0123456789abcdef01234567";
+    let parsed = RepairAttemptId::parse(valid.to_string()).ok();
+    assert_eq!(parsed.as_ref().map(RepairAttemptId::as_str), Some(valid));
+    for suffix in [" ", "\n"] {
+        let padded = format!("{valid}{suffix}");
+        let label = padded.clone();
+        assert!(
+            RepairAttemptId::parse(padded).is_err(),
+            "{label:?} must not parse as RepairAttemptId"
+        );
+    }
+}
+
+#[test]
+fn receipt_id_shares_attempt_bound_wire_without_parsing_command_routes() -> Result<(), String> {
+    let attempt = "repair-attempt-0123456789abcdef01234567";
+    RepairAttemptId::parse(attempt.to_string())?;
+    crate::domain::ReceiptId::parse(attempt).map_err(|error| error.to_string())?;
+    assert_eq!(crate::domain::CommandId::parse(attempt).ok(), None);
+    assert_eq!(
+        crate::domain::ReceiptId::parse("ripr:agent:verify").ok(),
+        None
+    );
+    Ok(())
+}
+
 use crate::testing::fixture_git::fixture_git_ok as run_git;
 use crate::testing::verify_fixture::{mint_bound_receipt, mint_bound_receipt_pair};
 

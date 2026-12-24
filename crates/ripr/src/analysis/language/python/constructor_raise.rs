@@ -16,7 +16,7 @@ use super::related_tests::{PythonRelatedCandidate, exception_body_calls, owner_c
 use super::{PythonAssertion, PythonOwner, PythonTest};
 use crate::analysis::language::python::expr_full_name;
 use crate::domain::{OracleKind, OracleStrength, ProbeFamily};
-use rustpython_parser::ast::{Expr, Stmt};
+use rustpython_parser::ast::{self, Expr, Stmt};
 
 pub(super) struct ConstructorRaiseCredit<'a> {
     pub(super) test: &'a PythonTest,
@@ -107,12 +107,12 @@ pub(super) fn constructor_raise_credit<'a>(
 }
 
 /// Whether the exception body is one statement that builds the class
-/// through `local`: the bare call, or its result bound to a plain name. Any
-/// other statement may raise the expected error before the constructor runs
-/// (`check_retries(-1); Config(retries=-1)`) or after a constructor that no
-/// longer raises, so the assertion passes with or without the changed raise
-/// and is not shown to observe it (#19746 item 3). Missed credit for a
-/// longer body is the fail-closed side.
+/// through `local`: the bare call, or its result bound to a plain name
+/// (annotated or not). Any other statement may raise the expected error
+/// before the constructor runs (`check_retries(-1); Config(retries=-1)`) or
+/// after a constructor that no longer raises, so the assertion passes with
+/// or without the changed raise and is not shown to observe it (#19746 item
+/// 3). Missed credit for a longer body is the fail-closed side.
 fn body_only_builds_the_class(body: &[Stmt], local: &str) -> bool {
     let [statement] = body else {
         return false;
@@ -127,12 +127,55 @@ fn body_only_builds_the_class(body: &[Stmt], local: &str) -> bool {
         {
             assign.value.as_ref()
         }
+        // A local annotation is not evaluated (PEP 526), so
+        // `config: Config = Config(...)` runs only the build.
+        Stmt::AnnAssign(assign) if matches!(assign.target.as_ref(), Expr::Name(_)) => {
+            let Some(value) = assign.value.as_deref() else {
+                return false;
+            };
+            value
+        }
         _ => return false,
     };
     // `Config(...)()` calls the built object: only a plain name or dotted
-    // attribute callee is the class build itself.
+    // attribute callee is the class build itself. Every argument is evaluated
+    // before the constructor runs, so each one must be unable to raise
+    // (`Config(retries=[0][::0])` raises before the build).
     matches!(value, Expr::Call(call) if plain_callee(&call.func)
-        && expr_full_name(&call.func).as_deref() == Some(local))
+        && expr_full_name(&call.func).as_deref() == Some(local)
+        && call.args.iter().all(inert_argument)
+        && call.keywords.iter().all(|keyword| keyword.arg.is_some() && inert_argument(&keyword.value)))
+}
+
+/// Whether evaluating `argument` cannot raise: a literal, a signed numeric
+/// literal, a local name, or a tuple, list or dict display of those (dict
+/// keys literal only, since a key must hash). A
+/// subscript, attribute, operator or call can raise the expected error
+/// before the constructor runs; `*args` and `**kwargs` unpacking can too.
+fn inert_argument(argument: &Expr) -> bool {
+    match argument {
+        Expr::Constant(_) | Expr::Name(_) => true,
+        Expr::UnaryOp(unary) => {
+            matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd)
+                && matches!(
+                    unary.operand.as_ref(),
+                    Expr::Constant(constant) if matches!(
+                        constant.value,
+                        ast::Constant::Int(_) | ast::Constant::Float(_) | ast::Constant::Complex { .. }
+                    )
+                )
+        }
+        Expr::Tuple(tuple) => tuple.elts.iter().all(inert_argument),
+        Expr::List(list) => list.elts.iter().all(inert_argument),
+        Expr::Dict(dict) => {
+            // A key must hash: only a literal key is known to.
+            dict.keys
+                .iter()
+                .all(|key| matches!(key, Some(Expr::Constant(_))))
+                && dict.values.iter().all(inert_argument)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `callee` is a name or a chain of attributes on a name, with no

@@ -314,7 +314,9 @@ when all of the following conditions hold:
 - no parameter is spelled inside a string, template or comment of the body,
   and the body has no bare `/` (a regex or division), so the renaming never
   changes an expected value or a title;
-- the file contains no `\u` escape, and at most eight calls expand per file.
+- the file contains no `\u` escape outside a string, template or regex
+  literal (inside one it spells no name; a comment is not told apart and
+  still stops expansion), and at most eight calls expand per file.
 
 A top-level call with an inline arrow callback also expands when its same-file
 wrapper invokes that callback exactly once with a named runner import
@@ -325,9 +327,33 @@ title through unchanged. The supplied callback must contain only direct
 registrations through its parameter, with literal titles and inline bodies.
 An adapter that instead calls the supplied body with a plain object of
 functions from inside the runner callback supplies reach only: no assertion in
-that body is credited, and its assertion admission is unresolved. Guards,
-substituted or dropped bodies, rebinding, unresolved forwarding and cross-file
-wrappers do not expand. Unindexed runner calls keep their existing disclosure;
+that body is credited, and its assertion admission is unresolved.
+
+One guard is decided instead of refused (#10439, unjs/pathe
+`test/glob.spec.ts`). A helper declared inside the wrapper's suite callback may
+open with `if (/a|b/.test(label)) { RUNNER.skip(label, () => {}); return; }`
+when the regex has no flag, every alternative is made of letters, digits,
+`_`, `-` and spaces only, `label` is the helper's title parameter and `RUNNER`
+is the import the helper forwards to. A title then matches exactly when it
+contains one of the alternatives, so each registration is decided from its
+literal title: a matching one expands to `RUNNER.skip(title, () => {})`, any
+other as without the guard. Between that helper and the call that hands it
+over, the suite callback may hold
+`helper.skip = (label, body) => RUNNER.skip(label, () => {});`; a registration
+written `it.skip(title, body)` through the callback parameter then expands to
+a skipped registration as well. A skipped registration reaches nothing.
+
+The guard trusts the regex built-in, so it is decided only when loading the
+file runs nothing else before the registrations: every top-level statement is
+an import, a type alias or interface, a function declaration, a `const`,
+`let` or `var` of plain names each left without an initializer or bound to a
+function or a string, number, boolean or `null` literal, or a call of the
+wrapper, and every one of those calls expands. Any
+other statement (an assignment, another call, a class, a block, an export)
+stops the expansion as any other guard does.
+
+Any other guard, substituted or dropped bodies, rebinding, unresolved
+forwarding and cross-file wrappers do not expand. Unindexed runner calls keep their existing disclosure;
 a relative wrapper called with a titled inline callback that uses an `it` or
 `test` parameter in registration position is disclosed without resolving the
 other file. These calls share the same eight-expansion budget.
@@ -760,6 +786,17 @@ imports, look-alike specifiers and same-named local helpers stay unbound.
 - An assertion inside a nested callback (`forEach`, `waitFor`, `act`, a
   subtest) or inside a declaration initializer is not collected, except
   the three forms RIPR-SPEC-0246 rule 2 names.
+  When the only statement of a parameterless test arrow is
+  `await waitFor(() => expect(owner(...)).toBe(...))`, the finding names
+  `typescript_test_extraction_partial` at the inner assertion (#6594).
+  This also covers other recognized direct matcher calls and a callback
+  block with that single statement. Both callback arrows must be
+  parameterless. The names must be ambient globals or named value imports
+  of `waitFor` from Testing Library DOM or React and `expect` from Jest,
+  Vitest or Bun. This disclosure grants no callback execution credit.
+  Like every named TypeScript limitation it applies to the whole finding:
+  the repair packet is withheld while it is present, including when
+  another related test holds a collected assertion.
 
 **Rule 11. An inline literal table reads one concrete case per row.**
 Added after the TypeScript verdict corpus (#6686, #6654) showed
@@ -1222,7 +1259,12 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   it observes emptiness of the receiver, leaving its element values and order
   open (#15342). The property terminals `true`, `false`, `ok`,
   `null`, `undefined` and `exist` are `smoke_only` / smoke. Any other
-  chain word or terminal yields no assertion.
+  chain word or terminal yields no assertion. A test whose only
+  statement is `expect(owner(...)).to.be.a("number")` or the same chain
+  with `an` and a string literal names
+  `typescript_custom_matcher_unresolved` at that call. The test must use
+  a parameterless arrow and the named `expect` import from Chai. The
+  unresolved part is the terminal type check (#6594).
 
 **Rule 10. A literal message check in chai or `node:assert` pins the
 error.** Added 2026-10-05 after the TypeScript verdict corpus (#6686)
@@ -1351,8 +1393,11 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
   not the class decision.
 - `oracle_confidence` is high for a strong oracle with a literal expected
   value, medium for any other strong or medium oracle, low for weak or
-  smoke, and unknown otherwise. A non-literal matcher argument (including
-  a regex) adds `typescript_dynamic_assertion_unresolved` and does not
+  smoke, and unknown otherwise. A single string message stored as an error
+  payload counts as a literal for `toThrow`, `toThrowError`, their
+  `rejects` forms and Chai `throw` (#6594). Class references, compound
+  payloads and regular expressions keep their existing grades. A
+  non-literal matcher argument (including a regex) adds `typescript_dynamic_assertion_unresolved` and does not
   change the class.
   (Amended 2026-10-30, #10682: the limitation is added only for an assertion
   in the changed seam's oracle family (RIPR-SPEC-0104
@@ -1902,6 +1947,19 @@ owner-module mock (fail closed). `spyOn(x, "owner")` with
 `resolveTo`, `rejectWith`) removes the trusted relation and adds
 `typescript_spy_fabricated_observer`; a bare `spyOn` still relates.
 
+For a fabricated `spyOn(receiver, "default")`, an isolated relative ES import can
+identify a different workspace module (#7814). A namespace receiver must
+point to that module's own default function. A default-import receiver must
+point to a fresh object with a callable `default` property. The test keeps
+the changed owner's assertion when source resolution establishes this
+separation. The proof requires a literal replacement result, a readable test
+registration, an unconfigured runner and two direct project imports: the
+changed owner and the unrelated receiver. Each module has an inert body
+and exactly one imported binding. The guard-entry reader can then disregard this isolated spy
+when checking whether the asserted input entered the changed branch. A mock, shadow, escaped receiver, forwarded
+value, hidden module remapping, path outside the workspace or bare package
+spelling keeps the fabrication guard.
+
 Setup-file mocks (#15949): a mock registered by a runner setup file counts
 for every test file under the config's directory, exactly like a mock
 written in the test file. Configs read: `vitest.config.*`, `vite.config.*`,
@@ -2242,6 +2300,20 @@ the other placement (`Class.total = ...` beside an instance method,
 an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
+
+A CommonJS prototype method (`Ctor.prototype.m = function () {...}`,
+#17565) is owned only when its source file reaches prototypes as
+`Name.prototype.KEY` (#18227). The file's methods stay unowned, with the
+`member-assigned function` disclosure, when it uses a computed key on any
+prototype (`module.exports.prototype[k] = ...`), takes a prototype from the
+export object, `this`, a call result or an index
+(`exports.Ctor.prototype`, `require('./ctor').prototype`), reads any
+`.constructor` (`Ctor.prototype.constructor.prototype = {...}`), calls
+`getPrototypeOf`, deletes a prototype member, or names `prototype` outside a
+member position (`var { prototype } = Ctor`): each can replace the method
+without a second `Ctor.prototype.m =` write. A plain prototype read of
+another object (`Array.prototype.slice`, `EE.EventEmitter.prototype.on`, a
+second constructor's `Other.prototype.go = ...`) keeps the methods owned.
 
 Rule 29 also covers a prototype write of the class's own source file that is
 no top-level `Class.prototype.NAME = ...` statement (#19460): a call whose
@@ -2850,6 +2922,19 @@ production-path positives and negatives; the honesty-corpus fixtures
 `typescript_case_call_dropped_fixed_point` must not promote, and
 `typescript_and_to_or_split_row` and `typescript_case_call_dropped_changed_input`
 must stay `exposed`.
+
+A numeric identity operand is a separate case (#11034). When the only edit
+to a first-statement return adds or removes a trailing `+ 0`, `- 0`, `* 1`
+or `/ 1`, the adapter compares the two finite numeric results on each
+strongly asserted call. Each assertion must read a complete call with
+numeric literal arguments. The return expression must have no calls or
+grouping. Equal results across these calls leave infection
+unknown, even if the probe grid never finds a difference. A call returning
+`-0` before the edit and `0` afterwards still separates the versions.
+A string, BigInt, unsupported input or parameter default supplies no such
+numeric evidence. This rule makes no claim of equivalence on other inputs.
+Dropping a literal `+ 0` or `- 0` term stays outside this comparison:
+RIPR-SPEC-0248 excludes literal terms, and their credit stands.
 
 Rule 18 also reads a changed compound assignment to state the owner returns
 (rule 15's `this.total += amount` then `return this.total`; #10850). When the
@@ -5395,6 +5480,14 @@ keys); do not take the next number.
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.
+- #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
+  first nonblank line of the test file leaves the set of observed inputs
+  unchanged. Without a semicolon, the next line of code must start with
+  `const ` or `import ` so it cannot continue the string expression.
+  Check the original file before removing imports or test bodies. Other
+  expressions and calls outside the tests keep the existing restrictions.
+  The CommonJS JSON.parse fixtures pair a valid input that skips the
+  changed catch arm with an invalid input that exercises it.
 - #17977: the #8569 reader, the rounding-mode reader and the boundary-input
   miss read CommonJS spellings like their ES-module twins. In the test file, an
   unindented one-line `const name = require('<literal>')` or
