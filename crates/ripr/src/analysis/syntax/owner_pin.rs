@@ -10,7 +10,9 @@ mod always_failing;
 mod fallible_check;
 mod literal_json;
 mod literal_range;
-pub(crate) use literal_range::names_bound_in_literal_range_loops;
+pub(crate) use literal_range::{
+    LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
+};
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -7565,6 +7567,7 @@ fn local_helper_assertions(
         };
         if !bound.contains(&name)
             && evaluated.is_some_and(|node| eager_path(node, test, false, first_return).is_ok())
+            && !literal_range::call_passes_varying_argument(&call, test)
         {
             if !propagated {
                 unpropagated.insert(name.clone());

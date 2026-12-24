@@ -1,4 +1,6 @@
-use super::{iterates_non_empty_literal_range, names_bound_in_literal_range_loops};
+use super::{
+    iterates_non_empty_literal_range, literal_range_inputs_at, names_bound_in_literal_range_loops,
+};
 use ra_ap_syntax::{AstNode, Edition, SourceFile, ast};
 
 fn admits(header: &str) -> bool {
@@ -82,4 +84,37 @@ fn names_bound_by_a_literal_range_loop_and_inside_it_are_listed() {
     ] {
         assert!(names(body).is_empty(), "{body}");
     }
+}
+
+#[test]
+fn loop_inputs_list_the_values_and_what_varies_with_them() {
+    let inputs = |body: &str| literal_range_inputs_at(&format!("fn t() {{\n{body}\n}}"), 1);
+    let read = inputs(
+        "for x in 2..5 { let y = x; let z = 7; let mut a = 0; let mut b = 0; a += y; b += z; f(z); }",
+    );
+    assert!(read.is_some());
+    if let Some(read) = read {
+        assert_eq!(read.variables, [("x".to_string(), 2..=4)]);
+        assert_eq!(read.varying, ["x", "y", "a"]);
+        assert!(read.varies("f(\"{x}\")"));
+        assert!(!read.varies("f(z, x1, b)"));
+    }
+    // A rebound variable, an early exit and a pattern give no values.
+    for body in [
+        "for x in 0..2 { let x = x + 1; f(x); }",
+        "for x in 0..2 { f(x); break; }",
+        "for x in 0..2 { f(x)?; }",
+        "for mut x in 0..2 { x += 1; f(x); }",
+    ] {
+        let read = inputs(body);
+        assert!(
+            read.is_some_and(|read| read.variables.is_empty() && read.varies("x")),
+            "{body}"
+        );
+    }
+    // A `mut` local that outlives the iterations varies.
+    let read = inputs("let mut n = 0; for _ in 0..2 { f(n); n += 1; }");
+    assert!(read.is_some_and(|read| read.varies("n")));
+    assert!(inputs("for x in 0..0 { f(x); }").is_none());
+    assert!(inputs("for x in [1, 2] { f(x); }").is_none());
 }

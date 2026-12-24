@@ -5491,7 +5491,24 @@ fn analyze_related_assertions(
                     match_context.owner_callee,
                     return_admission.owner_is_free_function,
                 );
+            // #17829: inside a literal-range loop, a shared name confirms
+            // nothing for operands that vary with it (a recursive owner's own
+            // name in `for n in 0..=1 { assert_eq!(fact(n), 1) }`). The owner
+            // pin reads the range's values and still credits a separating one.
+            let range_operands_vary =
+                crate::analysis::test_grip_evidence::literal_range_operands_vary(test, assertion);
+            let (probe_tokens, owner_scoped_tokens): (&[String], &[String]) = if range_operands_vary
+            {
+                (&[], &[])
+            } else {
+                (
+                    match_context.probe_tokens,
+                    match_context.owner_scoped_tokens,
+                )
+            };
             let assertion_context = RevealMatchContext {
+                probe_tokens,
+                owner_scoped_tokens,
                 arm_pattern_pinned: match_context
                     .arm_selector
                     .is_some_and(|selector| selector.pattern_pin_selects(test, assertion)),
@@ -6182,7 +6199,13 @@ fn analyze_related_assertions(
                             import_defeats_owner,
                             cross_package_defeats_owner,
                         ))
-                    && !owner_value_masked;
+                    && !owner_value_masked
+                    // #17829: the unread inputs of a literal-range loop may
+                    // all give the old value too. A deleted call is noticed
+                    // whatever value it would have written.
+                    && (!range_operands_vary
+                        || owner_pinned
+                        || matches!(probe.family, ProbeFamily::CallDeletion));
                 proximity_confirmation_withheld |= !confirms_observation;
                 if confirm_required {
                     // Observation is confirmed when the assertion specifically

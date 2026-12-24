@@ -27,6 +27,16 @@ impl Drop for Fixture {
 
 /// The class of the changed predicate when the pinning test's body is `body`.
 fn class_with(body: &str) -> Result<ExposureClass, String> {
+    class_of(LIB, DIFF, ProbeFamily::Predicate, body)
+}
+
+/// The class of the changed line of `family` in `lib` under a test `body`.
+fn class_of(
+    lib: &str,
+    diff: &str,
+    family: ProbeFamily,
+    body: &str,
+) -> Result<ExposureClass, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "ripr-literal-range-loop-{}-{}",
@@ -36,9 +46,9 @@ fn class_with(body: &str) -> Result<ExposureClass, String> {
     let test = format!("#[test]\nfn full_channel_reports_full() {{\n    {body}\n}}\n");
     for (relative, text) in [
         ("Cargo.toml", MANIFEST),
-        ("src/lib.rs", LIB),
+        ("src/lib.rs", lib),
         ("tests/bounded.rs", test.as_str()),
-        ("diff.patch", DIFF),
+        ("diff.patch", diff),
     ] {
         let path = fixture.0.join(relative);
         if let Some(parent) = path.parent() {
@@ -57,8 +67,8 @@ fn class_with(body: &str) -> Result<ExposureClass, String> {
     let finding = output
         .findings
         .into_iter()
-        .find(|finding| finding.probe.family == ProbeFamily::Predicate)
-        .ok_or("missing changed predicate probe")?;
+        .find(|finding| finding.probe.family == family)
+        .ok_or("missing changed probe")?;
     assert!(
         finding
             .related_tests
@@ -154,5 +164,100 @@ fn a_range_loop_name_is_never_an_expected_value() -> Result<(), String> {
             "a loop-bound expected value is not a discriminator: {body:?}"
         );
     }
+    Ok(())
+}
+
+/// `half` divides by 3 where it divided by 2.
+const HALF: &str = "pub fn half(x: i64) -> i64 {\n    x / 3\n}\n";
+const HALF_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn half(x: i64) -> i64 {\n-    x / 2\n+    x / 3\n }\n";
+
+fn half_with(body: &str) -> Result<ExposureClass, String> {
+    class_of(HALF, HALF_DIFF, ProbeFamily::ReturnValue, body)
+}
+
+#[test]
+fn a_call_on_the_loop_variable_needs_a_value_where_the_versions_differ() -> Result<(), String> {
+    // Each of these fails once the divisor is 2 again.
+    for body in [
+        "for x in 2..4 { assert_eq!(chan::half(x + 1), 1); }",
+        "for x in 6..7 { assert_eq!(2, chan::half(x)); }",
+        "for a in 4..5 { for b in 0..=1 { assert_eq!(chan::half(a + b), 1); } }",
+        "for _ in 0..3 { assert_eq!(chan::half(6), 2); }",
+        "for x in 0..3 { assert_eq!(chan::half(6), 2, \"round {x}\"); }",
+        "for _ in 0..3 { let v = 6; assert_eq!(chan::half(v), 2); }",
+    ] {
+        assert_eq!(half_with(body)?, ExposureClass::Exposed, "{body}");
+    }
+    // Each of these passes with either divisor, or its inputs are not read.
+    for body in [
+        "for x in 0..2 { assert_eq!(chan::half(x), 0); }",
+        "for x in 0..=1 { assert_eq!(chan::half(x), 0); }",
+        "for x in -1..1 { assert_eq!(chan::half(x), 0); }",
+        "for x in 0..2 { let y = x; assert_eq!(chan::half(y), 0); }",
+        "for x in 0..2 { let r = chan::half(x); assert_eq!(r, 0); }",
+        "for x in 0..2 { let mut y = 0; y += x; assert_eq!(chan::half(y), 0); }",
+        "for x in 4..6 { let x = x - 4; assert_eq!(chan::half(x), 0); }",
+        "for a in 0..1 { for b in 0..2 { assert_eq!(chan::half(a + b), 0); } }",
+        "let mut n = 0; for _ in 0..2 { assert_eq!(chan::half(n), 0); n += 1; }",
+        "for x in 0..9 { assert_eq!(chan::half(x), 0); break; }",
+    ] {
+        assert_eq!(half_with(body)?, ExposureClass::WeaklyExposed, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_helper_called_with_the_loop_variable_lends_no_input() -> Result<(), String> {
+    let helper = "fn check(x: i64, want: i64) { assert_eq!(chan::half(x), want); }";
+    assert_eq!(
+        half_with(&format!("{helper} for _ in 0..2 {{ check(6, 2); }}"))?,
+        half_with(&format!("{helper} check(6, 2);"))?,
+        "a fixed call in the loop reads like one outside it"
+    );
+    let lib = format!(
+        "{HALF}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    {}\n    #[test]\n    fn full_channel_reports_full() {{\n        for x in 0..2 {{\n            check(x, 0);\n        }}\n    }}\n}}\n",
+        helper.replace("chan::", "")
+    );
+    assert_ne!(
+        class_of(&lib, HALF_DIFF, ProbeFamily::ReturnValue, "")?,
+        ExposureClass::Exposed,
+        "check(0, 0) and check(1, 0) pass with either divisor"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shared_name_does_not_observe_through_the_loop_variable() -> Result<(), String> {
+    // The changed line calls the owner itself, so the assertion shares its
+    // name; the base cases never reach that line.
+    let lib = "pub fn fact(n: i64) -> i64 {\n    if n < 2 {\n        return 1;\n    }\n    n * fact(n - 1)\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,5 +2,5 @@\n     if n < 2 {\n         return 1;\n     }\n-    n + fact(n - 1)\n+    n * fact(n - 1)\n }\n";
+    assert_eq!(
+        class_of(
+            lib,
+            diff,
+            ProbeFamily::ReturnValue,
+            "for n in 0..=1 { assert_eq!(chan::fact(n), 1); }"
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    // The pushed value is 0 for both divisors.
+    let lib = "pub fn note(x: i64, out: &mut Vec<i64>) {\n    out.push(x / 3);\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn note(x: i64, out: &mut Vec<i64>) {\n-    out.push(x / 2);\n+    out.push(x / 3);\n }\n";
+    let note = |header: &str, input: &str, want: &str| {
+        class_of(
+            lib,
+            diff,
+            ProbeFamily::SideEffect,
+            &format!(
+                "{header} {{ let mut out = Vec::new(); chan::note({input}, &mut out); assert_eq!(out, vec![{want}]); }}"
+            ),
+        )
+    };
+    assert_eq!(
+        note("for x in 0..2", "x", "0")?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(note("for _ in 0..2", "6", "2")?, ExposureClass::Exposed);
     Ok(())
 }

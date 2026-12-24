@@ -7,4 +7,8 @@
   call, and a range adapter such as `.rev()` keep the old reading. The loop
   variable and any `let` in the body are still not read as an expected value,
   and a name bound in such a loop does not count as observing a changed
-  expression that happens to spell the same word (#17829).
+  expression that happens to spell the same word. An assertion whose owner
+  call reads the loop variable counts only when some value of the range makes
+  the old and new code return different results: `for x in 0..2 {
+  assert_eq!(half(x), 0); }` passes on `x / 2` and `x / 3` and stays
+  `weakly_exposed` (#17829).

@@ -52,9 +52,10 @@ pub(in crate::analysis) use value_contradiction::{
     asserted_operand_separates_change, change_is_invisible_at_receiver,
     change_is_invisible_to_every_assertion, change_is_invisible_with_module_constants,
     every_call_zeroes_a_factor_of_the_product, every_owner_call_separates, fold_owner_body_at,
-    owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
-    reached_tail_pin_operands, return_seam_tail_reached_by_call,
-    returned_tuple_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
+    literal_range_call_may_pin, literal_range_operands_vary, owner_change_visibility,
+    owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
+    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
+    tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
