@@ -4146,10 +4146,16 @@ the generated function fact (pinned to the invocation line), whose before and
 after are the two tails, and whose sinks and oracles are derived from the new
 tail as for any return-value probe. The finding keeps the original probe's
 identity, family and expression. Admission goes through the ordinary
-owner-return pin with no separate evaluator; three readers learn that the
+owner-return pin with no separate evaluator; four readers learn that the
 invocation on the owner's line is the owner's own definition site, not a
 rival: item nesting (module chain and `cfg` gates read from the invocation),
-the module-scope twin check, and the #7985 macro-definer gate on test files.
+the module-scope twin check, the #7985 macro-definer gate on test files, and
+the crate-wide scan for macros that may write the name, which qualified calls
+(`super::add_five(1)`, `crate::add_five(1)`) go through (#19550). When the
+owner macro's transcriber spells the name itself (`pub fn add_five`), that
+spelling is the owner's template and not a rival definition. Item nesting
+reads an `r#` module by its plain name, as the file scopes do. A path through
+an `r#` module (`super::r#type::add_five(1)`) is still not credited.
 Each exemption covers only the invocation that generates the owner; another
 invocation of the same name, a same-named `fn` in the test's scope, or a
 `use` of another item still refuses.
@@ -5377,6 +5383,11 @@ assertions. This repair shares the existing callback without that larger migrati
   `generated_owner_edits_without_a_discriminating_pin_are_not_credited`,
   `an_expandable_item_macro_owner_stays_withheld_and_says_it_was_read`,
   `an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice`;
+  #19550: `a_generated_owner_called_through_super_is_credited`,
+  `a_generated_owner_whose_template_spells_the_name_is_credited`,
+  `a_generated_owner_inside_an_r_module_is_credited`,
+  `a_generated_owner_beside_a_rival_macro_stays_withheld`,
+  `an_assertion_on_another_function_of_the_generated_name_stays_withheld`;
   verdict-corpus case `shape-hostile-macro-defined-owner`.
 - Unit: `syntax::generated_owner_macros::tests`
   (`the_changed_tail_is_the_one_difference_between_two_expansions`,
@@ -5631,10 +5642,15 @@ unmet condition keeps today's reading:
    counted with comment and string contents erased, so prose neither makes a
    test name the owner nor counts as a call the fold did not see (#17956). An
    argument that is a plain name resolves to an integer literal only when the
-   code of the test spells that name exactly twice: as the binder of one
-   immutable `let name = <integer literal>;` whose block is still open at
-   the call, and as the argument. Any other spelling leaves the fold unread
-   (#17956).
+   code of the test spells that name first as the binder of one immutable
+   `let name = <integer literal>;` whose block is still open at every later
+   spelling, and after that only as a whole argument of the one call
+   (`price(a, a)`: as many times as the call's arguments hold the name, in
+   one flat argument list) or as the whole initializer of another plain `let`
+   (`let b = a;`), which is read through to the literal for up to four
+   copies. Any other spelling leaves the fold unread (#17956, #20188), and so
+   does a `let` under a `cfg` attribute, which may be compiled out. A module
+   `const` argument is not resolved.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
