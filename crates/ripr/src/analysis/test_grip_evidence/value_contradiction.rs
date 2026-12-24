@@ -1427,6 +1427,15 @@ fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
 /// with each table column replaced by its cell. `None` when the columns
 /// disagree on the row count or no row runs.
 fn table_runs(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String>>> {
+    // #20229: a local that holds a literal or a column stands for it.
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| {
+            row_argument::through_local(test.body.as_str(), argument)
+                .unwrap_or_else(|| argument.clone())
+        })
+        .collect();
+    let arguments = arguments.as_slice();
     let columns: Vec<Option<Vec<String>>> = arguments
         .iter()
         .map(|argument| {
@@ -1434,6 +1443,8 @@ fn table_runs(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String
                 test.body.as_str(),
                 crate::analysis::syntax::dereferenced_identifier(argument),
             )
+            // #20229: the same rows, read one step further.
+            .or_else(|| row_argument::column(test.body.as_str(), argument))
         })
         .collect();
     let Some(rows) = columns.iter().flatten().map(Vec::len).max() else {
@@ -3556,6 +3567,7 @@ pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
 mod module_const_inline;
 mod owner_fold;
+mod row_argument;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;
