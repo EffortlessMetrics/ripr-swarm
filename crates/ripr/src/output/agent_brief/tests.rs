@@ -624,7 +624,12 @@ fn agent_brief_names_seam_values_as_changed_behavior_to_pin() -> Result<(), Stri
     assert!(!VALUE_BASIS_SOURCE_NOTE.contains("changed code: assert"));
     assert!(VALUE_BASIS_SOURCE_NOTE.contains("current source behavior"));
     assert!(VALUE_BASIS_SOURCE_NOTE.contains("`why_now.reason` is `changed_line_intersects_seam`"));
-    assert!(VALUE_BASIS_SOURCE_NOTE.contains("assert what it does now"));
+    // #20247 review: a brief that mixes a changed-line seam with others, or
+    // names a changed seam by its ID, prints this note, so it asks for the
+    // intended value too.
+    assert!(VALUE_BASIS_SOURCE_NOTE.contains("assert what it is meant to do"));
+    assert!(VALUE_BASIS_SOURCE_NOTE.contains("if it does otherwise, report it"));
+    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("does now"));
     assert!(
         VALUE_BASIS_SOURCE_NOTE.contains("`candidate_values`: inputs or values to assert"),
         "{VALUE_BASIS_SOURCE_NOTE}"

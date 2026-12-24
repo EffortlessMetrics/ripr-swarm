@@ -42,12 +42,13 @@ pub(crate) const VALUE_BASIS_NOTE: &str = "`expression`/`arm_result`: changed co
 /// source's existing value, and a seam asked for by its ID, or chosen for
 /// its owner, its test or its file, is not shown to be changed by the diff.
 /// Calling those values changed code would tell an agent to assert a change
-/// that is not there, so the note calls them the current source's behavior,
-/// which a test asserts as it finds it now, and counts a seam as changed
-/// code only where the brief itself says a changed line reaches it. That
-/// under-claims where such a seam sits on a changed line and never
-/// over-claims.
-pub(crate) const VALUE_BASIS_SOURCE_NOTE: &str = "`expression`/`arm_result`: current source behavior; a seam counts as changed code here only where its `why_now.reason` is `changed_line_intersects_seam`; assert what it does now. `candidate_values`: inputs or values to assert, not all of one kind.";
+/// that is not there, so the note calls them the current source's behavior
+/// and counts a seam as changed code only where the brief itself says a
+/// changed line reaches it. A brief that mixes a changed-line seam with
+/// others, or names a changed seam by its ID, prints this note too, so it
+/// asks for what the code is meant to do and for a report on a mismatch,
+/// like the changed-code note (#20247).
+pub(crate) const VALUE_BASIS_SOURCE_NOTE: &str = "`expression`/`arm_result`: current source behavior; a seam counts as changed code here only where its `why_now.reason` is `changed_line_intersects_seam`; assert what it is meant to do (if it does otherwise, report it). `candidate_values`: inputs or values to assert, not all of one kind.";
 
 #[derive(Clone, Copy)]
 enum WorkingSetEncoding {

@@ -72,7 +72,7 @@ fn block_asks_for_the_intended_value_and_stops_on_a_mismatch() {
     for needle in [
         "pinning what the change is meant to do",
         "not copied from a run",
-        "If the code returns a value the change does not intend",
+        "does not intend, or another test fails, STOP and report it",
         "STOP and report it",
         "do not pin it",
     ] {

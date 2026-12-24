@@ -1923,6 +1923,9 @@ fn pre_call_scope_routes_untracked_files_through_staging_or_explicit_diff() -> R
     // at that block instead of duplicating the routes into every
     // session's tools/list payload.
     for required in [
+        // #20247: the intended value, not whatever the changed code returns.
+        "a new test asserts what the change is meant to do",
+        "if the code does otherwise, report it",
         "By default, like `ripr check`",
         "staged and unstaged tracked edits only",
         "unsaved buffers and untracked files remain outside",

@@ -79,7 +79,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; if the code returns something else, report it instead of asserting it)\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -1292,7 +1292,7 @@ impl Number for u128 {{ {assignment}
                 // The inputs are not written for this boundary, so the label names
                 // the condition (#16390) and then the pre-change value contract.
                 let expected = format!(
-                    "ripr: write the value `score` should return when {condition} after the predicate change (what the change is meant to return; if the code returns something else, report it instead of asserting it)"
+                    "ripr: write the value `score` should return when {condition} after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"
                 );
                 assert!(
                     stub.fill_ins.iter().any(|line| line.as_str() == expected),
@@ -1515,7 +1515,7 @@ impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else 
     // (#16390) and then the pre-change value contract.
     assert!(
         stub.text.contains(
-            "when self != 0 after the predicate change (what the change is meant to return; if the code returns something else, report it instead of asserting it)"
+            "when self != 0 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"
         )
     );
     Ok(())
@@ -1620,7 +1620,7 @@ impl fmt::Display for Level {
         .find(|line| line.starts_with("ripr: write the exact text `"))
         .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
     assert!(
-        label.ends_with(" after the predicate change (what the change is meant to return; if the code returns something else, report it instead of asserting it)"),
+        label.ends_with(" after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"),
         "{label}"
     );
     Ok(())
@@ -3801,22 +3801,25 @@ fn old_predicate_prompt_preserves_existing_written_stub() -> Result<(), String> 
     let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
         return Err("expected inline placement".to_string());
     };
-    let previous = first
-        .text
-        .replace(PREDICATE_CHANGE_HINT, " before the predicate change");
-    if previous == first.text {
-        return Err("fixture must contain the predicate prompt".to_string());
-    }
-    let (head, tail) = PRICE
-        .split_at_checked(offset)
-        .ok_or("invalid placement offset")?;
-    let source = format!("{head}{previous}{tail}");
-    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-    if !second.already_present || second.test_name != first.test_name {
-        return Err(format!(
-            "old predicate prompt would create a duplicate: {}",
-            second.test_name
-        ));
+    // Both earlier endings: the pre-change prompt, and the #17726 one that
+    // asked for what the changed code returns (replaced in #20247).
+    for old_hint in PREVIOUS_PREDICATE_CHANGE_HINTS {
+        let previous = first.text.replace(PREDICATE_CHANGE_HINT, old_hint);
+        if previous == first.text {
+            return Err("fixture must contain the predicate prompt".to_string());
+        }
+        let (head, tail) = PRICE
+            .split_at_checked(offset)
+            .ok_or("invalid placement offset")?;
+        let source = format!("{head}{previous}{tail}");
+        let second =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        if !second.already_present || second.test_name != first.test_name {
+            return Err(format!(
+                "old predicate prompt {old_hint:?} would create a duplicate: {}",
+                second.test_name
+            ));
+        }
     }
     Ok(())
 }
@@ -4178,7 +4181,7 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             stub.text
         );
         assert_eq!(
-            expected.contains("after the predicate change (what the change is meant to return; if the code returns something else, report it instead of asserting it)"),
+            expected.contains("after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"),
             kind == SeamKind::PredicateBoundary,
             "{needle}: {expected}"
         );

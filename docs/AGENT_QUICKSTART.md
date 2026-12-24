@@ -89,8 +89,8 @@ Loop (max 3 rounds per gap):
            Under `open=`, follow a printed `next=ripr context ...` as-is (JSON); skip it after `done=` or `stop=`. Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
 3. WRITE   One focused test next to the related test, pinning what the change is meant to do (from the task or the diff's purpose,
            not copied from a run): assert_eq! on exact values for every changed field, branch and boundary (below, equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
-4. VERIFY  `cargo test <your_test_name>` must pass. If the code returns a value the change does not intend, or another
-           test fails in the full `cargo test` (run it once), STOP and report it (the change may be unintended; do not pin it).
+4. VERIFY  `cargo test <your_test_name>` must pass; run the full `cargo test` once too. If the code returns a value the change
+           does not intend, or another test fails, STOP and report it (the change may be unintended; do not pin it).
            Then run `ripr check --quiet --format agent` once more with the same root, `--base` and `--worktree` on the saved source
            (new files need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
