@@ -1,0 +1,13 @@
+# RIPR-SPEC-0224 family-relevant selection: a local only a raise reads (#20284).
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/tests/python_raised_local.rs::a_value_assertion_does_not_observe_a_message_that_only_a_raise_reads",
+  "crates/ripr/tests/python_raised_local.rs::the_finding_asks_for_an_assertion_on_the_exception",
+  "crates/ripr/tests/python_raised_local.rs::an_exact_message_assertion_still_observes_it",
+  "crates/ripr/tests/python_raised_local.rs::a_text_the_function_may_return_or_store_keeps_its_value_assertion",
+  "crates/ripr/tests/python_raised_local.rs::a_value_that_no_raise_reads_is_not_asked_for_an_exception",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/raised_local.rs",
+]

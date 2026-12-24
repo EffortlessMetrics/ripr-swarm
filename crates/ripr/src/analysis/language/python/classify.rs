@@ -704,7 +704,7 @@ fn classify_change_for_owner_inner<'a>(
     // error-path / boundary / changed-default gates and the `test_oracle`
     // evidence — reads that one selection.
     let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text)
-        .with_owner_source(owner_source, line);
+        .with_owner_source(owner_source, line, old_line_text);
     let mut related_candidates = match related.as_deref_mut() {
         Some(memo) => memo.candidates(owner, all_tests),
         None => related_test_candidates(owner, all_tests),
@@ -3081,10 +3081,26 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Weak,
             StageState::Weak,
             vec![match &other_family_kind {
-                Some(other_kind) if strongest_strength <= OracleStrength::Unknown.rank() => {
-                    python_no_family_relevant_missing_summary(owner, &family, other_kind)
+                // The line is an assignment, so say why its value assertions
+                // do not count (#20284).
+                Some(other_kind)
+                    if focus.feeds_only_a_raise()
+                        && strongest_strength <= OracleStrength::Unknown.rank() =>
+                {
+                    format!(
+                        "Related Python test reaches `{}`, but the changed value leaves it only in a raised exception, and no related assertion is confirmed to pin it there (strongest: `{}`); add an assertion on the caught exception that fails with the old value, such as its exact message.",
+                        owner.name,
+                        other_kind.as_str()
+                    )
                 }
-                _ => python_weak_missing_summary(owner, &family, &strongest_kind),
+                Some(other_kind) if strongest_strength <= OracleStrength::Unknown.rank() => {
+                    python_no_family_relevant_missing_summary(
+                        owner,
+                        focus.observed_family(),
+                        other_kind,
+                    )
+                }
+                _ => python_weak_missing_summary(owner, focus.observed_family(), &strongest_kind),
             }],
         )
     };
@@ -3699,7 +3715,7 @@ fn classify_change_for_owner_inner<'a>(
         match &other_family_kind {
             Some(other_kind) if strongest_strength <= OracleStrength::Unknown.rank() => format!(
                 "No related Python assertion observes the changed {}; the strongest related assertion observes another behavior (`{}`).",
-                family.as_str().replace('_', " "),
+                focus.observed_family().as_str().replace('_', " "),
                 other_kind.as_str()
             ),
             _ => format!(
@@ -4254,7 +4270,7 @@ fn classify_change_for_owner_inner<'a>(
             // none is credited for this change (#5572).
             evidence.push(format!(
                 "test_oracle_shape: no_{}_relevant_assertion ({})",
-                focus.family().as_str(),
+                focus.observed_family().as_str(),
                 test.name
             ));
         } else if candidate.relation.uses_oracle() {
