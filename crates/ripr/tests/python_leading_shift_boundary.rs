@@ -1,5 +1,5 @@
-//! Public-API cases for a boundary change on a parameter the owner shifts
-//! by a constant first (#20310).
+//! Public-API cases for a boundary change on a parameter the owner rebinds
+//! by closed integer arithmetic first (#20310).
 //!
 //! `label(n, unit="B")` runs `n -= 1` before the changed `if n > 1:`. The
 //! compared value is the call's literal minus one, so a call whose shifted
@@ -98,7 +98,7 @@ fn verdict(setup: &[&str], test: &str) -> Result<String, String> {
 #[test]
 fn a_leading_constant_shift_places_the_call_value() -> Result<(), String> {
     // Off the boundary after the shift: the test passes before and after.
-    let weak: [(&str, &[&str], &str); 5] = [
+    let weak: [(&str, &[&str], &str); 9] = [
         ("above the bound", &["n -= 1"], "assert label(5) == \"one\""),
         ("below the bound", &["n -= 1"], "assert label(1) == \"0B\""),
         (
@@ -116,6 +116,22 @@ fn a_leading_constant_shift_places_the_call_value() -> Result<(), String> {
             &["\"\"\"Label a size.\"\"\"", "n -= 1"],
             "assert label(5) == \"one\"",
         ),
+        ("a scaled value", &["n *= 2"], "assert label(5) == \"one\""),
+        (
+            "a plain assignment",
+            &["n = n * 3 - 1"],
+            "assert label(5) == \"one\"",
+        ),
+        (
+            "a clamp above the bound",
+            &["n = max(0, min(n, 100)) // 10"],
+            "assert label(55) == \"one\"",
+        ),
+        (
+            "a clamp below the bound",
+            &["n = max(0, min(n, 100)) // 10"],
+            "assert label(-7) == \"0B\"",
+        ),
     ];
     for (name, setup, test) in weak {
         assert_eq!(verdict(setup, test)?, "weakly_exposed", "{name}");
@@ -128,6 +144,16 @@ fn a_leading_constant_shift_places_the_call_value() -> Result<(), String> {
             "assert label(2) == \"1B\"",
         ),
         ("an added constant", "n += 2", "assert label(-1) == \"1B\""),
+        (
+            "a floor division",
+            "n = n // 5",
+            "assert label(7) == \"1B\"",
+        ),
+        (
+            "a floor division of a negative value",
+            "n = -n // 2",
+            "assert label(-2) == \"1B\"",
+        ),
     ] {
         assert_eq!(verdict(&[setup], test)?, "exposed", "{name}");
     }
@@ -138,8 +164,18 @@ fn a_leading_constant_shift_places_the_call_value() -> Result<(), String> {
 fn any_other_rebinding_keeps_the_existing_reading() -> Result<(), String> {
     // The reader computes none of these values, so the verdict is the one
     // main already gives: the oracle verdict with its named limitation.
-    let unread: [(&str, &[&str], &str); 6] = [
-        ("a scaled value", &["n *= 2"], "assert label(5) == \"one\""),
+    let unread: [(&str, &[&str], &str); 8] = [
+        ("a power", &["n **= 2"], "assert label(5) == \"one\""),
+        (
+            "a true division",
+            &["n = n / 2"],
+            "assert label(5) == \"one\"",
+        ),
+        (
+            "a call the reader does not know",
+            &["n = round(n)"],
+            "assert label(5) == \"one\"",
+        ),
         (
             "a second rebinding",
             &["n -= 1", "n += 0"],

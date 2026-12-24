@@ -11,4 +11,6 @@ code = [
 fixtures = [
   "fixtures/python_leading_shift_off_boundary",
   "fixtures/python_leading_shift_on_boundary_control",
+  "fixtures/python_leading_arithmetic_rebind_off_boundary",
+  "fixtures/python_leading_arithmetic_rebind_on_boundary_control",
 ]

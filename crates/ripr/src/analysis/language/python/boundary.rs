@@ -161,8 +161,8 @@ pub(super) enum BoundaryActivation {
     /// the boundary (#15287). Unlike `Unresolved`, the activating input is
     /// test-side text the analysis failed to read, not owner-internal state,
     /// so the finding fails closed; no repair target is named because the
-    /// unread input may already sit on the boundary. A call value that a
-    /// leading constant shift moves off the changed comparison fails closed
+    /// unread input may already sit on the boundary. A call value that
+    /// leading integer arithmetic moves off the changed comparison fails closed
     /// the same way (#20310): the call value is not the compared value, so
     /// no repair target is named either.
     UnreadInput,
@@ -565,11 +565,11 @@ fn boundary_evidence_from_test_calls(
                 // (#15287), still without naming a repair target.
                 // A changed `!=` comparison is credited only on a read
                 // difference, so it fails closed here too.
-                // #20310: a leading `name -= K` is closed arithmetic. When
-                // every call's shifted value gives the old and the new
-                // comparison the same result, no call is placed where the
-                // edit shows, so the finding fails closed like an unread
-                // input, still without naming a repair target.
+                // #20310: a leading `name -= K` or `name = name * scale` is
+                // closed arithmetic. When every call's computed value gives
+                // the old and the new comparison the same result, no call is
+                // placed where the edit shows, so the finding fails closed
+                // like an unread input, still without naming a repair target.
                 let shifted_off_boundary = !gaps
                     && !unread_inputs
                     && leading_shift::every_row_agrees(
@@ -591,7 +591,7 @@ fn boundary_evidence_from_test_calls(
                     observed_values: Vec::new(),
                     reason: if shifted_off_boundary {
                         format!(
-                            "`{}` shifts `{operand}` by a constant before `{condition}`, and the old and new comparison give the same result for every call's value",
+                            "`{}` rebinds `{operand}` to integer arithmetic over the call's values before `{condition}`, and the old and new comparison give the same result for every call",
                             owner.name
                         )
                     } else {

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: the leading-rebinding boundary reading now also covers a scaled or clamped parameter. With `percent = max(0, min(percent, 100)) * scale` ahead of `if percent > 50:` changed to `>=`, `assert tier(5, 2) == "low"` passes on both versions and reads `weakly_exposed`; `tier(5, 10)`, which the edit does change, keeps `exposed`. The right-hand side may use integer literals, parameters the function never rebinds, `+`, `-`, `*`, `//` and `min`, `max`, `abs`; anything else keeps the previous reading (#20310).
