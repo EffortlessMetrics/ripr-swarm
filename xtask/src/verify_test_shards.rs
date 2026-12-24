@@ -962,6 +962,7 @@ fn check_retained_producer(
     let expected = serde_json::json!([
         "build",
         "--locked",
+        "--offline",
         "-p",
         "ripr",
         "--bin",

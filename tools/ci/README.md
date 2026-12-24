@@ -6,9 +6,13 @@ checkout, attempt and build settings. Every `read` and `verify-product` verifies
 the complete default product against `PACKED_PRODUCER` without compilation.
 
 Workspace features can change the CLI at the same path. Before Nextest restores
-it, the producer freezes the distinct `cargo build --locked -p ripr --bin ripr`
+it, the producer freezes the distinct `cargo build --locked --offline -p ripr --bin ripr`
 product with Cargo units, digest, command, exit and duration. SARIF, mixed-language,
-pilot and both scoreboard tests use this copy. The standalone harness builds its own.
+pilot and both scoreboard tests use this copy. The standalone Guide harness
+checks that package selection, the checkout, native dependencies and exact
+bytes before passing the same path to both standalone compiles. It retains the
+archive, inventory, execution and missing-helper checks. A missing or stale
+packed CLI fails the reader. Outside the packed job Cargo selects the candidate.
 
 `run-packed-partitions.sh parallel` overlays the original checkout path inside two
 private mount and PID namespaces. Hosted sudo sets up the mounts. Both readers

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import sys
 import shutil
@@ -60,7 +61,7 @@ def subject():
     return dict(build_settings=settings, cargo_configs=configs, event=os.environ.get("GITHUB_EVENT_NAME", ""),
                 plan_digest=os.environ["RIPR_PLAN_DIGEST"], tree=output("git", "rev-parse", "HEAD^{tree}"),
                 cargo=output("cargo", "--version"),
-                repository=os.environ["GITHUB_REPOSITORY"], run=os.environ["GITHUB_RUN_ID"],
+                repository=os.environ["GITHUB_REPOSITORY"], run=os.environ["GITHUB_RUN_ID"], job=os.environ["GITHUB_JOB"],
                 attempt=os.environ["GITHUB_RUN_ATTEMPT"], checkout=checkout_id(),
                 workspace=str(Path.cwd()), library_path=os.environ.get("LD_LIBRARY_PATH", ""), rustc=output("rustc", "-vV"))
 
@@ -99,6 +100,10 @@ def dynamic_libraries(bins):
     executables.add(ROOT / "ripr")
     for group in build["non-test-binaries"].values():
         executables.update(Path(build["target-directory"]) / row["path"] for row in group if row["kind"] == "bin-exe")
+    return resolved_libraries(executables)
+
+
+def resolved_libraries(executables):
     paths = set()
     for executable in sorted(executables):
         libs = subprocess.run(["ldd", str(executable)], text=True, capture_output=True)
@@ -115,6 +120,13 @@ def dynamic_libraries(bins):
 
 def fail(error):
     raise error
+
+
+def file_identity(path):
+    metadata = path.stat()
+    require(stat.S_ISREG(metadata.st_mode), f"unsupported product file: {path}")
+    return {"sha256": digest(path), "mode": stat.S_IMODE(metadata.st_mode),
+            "resolved": str(path.resolve(strict=True))}
 
 
 def snapshot(libraries):
@@ -137,12 +149,7 @@ def snapshot(libraries):
     files = product_paths | set(map(Path, libraries)) | {
         GRAPH, BINS, Path(nx), Path("Cargo.lock"), Path(".config/nextest.toml")
     }
-    identities = {}
-    for path in sorted(files):
-        metadata = path.stat()
-        require(stat.S_ISREG(metadata.st_mode), f"unsupported product file: {path}")
-        identities[str(path)] = {"sha256": digest(path), "mode": stat.S_IMODE(metadata.st_mode),
-                                 "resolved": str(path.resolve(strict=True))}
+    identities = {str(path): file_identity(path) for path in sorted(files)}
     return {"subject": subject(), "files": identities}
 
 
@@ -188,7 +195,7 @@ def prepared_cli(units, manifest):
 # Workspace feature unification changes dependency features even if the CLI
 # target, profile, path and direct features all agree. Run the package selector
 # itself once and freeze its bytes before Nextest restores the workspace CLI.
-PACKAGE_ARGS = ["build", "--locked", "-p", "ripr", "--bin", "ripr", "--message-format=json-render-diagnostics"]
+PACKAGE_ARGS = ["build", "--locked", "--offline", "-p", "ripr", "--bin", "ripr", "--message-format=json-render-diagnostics"]
 
 
 def package_cli(cargo):
@@ -310,10 +317,45 @@ esac
         print(f"producer={digest(MANIFEST)}", file=out)
 
 
-def validate_product():
+def read_producer():
     payload = MANIFEST.read_bytes()
     require(hashlib.sha256(payload).hexdigest() == os.environ["PACKED_PRODUCER"], "unexpected packed producer")
-    manifest = json.loads(payload)
+    return json.loads(payload)
+
+
+def select_guide():
+    """Verify the packed package selector inside a test, without running a build."""
+    require(os.environ.get("RIPR_PACKED_TEST_PARTITION") in {"1", "2"}, "not a packed reader")
+    require("RIPR_GUIDE_CANDIDATE_BINARY" not in os.environ, "conflicting guide candidate")
+    manifest = read_producer()
+    current = subject()
+    # Nextest adds search directories to LD_LIBRARY_PATH. Check what this
+    # process will actually load against the producer's native dependencies.
+    expected = manifest["subject"].copy()
+    del current["library_path"], expected["library_path"]
+    require(current == expected, "foreign packed guide subject")
+    require(file_identity(GRAPH) == manifest["files"][str(GRAPH)], "changed Cargo graph")
+    package = manifest["package_cli"]
+    check_package_cli(package, manifest)
+    frozen = ROOT / "ripr"
+    path = str(Path.cwd() / frozen)
+    require(os.environ["RIPR_TEST_BINARY"] == path and str(frozen.resolve(strict=True)) == path
+            and os.environ["RIPR_PACKED_CLI_SHA256"] == package["sha256"], "foreign packed CLI")
+    for library in resolved_libraries({frozen}):
+        require(library in manifest["native_libraries"]
+                and file_identity(Path(library)) == manifest["files"][library], "changed package runtime")
+    guide = runpy.run_path(str(Path(__file__).with_name("guide-help.py")))
+    units = [u for u in package["units"] if u["executable"]]
+    require(len(units) == 1, "ambiguous guide executable")
+    guide["validate_artifact"](Path.cwd(), units[0])
+    context = guide["source_context"](Path.cwd())
+    require((context["head"], context["tree"]) == (current["checkout"], current["tree"]),
+            "guide source changed")
+    return path
+
+
+def validate_product():
+    manifest = read_producer()
     original = manifest.copy()
     full_library(original.pop("ripr_library_cfgs"))
     cli, package = original.pop("cli"), original.pop("package_cli")
@@ -381,6 +423,7 @@ if __name__ == "__main__":
     modes.add_parser("check-source")
     modes.add_parser("produce")
     modes.add_parser("verify-product")
+    modes.add_parser("select-guide")
     reader = modes.add_parser("read")
     reader.add_argument("partition", choices=["1", "2"])
     reader.add_argument("operation", choices=["list", "all", "run"])
@@ -389,6 +432,8 @@ if __name__ == "__main__":
         print(checkout_id())
     elif args.mode == "produce":
         produce()
+    elif args.mode == "select-guide":
+        print(select_guide())
     elif args.mode == "verify-product":
         validate_product()
     else:

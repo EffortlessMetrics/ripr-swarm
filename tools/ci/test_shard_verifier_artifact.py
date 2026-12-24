@@ -474,7 +474,11 @@ class PackedNextest(unittest.TestCase):
         (self.cwd / ".config/nextest.toml").touch()
         (self.cwd / ".gitignore").write_text("/target/\n")
         (self.cwd / "Cargo.lock").touch()
+        (self.cwd / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.0"\n')
+        (self.cwd / "crates/ripr").mkdir(parents=True)
+        (self.cwd / "crates/ripr/Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
         self.env = dict(PATH=f"{self.tools}:{os.defpath}", HOME=str(root), RUNNER_TEMP=str(root),
+                        GITHUB_JOB="rust-test-shard", GITHUB_WORKSPACE=str(self.cwd), CARGO_PROFILE_DEV_DEBUG="0",
                         GITHUB_OUTPUT=str(root / "output"), GITHUB_REPOSITORY="fixture/repo",
                         GITHUB_RUN_ID="17", GITHUB_RUN_ATTEMPT="2", RIPR_PLAN_DIGEST="a" * 64,
                         GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(root / "event"),
@@ -496,6 +500,14 @@ class PackedNextest(unittest.TestCase):
                 "rust-build-meta":{"target-directory":str(target), "build-script-out-dirs":{}, "linked-paths":{},
                                    "non-test-binaries":{"pkg":[{"kind":"bin-exe", "path":f"debug/{bin}"}
                                                                for bin in ("ripr", "xtask")]}}}
+        package_id = "path+" + (self.cwd / "crates/ripr").as_uri() + "#0.1.0"
+        graph["packages"][0]["id"] = package_id
+        bins["rust-binaries"]["ripr"]["package-id"] = package_id
+        for unit in units:
+            unit["package_id"] = package_id
+        units[-1]["target"].update(crate_types=["bin"], src_path=str(self.cwd / "crates/ripr/src/main.rs"))
+        units[-1]["profile"].update(opt_level="0", debuginfo=0, debug_assertions=True, overflow_checks=True)
+        units[-1]["filenames"] = [str(cli)]
         (root / "graph").write_text(json.dumps(graph))
         # Same direct CLI features, different dependency resolution and CLI bytes.
         dep = dict(units[1], package_id="dep", executable=None, profile=dict(test=False), features=[])
@@ -506,7 +518,7 @@ class PackedNextest(unittest.TestCase):
         (root / "inventory").write_text(json.dumps(bins))
         self.calls = root / "calls"
         self.calls.touch()
-        (self.tools / "rustc").write_text("#!/bin/sh\necho rustc-fixture\n")
+        (self.tools / "rustc").write_text("#!/bin/sh\necho rustc 1.100.0 fixture\n")
         (self.tools / "ldd").write_text("#!/bin/sh\nexit 0\n")
         (self.tools / "cargo").write_text('''#!/bin/sh
 case "$*" in
@@ -534,6 +546,57 @@ esac
         result = subprocess.run([sys.executable, "-I", str(SCRIPT.with_name("packed-nextest.py")), *args],
                                 cwd=self.cwd, env={**self.env, **env}, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
+        return result.stdout
+
+    def test_guide_uses_only_the_exact_locked_offline_package(self):
+        self.invoke("produce")
+        package = self.prepared / "ripr"
+        manifest = self.prepared / "producer.json"
+        initial = manifest.read_bytes()
+        self.env.update(PACKED_PRODUCER=hashlib.sha256(initial).hexdigest(),
+                        RIPR_PACKED_TEST_PARTITION="2", RIPR_TEST_BINARY=str(package),
+                        RIPR_PACKED_CLI_SHA256=hashlib.sha256(package.read_bytes()).hexdigest())
+        calls = self.calls.read_bytes()
+        self.assertEqual(self.invoke("select-guide", LD_LIBRARY_PATH=str(self.cwd / "target/debug")).strip(),
+                         str(package))
+        self.assertEqual(package.read_bytes(), b"package")
+        self.assertEqual((self.cwd / "target/debug/ripr").read_bytes(), b"workspace")
+        for key, value in [("RIPR_TEST_BINARY", str(self.cwd / "target/debug/ripr")),
+                           ("RIPR_PACKED_CLI_SHA256", "a" * 64), ("RIPR_PACKED_TEST_PARTITION", ""),
+                           ("GITHUB_JOB", "foreign"), ("GITHUB_RUN_ATTEMPT", "3"),
+                           ("GITHUB_REPOSITORY", "other/repo"), ("GITHUB_SHA", "3" * 40),
+                           ("PACKED_PRODUCER", "c" * 64), ("RIPR_PLAN_DIGEST", "b" * 64)]:
+            with self.subTest(key=key):
+                self.invoke("select-guide", ok=False, **{key: value})
+        for mutation in ("online", "other-source", "other-profile", "shadow-lib"):
+            changed = json.loads(initial)
+            cli = changed["package_cli"]
+            unit = next(u for u in cli["units"] if u["executable"])
+            if mutation == "online":
+                cli["cargo_argv"].remove("--offline")
+            elif mutation == "other-source":
+                unit["target"]["src_path"] += ".other"
+            elif mutation == "other-profile":
+                unit["profile"]["opt_level"] = "3"
+            else:
+                (self.tools / "ldd").write_text("#!/bin/sh\necho 'lib.so => /tmp/foreign (0x1)'\n")
+            manifest.write_text(json.dumps(changed))
+            self.invoke("select-guide", ok=False, PACKED_PRODUCER=hashlib.sha256(manifest.read_bytes()).hexdigest())
+        manifest.write_bytes(initial)
+        (self.tools / "ldd").write_text("#!/bin/sh\nexit 0\n")
+        for path in [self.cwd / "Cargo.lock", self.prepared / "cargo.json", package]:
+            original, stamp = path.read_bytes(), path.stat()
+            path.chmod(0o700)
+            path.write_bytes(original + b"!")
+            path.chmod(stamp.st_mode)
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.invoke("select-guide", ok=False)
+            path.chmod(0o700)
+            path.write_bytes(original)
+            path.chmod(stamp.st_mode)
+        package.unlink()
+        self.invoke("select-guide", ok=False)
+        self.assertEqual(self.calls.read_bytes(), calls)
 
     def test_refuses_partial_library_even_with_nominally_full_environment(self):
         self.invoke("produce", ok=False, RIPR_LIB_TEST_AREAS="cli")
@@ -579,7 +642,7 @@ esac
                 self.assertEqual(before.st_ino != image.stat().st_ino, operation == "run")
         calls = self.calls.read_text().splitlines()
         self.assertEqual(len(calls), 7)
-        self.assertEqual(calls[0], "build --locked -p ripr --bin ripr --message-format=json-render-diagnostics")
+        self.assertEqual(calls[0], "build --locked --offline -p ripr --bin ripr --message-format=json-render-diagnostics")
         self.assertIn("test --no-run", calls[1])
         self.assertTrue(all("--cargo-metadata " in c and "--binaries-metadata " in c for c in calls[2:]))
         self.assertEqual(json.loads((self.prepared / "producer.json").read_bytes())["package_cli"]["units"][0]["features"], [])

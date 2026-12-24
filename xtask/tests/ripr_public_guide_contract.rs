@@ -876,6 +876,45 @@ const PORTABLE_TESTS: &[&str] = &[
     "help_route_typos_name_the_route_that_works",
 ];
 
+#[cfg(target_os = "linux")]
+#[test]
+fn packed_guide_requires_the_verified_package_without_a_cargo_fallback() -> Result<(), String> {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+    let scratch = ripr_help::Scratch::new("packed-guide-selector")?;
+    let root = scratch.0.canonicalize().map_err(|e| e.to_string())?;
+    let prepared = root.join("target/nextest/ci/prepared");
+    std::fs::create_dir_all(&prepared).map_err(|e| e.to_string())?;
+    let binary = prepared.join("ripr");
+    std::fs::write(&binary, "package").map_err(|e| e.to_string())?;
+    let select = |stdout: String, code: i32| {
+        ripr_help::packed_candidate_using(&root, |command| {
+            assert_eq!(command.get_program(), "python3");
+            assert_eq!(command.get_current_dir(), Some(root.as_path()));
+            let script = root.join("tools/ci/packed-nextest.py");
+            assert!(command.get_args().eq([
+                std::ffi::OsStr::new("-I"),
+                script.as_os_str(),
+                std::ffi::OsStr::new("select-guide"),
+            ]));
+            Ok(Output {
+                status: ExitStatus::from_raw(code << 8),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            })
+        })
+    };
+    let path = format!("{}\n", binary.display());
+    assert_eq!(select(path.clone(), 0)?, binary);
+    assert!(select(path.clone(), 1).is_err());
+    assert!(select(String::new(), 0).is_err());
+    assert!(select(format!("{}\n", root.join("target/debug/ripr").display()), 0).is_err());
+    assert!(select(path.repeat(2), 0).is_err());
+    std::fs::remove_file(&binary).map_err(|e| e.to_string())?;
+    assert!(select(path, 0).is_err());
+    Ok(())
+}
+
 /// Total budget for the packaged help-harness test's child steps (#19806).
 const HELP_HARNESS_BUDGET: std::time::Duration = std::time::Duration::from_mins(20);
 
@@ -919,9 +958,14 @@ fn help_harness_stays_out_of_the_package_and_runs_every_case_standalone() -> Res
     let executable = scratch
         .0
         .join(format!("help-tests{}", std::env::consts::EXE_SUFFIX));
-    candidate_binary_using(deadline.runner("candidate build"))?;
+    let candidate = candidate_binary_using(deadline.runner("candidate build"))?;
     require_success(
-        compile_portable(&package, &executable, deadline.runner("standalone compile"))?,
+        compile_portable(
+            &package,
+            &candidate,
+            &executable,
+            deadline.runner("standalone compile"),
+        )?,
         "standalone help compile",
     )?;
     let mut list = std::process::Command::new(&executable);
@@ -969,7 +1013,12 @@ fn help_harness_stays_out_of_the_package_and_runs_every_case_standalone() -> Res
     let broken = scratch
         .0
         .join(format!("broken-tests{}", std::env::consts::EXE_SUFFIX));
-    let output = compile_portable(&package, &broken, deadline.runner("broken-helper compile"))?;
+    let output = compile_portable(
+        &package,
+        &candidate,
+        &broken,
+        deadline.runner("broken-helper compile"),
+    )?;
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     if output.status.success() || broken.exists() || !diagnostic.contains("help_contract.rs") {
         return Err(format!(
