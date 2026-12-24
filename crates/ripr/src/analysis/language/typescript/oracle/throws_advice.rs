@@ -92,6 +92,36 @@ pub(crate) fn throws_advice_form<'a>(
     found.unwrap_or(ThrowsAdviceForm::Jest)
 }
 
+/// Next step when the payload pins the change but its callback runs another
+/// function (#19535).
+pub(crate) fn payload_callback_mismatch_recommendation(
+    owner_name: &str,
+    form: ThrowsAdviceForm,
+    discriminator: &str,
+) -> String {
+    let call_owner = match form {
+        ThrowsAdviceForm::Jest => {
+            format!(
+                "assert the thrown error of a call of `{owner_name}` with `expect(() => {owner_name}(...)).toThrow(...)`"
+            )
+        }
+        ThrowsAdviceForm::NodeAssert => format!(
+            "assert the thrown error of a call of `{owner_name}` in the `assert.throws` / `assert.rejects` callback"
+        ),
+        ThrowsAdviceForm::Ava => format!(
+            "assert the thrown error of a call of `{owner_name}` in the `t.throws` / `t.throwsAsync` callback"
+        ),
+        ThrowsAdviceForm::Other => {
+            format!(
+                "assert the thrown error of a call of `{owner_name}` in the related error assertion"
+            )
+        }
+    };
+    format!(
+        "TypeScript preview advisory: the error assertion's callback does not call the edited function `{owner_name}`, so broad error evidence does not establish the missing check `{discriminator}`; {call_owner} and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available."
+    )
+}
+
 /// The next step for a `broad_error` oracle, in the runner's own form.
 pub(crate) fn broad_error_recommendation(form: ThrowsAdviceForm, discriminator: &str) -> String {
     let pin = match form {

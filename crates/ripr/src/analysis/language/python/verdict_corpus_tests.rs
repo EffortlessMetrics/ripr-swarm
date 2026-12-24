@@ -1233,7 +1233,8 @@ fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Resu
 fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<(), String> {
     // `def patch` defines a method; it writes no namespace, so the module's
     // `unittest` import still holds and rule 12 credits (#7567). A module
-    // scope `patch(...)` call can rebind it and still withholds.
+    // scope call to mock's `patch` can rebind it and still withholds; a
+    // `patch(...)` that no import can bind to mock writes nothing (#18112).
     let module = |helper: &str| {
         format!(
             "import unittest\n\n{helper}\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n"
@@ -1246,6 +1247,12 @@ fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<()
         ExposureClass::Exposed
     );
     assert_ne!(
+        fee_class(&module(
+            "from unittest.mock import patch\npatch(\"tests.test_fee.unittest\", None)"
+        ))?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
         fee_class(&module("patch(\"tests.test_fee.unittest\", None)"))?,
         ExposureClass::Exposed
     );
@@ -3422,6 +3429,17 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let unimported_dataclass = format!(
         "@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
     );
+    // #19745: a statement that also binds the decorator's name to another
+    // module or name (`import dataclasses, local_wrappers as dataclasses`,
+    // `from dataclasses import dataclass, field as dataclass`) binds it last
+    // to that other value. The name form is also stopped by the renamed
+    // `dataclasses` import check; the module form only by this one.
+    let mixed_module_alias = format!(
+        "import dataclasses, local_wrappers as dataclasses\n\n\n@dataclasses.dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let mixed_name_alias = format!(
+        "from dataclasses import dataclass, field as dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
     let conditional_redefinition = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        def __init__(self, retries=3):\n            self.retries = 0\n";
     for (owner, line) in [
         (with_new, 7),
@@ -3463,6 +3481,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (class_walrus.as_str(), 9),
         (wildcard_dataclass.as_str(), 10),
         (unimported_dataclass.as_str(), 6),
+        (mixed_module_alias.as_str(), 9),
+        (mixed_name_alias.as_str(), 9),
     ] {
         let finding = classify_finding_with_source(
             owner,
@@ -3876,10 +3896,17 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
         "        config = Config(retries=-1); config.check()\n",
         "        Config(retries=-1)()\n",
         "        config = Config(retries=-1)()\n",
+        "        Config(retries=[0][::0])\n",
+        "        Config(retries=limits.retries)\n",
+        "        Config(*values)\n",
+        "        Config(**values)\n",
     ];
     let credited = [
         "        Config(retries=-1)\n",
         "        config = Config(retries=-1)\n",
+        "        config: Config = Config(retries=-1)\n",
+        "        Config(retries=retries)\n",
+        "        Config(-1, [1, 2], {\"k\": (1.5, None)})\n",
         "        Config(\n            retries=-1,\n        )\n",
     ];
     for (owner, line) in [(dataclass, 10), (init, 5)] {
@@ -3904,6 +3931,96 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
                 Some("strong_oracle_observes_constructor_call"),
                 "{body}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// #20167: another item on the `with` line runs before the body and can
+/// raise the expected error itself, so the class-build credit needs a header
+/// that lists the exception assertion alone. An `as` binding keeps it.
+#[test]
+fn another_with_item_gets_no_constructor_raise_credit() -> Result<(), String> {
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let raises = "pytest.raises(ValueError, match=\"retries must be non-negative\")";
+    let withheld = [
+        format!("{raises}, open(check_retries(-1))"),
+        format!("open(check_retries(-1)), {raises}"),
+        format!("{raises}, guard"),
+        format!("{raises} as err, guard()"),
+    ];
+    let credited = [raises.to_string(), format!("{raises} as err")];
+    for (header, expected) in withheld
+        .iter()
+        .map(|header| (header, false))
+        .chain(credited.iter().map(|header| (header, true)))
+    {
+        let test = test_module(
+            imports,
+            &format!("def test_negative():\n    with {header}:\n        Config(retries=-1)\n"),
+        );
+        let finding = classify_finding_with_source(init, 5, old, &test, false, Some(init))?;
+        let credited =
+            finding.alignment_reason.as_deref() == Some("strong_oracle_observes_constructor_call");
+        assert_eq!(credited, expected, "{header}");
+        let class = if expected {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(finding.class, class, "{header}");
+    }
+    Ok(())
+}
+
+/// #19746 item 5: a comparison of the raised error after the `with` block
+/// (rule 14) is not part of the exception body, so it neither hides the body
+/// from the constructor raise credit nor counts as a call in it. A call
+/// result passed to the constructor still withholds.
+#[test]
+fn a_comparison_after_the_with_block_keeps_the_constructor_raise_credit() -> Result<(), String> {
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let compared = |body: &str| {
+        test_module(
+            imports,
+            &format!(
+                "def test_negative():\n    with pytest.raises(ValueError) as err:\n{body}    assert str(err.value) == \"retries must be non-negative\"\n"
+            ),
+        )
+    };
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &compared("        Config(retries=-1)\n"),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_eq!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+        for body in [
+            "        Config(retries=int(\"-1\"))\n",
+            "        check_retries(-1); Config(retries=-1)\n",
+        ] {
+            let finding = classify_finding_with_source(
+                owner,
+                line,
+                old,
+                &compared(body),
+                false,
+                Some(owner),
+            )?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
         }
     }
     Ok(())

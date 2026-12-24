@@ -15,6 +15,7 @@
 //!   assertion can be skipped ([`result_local_mutated`],
 //!   [`assertion_runs_after_bind`]).
 
+use super::discriminators::top_level_python_segments;
 use super::guard_activation::leading_whitespace;
 use super::related_tests::{is_python_identifier_char, python_text_hides_code};
 use super::sink_alignment::blank_quoted_strings;
@@ -70,6 +71,15 @@ pub(super) fn changed_result_selectors(
     let start_nesting = owner_source
         .map(|source| nesting_before(source, owner.start_line, line))
         .unwrap_or_default();
+    // #18735: a list literal the owner returns as written names its changed
+    // elements by index. Any other list keeps the whole-result reading below.
+    if start_nesting.is_empty()
+        && let Some(source) = owner_source
+        && let Some(selectors) =
+            returned_list_index_selectors(source, owner, line, line_text, old_line_text)
+    {
+        return Some(selectors);
+    }
     let mut selectors = match old_line_text {
         Some(old) => changed_line_selectors(line_text, old, &start_nesting),
         None => line_selectors_in(line_text, &start_nesting),
@@ -120,22 +130,39 @@ pub(super) fn changed_result_selectors(
         && let Some(source) = owner_source
     {
         let mut nesting = scan_line(line_text, &start_nesting).1;
-        let later: Vec<(&str, Nesting)> = source
+        let may_write_selectors = owner_writes_selectors(source, owner);
+        let later: Vec<ScannedLaterLine<'_>> = source
             .lines()
             .enumerate()
             .skip(line)
             .take_while(|(index, _)| *index < owner.end_line)
             .map(|(_, text)| {
                 let at_start = nesting.clone();
-                nesting = scan_line(text, &at_start).1;
-                (text, at_start)
+                let (writes, next) = scan_line(text, &at_start);
+                nesting = next;
+                ScannedLaterLine {
+                    text,
+                    at_start,
+                    writes: if may_write_selectors {
+                        writes
+                    } else {
+                        Vec::new()
+                    },
+                }
             })
             .collect();
+        // One `(text, nesting)` row per owner line; slice suffixes without
+        // re-cloning nesting on every inner-loop iteration (#18735).
+        let later_lines: Vec<(&str, Nesting)> = later
+            .iter()
+            .map(|line| (line.text, line.at_start.clone()))
+            .collect();
         if is_condition_line(line_text) {
-            push_unique(&mut selectors, branch_selectors(line_text, &later));
+            push_unique(&mut selectors, branch_selectors(line_text, &later_lines));
         } else if let Some(name) = assigned_name(line_text) {
             let depth = indentation(line_text);
-            for (offset, (text, at_start)) in later.iter().enumerate() {
+            for (offset, later_line) in later.iter().enumerate() {
+                let text = later_line.text;
                 // #18742: a later plain rebinding at the same or an outer
                 // depth replaces the changed value; nothing after it reads it.
                 // A rebinding that reads the name (`code = int(code)`)
@@ -149,24 +176,36 @@ pub(super) fn changed_result_selectors(
                     break;
                 }
                 if indentation(text) == depth && !is_condition_line(text) {
-                    let overwritten = line_selectors_in(text, at_start);
+                    let overwritten = line_selectors_in(text, &later_line.at_start);
                     selectors.retain(|selector| !overwritten.contains(selector));
                 }
                 if is_condition_line(text)
                     && super::module_constants::mentions_identifier(text, name)
                 {
-                    push_unique(&mut selectors, branch_selectors(text, &later[offset + 1..]));
+                    push_unique(
+                        &mut selectors,
+                        branch_selectors(text, &later_lines[offset + 1..]),
+                    );
                 }
-                for (selector, wrapped) in
-                    selectors_whose_value_reads_name(text, at_start, &later[offset + 1..], name)
-                {
+                for (selector, wrapped) in selectors_whose_value_reads_name_from_writes(
+                    &later_line.writes,
+                    &later_lines[offset + 1..],
+                    name,
+                ) {
                     // A wrapped store that a later plain store into the same
                     // key replaces before any exit never reaches the result
                     // (#19881 review), by the same scan that drops a replaced
                     // key of the changed line itself.
                     if wrapped
-                        && replaced_later(source, owner, line + offset + 1, text, None, at_start)
-                            .contains(&selector)
+                        && replaced_later(
+                            source,
+                            owner,
+                            line + offset + 1,
+                            text,
+                            None,
+                            &later_line.at_start,
+                        )
+                        .contains(&selector)
                     {
                         continue;
                     }
@@ -329,7 +368,7 @@ fn enclosed_by_try_or_with(source: &str, owner: &PythonOwner, line: usize, depth
         .collect();
     for text in before.iter().rev() {
         let code = text.trim_start();
-        if code.is_empty() || code.starts_with('#') || indentation(text) >= current {
+        if code.is_empty() || code.starts_with('#') || indentation(text) > current {
             continue;
         }
         current = indentation(text);
@@ -573,29 +612,27 @@ fn is_lambda_keyword_at(line: &str, at: usize) -> bool {
 /// selector's value. Its text is the string-masked copy, and the name must
 /// be a load of the local: a string literal that spells it, an attribute
 /// (`self.mode`) and a keyword of a call (`dict(mode=1)`) read nothing.
-fn selectors_whose_value_reads_name(
-    line: &str,
-    at_start: &Nesting,
+fn selectors_whose_value_reads_name_from_writes(
+    writes: &[(String, String)],
     following: &[(&str, Nesting)],
     name: &str,
 ) -> Vec<(String, bool)> {
-    let writes = scan_line(line, at_start).0;
     let mut found: Vec<(String, bool)> = Vec::new();
     for (selector, value) in writes {
-        let open = open_bracket_depth(&value);
+        let open = open_bracket_depth(value);
         let (reads, wrapped) = if open == 0 {
             (
-                super::module_constants::mentions_identifier(&value, name),
+                super::module_constants::mentions_identifier(value, name),
                 false,
             )
         } else {
             (
-                loads_name(&wrapped_value_text(&value, open, following), name),
+                loads_name(&wrapped_value_text(value, open, following), name),
                 true,
             )
         };
-        if reads && !found.iter().any(|(known, _)| *known == selector) {
-            found.push((selector, wrapped));
+        if reads && !found.iter().any(|(known, _)| known == selector) {
+            found.push((selector.clone(), wrapped));
         }
     }
     found
@@ -633,6 +670,14 @@ fn wrapped_value_text(first: &str, mut depth: usize, following: &[(&str, Nesting
         }
     }
     text
+}
+
+/// Whether `line` mentions `word`, counting identifiers inside f-string
+/// interpolations on that line (#20142-class / #18735 review).
+fn mentions_identifier_in_line(line: &str, word: &str) -> bool {
+    let (code, blank) = code_and_blank(line);
+    let loaded = load_text(code, &blank);
+    super::module_constants::mentions_identifier(&loaded, word)
 }
 
 /// `blank` with the text of each f-string that interpolates restored from
@@ -750,6 +795,294 @@ fn push_unique(selectors: &mut Vec<String>, more: Vec<String>) {
     }
 }
 
+/// One owner-body line after the changed line, with selector writes and the
+/// nesting where it starts (#18735 selector scan cost).
+struct ScannedLaterLine<'a> {
+    text: &'a str,
+    at_start: Nesting,
+    writes: Vec<(String, String)>,
+}
+
+/// Whether any line of the owner body may write dict/list/attribute selectors.
+fn owner_writes_selectors(source: &str, owner: &PythonOwner) -> bool {
+    source
+        .lines()
+        .enumerate()
+        .skip(owner.start_line.saturating_sub(1))
+        .take_while(|(index, _)| *index < owner.end_line)
+        .any(|(_, line)| line_may_write_selectors(line))
+}
+
+fn line_may_write_selectors(line: &str) -> bool {
+    let (_, blank) = code_and_blank(line);
+    blank.contains('[')
+        || blank.contains('{')
+        || blank.contains("setattr(")
+        || (blank.contains('=') && blank.contains('('))
+        || (blank.contains('.') && blank.contains('='))
+}
+
+/// The `#<index>` selectors of a changed list literal, when the owner returns
+/// that list exactly as the changed line writes it (#18735): `return [...]`, or
+/// `name = [...]` followed at the same depth by a plain `return name`. Between
+/// the two only straight-line statements that do not name the list may stand,
+/// or a store into one literal index of it, which drops that index. A call on
+/// the list, a slice, a wrapping, a rebinding, an alias or a branch can move
+/// an element or return another list, so each of them answers `None`, as does
+/// an edit that changes the number of elements or none of them.
+fn returned_list_index_selectors(
+    source: &str,
+    owner: &PythonOwner,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) -> Option<Vec<String>> {
+    let elements = top_level_list_literal_elements(line_text)?;
+    let mut changed: Vec<usize> = match old_line_text {
+        Some(old_line) => {
+            let old_elements = top_level_list_literal_elements(old_line)?;
+            if old_elements.len() != elements.len()
+                || assigned_name(old_line) != assigned_name(line_text)
+            {
+                return None;
+            }
+            (0..elements.len())
+                .filter(|index| elements[*index] != old_elements[*index])
+                .collect()
+        }
+        None => (0..elements.len()).collect(),
+    };
+    let depth = indentation(line_text);
+    // A `finally` can return something else, and a generator returns no list
+    // to its caller.
+    if changed.is_empty()
+        || enclosed_by_try_or_with(source, owner, line, depth)
+        || spans_multiline_string(source, owner)
+    {
+        return None;
+    }
+    let body = || {
+        source
+            .lines()
+            .enumerate()
+            .map(|(index, text)| (index + 1, text))
+            .skip(owner.start_line.saturating_sub(1))
+            .take_while(|(number, _)| *number <= owner.end_line)
+    };
+    let names = |text: &str, word: &str| mentions_identifier_in_line(text, word);
+    // Nor does a function nested in the owner return to that caller.
+    let owner_depth = body().next().map_or(0, |(_, text)| indentation(text));
+    let nested =
+        |text: &str| (owner_depth + 1..depth).contains(&indentation(text)) && names(text, "def");
+    if body().any(|(number, text)| names(text, "yield") || (number < line && nested(text))) {
+        return None;
+    }
+    if let Some(name) = assigned_name(line_text) {
+        // A nested function, a parameter or an earlier alias may reach the
+        // list too, so the name may not appear before the changed line.
+        if body().any(|(number, text)| number < line && names(text, name)) {
+            return None;
+        }
+        let mut returned = false;
+        for (_, text) in body().filter(|(number, _)| *number > line) {
+            let (code, _) = code_and_blank(text);
+            let code = code.trim();
+            if code.is_empty() {
+                continue;
+            }
+            if indentation(text) != depth {
+                return None;
+            }
+            if code.strip_prefix("return ").map(str::trim) == Some(name) {
+                returned = true;
+                break;
+            }
+            if let Some(index) = literal_index_store(code, name) {
+                changed.retain(|known| *known != index);
+                continue;
+            }
+            if ["return", "raise", "break", "continue", name]
+                .iter()
+                .any(|word| mentions_identifier_in_line(text, word))
+            {
+                return None;
+            }
+        }
+        if !returned {
+            return None;
+        }
+    }
+    Some(changed.iter().map(|index| format!("#{index}")).collect())
+}
+
+/// The index `code` stores into when it is `name[<digits>] = value` with a
+/// value that does not read `name`.
+fn literal_index_store(code: &str, name: &str) -> Option<usize> {
+    let (index, rest) = code
+        .strip_prefix(name)?
+        .trim_start()
+        .strip_prefix('[')?
+        .split_once(']')?;
+    let value = rest.trim_start().strip_prefix('=')?;
+    if value.starts_with('=') || super::module_constants::mentions_identifier(value, name) {
+        return None;
+    }
+    index.trim().parse().ok()
+}
+
+/// The top-level elements of a `return [...]` or plain `name = [...]` line.
+/// Returns `None` when the line is not a list display of separate elements: a
+/// comprehension, a starred unpack, a nested display as an element, or an
+/// assignment expression that another element could read.
+fn top_level_list_literal_elements(line: &str) -> Option<Vec<String>> {
+    let (code, _) = code_and_blank(line);
+    let trimmed = code.trim();
+    let expr = if let Some(returned) = trimmed.strip_prefix("return ") {
+        returned.trim()
+    } else {
+        let (target, value) = trimmed.split_once('=')?;
+        if value.starts_with('=') {
+            return None;
+        }
+        let target = target.trim();
+        if !target.chars().all(is_python_identifier_char)
+            || target.starts_with(|ch: char| ch.is_ascii_digit())
+        {
+            return None;
+        }
+        value.trim()
+    };
+    let body = whole_list_literal_body(expr)?;
+    let mut segments = top_level_python_segments(body);
+    while segments
+        .last()
+        .is_some_and(|segment| segment.trim().is_empty())
+    {
+        segments.pop();
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    let mut elements = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let segment = segment.trim();
+        if segment.starts_with('*')
+            || segment.starts_with('{')
+            || segment.starts_with('[')
+            || segment.contains(":=")
+            || has_top_level_for(segment)
+        {
+            return None;
+        }
+        elements.push(segment.to_string());
+    }
+    Some(elements)
+}
+
+/// Whether `element` holds a `for` outside every bracket, which makes the
+/// display around it a comprehension.
+fn has_top_level_for(element: &str) -> bool {
+    let blank = blank_quoted_strings(element);
+    let mut depth = 0usize;
+    let outside: String = blank
+        .chars()
+        .map(|ch| {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => return ch,
+                _ => {}
+            }
+            ' '
+        })
+        .collect();
+    super::module_constants::mentions_identifier(&outside, "for")
+}
+
+/// Inner text of ``expr`` when it is exactly one list display, else ``None``.
+fn whole_list_literal_body(expr: &str) -> Option<&str> {
+    let expr = expr.trim();
+    let bytes = expr.as_bytes();
+    if bytes.first() != Some(&b'[') {
+        return None;
+    }
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    for (index, &byte) in bytes.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if byte == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if let Some(active) = quote {
+            if byte == active {
+                quote = None;
+            }
+            continue;
+        }
+        if byte == b'\'' || byte == b'"' {
+            quote = Some(byte);
+            continue;
+        }
+        match byte {
+            b'[' => depth += 1,
+            b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    if expr[index + 1..].trim().is_empty() {
+                        return Some(&expr[1..index]);
+                    }
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Ranges of call arguments at depth 0, or a fail-closed parse error.
+enum CallArgRanges {
+    Ok(Vec<(usize, usize)>),
+    Fail,
+}
+
+fn call_arg_ranges(blank: &str, open_paren: usize) -> CallArgRanges {
+    let bytes = blank.as_bytes();
+    let mut depth = 0usize;
+    let mut arg_start = open_paren.saturating_add(1);
+    let mut args = Vec::new();
+    for (index, &byte) in bytes.iter().enumerate().skip(open_paren + 1) {
+        match byte {
+            b'[' | b'(' | b'{' => depth += 1,
+            b']' | b')' | b'}' => {
+                if depth == 0 {
+                    if byte == b')' {
+                        if arg_start < index && !blank[arg_start..index].trim().is_empty() {
+                            args.push((arg_start, index));
+                        }
+                        return CallArgRanges::Ok(args);
+                    }
+                    return CallArgRanges::Fail;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            b',' if depth == 0 => {
+                if arg_start < index && !blank[arg_start..index].trim().is_empty() {
+                    args.push((arg_start, index));
+                }
+                arg_start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    CallArgRanges::Fail
+}
+
 /// Subscript and attribute stores, `setattr` names, dict-literal keys and
 /// keyword arguments one line writes.
 #[cfg(test)]
@@ -853,9 +1186,17 @@ fn is_plain_name(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Lines `scan_line` read on this thread, so a test can bound the work.
+    static LINE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The selectors one line writes (each with the value text it writes) and
 /// the brackets open after it, for a line that starts inside `open`.
 fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
+    #[cfg(test)]
+    LINE_SCANS.with(|scans| scans.set(scans.get() + 1));
     let (code, blank) = code_and_blank(line);
     let bytes = blank.as_bytes();
     let mut nesting: Nesting = open.to_vec();
@@ -974,13 +1315,21 @@ fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
             _ => {}
         }
     }
-    // `setattr(obj, "attr", value)`
+    // `setattr(obj, "attr", value)` — depth-0 comma scan (#18735 item 4).
     for (at, _) in blank.match_indices("setattr(") {
-        let args = &code[at + "setattr(".len()..];
-        if let Some(name) = args.split(',').nth(1).and_then(literal_key)
+        let open_paren = at + "setattr(".len() - 1;
+        if blank.as_bytes().get(open_paren) != Some(&b'(') {
+            continue;
+        }
+        if let CallArgRanges::Ok(args) = call_arg_ranges(&blank, open_paren)
+            && args.len() == 3
+            && let Some((start, end)) = args.get(1)
+            && let Some(name) =
+                literal_key(code.get(*start..*end).map(str::trim).unwrap_or_default())
             && !name.starts_with('#')
         {
-            push(attribute_selector(&name), args);
+            let tail = code.get(*start..).unwrap_or_default();
+            push(attribute_selector(&name), tail);
         }
     }
     (selectors, nesting)

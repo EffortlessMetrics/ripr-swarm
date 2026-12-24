@@ -319,6 +319,7 @@ fn extract_tests_expanding_suite_factories(
             assertion_bindings: TypeScriptAssertionBindings::from_program(
                 &ret.program.body,
                 &imports,
+                source,
             )
             .with_strict_matchers(strict_equality_matchers(&ret.program.body, source))
             .with_registers_matchers(file_may_register_matchers(source))
@@ -2326,6 +2327,15 @@ fn collect_hook_assignment(
                 out.push((target.name.to_string(), value));
                 return;
             }
+            if let Some(call) = statement_call(stmt)
+                && call
+                    .arguments
+                    .iter()
+                    .any(|argument| function_body_statements_from_argument(argument).is_some())
+            {
+                collect_callback_call_writes(call, source, out);
+                return;
+            }
         }
         _ => {}
     }
@@ -2333,6 +2343,69 @@ fn collect_hook_assignment(
     oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
     for name in assigned_names_outside_strings(source, stmt.span(), &strings) {
         out.push((name, ScopeValue::Other));
+    }
+}
+
+/// The writes a call statement with callback arguments makes to names outside
+/// those callbacks (`describe('inner', () => { it('t', () => { const c =
+/// make(); ... }) })`, #13592 neverthrow): each callback's own parameters and
+/// declarations stay local to it, as a block's do, and every other write it
+/// makes (an assignment to an outer name, at any depth) is still recorded as
+/// ambiguous. The callee and every non-callback argument are scanned as text,
+/// as before. A textual scan of the whole call read a nested test's `const c =
+/// ...` as a write of `c` at this level, which shadowed a same-named receiver
+/// in every sibling test.
+fn collect_callback_call_writes(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    source: &str,
+    out: &mut Vec<(String, ScopeValue)>,
+) {
+    // One string-literal walk of the call serves every textual slice of it.
+    let mut strings = StringLiteralSpans::default();
+    oxc_ast_visit::Visit::visit_expression(&mut strings, &call.callee);
+    for argument in &call.arguments {
+        if function_body_statements_from_argument(argument).is_none() {
+            oxc_ast_visit::Visit::visit_argument(&mut strings, argument);
+        } else if let oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) = argument {
+            oxc_ast_visit::Visit::visit_formal_parameters(&mut strings, &arrow.params);
+        } else if let oxc_ast::ast::Argument::FunctionExpression(function) = argument {
+            oxc_ast_visit::Visit::visit_formal_parameters(&mut strings, &function.params);
+        }
+    }
+    let textual = |span: oxc_span::Span, out: &mut Vec<(String, ScopeValue)>| {
+        for name in assigned_names_outside_strings(source, span, &strings) {
+            out.push((name, ScopeValue::Other));
+        }
+    };
+    textual(call.callee.span(), out);
+    for argument in &call.arguments {
+        let Some(body) = function_body_statements_from_argument(argument) else {
+            textual(argument.span(), out);
+            continue;
+        };
+        let mut locals = argument_parameter_names(argument);
+        collect_registration_scope_names(body, &mut locals, true);
+        let mut writes = Vec::new();
+        // A default parameter value may write an outer name.
+        let params_span = match argument {
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => Some(arrow.params.span),
+            oxc_ast::ast::Argument::FunctionExpression(function) => Some(function.params.span),
+            _ => None,
+        };
+        if let Some(span) = params_span {
+            textual(span, &mut writes);
+        }
+        for inner in body {
+            // Every write leaves here as ambiguous, so a testing-module class
+            // read from the callback could not be used.
+            collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
+        }
+        out.extend(
+            writes
+                .into_iter()
+                .filter(|(name, _)| !locals.contains(name))
+                .map(|(name, _)| (name, ScopeValue::Other)),
+        );
     }
 }
 
@@ -6364,6 +6437,7 @@ pub(crate) fn try_detect_partial_test_extraction_expanded(
             shadowed: Vec::new(),
             undefined_bound: 0,
             evaluated_only: false,
+            named_skip: false,
             gap: None,
         };
         finder.visit_statements(&ret.program.body);
@@ -6422,6 +6496,27 @@ fn extracted_span_starts(
     starts
 }
 
+/// Whether an argument can be the function a runner is given: anything but a
+/// literal, an options object or `undefined`.
+fn argument_may_be_function(argument: &Argument<'_>) -> bool {
+    match argument
+        .as_expression()
+        .map(Expression::get_inner_expression)
+    {
+        Some(Expression::Identifier(identifier)) => identifier.name != "undefined",
+        Some(
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ArrayExpression(_)
+            | Expression::ObjectExpression(_),
+        ) => false,
+        _ => true,
+    }
+}
+
 /// Bounded AST walk that flags the first test-shaped registration the
 /// extractor did not index. Intentionally a separate, shallower walk than the
 /// extractor: it only needs enough recursion to reach realistic dropped shapes
@@ -6446,6 +6541,10 @@ struct UnextractedTestFinder<'a> {
     undefined_bound: usize,
     /// Stored function values stay dormant throughout an invoked argument body.
     evaluated_only: bool,
+    /// Inside a suite whose callee names a skipped suite, in a file that hands
+    /// the runner around so the skip is not established. A runner found by scope
+    /// alone raises nothing here (#20184).
+    named_skip: bool,
     gap: Option<(usize, &'static str, String)>,
 }
 
@@ -6575,6 +6674,53 @@ impl UnextractedTestFinder<'_> {
             && self
                 .admission
                 .name_bound_only_by_relative_import(callee.name.as_str())
+    }
+
+    fn record_gap(&mut self, call: &oxc_ast::ast::CallExpression<'_>, shape: &'static str) {
+        let (start, end) = (call.span.start as usize, call.span.end as usize);
+        self.gap = Some((
+            self.source.line_for_offset(start),
+            shape,
+            snippet_for_span(self.source, start, end),
+        ));
+    }
+
+    /// An active registration through a runner this file binds, whose body is
+    /// written inline or forwarded (`vIt(label, body)`, `vIt(...args)`). A
+    /// title alone (a todo) or a literal in the body's place registers nothing
+    /// that runs.
+    fn runner_binding_registers(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        !self.named_skip
+            && self.bindings.binds_test_runner(&call.callee)
+            && (matches!(call.arguments.first(), Some(Argument::SpreadElement(_)))
+                || call.arguments.iter().skip(1).any(argument_may_be_function))
+            && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
+    }
+
+    /// The test runner itself as a value: by name, as one side of a choice
+    /// (`flag ? vIt : vIt.skip`), or inside an object or array literal
+    /// (`{ it: vIt }`).
+    fn value_carries_test_runner(&self, value: &Expression<'_>) -> bool {
+        match value.get_inner_expression() {
+            Expression::ObjectExpression(object) => object.properties.iter().any(|property| {
+                matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                    if self.value_carries_test_runner(&property.value))
+            }),
+            Expression::ArrayExpression(array) => array.elements.iter().any(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|value| self.value_carries_test_runner(value))
+            }),
+            Expression::ConditionalExpression(choice) => {
+                self.value_carries_test_runner(&choice.consequent)
+                    || self.value_carries_test_runner(&choice.alternate)
+            }
+            Expression::LogicalExpression(choice) => {
+                self.value_carries_test_runner(&choice.left)
+                    || self.value_carries_test_runner(&choice.right)
+            }
+            value => self.bindings.names_test_runner(value),
+        }
     }
 
     fn call_is_active_declaration(
@@ -6736,16 +6882,7 @@ impl UnextractedTestFinder<'_> {
                 }
             }
             Statement::WithStatement(with_stmt) => self.visit_statement(&with_stmt.body),
-            Statement::VariableDeclaration(decl) => {
-                for declarator in &decl.declarations {
-                    if let Some(init) = &declarator.init {
-                        self.visit_expression(init, false);
-                    }
-                    if self.gap.is_some() {
-                        return;
-                    }
-                }
-            }
+            Statement::VariableDeclaration(decl) => self.visit_variable_declaration(decl),
             Statement::FunctionDeclaration(func) => {
                 if !self.evaluated_only {
                     self.visit_function(func);
@@ -6767,10 +6904,26 @@ impl UnextractedTestFinder<'_> {
                 match export_named.declaration.as_ref() {
                     Some(Declaration::FunctionDeclaration(func)) => self.visit_function(func),
                     Some(Declaration::ClassDeclaration(class)) => self.visit_class(class),
+                    Some(Declaration::VariableDeclaration(decl)) => {
+                        self.visit_variable_declaration(decl);
+                    }
                     _ => {}
                 }
             }
             _ => {}
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, decl: &oxc_ast::ast::VariableDeclaration<'_>) {
+        for init in decl
+            .declarations
+            .iter()
+            .filter_map(|decl| decl.init.as_ref())
+        {
+            self.visit_expression(init, false);
+            if self.gap.is_some() {
+                return;
+            }
         }
     }
 
@@ -6988,6 +7141,47 @@ impl UnextractedTestFinder<'_> {
             }
             return;
         }
+        // A wrapper that hands the runner itself to its callback parameter
+        // (`fn(vIt)`) registers whatever the callback passes it. A wrapper the
+        // expansion read is covered, so one reached here was refused (#20184).
+        if self.gap.is_none() && self.callee_is_parameter(&call.callee) {
+            for value in call.arguments.iter().filter_map(Argument::as_expression) {
+                if !self.named_skip && self.value_carries_test_runner(value) {
+                    self.record_gap(call, "test runner passed to a callback");
+                    return;
+                }
+                // `fn({ it: (label, body) => vIt(label, body) })`: the shared
+                // argument walk leaves object literals out.
+                if let Expression::ObjectExpression(object) = value.get_inner_expression() {
+                    for property in &object.properties {
+                        if let ObjectPropertyKind::ObjectProperty(property) = property {
+                            self.visit_expression(&property.value, false);
+                        }
+                        if self.gap.is_some() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        // A registration through a runner this file binds is one wherever its
+        // value goes (`return vIt(label, body)`); a global that only has a
+        // runner's name is trusted in statement position alone, below.
+        if !statement_position
+            && self.gap.is_none()
+            && self.runner_binding_registers(call)
+            && !self.extracted_starts.contains(&(call.span.start as usize))
+            && !self.title_less_call_of_local_helper(call)
+        {
+            self.record_gap(call, "test/it call in loop/callback/nested body");
+            return;
+        }
+        if !self.named_skip && self.bindings.names_skipped_suite(&call.callee) {
+            self.named_skip = true;
+            self.visit_call_with_arguments(call, statement_position, evaluated_arguments);
+            self.named_skip = false;
+            return;
+        }
         if statement_position && self.gap.is_none() && !self.callee_is_parameter(&call.callee) {
             if !evaluated_arguments && self.relative_callback_suite(call) {
                 self.gap = Some((
@@ -7024,15 +7218,7 @@ impl UnextractedTestFinder<'_> {
             // example Pathe's vIt). The nested call is still missing from the
             // test index. Preserve the callback-parameter, skip and option
             // fences, and use the lexical runner binding for the alias.
-            let runner_alias = matches!(&call.callee, Expression::Identifier(_))
-                && matches!(
-                    call.arguments.get(declaration_callback_index(call)),
-                    Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
-                )
-                && self
-                    .bindings
-                    .active(&call.callee, TestDeclarationRoot::Test)
-                && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined());
+            let runner_alias = self.runner_binding_registers(call);
             if !self.extracted_starts.contains(&(call.span.start as usize))
                 && !self.title_less_call_of_local_helper(call)
                 && (runner_alias
@@ -8007,6 +8193,7 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
             }
         }
     };
+    let local_mock = declares_local_mock_binding(source);
     for word in [
         "spyOn",
         "mocked",
@@ -8027,6 +8214,9 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 continue;
             }
             let rest = &source[idx + word.len()..];
+            if word == "mock" && mock_mention_replaces_nothing(source, idx, rest, local_mock) {
+                continue;
+            }
             // testdouble's `td.replace('../module')` swaps a whole module.
             if word == "replace"
                 && (source[..idx].ends_with("td.") || source[..idx].ends_with("testdouble."))
@@ -8115,6 +8305,91 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
         }
     }
     names.into_iter().collect()
+}
+
+/// Jest/Vitest mock-function state a test reads (`fn.mock.calls[0]`): a
+/// read of the record, never a replacement.
+const MOCK_STATE_READS: [&str; 5] = ["calls", "results", "instances", "contexts", "lastCall"];
+
+/// Whether the file binds a local named `mock` itself (`const mock =
+/// td.object()`, `let mock`, `var mock`) and imports nothing named `mock`, so
+/// a bare `mock` mention is that local value, not a mocking API (node:test's
+/// or bun:test's imported `mock.method(...)`). Fail closed, keeping every
+/// mention scanned, when any `import` statement (read to its `from` or `;`,
+/// so a multi-line specifier list counts) mentions the word, when the file
+/// uses `require(` (a destructuring can bind it), when the bare name is
+/// followed by a member access (`mock.method`, `mock\n  .method`), and when
+/// the file writes members through `.prototype`, `Object.assign` or
+/// `Reflect.`, which could install the local onto the owner.
+fn declares_local_mock_binding(source: &str) -> bool {
+    let declares = [
+        "const mock ",
+        "let mock ",
+        "var mock ",
+        "const mock=",
+        "let mock=",
+        "var mock=",
+    ]
+    .iter()
+    .any(|declaration| source.contains(declaration));
+    if !declares
+        || source.contains("require(")
+        || source.contains(".prototype")
+        || source.contains("Object.assign")
+        || source.contains("Reflect.")
+    {
+        return false;
+    }
+    let mentions_word = |text: &str| {
+        text.match_indices("mock").any(|(at, _)| {
+            text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !is_javascript_identifier_char(ch))
+                && text[at + 4..]
+                    .chars()
+                    .next()
+                    .is_none_or(|ch| !is_javascript_identifier_char(ch))
+        })
+    };
+    let imports_mock = source.match_indices("import").any(|(at, _)| {
+        let statement = &source[at..];
+        let end = [statement.find("from"), statement.find(';')]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(statement.len());
+        mentions_word(&statement[..end])
+    });
+    let bare_member = source.match_indices("mock").any(|(at, _)| {
+        let before = source[..at].chars().next_back();
+        let after = &source[at + 4..];
+        before.is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+            && !after.starts_with(is_javascript_identifier_char)
+            && after.trim_start().starts_with('.')
+    });
+    !imports_mock && !bare_member
+}
+
+/// Whether the `mock` mention at `idx` (with `rest` after it) cannot replace
+/// a member: a mock-function state read (`fn.mock.calls`), or a non-call,
+/// non-member mention of the file's own local `mock` binding
+/// ([`declares_local_mock_binding`]). A call (`mock(...)`) is scanned as
+/// before either way.
+fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_mock: bool) -> bool {
+    let member = source[..idx].ends_with('.');
+    if member {
+        return rest.strip_prefix('.').is_some_and(|after| {
+            MOCK_STATE_READS.iter().any(|state| {
+                after.strip_prefix(state).is_some_and(|tail| {
+                    tail.chars()
+                        .next()
+                        .is_none_or(|ch| !is_javascript_identifier_char(ch))
+                })
+            })
+        });
+    }
+    local_mock && !rest.trim_start().starts_with(['(', '.'])
 }
 
 /// `true` when `after` (the text following a target) starts a plain or

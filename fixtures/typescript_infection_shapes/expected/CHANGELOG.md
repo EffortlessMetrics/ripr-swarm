@@ -387,3 +387,14 @@ Command:
 Updated:
 
 - `expected/github.txt`
+
+## Pending — typescript_infection_shapes (33)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_infection_shapes --reason "..."`
+
+Updated:
+- `expected/check.json`

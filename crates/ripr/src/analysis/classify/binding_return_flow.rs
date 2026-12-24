@@ -29,6 +29,7 @@
 //! caller keeps `static_unknown`.
 
 use self::aggregate::{name_redeclared, struct_declaration, test_reads_file_items};
+use super::call_identity::free_fn_declarations_in_macro_bodies;
 use super::const_flow::expr::{
     Expr, Machine, Reader, Ty, Value, inline_helpers, parse_assertion, parse_assertion_extended,
     parse_expression, parse_expression_extended, parse_fn_header, parse_fn_header_extended,
@@ -79,6 +80,21 @@ pub(in crate::analysis) struct BindingReturnFlowDetail {
     pub struct_field: bool,
 }
 
+/// Same-file `fn` declarations with `name`, indexed and inside `macro_rules!`
+/// bodies (`fn r#name` counts as `name`, #19605).
+pub(in crate::analysis) fn same_file_functions_named(
+    source: &str,
+    functions: impl IntoIterator<Item = impl AsRef<str>>,
+    name: &str,
+) -> usize {
+    let plain = unraw_identifier(name);
+    let indexed = functions
+        .into_iter()
+        .filter(|function| unraw_identifier(function.as_ref()) == plain)
+        .count();
+    indexed + free_fn_declarations_in_macro_bodies(source, plain)
+}
+
 /// What the tuple-element reading (#17430) needs beyond the owner: the
 /// owner file's text, for its byte-string tables, and the changed file, to
 /// show that the diff changed nothing else the tuple reads.
@@ -122,7 +138,7 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
     } else {
         parse_fn_header(&owner.body)?
     };
-    if header_name != owner.name {
+    if unraw_identifier(&header_name) != unraw_identifier(&owner.name) {
         return None;
     }
     let offset = probe.location.line.checked_sub(owner.start_line)?;
@@ -325,7 +341,7 @@ pub(in crate::analysis) fn same_file_binding_helpers<'a>(
     // One scope table for the file, not one per candidate helper (#13577).
     let scopes = module_scopes(&facts.source);
     for function in facts.functions.iter() {
-        if function.name == owner.name
+        if unraw_identifier(&function.name) == unraw_identifier(&owner.name)
             || function.source_role != FunctionSourceRole::Production
             || !matches!(function.impl_context, FunctionImplContext::Free)
             || !scopes.shares(owner.start_line, &[function.start_line])
@@ -686,7 +702,9 @@ fn helper_readers(
 ) -> Option<BTreeMap<String, Reader>> {
     let mut readers = BTreeMap::new();
     for helper in helpers {
-        if helper.name == owner.name || functions_named(&helper.name) != 1 {
+        if unraw_identifier(&helper.name) == unraw_identifier(&owner.name)
+            || functions_named(&helper.name) != 1
+        {
             return None;
         }
         if !matches!(helper.impl_context, FunctionImplContext::Free) {

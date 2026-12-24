@@ -36,6 +36,7 @@ pub(super) fn test_owner(name: &str, file: &str) -> TypeScriptOwner {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -1991,6 +1992,7 @@ fn find_related_tests_matches_by_call_name() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2040,6 +2042,7 @@ fn find_related_tests_ignores_object_method_calls_for_function_owners() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2078,6 +2081,7 @@ fn find_related_tests_matches_bounded_method_receiver_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2134,6 +2138,7 @@ fn find_related_tests_keeps_factory_receiver_calls_unrelated_for_method_owners()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2174,6 +2179,7 @@ fn find_related_tests_keeps_dynamic_method_receiver_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2215,6 +2221,7 @@ fn find_related_tests_relates_inline_and_one_line_constructed_receivers() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2275,6 +2282,7 @@ fn find_related_tests_keeps_mocked_method_receiver_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2321,6 +2329,7 @@ fn find_related_tests_keeps_mocked_function_owner_call_at_proximity() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2384,6 +2393,7 @@ fn find_related_tests_keeps_mocked_arrow_function_owner_call_at_proximity() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2452,6 +2462,7 @@ fn find_related_tests_keeps_mocked_namespace_import_owner_call_at_proximity() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2513,6 +2524,7 @@ fn find_related_tests_credits_unmocked_function_owner_call() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2566,6 +2578,7 @@ fn classify_change_stays_weakly_exposed_when_test_mocks_owner_module() -> Result
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2639,6 +2652,7 @@ fn find_related_tests_matches_bounded_class_method_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2694,6 +2708,7 @@ fn find_related_tests_keeps_shadowed_class_method_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2734,6 +2749,7 @@ fn find_related_tests_matches_same_file_class_method_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2788,6 +2804,7 @@ fn find_related_tests_keeps_namespace_class_method_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2827,6 +2844,7 @@ fn find_related_tests_keeps_mocked_class_method_calls_unrelated() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2868,6 +2886,7 @@ fn find_related_tests_requires_class_name_for_class_method_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2907,6 +2926,7 @@ fn find_related_tests_matches_module_initializer_named_import_observer() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -2962,6 +2982,7 @@ fn find_related_tests_matches_module_initializer_namespace_observer() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3002,6 +3023,7 @@ fn module_value_owner(name: &str) -> TypeScriptOwner {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3441,6 +3463,7 @@ fn find_related_tests_matches_named_import_alias_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3508,6 +3531,7 @@ fn find_related_tests_alias_wrong_name_not_credited() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3562,6 +3586,7 @@ fn find_related_tests_alias_shadowed_local_not_credited_high() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3616,6 +3641,7 @@ fn find_related_tests_non_alias_import_still_direct_owner_call() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3678,6 +3704,7 @@ fn find_related_tests_namespace_import_unchanged_imported_owner_call() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3740,6 +3767,7 @@ fn find_related_tests_matches_namespace_import_member_calls() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3780,6 +3808,7 @@ fn find_related_tests_ignores_unrelated_and_type_only_import_aliases() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3829,6 +3858,7 @@ fn find_related_tests_ignores_call_shaped_string_mentions() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3867,6 +3897,7 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -3915,6 +3946,7 @@ fn related_test_candidates_use_name_and_proximity_links_as_uncertain_relations()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4005,6 +4037,7 @@ fn related_test_name_proximity_ignores_partial_tokens() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4051,6 +4084,7 @@ fn classify_change_uses_heuristic_links_as_weak_uncertain_proximity() -> Result<
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4113,6 +4147,7 @@ fn classify_change_returns_weakly_exposed_when_related_test_exists() -> Result<(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4264,6 +4299,232 @@ fn typescript_preview_weak_oracle_guidance_names_smoke_exact_value_shape() -> Re
         recommended.contains("replace or augment the smoke-only assertion")
             && recommended.contains("no actionable repair packet is emitted"),
         "expected smoke-only advisory recommendation, got {recommended:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Result<(), String> {
+    let owner = test_owner("parse", "index.js");
+    let test = TypeScriptTest {
+        name: "parse lowercases and strict rejects empty".to_string(),
+        local_name: "parse lowercases and strict rejects empty".to_string(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 6,
+        body_text: concat!(
+            "test('parse lowercases and strict rejects empty', () => {\n",
+            "  assert.strictEqual(parse('Text/HTML'), 'text/html')\n",
+            "  assert.throws(() => parseStrict(''), { message: 'invalid media type' })\n",
+            "})"
+        )
+        .to_string(),
+        imports_in_file: ["parse", "parseStrict"]
+            .map(|name| TypeScriptImport {
+                source: "../index.js".to_string(),
+                imported: Some(name.to_string()),
+                local: name.to_string(),
+                namespace: false,
+            })
+            .to_vec()
+            .into(),
+        ..fixture_with_assertions(vec![
+            TypeScriptAssertion {
+                matcher: "strictEqual".to_string(),
+                argument_count: 2,
+                line: 7,
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: None,
+                observed_start: None,
+                observed_expression: Some("parse('Text/HTML')".to_string()),
+                expected_value_or_variant: Some("'text/html'".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: Some(
+                    "assert.strictEqual(parse('Text/HTML'), 'text/html')".to_string(),
+                ),
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+            TypeScriptAssertion {
+                matcher: "throws".to_string(),
+                argument_count: 2,
+                line: 8,
+                oracle_kind: OracleKind::ExactErrorVariant,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: Some(TypeScriptErrorPayload {
+                    expected: "{ message: 'invalid media type' }".to_string(),
+                    kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+                }),
+                observed_start: None,
+                observed_expression: Some("() => parseStrict('')".to_string()),
+                expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: Some(
+                    "assert.throws(() => parseStrict(''), { message: 'invalid media type' })"
+                        .to_string(),
+                ),
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+        ])
+    };
+    let finding = classify_change(
+        Path::new("index.js"),
+        5,
+        "  throw new TypeError('invalid media-type');",
+        &[owner],
+        &[test],
+        None,
+        &ReExportIndex::empty(),
+        None,
+    )
+    .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
+
+    assert!(matches!(finding.class, ExposureClass::WeaklyExposed));
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("callback does not call the edited function")),
+        "expected callback-mismatch missing summary, got {:?}",
+        finding.missing
+    );
+    let recommended = finding
+        .recommended_next_step
+        .as_deref()
+        .ok_or_else(|| "expected recommended next step".to_string())?;
+    assert!(
+        recommended.contains("callback does not call the edited function `parse`")
+            && recommended.contains("assert the thrown error of a call of `parse`"),
+        "expected callback-mismatch recommendation, got {recommended:?}"
+    );
+    assert!(
+        !recommended.contains("pass the exact expected error as the second argument"),
+        "should not reuse unpinned-payload advice: {recommended:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advice()
+-> Result<(), String> {
+    let owner = test_owner("parse", "index.js");
+    let test = TypeScriptTest {
+        name: "multiline callback binding".to_string(),
+        local_name: "multiline callback binding".to_string(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 4,
+        body_text: concat!(
+            "test('multiline callback binding', () => {\n",
+            "  assert.strictEqual(parse('Text/HTML'), 'text/html')\n",
+            "  const bad = () =>\n",
+            "    parse('')\n",
+            "  assert.throws(bad, { message: 'invalid media type' })\n",
+            "})",
+        )
+        .to_string(),
+        imports_in_file: vec![TypeScriptImport {
+            source: "../index.js".to_string(),
+            imported: Some("parse".to_string()),
+            local: "parse".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![
+            TypeScriptAssertion {
+                matcher: "strictEqual".to_string(),
+                argument_count: 2,
+                line: 5,
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: None,
+                observed_start: None,
+                observed_expression: Some("parse('Text/HTML')".to_string()),
+                expected_value_or_variant: Some("'text/html'".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: None,
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+            TypeScriptAssertion {
+                matcher: "throws".to_string(),
+                argument_count: 2,
+                line: 8,
+                oracle_kind: OracleKind::ExactErrorVariant,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: Some(TypeScriptErrorPayload {
+                    expected: "{ message: 'invalid media type' }".to_string(),
+                    kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+                }),
+                observed_start: None,
+                observed_expression: Some("bad".to_string()),
+                expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: None,
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+        ])
+    };
+    let finding = classify_change(
+        Path::new("index.js"),
+        5,
+        "  throw new TypeError('invalid media-type');",
+        &[owner],
+        &[test],
+        None,
+        &ReExportIndex::empty(),
+        None,
+    )
+    .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
+
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
+    assert_eq!(
+        finding.related_tests[0].oracle_strength,
+        OracleStrength::Strong
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("callback does not call the edited function")),
+        "unresolved multiline local must not get callback-mismatch advice: {:?}",
+        finding.missing
+    );
+    let recommended = finding
+        .recommended_next_step
+        .as_deref()
+        .ok_or_else(|| "expected recommended next step".to_string())?;
+    assert!(
+        !recommended.contains("callback does not call the edited function `parse`"),
+        "unresolved multiline local must not get callback-mismatch recommendation: {recommended:?}"
     );
     Ok(())
 }
@@ -4501,6 +4762,7 @@ fn classify_change_labels_javascript_sources_separately() -> Result<(), String> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -4552,6 +4814,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: false,
             module_entries: Vec::new(),
             arity: None,
@@ -4574,6 +4837,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: false,
             module_entries: Vec::new(),
             arity: None,
@@ -5385,6 +5649,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: Some(2),
@@ -5473,6 +5738,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: Some(2),
@@ -5557,6 +5823,7 @@ fn classify_change_returns_no_static_path_when_no_related_test() -> Result<(), S
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -5601,6 +5868,7 @@ fn classify_change_returns_none_when_line_is_outside_any_owner() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -7900,6 +8168,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8057,7 +8326,11 @@ fn owner_line_context_enumerates_relation_index_once_for_named_limitations() -> 
         &context.related_candidates,
     );
     let all: Vec<&TypeScriptTest> = tests.iter().collect();
-    let reference_spy = named_limitations_for_spy_fabrication_from_candidates(&owner, &all);
+    let reference_spy = named_limitations_for_spy_fabrication_from_candidates(
+        &owner,
+        &all,
+        &ReExportIndex::empty(),
+    );
     assert_eq!(context.named_limitations_from_ownership.len(), 1);
     assert_eq!(context.named_limitations_from_spy.len(), 1);
     assert_eq!(
@@ -8108,6 +8381,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8221,6 +8495,7 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8265,6 +8540,7 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8310,6 +8586,7 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8394,6 +8671,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -8457,6 +8735,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -8514,6 +8793,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -8614,6 +8894,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -9833,7 +10114,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
 #[test]
 fn oracle_confidence_high_when_strong_oracle_and_literal_expected() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Strong, &Some("42".to_string()), "toBe"),
+        derive_oracle_confidence(&OracleStrength::Strong, &Some("42".to_string()), None),
         OracleConfidence::High
     );
 }
@@ -9842,7 +10123,7 @@ fn oracle_confidence_high_when_strong_oracle_and_literal_expected() {
 #[test]
 fn oracle_confidence_medium_when_strong_oracle_and_no_literal() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Strong, &None, "toBe"),
+        derive_oracle_confidence(&OracleStrength::Strong, &None, None),
         OracleConfidence::Medium
     );
 }
@@ -9851,7 +10132,7 @@ fn oracle_confidence_medium_when_strong_oracle_and_no_literal() {
 #[test]
 fn oracle_confidence_medium_for_medium_strength() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Medium, &None, "toMatchSnapshot"),
+        derive_oracle_confidence(&OracleStrength::Medium, &None, None),
         OracleConfidence::Medium
     );
 }
@@ -9860,11 +10141,11 @@ fn oracle_confidence_medium_for_medium_strength() {
 #[test]
 fn oracle_confidence_low_for_weak_and_smoke() {
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Weak, &None, "toContain"),
+        derive_oracle_confidence(&OracleStrength::Weak, &None, None),
         OracleConfidence::Low
     );
     assert_eq!(
-        derive_oracle_confidence(&OracleStrength::Smoke, &None, "toBeTruthy"),
+        derive_oracle_confidence(&OracleStrength::Smoke, &None, None),
         OracleConfidence::Low
     );
 }
@@ -9968,6 +10249,7 @@ fn package_local_filter_selects_same_package_test() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10052,6 +10334,7 @@ fn package_local_filter_rejects_cross_package_test() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10350,6 +10633,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10635,6 +10919,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10762,6 +11047,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -10856,6 +11142,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -10952,6 +11239,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -11044,6 +11332,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -11136,6 +11425,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -11231,6 +11521,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -11345,6 +11636,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
         class_default_export: false,
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
@@ -11447,6 +11739,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
         class_default_export: false,
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
@@ -11543,6 +11836,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
         class_default_export: false,
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
@@ -11642,6 +11936,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -11736,6 +12031,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -13117,6 +13413,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -13213,6 +13510,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -13360,6 +13658,7 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -13438,6 +13737,7 @@ fn tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure() -> 
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -13517,6 +13817,7 @@ fn unresolved_alias_import_names_import_in_static_limit_next_step() -> Result<()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         arity: None,
         params: Vec::new(),
@@ -13936,6 +14237,7 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14008,6 +14310,7 @@ fn tsconfig_alias_non_owner_import_emits_no_limitation() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14074,6 +14377,7 @@ fn tsconfig_alias_default_import_local_name_mismatch_emits_no_limitation() -> Re
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14138,6 +14442,7 @@ fn tsconfig_alias_default_import_local_name_match_emits_limitation() -> Result<(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14202,6 +14507,7 @@ fn tsconfig_alias_advice_names_map_unavailable_cause() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14282,6 +14588,7 @@ fn tsconfig_alias_advice_names_unmatched_pattern_cause() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14363,6 +14670,7 @@ fn tsconfig_alias_advice_names_unresolved_candidate_cause() -> Result<(), String
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14453,6 +14761,7 @@ fn tsconfig_alias_advice_names_absolute_base_url_cause() -> Result<(), String> {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -14529,6 +14838,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14663,6 +14973,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14748,6 +15059,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -14849,6 +15161,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -15923,6 +16236,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -16251,6 +16565,7 @@ fn spec_0027_namespace_import_member_call_witnesses_boundary() -> Result<(), Str
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -17101,6 +17416,7 @@ pub(super) fn boundary_witness_owner() -> TypeScriptOwner {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -19223,6 +19539,7 @@ fn expected_side_is_live_credits_a_signed_live_expected_value() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -19283,6 +19600,7 @@ fn expected_side_is_live_does_not_equate_negative_zero_with_zero() {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         imports: Default::default(),
@@ -22337,6 +22655,7 @@ mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
+mod collection_member_hint_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
@@ -22389,6 +22708,7 @@ mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
+mod js_sibling_shadow_tests;
 mod jsx_barrel_render_tests;
 mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
@@ -22398,6 +22718,7 @@ mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
+mod loop_scale_tests;
 mod match_object_tests;
 mod mocha_hook_owner_tests;
 mod mock_call_count_tests;
@@ -22417,6 +22738,7 @@ mod nullish_chain_tests;
 mod object_key_change_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
+mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
@@ -22425,6 +22747,7 @@ mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
 mod private_method_owner_tests;
+mod private_value_alias_tests;
 mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
@@ -22433,6 +22756,7 @@ mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
 mod rethrow_catch_tests;
+mod returned_closure_count_tests;
 mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_value_witness_tests;
