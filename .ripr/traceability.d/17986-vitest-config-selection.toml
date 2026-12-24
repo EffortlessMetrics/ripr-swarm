@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/tests/typescript_vitest_config_selection.rs::a_file_the_config_runs_keeps_its_credit",
   "crates/ripr/tests/typescript_vitest_config_selection.rs::a_config_or_command_this_rule_does_not_read_keeps_the_reading",
   "crates/ripr/tests/typescript_vitest_config_selection.rs::a_selected_smoke_test_does_not_lend_the_excluded_assertion",
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::only_a_script_beside_the_config_withdraws",
 ]
 fixtures = [
   "fixtures/typescript_vitest_config_excluded_file",

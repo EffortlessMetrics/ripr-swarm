@@ -14,13 +14,40 @@ fn sources(files: &[(&str, &str)]) -> HashMap<PathBuf, String> {
 
 const TEST_SOURCE: &str = "import { it, expect } from \"vitest\";\nit(\"p\", () => {});\n";
 
+const ROOT: &str = "/ripr-no-such-root";
+
+/// `unselected` with a plain `vitest run` manifest in each of `started_in`
+/// (workspace-relative directories) and no manifest anywhere else. The root
+/// does not exist on disk, so nothing else is read.
+fn unselected_started_in(
+    files: &[(&str, &str)],
+    test: &str,
+    started_in: &[&str],
+) -> Option<&'static str> {
+    let mut selection = VitestConfigSelection::default();
+    for directory in started_in {
+        selection
+            .scripts
+            .insert(Path::new(ROOT).join(directory), Scripts::Plain);
+    }
+    selection.unselected(Path::new(ROOT), Path::new(test), &sources(files))
+}
+
+/// `unselected` with the plain script beside the config of the file: the
+/// directory of the nearest config at or above `test`.
 fn unselected(files: &[(&str, &str)], test: &str) -> Option<&'static str> {
-    // No manifest is read: the root does not exist on disk.
-    VitestConfigSelection::default().unselected(
-        Path::new("/ripr-no-such-root"),
-        Path::new(test),
-        &sources(files),
-    )
+    let mut directory = parent_dir(test).to_string();
+    let config_directory = loop {
+        let holds_config = files.iter().any(|(file, _)| {
+            parent_dir(file) == directory
+                && (file.contains("vitest.config.") || file.contains("vite.config."))
+        });
+        if holds_config || directory.is_empty() {
+            break directory;
+        }
+        directory = parent_dir(&directory).to_string();
+    };
+    unselected_started_in(files, test, &[config_directory.as_str()])
 }
 
 #[test]
@@ -239,16 +266,64 @@ fn only_one_bounded_config_above_the_file_withdraws_it() {
     assert_eq!(unselected(&plain, "test/m.test.ts"), None);
 }
 
+/// Vitest's root is the directory it is started in, and it looks for its
+/// config from there upward (review on #20223).
 #[test]
-fn only_plain_vitest_scripts_leave_the_config_in_charge() {
-    for plain in [
+fn only_a_script_beside_the_config_is_known_to_read_it() {
+    let exclude = "export default { test: { exclude: [\"test/m.test.ts\"] } };\n";
+    let nested = [
+        ("packages/a/vitest.config.ts", exclude),
+        ("packages/a/test/m.test.ts", TEST_SOURCE),
+    ];
+    let file = "packages/a/test/m.test.ts";
+    assert_eq!(
+        unselected_started_in(&nested, file, &["packages/a"]),
+        Some(NOT_SELECTED)
+    );
+    // Started above the nested config: that config is never read.
+    assert_eq!(unselected_started_in(&nested, file, &[""]), None);
+    assert_eq!(unselected_started_in(&nested, file, &["packages"]), None);
+    assert_eq!(
+        unselected_started_in(&nested, file, &["packages/a", ""]),
+        None
+    );
+    // Started below the config: the patterns are relative to that directory.
+    let rooted = [
+        (
+            "vitest.config.ts",
+            "export default { test: { exclude: [\"packages/a/test/m.test.ts\"] } };\n",
+        ),
+        ("packages/a/test/m.test.ts", TEST_SOURCE),
+    ];
+    assert_eq!(
+        unselected_started_in(&rooted, file, &[""]),
+        Some(NOT_SELECTED)
+    );
+    assert_eq!(unselected_started_in(&rooted, file, &["packages/a"]), None);
+    assert_eq!(
+        unselected_started_in(&rooted, file, &["", "packages/a"]),
+        None
+    );
+    // No script names `vitest`: where it is started is not known.
+    assert_eq!(unselected_started_in(&rooted, file, &[]), None);
+    assert_eq!(unselected_started_in(&nested, file, &[]), None);
+}
+
+#[test]
+fn manifest_scripts_are_read_as_plain_other_or_absent() {
+    for absent in [
         "{}",
         "{\"scripts\":{}}",
+        "{\"scripts\":{\"lint\":\"eslint .\"}}",
+    ] {
+        assert_eq!(manifest_scripts(absent), Scripts::NoVitest, "{absent}");
+    }
+    for plain in [
         "{\"scripts\":{\"test\":\"vitest run\",\"lint\":\"eslint .\"}}",
         "{\"scripts\":{\"test\":\"vitest\",\"watch\":\"vitest watch --ui\"}}",
         "{\"scripts\":{\"test\":\"tsc --noEmit && vitest run --coverage\"}}",
     ] {
-        assert!(manifest_scripts_are_plain(plain), "{plain}");
+        assert_eq!(manifest_scripts(plain), Scripts::Plain, "{plain}");
     }
     for other in [
         "{\"scripts\":{\"test\":\"vitest run test/m.test.ts\"}}",
@@ -258,12 +333,13 @@ fn only_plain_vitest_scripts_leave_the_config_in_charge() {
         "{\"scripts\":{\"test\":\"vitest --project unit\"}}",
         "{\"scripts\":{\"test\":\"npx vitest run\"}}",
         "{\"scripts\":{\"test\":\"CI=1 vitest run\"}}",
+        "{\"scripts\":{\"test\":\"cd packages/a && vitest run\"}}",
         "{\"scripts\":{\"test\":\"vitest run; vitest run other\"}}",
         "{\"scripts\":{\"test\":\"vitest run || vitest run other\"}}",
         "{\"scripts\":{\"test\":[\"vitest\"]}}",
         "{\"scripts\":\"vitest\"}",
         "{\"scripts\":",
     ] {
-        assert!(!manifest_scripts_are_plain(other), "{other}");
+        assert_eq!(manifest_scripts(other), Scripts::Other, "{other}");
     }
 }

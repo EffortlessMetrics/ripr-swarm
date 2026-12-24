@@ -489,9 +489,15 @@ dialect read exactly (`*`, `?`, whole-segment `**`; `include` also brace and
 `?(..)` / `@(..)` groups). A spread, `extends`, `mergeConfig`, a moved
 `root` or `dir`, `projects`, `workspace`, `includeSource`, `typecheck`, a
 negated or non-literal pattern, a `package.json` script that runs `vitest`
-with a file filter, `--config`, `--root`, `--dir` or `--project`, a path
+with a file filter, `--config`, `--root`, `--dir` or `--project` or after a
+`cd`, a path
 segment that starts with `.`, or another workspace file that loads the test
-file keeps the earlier reading. Title filters (`testNamePattern`), files
+file keeps the earlier reading. So does a project where the `package.json`
+beside the config does not run `vitest` in a plain form, or where another
+`package.json` between the file and the root runs it: Vitest's root is the
+directory it is started in, and it looks for its config from there upward,
+so only a script beside the config is known to read it with these patterns.
+Title filters (`testNamePattern`), files
 that use Vitest globals without importing it, and Jest configs are not read
 by this rule.
 

@@ -29,9 +29,13 @@
 //!   as a whole segment, relative, without `!`. An `include` pattern may
 //!   also use the brace and extglob groups `expand_pattern` expands, whose
 //!   union only widens what is included;
-//! - every `package.json` between the file and the analysis root runs
-//!   `vitest` only in a plain form (`vitest`, `vitest run`, `vitest watch`
-//!   and a few flags that select no files). A file filter, `--config`,
+//! - the `package.json` in the config's own directory runs `vitest` in a
+//!   plain form (`vitest`, `vitest run`, `vitest watch` and a few flags that
+//!   select no files), and no other `package.json` between the file and the
+//!   analysis root runs `vitest` at all. Vitest's root is the directory it
+//!   is started in, and it looks for its config from there upward, so a
+//!   script elsewhere may never read this config, or may read it with the
+//!   patterns relative to another directory. A file filter, `--config`,
 //!   `--root`, `--dir` or `--project` may run what the config leaves out;
 //! - no path segment of the file starts with `.` (runners differ there);
 //! - no other workspace file names the file in a relative module specifier
@@ -98,7 +102,7 @@ pub(crate) struct VitestConfigSelection {
     /// Config directory (workspace-relative) and what its config selects;
     /// `None` when the workspace's Vitest setup cannot be bounded.
     configs: Option<Vec<(String, Option<Selection>)>>,
-    scripts: HashMap<PathBuf, bool>,
+    scripts: HashMap<PathBuf, Scripts>,
 }
 
 impl VitestConfigSelection {
@@ -138,19 +142,31 @@ impl VitestConfigSelection {
         if selects(selection, in_root) {
             return None;
         }
+        // Vitest's root is the directory it is started in: only a plain
+        // script in the config's own directory is known to read this config
+        // with these patterns.
+        let config_directory = directory.clone();
         let mut manifest_directory = parent_dir(&normalized).to_string();
+        let mut started_beside_config = false;
         loop {
-            let plain = *self
+            let scripts = *self
                 .scripts
                 .entry(root.join(&manifest_directory))
-                .or_insert_with_key(|directory| scripts_are_plain(root, directory));
-            if !plain {
-                return None;
+                .or_insert_with_key(|directory| read_scripts(root, directory));
+            match scripts {
+                Scripts::NoVitest => {}
+                Scripts::Plain if manifest_directory == config_directory => {
+                    started_beside_config = true;
+                }
+                Scripts::Plain | Scripts::Other => return None,
             }
             if manifest_directory.is_empty() {
                 break;
             }
             manifest_directory = parent_dir(&manifest_directory).to_string();
+        }
+        if !started_beside_config {
+            return None;
         }
         (!super::node_test_selection::loaded_by_another_file(&normalized, sources))
             .then_some(NOT_SELECTED)
@@ -424,43 +440,73 @@ fn is_plain_glob(pattern: &str) -> bool {
                 && segment != ".."
                 && (segment == "**" || !segment.contains("**"))
                 && segment.chars().all(|character| {
-                    character.is_ascii_alphanumeric() || "_-.*?".contains(character)
+                    character.is_ascii_alphanumeric()
+                        || matches!(character, '_' | '-' | '.' | '*' | '?')
                 })
         })
 }
 
-/// Whether the manifest in `directory` (if any) runs Vitest only in forms
-/// that select no files of their own.
-fn scripts_are_plain(workspace_root: &Path, directory: &Path) -> bool {
+/// How the scripts of one `package.json` run Vitest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scripts {
+    /// No manifest here, or none of its scripts names `vitest`.
+    NoVitest,
+    /// Every script that names `vitest` runs it in a form that selects no
+    /// files of its own.
+    Plain,
+    /// A script this pass does not read, or an unreadable manifest.
+    Other,
+}
+
+fn read_scripts(workspace_root: &Path, directory: &Path) -> Scripts {
     let manifest = directory.join("package.json");
     let Ok(text) = read_config_capped(workspace_root, &manifest) else {
-        return !config_regular_file_present(workspace_root, &manifest);
+        return if config_regular_file_present(workspace_root, &manifest) {
+            Scripts::Other
+        } else {
+            Scripts::NoVitest
+        };
     };
-    manifest_scripts_are_plain(&text)
+    manifest_scripts(&text)
 }
 
-pub(super) fn manifest_scripts_are_plain(text: &str) -> bool {
+pub(super) fn manifest_scripts(text: &str) -> Scripts {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
-        return false;
+        return Scripts::Other;
     };
     let Some(scripts) = value.get("scripts") else {
-        return true;
+        return Scripts::NoVitest;
     };
     let Some(scripts) = scripts.as_object() else {
-        return false;
+        return Scripts::Other;
     };
-    scripts.values().all(|command| {
-        command.as_str().is_some_and(|command| {
-            !command.contains("vitest")
-                || command.split("&&").all(|part| {
-                    let mut words = part.split_whitespace();
-                    match words.next() {
-                        Some("vitest") => words.all(|word| PLAIN_SCRIPT_WORDS.contains(&word)),
-                        _ => !part.contains("vitest"),
-                    }
-                })
-        })
-    })
+    let mut runs_vitest = false;
+    for command in scripts.values() {
+        let Some(command) = command.as_str() else {
+            return Scripts::Other;
+        };
+        if !command.contains("vitest") {
+            continue;
+        }
+        runs_vitest = true;
+        let plain = command.split("&&").all(|part| {
+            let mut words = part.split_whitespace();
+            match words.next() {
+                Some("vitest") => words.all(|word| PLAIN_SCRIPT_WORDS.contains(&word)),
+                // A directory change moves Vitest's root.
+                Some("cd" | "pushd") => false,
+                _ => !part.contains("vitest"),
+            }
+        });
+        if !plain {
+            return Scripts::Other;
+        }
+    }
+    if runs_vitest {
+        Scripts::Plain
+    } else {
+        Scripts::NoVitest
+    }
 }
 
 #[cfg(test)]

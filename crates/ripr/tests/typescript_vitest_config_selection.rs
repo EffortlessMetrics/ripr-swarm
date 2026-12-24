@@ -273,6 +273,23 @@ fn a_config_or_command_this_rule_does_not_read_keeps_the_reading() -> Result<(),
             ],
         ),
         (
+            "a script that changes directory first",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                (
+                    "package.json",
+                    r#"{"scripts":{"test":"cd app && vitest run"}}"#.to_string(),
+                ),
+            ],
+        ),
+        (
+            "no script that runs vitest",
+            vec![
+                ("vitest.config.ts", exclude.clone()),
+                ("package.json", r#"{"scripts":{"lint":"eslint ."}}"#.to_string()),
+            ],
+        ),
+        (
             "a second config file",
             vec![
                 ("vitest.config.ts", exclude.clone()),
@@ -295,10 +312,16 @@ fn a_config_or_command_this_rule_does_not_read_keeps_the_reading() -> Result<(),
         ),
     ];
     for (why, files) in cases {
-        let files: Vec<(&str, &str)> = files
+        // The plain script beside the config is always present, so each
+        // case is refused for the reason it names and not for a missing
+        // script.
+        let mut files: Vec<(&str, &str)> = files
             .iter()
             .map(|(path, text)| (*path, text.as_str()))
             .collect();
+        if !files.iter().any(|(path, _)| *path == "package.json") {
+            files.push(("package.json", MANIFEST));
+        }
         let reading = read(&files, "test/m.test.ts", VITEST)?;
         assert_eq!(reading.class, "exposed", "{why}");
         assert!(!reading.names_selection, "{why}");
@@ -333,5 +356,78 @@ fn a_selected_smoke_test_does_not_lend_the_excluded_assertion() -> Result<(), St
         VITEST,
     )?;
     assert_ne!(reading.class, "exposed");
+    Ok(())
+}
+
+/// Vitest's root is the directory it is started in, and it looks for its
+/// config from there upward. A script above a nested config never reads it;
+/// a script below a config reads its patterns relative to another directory
+/// (review on #20223).
+#[test]
+fn only_a_script_beside_the_config_withdraws() -> Result<(), String> {
+    let nested = config(r#"{ exclude: ["test/m.test.ts"] }"#);
+    let rooted = config(r#"{ exclude: ["packages/a/test/m.test.ts"] }"#);
+    let test_file = "packages/a/test/m.test.ts";
+    for (why, files, withdrawn) in [
+        (
+            "script beside a nested config",
+            vec![
+                ("packages/a/vitest.config.ts", nested.as_str()),
+                ("packages/a/package.json", MANIFEST),
+            ],
+            true,
+        ),
+        (
+            "script above a nested config",
+            vec![
+                ("packages/a/vitest.config.ts", nested.as_str()),
+                ("package.json", MANIFEST),
+            ],
+            false,
+        ),
+        (
+            "scripts beside and above a nested config",
+            vec![
+                ("packages/a/vitest.config.ts", nested.as_str()),
+                ("packages/a/package.json", MANIFEST),
+                ("package.json", MANIFEST),
+            ],
+            false,
+        ),
+        (
+            "script beside a root config",
+            vec![
+                ("vitest.config.ts", rooted.as_str()),
+                ("package.json", MANIFEST),
+            ],
+            true,
+        ),
+        (
+            "script below a root config",
+            vec![
+                ("vitest.config.ts", rooted.as_str()),
+                ("packages/a/package.json", MANIFEST),
+            ],
+            false,
+        ),
+        (
+            "scripts beside and below a root config",
+            vec![
+                ("vitest.config.ts", rooted.as_str()),
+                ("package.json", MANIFEST),
+                ("packages/a/package.json", MANIFEST),
+            ],
+            false,
+        ),
+    ] {
+        let reading = read(&files, test_file, VITEST)?;
+        assert_eq!(reading.names_selection, withdrawn, "{why}");
+        assert_eq!(
+            reading.class != "exposed",
+            withdrawn,
+            "{why}: {}",
+            reading.class
+        );
+    }
     Ok(())
 }
