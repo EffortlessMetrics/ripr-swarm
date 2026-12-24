@@ -82,6 +82,9 @@ pub(crate) fn changed_prop_arm(
     old_line_text: &str,
     source_type: SourceType,
 ) -> Option<PropArm> {
+    if !line_sits_in_owner_jsx(owner_source, line_text, source_type) {
+        return None;
+    }
     let new = Line::read(line_text, source_type)?;
     let old = Line::read(old_line_text, source_type)?;
     if new.outside != old.outside || new.containers.len() != old.containers.len() {
@@ -116,8 +119,8 @@ pub(crate) fn changed_prop_arm(
     };
     // `children` comes from the element body (`<Owner>text</Owner>`), not
     // from an attribute, so an absent attribute does not make it undefined.
-    // React keeps `key` for itself and, before React 19, `ref` too (#18821):
-    // the component reads `undefined` whatever the attribute says.
+    // React keeps `key` and `ref` off the props it passes (Devin on #18310),
+    // so their attributes say nothing about the prop the component reads.
     if matches!(prop, "children" | "key" | "ref")
         || !is_plain_identifier(prop)
         || !owner_binds_prop_plainly(owner_source, prop, source_type)
@@ -129,6 +132,37 @@ pub(crate) fn changed_prop_arm(
         negated,
         arm_runs_when,
     })
+}
+
+/// Whether the changed line occurs once in the owner and its expression
+/// containers are code there: a line inside a template literal
+/// (`` `<b>{loading ? 'a' : 'b'}</b>` ``) reads the same on its own but its
+/// braces are text in the owner (CodeRabbit on #18310).
+fn line_sits_in_owner_jsx(owner_source: &str, line_text: &str, source_type: SourceType) -> bool {
+    let line = line_text.trim();
+    if line.is_empty() {
+        return false;
+    }
+    let mut found = owner_source.match_indices(line).map(|(at, _)| at);
+    let (Some(at), None) = (found.next(), found.next()) else {
+        return false;
+    };
+    let owner_masked = ts_mask_literals_and_comments_for_source_type(owner_source, source_type);
+    let line_masked = ts_mask_literals_and_comments_for_source_type(line, source_type);
+    if owner_masked.len() != owner_source.len() || line_masked.len() != line.len() {
+        return false;
+    }
+    let Some(in_owner) = owner_masked.get(at..at + line.len()) else {
+        return false;
+    };
+    line_masked
+        .char_indices()
+        .filter(|(_, c)| matches!(c, '{' | '}'))
+        .all(|(offset, c)| {
+            in_owner
+                .get(offset..)
+                .is_some_and(|rest| rest.starts_with(c))
+        })
 }
 
 /// A line split into its top-level `{ ... }` contents and the text outside
@@ -276,9 +310,17 @@ fn owner_binds_prop_plainly(owner_source: &str, prop: &str, source_type: SourceT
         return false;
     }
     let pattern_start = *start + leading + 1;
-    let Some(pattern) = owner_source.get(pattern_start..*start + leading + close) else {
+    // The masked pattern, so a comma inside a default's string
+    // (`{ caption = 'x, loading' }`) splits nothing (CodeRabbit on #18310).
+    let Some(pattern) = masked.get(pattern_start..*start + leading + close) else {
         return false;
     };
+    // A type argument in a default (`make<string, loading>()`) holds commas
+    // `split_items` does not track, and an escape can spell the prop
+    // (CodeRabbit on #18310).
+    if pattern.contains('<') || pattern.contains('\\') {
+        return false;
+    }
     let mut binds = 0usize;
     for item in split_items(pattern) {
         let item = item.trim();
@@ -289,7 +331,12 @@ fn owner_binds_prop_plainly(owner_source: &str, prop: &str, source_type: SourceT
             return false;
         }
     }
-    binds == 1 && word_count(&masked[ranges.close + 1..], prop) == 1
+    // A backslash in code can spell the prop by an escape
+    // (`load\u0069ng = true`) the word count cannot see (CodeRabbit on
+    // #18310); string text is masked, so only code and regex escapes refuse.
+    binds == 1
+        && !masked[ranges.close + 1..].contains('\\')
+        && word_count(&masked[ranges.close + 1..], prop) == 1
 }
 
 /// Top-level comma-separated items of a destructuring pattern.
@@ -317,10 +364,11 @@ fn split_items(pattern: &str) -> Vec<&str> {
 pub(crate) fn renders_leaving_arm_untaken(
     body: &str,
     names: &[&str],
+    render_names: &[&str],
     arm: &PropArm,
     source_type: SourceType,
 ) -> Option<Vec<String>> {
-    let renders = rendered_prop_values(body, names, &arm.prop, source_type)?;
+    let renders = rendered_prop_values(body, names, render_names, &arm.prop, source_type)?;
     renders
         .into_iter()
         .map(|(text, value)| arm.excluded_by(&value).then_some(text))
@@ -335,6 +383,7 @@ pub(crate) fn renders_leaving_arm_untaken(
 fn rendered_prop_values(
     body: &str,
     names: &[&str],
+    render_names: &[&str],
     prop: &str,
     source_type: SourceType,
 ) -> Option<Vec<(String, Lit)>> {
@@ -382,6 +431,14 @@ fn rendered_prop_values(
                 return None;
             }
             let (value, end) = element_prop_value(body, &masked, attributes_start, prop)?;
+            // Only a self-closing element that is the whole first argument
+            // of a render call is read: an element used any other way (bound,
+            // read for its `type`, passed to a helper, given children) can
+            // render the owner with props this scan does not see
+            // (CodeRabbit on #18310).
+            if !is_direct_render_argument(body, &masked, at - 1, end, render_names) {
+                return None;
+            }
             let text: String = body
                 .get(at - 1..end)?
                 .split_whitespace()
@@ -391,6 +448,38 @@ fn rendered_prop_values(
         }
     }
     Some(renders)
+}
+
+/// Whether the self-closing element spanning `open..end` is the only
+/// argument of a call to one of `render_names`: `render(<Owner ... />)`.
+/// Tag punctuation is read from `body` (the JSX mask blanks it), call
+/// punctuation from `masked`.
+fn is_direct_render_argument(
+    body: &str,
+    masked: &str,
+    open: usize,
+    end: usize,
+    render_names: &[&str],
+) -> bool {
+    let self_closing = body.get(..end).is_some_and(|text| text.ends_with("/>"));
+    let Some(before) = masked.get(..open).map(str::trim_end) else {
+        return false;
+    };
+    let Some(callee_end) = before.strip_suffix('(').map(str::trim_end) else {
+        return false;
+    };
+    let callee_start = callee_end
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_identifier_char(*c))
+        .last()
+        .map_or(callee_end.len(), |(index, _)| index);
+    let callee = &callee_end[callee_start..];
+    let member = callee_end[..callee_start].trim_end().ends_with('.');
+    let closes = masked
+        .get(end..)
+        .is_some_and(|rest| rest.trim_start().starts_with(')'));
+    self_closing && !member && closes && render_names.contains(&callee)
 }
 
 /// The value an element whose attributes start at `start` gives `prop`, and
@@ -477,36 +566,13 @@ fn element_prop_value(body: &str, masked: &str, start: usize, prop: &str) -> Opt
     }
 }
 
-/// An expression with the whitespace between its tokens removed. Text
-/// inside a string or template literal is kept as written: `'a b'` and
-/// `'ab'` are different values.
+/// The text compared between old and new: exact apart from outer trivia.
+/// Dropping inner whitespace would also drop JSX text spaces
+/// (`<span>Go now</span>` vs `<span>Gonow</span>` render differently), so a
+/// visible edit to the arm a test renders could read as unchanged (Devin on
+/// #18310); any inner difference counts as a change, which only withholds.
 fn normalize(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for c in text.chars() {
-        match quote {
-            Some(open) => {
-                out.push(c);
-                if escaped {
-                    escaped = false;
-                } else if c == '\\' {
-                    escaped = true;
-                } else if c == open {
-                    quote = None;
-                }
-            }
-            None => {
-                if matches!(c, '\'' | '"' | '`') {
-                    quote = Some(c);
-                }
-                if !c.is_whitespace() {
-                    out.push(c);
-                }
-            }
-        }
-    }
-    out
+    text.trim().to_string()
 }
 
 fn is_plain_identifier(text: &str) -> bool {

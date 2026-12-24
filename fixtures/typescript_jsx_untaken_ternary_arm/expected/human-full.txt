@@ -58,7 +58,7 @@ Evidence
   - related test app/src/btn.test.tsx:5 renders the idle label uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change to `Btn` sits inside `loading`, and no related test call enters it: observed `Btn` renders: `<Btn />`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard
+  - The change to `Btn` sits in the arm rendered only when `loading` holds, and no related test renders it that way: observed `Btn` renders: `<Btn />`. The changed arm never renders under the tests, so no assertion can observe it. Add a test that renders `Btn` with that prop
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -68,8 +68,8 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at app/src/ui/btn.tsx:2: `<button>{loading ? 'busy' : 'go'}</button>`
   related test: app/src/btn.test.tsx:5 renders the idle label
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
-  verify: npx --no-install vitest run src/btn.test.tsx
+  suggested assertion shape: No related test call enters `loading`: observed `Btn` renders: `<Btn />`. Add a test input that exercises the changed behavior.
+  verify: (cd -- app && npx --no-install vitest run src/btn.test.tsx)
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection

@@ -105,6 +105,13 @@ incomplete checks so those keep their named repairs. Exit status is
 `config_error` (exit 2), never an acknowledgeable pass on the empty
 denominator.
 
+The gate also refuses any gap decision ledger whose own `status` is
+`blocked` (#19575). `reports gap-ledger` writes that ledger, with no
+records and, for an unreadable or wrong-kind source, no refusal marker,
+whenever its source cannot be used, and then exits 2. Such a ledger is not
+a reading of zero gaps, so the gate reports a `config_error` naming the
+blocked ledger. A `no_records` ledger stays admissible.
+
 ## Required Evidence
 
 - The refusal-identity predicates (`refusal_run_status`,
@@ -167,7 +174,8 @@ denominator.
   `producer_refusal_detection_covers_run_state_vocabulary`,
   `non_consumable_record_detection_requires_explicit_false`,
   `refusal_input_error_requires_explicit_consumable_false`,
-  `gate_admits_consumable_document_with_known_refusal_status`.
+  `gate_admits_consumable_document_with_known_refusal_status`,
+  `gate_refuses_a_blocked_gap_ledger_and_admits_an_empty_clean_one`.
 - `crates/ripr/src/output/gap_decision_ledger.rs`:
   `gap_decision_ledger_refuses_diff_scope_oversized_refusal_envelope`,
   `gap_decision_ledger_refuses_repo_scope_oversized_refusal_envelope`,

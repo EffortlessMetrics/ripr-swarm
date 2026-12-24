@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a change to a module-private `const` that a tested exported function reads through an alias (`const splitters = separators ?? STR_SPLITTERS`), a default parameter or a cast now reads `static_unknown` with that function's tests related, instead of a confident `no_static_path` whose advice asked for an `expect(IMPORTED_CONST)` on a value the module does not export. The reach is a closure entry, so it never credits `exposed` or `weakly_exposed` (#18675).

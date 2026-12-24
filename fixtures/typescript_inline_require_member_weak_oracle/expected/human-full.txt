@@ -53,13 +53,13 @@ Evidence
   - infection unknown: JavaScript preview adapter does not yet model infection
   - propagation unknown: JavaScript preview adapter does not yet model propagation
   - observation weak: Strongest extracted oracle kind: `relational_check` (rank 3)
-  - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `return value == result === null`
+  - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `return value == (result === null)`
   - local flow reaches returned value: return result === null (line 2)
   - related test src/__tests__/utils.test.js:5 hasLocalConfig is false with no config uses weak relational check oracle: expect(...).toBe(...); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
   - Related test reaches `hasLocalConfig` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)
-  - missing discriminator return value == result === null: changed JavaScript returned-value at line 2 lacks a concrete preview discriminator
+  - missing discriminator return value == (result === null): changed JavaScript returned-value at line 2 lacks a concrete preview discriminator
 
 JavaScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -69,7 +69,7 @@ JavaScript preview card (advisory)
   changed behavior: return_value changed at src/utils.js:2: `return result === null`
   related test: src/__tests__/utils.test.js:5 hasLocalConfig is false with no config
   oracle: relational_check (weak)
-  missing discriminator: return value == result === null
+  missing discriminator: return value == (result === null)
   suggested assertion shape: Add an exact return-value assertion for the changed output.
   verify: npx --no-install jest --coverage=false src/__tests__/utils.test.js
   repair packet ready: false
@@ -86,7 +86,7 @@ JavaScript repair packet (advisory)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `return value == result === null`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (result === null)`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_inline_require_member_weak_oracle/input --diff <cwd>/fixtures/typescript_inline_require_member_weak_oracle/diff.patch --mode fast probe:src_utils.js:typescript_preview:18963bba

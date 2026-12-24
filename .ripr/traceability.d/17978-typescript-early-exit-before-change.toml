@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_early_exit_before_change.rs",
+  "fixtures/typescript_early_exit_taken_before_change",
+  "fixtures/typescript_early_exit_passed_before_change",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_early_exit_taken_before_change",
+  "fixtures/typescript_early_exit_passed_before_change",
+]

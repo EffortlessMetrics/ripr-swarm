@@ -13,7 +13,7 @@ fn arm(owner: &str, new: &str, old: &str) -> Option<PropArm> {
 }
 
 fn values(body: &str) -> Option<Vec<Lit>> {
-    rendered_prop_values(body, &["Btn"], "loading", tsx())
+    rendered_prop_values(body, &["Btn"], &["render"], "loading", tsx())
         .map(|renders| renders.into_iter().map(|(_, value)| value).collect())
 }
 
@@ -40,8 +40,10 @@ fn reads_the_changed_consequent_of_a_prop_ternary() -> Result<(), &'static str> 
 
 #[test]
 fn reads_the_changed_alternate_and_a_negated_condition() -> Result<(), &'static str> {
+    // The owner is the new source, so it holds the new line.
+    let edited = BTN.replace("'busy' : 'go'", "'wait' : 'stop'");
     let alternate = arm(
-        BTN,
+        &edited,
         "  <button>{loading ? 'wait' : 'stop'}</button>",
         "  <button>{loading ? 'wait' : 'go'}</button>",
     )
@@ -116,18 +118,27 @@ fn refuses_a_defaulted_renamed_or_reused_prop() {
         None,
         "`children` comes from the element body, not an attribute"
     );
-    // #18821: React never passes `key` to the component and, before React
-    // 19, not `ref` either, so `<Btn key="x" />` does not make `key` truthy.
-    for reserved in ["key", "ref"] {
-        let owner = BTN.replace("loading", reserved);
+    // #18821: React keeps `key` (and `ref` before React 19) out of props, so
+    // `<Owner key="x" />` must not make a `{key ? ...}` ternary readable.
+    for (reserved, line_new, line_old) in [
+        (
+            "key",
+            "  <span>{key ? 'a' : 'b'}</span>",
+            "  <span>{key ? 'wait' : 'b'}</span>",
+        ),
+        (
+            "ref",
+            "  <span>{ref ? 'a' : 'b'}</span>",
+            "  <span>{ref ? 'wait' : 'b'}</span>",
+        ),
+    ] {
+        let owner = format!(
+            "export const Owner = ({{ {reserved} }}: {{ {reserved}?: string }}) => (\n{line_new}\n);"
+        );
         assert_eq!(
-            arm(
-                &owner,
-                &NEW.replace("loading", reserved),
-                &OLD.replace("loading", reserved)
-            ),
+            arm(&owner, line_new, line_old),
             None,
-            "`{reserved}` is kept by React, not passed as a prop"
+            "`{reserved}` is kept by React, not passed as a destructured prop"
         );
     }
     let renamed = BTN.replace("({ loading }", "({ busy: loading }");
@@ -159,16 +170,39 @@ fn refuses_a_defaulted_renamed_or_reused_prop() {
 }
 
 #[test]
-fn refuses_an_edit_outside_one_arm_or_an_unreadable_condition() {
+fn reserved_jsx_attributes_do_not_feed_an_unrelated_destructured_prop() {
     assert_eq!(
-        arm(BTN, "  <button>{loading ? 'busy' : 'stop'}</button>", OLD),
+        values("() => render(<Btn loading />)"),
+        Some(vec![Lit::Bool(true)]),
+        "ordinary literal props still read"
+    );
+    assert_eq!(
+        values("() => render(<Btn key=\"x\" />)"),
+        Some(vec![Lit::Undef]),
+        "a `key` attribute does not populate another destructured prop"
+    );
+}
+
+#[test]
+fn refuses_an_edit_outside_one_arm_or_an_unreadable_condition() {
+    // Each owner is the new source, so it holds the new line: the refusal
+    // is the edit's shape, not a line missing from the owner.
+    let both = BTN.replace("'busy' : 'go'", "'busy' : 'stop'");
+    assert_eq!(
+        arm(&both, "  <button>{loading ? 'busy' : 'stop'}</button>", OLD),
         None,
         "both arms changed"
     );
+    let span = BTN.replace("button>", "span>");
     assert_eq!(
-        arm(BTN, "  <span>{loading ? 'busy' : 'go'}</span>", OLD),
+        arm(&span, "  <span>{loading ? 'busy' : 'go'}</span>", OLD),
         None,
         "text outside the ternary changed"
+    );
+    assert_eq!(
+        arm(BTN, "  <button>{loading ? 'busy' : 'stop'}</button>", OLD),
+        None,
+        "a changed line the owner does not hold"
     );
     let member = BTN.replace("{loading ?", "{props.loading ?");
     assert_eq!(
@@ -188,9 +222,7 @@ fn reads_literal_attributes_and_an_absent_prop() {
         Some(vec![Lit::Undef])
     );
     assert_eq!(
-        values(
-            "() => { render(<Btn loading />); render(<Btn loading={false} id=\"x\">hi</Btn>); }"
-        ),
+        values("() => { render(<Btn loading />); render(<Btn loading={false} id=\"x\" />); }"),
         Some(vec![Lit::Bool(true), Lit::Bool(false)])
     );
     assert_eq!(
@@ -231,4 +263,131 @@ fn refuses_spread_non_literal_repeated_or_non_jsx_references() {
         None,
         "props injected without naming the owner"
     );
+}
+
+#[test]
+fn a_default_string_holding_a_comma_does_not_hide_the_prop() {
+    // The comma inside the default's string splits nothing: the pattern
+    // binds `caption` with a default and `loading` plainly.
+    let owner = "export const Btn = ({ caption = 'x, loading', loading }: P) => (\n  <button>{loading ? 'busy' : 'go'}</button>\n);";
+    assert!(arm(owner, NEW, OLD).is_some());
+    // The prop named only inside the default's string is not bound.
+    let only_in_string = "export const Btn = ({ caption = 'x, loading' }: P) => (\n  <button>{loading ? 'busy' : 'go'}</button>\n);";
+    assert_eq!(arm(only_in_string, NEW, OLD), None);
+}
+
+#[test]
+fn a_line_inside_a_template_literal_is_not_jsx() {
+    let owner = "export const Btn = ({ loading }: P) => html`\n  <button>{loading ? 'busy' : 'go'}</button>\n`;";
+    assert_eq!(arm(owner, NEW, OLD), None);
+}
+
+#[test]
+fn a_line_that_occurs_twice_in_the_owner_is_refused() {
+    let owner = "export const Btn = ({ loading }: P) => (\n  <div>\n  <button>{loading ? 'busy' : 'go'}</button>\n  <button>{loading ? 'busy' : 'go'}</button>\n  </div>\n);";
+    assert_eq!(arm(owner, NEW, OLD), None);
+}
+
+#[test]
+fn an_element_read_for_its_type_is_refused() {
+    assert_eq!(
+        values("() => { const C = (<Btn />).type; render(<C loading />); }"),
+        None,
+        "member read"
+    );
+    assert_eq!(
+        values("() => { const el = <Btn />; const C = el['type']; render(<C loading />); }"),
+        None,
+        "string-keyed read"
+    );
+    // Calling the element's type renders the owner with other props.
+    assert_eq!(
+        values("() => render((<Btn /> as any).type({ loading: true }))"),
+        None,
+        "a call of the element's type"
+    );
+    assert_eq!(
+        values("() => { const el = <Btn />; render(el.type({ loading: true })); }"),
+        None,
+        "a call of a bound element's type"
+    );
+    assert_eq!(
+        values("() => { const user = <Btn />; render(user.type({ loading: true })); }"),
+        None,
+        "a receiver not bound by userEvent.setup()"
+    );
+    assert_eq!(
+        values(
+            "() => { const { userEvent } = { userEvent: <Btn /> as any }; render(userEvent.type({ loading: true })); }"
+        ),
+        None,
+        "a destructured userEvent holding an element"
+    );
+    assert_eq!(
+        values("() => { const C = (<Btn /> as any)['ty' + 'pe']; render(<C loading />); }"),
+        None,
+        "a computed key read"
+    );
+    // A user-event call beside a direct render reads on: no element escapes
+    // the render call.
+    assert_eq!(
+        values("() => { const user = userEvent.setup(); render(<Btn />); user.type(box, 'x'); }"),
+        Some(vec![Lit::Undef])
+    );
+}
+
+#[test]
+fn reads_only_an_element_that_is_the_whole_render_argument() {
+    assert_eq!(values("() => render(<Btn />)"), Some(vec![Lit::Undef]));
+    for (body, why) in [
+        ("() => customRender(<Btn />)", "another callee"),
+        ("() => harness.render(<Btn />)", "a member callee"),
+        ("() => render(<Btn />, { wrapper: W })", "a second argument"),
+        ("() => render(<Btn>hi</Btn>)", "children"),
+        ("() => render(<div><Btn /></div>)", "a nested element"),
+        (
+            "() => { const el = <Btn />; render(el); }",
+            "a bound element",
+        ),
+    ] {
+        assert_eq!(values(body), None, "{why}");
+    }
+    // An aliased import of `render` reads under its local name.
+    assert_eq!(
+        rendered_prop_values("() => r(<Btn />)", &["Btn"], &["r"], "loading", tsx())
+            .map(|renders| renders.len()),
+        Some(1)
+    );
+}
+
+#[test]
+fn an_element_selecting_the_arm_vetoes_in_either_order() -> Result<(), &'static str> {
+    let arm = arm(BTN, NEW, OLD).ok_or("arm")?;
+    for body in [
+        "() => { render(<Btn />); render(<Btn loading />); }",
+        "() => { render(<Btn loading />); render(<Btn />); }",
+    ] {
+        assert_eq!(
+            renders_leaving_arm_untaken(body, &["Btn"], &["render"], &arm, tsx()),
+            None,
+            "{body}"
+        );
+    }
+    assert!(
+        renders_leaving_arm_untaken("() => render(<Btn />)", &["Btn"], &["render"], &arm, tsx())
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn an_escape_or_type_argument_in_the_owner_is_refused() {
+    // An escape spells the prop the count cannot see.
+    let escaped = "export const Btn = ({ loading }: P) => {\n  load\\u0069ng = true;\n  return (\n  <button>{loading ? 'busy' : 'go'}</button>\n  );\n};";
+    assert_eq!(arm(escaped, NEW, OLD), None, "an escaped write");
+    let plain = escaped.replace("  load\\u0069ng = true;\n", "");
+    assert!(arm(&plain, NEW, OLD).is_some(), "the same owner without it");
+    // A type argument's commas are not pattern items.
+    let typed = "export const Btn = ({ caption = make<string, loading, boolean>() }: P) => (\n  <button>{loading ? 'busy' : 'go'}</button>\n);";
+    assert_eq!(arm(typed, NEW, OLD), None, "a type argument");
 }
