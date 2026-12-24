@@ -5721,6 +5721,8 @@ keys); do not take the next number.
   finding reads `weakly_exposed` and names the literal. No discriminator is
   named and no repair packet is ready: the changed line's own discriminator
   (`return value == true`) is what every assertion already checks.
+  A rule that names the exact input to add (a collapsed conditional, a
+  dropped operand, an arm no test enters) keeps its own finding text.
 
   The reading takes an unchanged related test to have held before the edit.
   This was decided on 2026-12-24 for PR #19473: a static check never runs

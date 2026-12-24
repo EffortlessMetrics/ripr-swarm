@@ -12337,7 +12337,6 @@ fn classify_resolved_owner_once(
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
         && assigned_field_unreturned.is_none()
-        && returned_literal_expected.is_none()
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
@@ -12634,10 +12633,7 @@ fn classify_resolved_owner_once(
                 owner.name
             )
         } else if let Some(change) = &returned_literal_expected {
-            format!(
-                "{} Add a case where the replaced expression gives another result, and expect that result.",
-                ts_returned_literal_already_expected_line(&owner.name, change)
-            )
+            ts_returned_literal_already_expected_missing(&owner.name, change)
         } else if returned_expression_unexercised {
             // RIPR-SPEC-0246 rule 11: when the same-outcome inputs are a
             // ternary comparison edit every observed call proves with a
@@ -12824,6 +12820,19 @@ fn classify_resolved_owner_once(
         workspace_root,
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
+    // #18936: every related assertion already expects the returned literal. A
+    // rule above that names the exact input to add (a collapsed conditional, a
+    // dropped operand, an unentered arm) keeps its own text.
+    let returned_literal_expected = returned_literal_expected
+        .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
+    if ladder_exposed && let Some(change) = &returned_literal_expected {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![ts_returned_literal_already_expected_missing(
+            &owner.name,
+            change,
+        )];
+    }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
     let hook_owner_unknown = !ladder_exposed
@@ -13552,6 +13561,11 @@ fn classify_resolved_owner_once(
         "The test calls the exported property, but its runtime binding is unresolved.".to_string()
     } else if ladder_unresolved_unknown {
         "TypeScript preview adapter: the related tests hold assertion-like code in a callback the extractor cannot resolve; discriminate unknown (RIPR-SPEC-0246 rule 4).".to_string()
+    } else if ladder_exposed
+        && returned_literal_expected.is_some()
+        && matches!(class, ExposureClass::WeaklyExposed)
+    {
+        RETURNED_LITERAL_EXPECTED_SUMMARY.to_string()
     } else if ladder_exposed && !matches!(class, ExposureClass::Exposed) {
         // A post-ladder rule (RIPR-SPEC-0246, RIPR-SPEC-0248) withdrew the
         // ladder's credit; its missing line says why.
@@ -13605,7 +13619,7 @@ fn classify_resolved_owner_once(
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
     } else if returned_literal_expected.is_some() {
-        "TypeScript preview adapter: strong oracle found but every exact assertion expects the literal the changed return now yields; no related test expects a result the edit changes.".to_string()
+        RETURNED_LITERAL_EXPECTED_SUMMARY.to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {

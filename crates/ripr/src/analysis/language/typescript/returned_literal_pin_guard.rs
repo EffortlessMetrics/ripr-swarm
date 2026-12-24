@@ -783,13 +783,17 @@ fn owner_named_once_in_code(owner: &TypeScriptOwner, source: &str) -> bool {
         == 1 + exported
 }
 
-/// The finding line: what every exact assertion on the owner expects.
-pub(crate) fn ts_returned_literal_already_expected_line(
+/// The `discriminate` stage summary for the same reading.
+pub(crate) const RETURNED_LITERAL_EXPECTED_SUMMARY: &str = "TypeScript preview adapter: strong oracle found but every exact assertion expects the literal the changed return now yields; no related test expects a result the edit changes.";
+
+/// The finding line: what every exact assertion on the owner expects, and the
+/// case to add.
+pub(crate) fn ts_returned_literal_already_expected_missing(
     owner_name: &str,
     change: &ReturnedLiteralPin,
 ) -> String {
     format!(
-        "Every related exact assertion on `{owner_name}` already expects `{literal}`, which the changed `return {literal}` yields for any input, so a test that passed before the edit still passes after it.",
+        "Every related exact assertion on `{owner_name}` already expects `{literal}`, which the changed `return {literal}` yields for any input, so a test that passed before the edit still passes after it. Add a case where the replaced expression gives another result, and expect that result.",
         literal = change.new_text
     )
 }
