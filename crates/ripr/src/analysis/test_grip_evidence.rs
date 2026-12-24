@@ -59,6 +59,8 @@ pub(in crate::analysis) use value_contradiction::{
     reached_tail_pin_operands, return_seam_tail_reached_by_call,
     returned_tuple_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
 };
+
+pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(crate) use related_tests::CompactGripContext;

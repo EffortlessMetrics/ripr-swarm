@@ -455,10 +455,14 @@ impl PointerReturnChange {
         if before == after || owner.body.matches(after).count() != 1 {
             return None;
         }
+        // #19705: byte literals are read as their `u8` integers on both
+        // versions, and at each call in [`Self::refuses_call`].
+        let current = byte_literal::read_byte_literals(owner.body.as_str())
+            .map_or_else(|| owner.body.clone(), Into::into);
         Some(Self {
-            current: owner.body.clone(),
-            before: before.to_string(),
-            after: after.to_string(),
+            current,
+            before: byte_literal::read_byte_literals(before).unwrap_or_else(|| before.to_string()),
+            after: byte_literal::read_byte_literals(after).unwrap_or_else(|| after.to_string()),
             baseline: OnceLock::new(),
             integer_names_trusted,
             reads_module_constants: false,
@@ -591,6 +595,8 @@ impl PointerReturnChange {
     /// of `call`.
     fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
         let baseline = self.folded_baseline()?;
+        let read_call = byte_literal::read_byte_literals(call);
+        let call = read_call.as_deref().unwrap_or(call);
         let open = call.find('(')?;
         let inside = super::delimited_contents_at(call, open)?;
         let arguments = super::split_top_level_commas(&inside);
@@ -632,11 +638,14 @@ pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
         file_source,
         changed_new_lines,
     )?;
+    // #18353: the inlined owner text is not the indexed body the helper
+    // resolution read, so this reading folds no helper call.
     change_is_invisible_to_every_assertion(
         &inlined,
         &before,
         &after,
         tests,
+        None,
         integer_names_trusted,
         index,
     )
@@ -792,6 +801,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     before: &str,
     after: &str,
     tests: &[&TestSummary],
+    helpers: Option<&FoldHelpers>,
     integer_names_trusted: bool,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
@@ -800,20 +810,25 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         before,
         after,
         tests,
-        ReceiverReadings::default(),
+        ReceiverReadings {
+            helpers,
+            ..ReceiverReadings::default()
+        },
         integer_names_trusted,
         index,
     )
 }
 
-/// What the owner's file establishes about its receiver, for reading a call
-/// whose receiver the assertion does not spell as a literal.
+/// What the project establishes about the owner's receiver and the helpers it
+/// calls, for folding a call the assertion does not spell in literals alone.
 #[derive(Clone, Copy, Default)]
 pub(in crate::analysis) struct ReceiverReadings<'a> {
     /// #17347: the declared discriminants of a fieldless self enum.
     pub(in crate::analysis) discriminants: Option<&'a ReceiverDiscriminants>,
     /// #18865: the constructors of a tuple-struct self type.
     pub(in crate::analysis) constructors: Option<&'a ReceiverConstructors>,
+    /// #18353: the helpers the owner's body calls.
+    pub(in crate::analysis) helpers: Option<&'a FoldHelpers>,
 }
 
 /// [`change_is_invisible_to_every_assertion`], also reading a method that
@@ -826,11 +841,13 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     before: &str,
     after: &str,
     tests: &[&TestSummary],
+    helpers: Option<&FoldHelpers>,
     discriminants: Option<&ReceiverDiscriminants>,
 ) -> Option<InvisibilityReason> {
     let receiver = ReceiverReadings {
         discriminants,
         constructors: None,
+        helpers,
     };
     change_is_invisible_at_receiver(owner, before, after, tests, receiver, true, None)
 }
@@ -847,9 +864,27 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     integer_names_trusted: bool,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
+    // #19705: a byte literal in the owner or in a test is the `u8` integer
+    // it spells; the reading below runs once on the rewritten texts, with
+    // the same receiver readings.
+    if let Some((owner, before, after, tests)) =
+        byte_literal::read_in_change(owner, before, after, tests)
+    {
+        let tests: Vec<&TestSummary> = tests.iter().collect();
+        return change_is_invisible_at_receiver(
+            &owner,
+            &before,
+            &after,
+            &tests,
+            receiver,
+            integer_names_trusted,
+            index,
+        );
+    }
     let ReceiverReadings {
         discriminants,
         constructors,
+        helpers,
     } = receiver;
     let current = owner.body.as_str();
     if tests.is_empty() || before == after || current.matches(after).count() != 1 {
@@ -904,9 +939,19 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     // through the receiver's fields, and a tuple tail per component.
     let (current_fold, baseline_fold) =
         OwnerFold::read(&current_value).zip(OwnerFold::read(&baseline_value))?;
+    // #18353: a bare call to a resolved helper folds through the helper's
+    // own text, when the name means that helper in both versions. The
+    // relational reading below keeps folding without helpers.
+    let helpers = helpers
+        .map(|helpers| helpers.called_only_in(&[&current_value, &baseline_value]))
+        .unwrap_or_default();
     let (current_fold, baseline_fold) = (
-        current_fold.with_operand_range(bool_operand_range),
-        baseline_fold.with_operand_range(bool_operand_range),
+        current_fold
+            .with_operand_range(bool_operand_range)
+            .with_helpers(helpers.clone()),
+        baseline_fold
+            .with_operand_range(bool_operand_range)
+            .with_helpers(helpers),
     );
     let versions_differ = match discriminants {
         // #17347: a receiver's inputs are its variants, so the change must
@@ -3274,10 +3319,25 @@ fn fold_function_value_within(
     arguments: &[i128],
     operand_range: Option<(i128, i128)>,
 ) -> Option<Value> {
+    fold_function_value_with_helpers(body, arguments, operand_range, None)
+}
+
+/// [`fold_function_value_within`] that also evaluates a call to one of
+/// `helpers` (#18353); `None` stops at every call, as before.
+fn fold_function_value_with_helpers(
+    body: &str,
+    arguments: &[i128],
+    operand_range: Option<(i128, i128)>,
+    helpers: Option<&FoldHelpers>,
+) -> Option<Value> {
     let plan = run_memo::memoize(Product::OwnerFoldPlan, 0, body, || {
         Rc::new(FoldPlan::read(body))
     });
-    plan.as_ref().as_ref()?.fold(arguments, operand_range)
+    plan.as_ref().as_ref()?.fold(
+        arguments,
+        operand_range,
+        helpers.filter(|helpers| !helpers.is_empty()),
+    )
 }
 
 /// The argument-independent reading of one function text for the fold.
@@ -3381,7 +3441,12 @@ impl FoldPlan {
         })
     }
 
-    fn fold(&self, arguments: &[i128], operand_range: Option<(i128, i128)>) -> Option<Value> {
+    fn fold(
+        &self,
+        arguments: &[i128],
+        operand_range: Option<(i128, i128)>,
+        helpers: Option<&FoldHelpers>,
+    ) -> Option<Value> {
         if self.names.len() != arguments.len() {
             return None;
         }
@@ -3435,18 +3500,22 @@ impl FoldPlan {
                     .iter()
                     .map(|name| self.widths.get(name).copied())
                     .collect();
-                let has_cast = tokens
-                    .iter()
-                    .any(|token| matches!(token, Token::Ident(name) if name == "as"));
+                // A cast or a helper call (#18353) can give an operand a type
+                // no parameter has.
+                let has_other_type = tokens.iter().any(|token| {
+                    matches!(token, Token::Ident(name) if name == "as"
+                        || helpers.is_some_and(|helpers| helpers.body(name).is_some()))
+                });
                 let operand_width =
-                    comparison_operand_width(range, uniform, &parameter_widths, has_cast);
-                fold_block(
+                    comparison_operand_width(range, uniform, &parameter_widths, has_other_type);
+                fold_block_with_helpers(
                     tokens,
                     &environment,
                     range,
                     uniform,
                     &self.widths,
                     operand_width,
+                    helpers,
                 )
             }
         }
@@ -3455,14 +3524,17 @@ impl FoldPlan {
 
 mod branch_index;
 mod branch_line;
+mod byte_literal;
 mod call_wrapper_peel;
 mod constructor_receiver;
 mod enum_cast_receiver;
 mod file_shadow;
 #[cfg(test)]
 mod file_shadow_tests;
+mod helper_call;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
+pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
 mod literal_range_input;
 pub(in crate::analysis) use literal_range_input::{
@@ -4275,6 +4347,9 @@ struct Parser<'a> {
     /// evaluate an `as` cast of that parameter. `None` outside an owner
     /// fold, where no cast is evaluated.
     widths: Option<&'a BTreeMap<String, (i128, i128)>>,
+    /// #18353: the helper functions a bare call may evaluate; `None` (every
+    /// fold but the invisibility reading's) leaves any call unevaluated.
+    helpers: Option<&'a FoldHelpers>,
     /// #17022: the widths arithmetic inside a comparison operand may compute
     /// in. Rust evaluates `a + 250 > 5` in `a`'s own type, which can be
     /// narrower than the return width [`Self::range`] holds results to.
@@ -4294,7 +4369,8 @@ enum OperandWidth {
     /// Every operand type the owner can name fits inside `low..=high`: the
     /// intersection of the result range, each parameter's declared width
     /// and `i32` (an unconstrained literal's type). `certain` is the hull of
-    /// the parameters' declared widths when the body has no `as` cast: a
+    /// the parameters' declared widths when the body has no `as` cast and
+    /// calls no folded helper (whose result has the return type): a
     /// runtime comparison operand then has one parameter's type (literal-only
     /// arithmetic that overflows does not compile), so a result outside the
     /// hull overflows whichever type the operand has.
@@ -4311,12 +4387,14 @@ enum OperandWidth {
 
 /// [`OperandWidth`] for an owner whose result is held to `range`, whose
 /// parameters and return type share `uniform` when they are one integer
-/// type, and whose parameters declare `widths` in order.
+/// type, and whose parameters declare `widths` in order. `has_other_type`
+/// says that the body spells an `as` cast or calls a folded helper, whose
+/// result need not have any parameter's type.
 fn comparison_operand_width(
     range: Option<(i128, i128)>,
     uniform: Option<(i128, i128)>,
     widths: &[Option<(i128, i128)>],
-    has_cast: bool,
+    has_other_type: bool,
 ) -> OperandWidth {
     if uniform.is_some() {
         return OperandWidth::Result;
@@ -4337,7 +4415,7 @@ fn comparison_operand_width(
         low = low.max(width_low);
         high = high.min(width_high);
     }
-    let certain = (!has_cast)
+    let certain = (!has_other_type)
         .then(|| {
             widths
                 .iter()
@@ -5070,9 +5148,14 @@ impl<'a> Parser<'a> {
                     _ => {}
                 }
                 // Calls, method chains, paths and field access are outside
-                // the fold's scope; only bound parameters evaluate.
+                // the fold's scope; only bound parameters evaluate, and a
+                // call to a resolved helper (#18353).
                 match self.peek_symbol() {
-                    Some("(" | "::") => None,
+                    Some("(") => {
+                        let body = self.helpers?.body(&name)?;
+                        self.parse_helper_call(body)
+                    }
+                    Some("::") => None,
                     _ => self
                         .environment
                         .get(&name)
@@ -5087,6 +5170,25 @@ impl<'a> Parser<'a> {
             }
             _ => None,
         }
+    }
+
+    /// #18353: the helper name has been consumed; fold each argument to an
+    /// integer and the helper's own text at those values. The helper is
+    /// folded without helpers of its own, under its own declared widths.
+    fn parse_helper_call(&mut self, body: &str) -> Option<Value> {
+        self.expect_symbol("(")?;
+        let mut arguments = Vec::new();
+        while !self.eat_symbol(")") {
+            let Value::Int(argument) = self.parse_expression()? else {
+                return None;
+            };
+            arguments.push(argument);
+            if !self.eat_symbol(",") {
+                self.expect_symbol(")")?;
+                break;
+            }
+        }
+        helper_call::fold_helper_call(body, &arguments, self.range).map(Value::Int)
     }
 
     /// The `if` keyword has been consumed; parse the condition, the taken
@@ -5191,6 +5293,7 @@ fn fold_expression_with_width(
         literal_range: width,
         uniform: None,
         widths: None,
+        helpers: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
     };
@@ -5975,6 +6078,7 @@ fn fold_typed(
         literal_range: None,
         uniform: None,
         widths: None,
+        helpers: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
     };
@@ -6173,6 +6277,7 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
         literal_range: None,
         uniform: None,
         widths: None,
+        helpers: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
     };
@@ -6185,7 +6290,10 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
 
 /// Fold a `{ .. }` block with `environment` as the parameter bindings and
 /// `range` as the return type's declared width or, for a `bool`-valued fold,
-/// the parameters' shared operand width (no width when `None`).
+/// the parameters' shared operand width (no width when `None`). The
+/// production fold calls [`fold_block_with_helpers`]; the fold-plan
+/// reference test reads this helper-free form.
+#[cfg(test)]
 fn fold_block(
     tokens: &[Token],
     environment: &BTreeMap<String, i128>,
@@ -6193,6 +6301,27 @@ fn fold_block(
     uniform: Option<(i128, i128)>,
     widths: &BTreeMap<String, (i128, i128)>,
     operand_width: OperandWidth,
+) -> Option<Value> {
+    fold_block_with_helpers(
+        tokens,
+        environment,
+        range,
+        uniform,
+        widths,
+        operand_width,
+        None,
+    )
+}
+
+/// [`fold_block`] that also evaluates a call to one of `helpers` (#18353).
+fn fold_block_with_helpers(
+    tokens: &[Token],
+    environment: &BTreeMap<String, i128>,
+    range: Option<(i128, i128)>,
+    uniform: Option<(i128, i128)>,
+    widths: &BTreeMap<String, (i128, i128)>,
+    operand_width: OperandWidth,
+    helpers: Option<&FoldHelpers>,
 ) -> Option<Value> {
     let mut parser = Parser {
         tokens,
@@ -6203,6 +6332,7 @@ fn fold_block(
         literal_range: range,
         uniform,
         widths: Some(widths),
+        helpers,
         operand_width,
         operand_span: None,
     };

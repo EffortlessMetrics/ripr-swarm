@@ -11,7 +11,9 @@
 //!   module edge (`#[path]` included) and the scope holding that declaration
 //!   is read (an inline declaring module's own items, not the file root), or,
 //!   when an inline declaring module records no provenance edge, when exactly
-//!   one indexed inline declaration's file layout names the test file, or, for
+//!   one indexed inline declaration's file layout names the test file (a
+//!   declaring file directly under `src/bin/` resolves as a binary crate
+//!   root, not from a stem directory), or, for
 //!   a test module inline in the owner's file, the module enclosing the
 //!   innermost `mod` that holds the glob;
 //! - every `use` item with the line range of its enclosing module or block, so

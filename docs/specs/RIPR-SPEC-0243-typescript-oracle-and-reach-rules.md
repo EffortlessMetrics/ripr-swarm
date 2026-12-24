@@ -2113,6 +2113,21 @@ default binding is an unrelated import that shadows the owner name, for the
 direct-call arm and for the shadowing check alike. A namespace binding is
 never an anchor for a bare call.
 
+A call to a static method uses the class's export binding (#18991).
+For `export default class Cart`, both `import Cart` and `import Basket`
+from that module can reach the method through their respective local
+names. An import of `{ Cart }` reaches that class only if the module also
+exports the same declaration by name (`export { Cart }`). An alias of the
+declaration (`export { Cart as Trolley }`) reaches it under the alias, direct
+or through a barrel; `export { Other as Cart }` does not. A shadowed local, a
+replaced method or a property such as `other.Basket` does not establish the
+imported receiver. A spread operand (`...Basket.items()`) is a use of
+`Basket`, so a declaration in the test body shadows it as in any other call. An
+object or array pattern in the test body that binds the local shadows it too,
+wherever the value comes from. A pattern that only mentions the name, as a
+property key (`{ Basket: copy }`) or a default value (`{ other = Basket }`),
+does not.
+
 Amended 2026-11-11 (#14241): a class declared first and exported as the default
 by a later statement (`class Cart {}` then `export default Cart;` or
 `export { Cart as default };`) is the module's default class like
@@ -5565,19 +5580,22 @@ keys); do not take the next number.
 - #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
   first nonblank line of the test file leaves the set of observed inputs
   unchanged. Without a semicolon, the next line of code must start with
-  `const ` or `import ` so it cannot continue the string expression.
+  `const `, `let `, `var ` or `import ` so it cannot continue the string expression.
   Check the original file before removing imports or test bodies. Other
   expressions and calls outside the tests keep the existing restrictions.
   The CommonJS JSON.parse fixtures pair a valid input that skips the
   changed catch arm with an invalid input that exercises it.
-- #17977: the #8569 reader, the rounding-mode reader and the boundary-input
+- #17977, #17972: the #8569 reader, the rounding-mode reader and the boundary-input
   miss read CommonJS spellings like their ES-module twins. In the test file, an
-  unindented one-line `const name = require('<literal>')` or
-  `const { a, b: c } = require('<literal>')` whose every local is a binding
+  unindented one-line `(const|let|var) name = require('<literal>')`,
+  `(const|let|var) { a, b: c } = require('<literal>')` or
+  `(const|let|var) name = require('<literal>').member` whose every local is a binding
   the import reader recorded from that module is dropped like an `import`
   statement; its bindings are then judged as imports (owner module, test
-  framework, or keep the verdict). An indented or multi-line binding,
-  `let`/`var`, a computed or template path, a member read off the call, a
+  framework, or keep the verdict). A `let`/`var` the file writes again is no
+  recorded binding, so it keeps the existing verdict. An indented or multi-line binding,
+  a computed or template path, a computed member read, a call off the member or
+  a `.default` read, a destructuring of a member read, a
   default in the pattern, a second statement or a comment on the line, and a
   file that rebinds `require` keep the existing verdict, as does any other
   `require(` outside the test bodies. In the owner module, the owner-named-once
