@@ -399,6 +399,7 @@ mod owner_exact;
 mod owner_method_result;
 mod owner_reentry;
 mod owner_result_field;
+mod owner_substitution;
 mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
@@ -1125,6 +1126,14 @@ struct PythonAssertion {
     /// non-exception assertion or a cached fact written before this field.
     #[serde(default)]
     exception_body_end: Option<usize>,
+    /// How many items the `with` header that holds this exception assertion
+    /// lists (`with pytest.raises(E), open(path):` lists two). Another item
+    /// runs before the body and can raise the expected error itself
+    /// (#20167). `None` for an assertion outside a `with` header or a cached
+    /// fact written before this field, which the class-build credit reads as
+    /// unknown and withholds on.
+    #[serde(default)]
+    exception_with_items: Option<usize>,
     /// The call a callable-form exception assertion makes
     /// (`assertRaisesRegex(E, 'm', check, 20, n=3)` calls `check(20, n=3)`;
     /// RIPR-SPEC-0238 rule 13), with every argument it passes on.

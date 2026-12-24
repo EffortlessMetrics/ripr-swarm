@@ -4023,6 +4023,40 @@ owner only through an import or `#[macro_use]` in the owner's own crate,
 which is itself a site. The workspace scan is memoized per index and skips
 files whose stored binding candidates rule out every trusted name.
 
+### Generated owners (#9478)
+
+A one-line edit of an item-position owner-macro invocation
+(`def_add!(add_five, 5);` to `def_add!(add_five, 2 + 3);`) has no owner in the
+index, since no function fact covers the invocation (RIPR-SPEC-0240,
+"generated owner"). When the probe has no indexed owner, the classifier reads
+it as the edit of the generated function instead, if all of these hold:
+
+- the changed file's diff is exactly one removed and one added line, both the
+  probe's line, so the old invocation can be read against the current
+  definition;
+- both invocations fit the bounded expansion of RIPR-SPEC-0240 and generate a
+  function of the same name from the same macro;
+- the two expansions differ only in the function's tail expression.
+
+The probe is then classified as a `return_value` value probe whose owner is
+the generated function fact (pinned to the invocation line), whose before and
+after are the two tails, and whose sinks and oracles are derived from the new
+tail as for any return-value probe. The finding keeps the original probe's
+identity, family and expression. Admission goes through the ordinary
+owner-return pin with no separate evaluator; three readers learn that the
+invocation on the owner's line is the owner's own definition site, not a
+rival: item nesting (module chain and `cfg` gates read from the invocation),
+the module-scope twin check, and the #7985 macro-definer gate on test files.
+Each exemption covers only the invocation that generates the owner; another
+invocation of the same name, a same-named `fn` in the test's scope, or a
+`use` of another item still refuses.
+
+A weak or masked assertion, an assertion on another generated function, a
+second arm, a repetition, `#[macro_export]`, or an edit that also changes the
+definition stays withheld under `rust_indirect_owner_call_unresolved`. A
+transcriber in which the changed argument cancels (`x + $n - $n`) reads as the
+hand-written function with the same tails does.
+
 ## Required Evidence
 
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`
@@ -5233,6 +5267,23 @@ assertions. This repair shares the existing callback without that larger migrati
   verdict-corpus case
   `spec0231-oracle-helper-assert-json-eq`.
 
+### Generated owners (#9478)
+
+- `crates/ripr/tests/indirect_owner_limit.rs`:
+  `an_expandable_owner_macro_edit_pinned_exactly_is_credited`,
+  `generated_owner_edits_without_a_discriminating_pin_are_not_credited`,
+  `an_expandable_item_macro_owner_stays_withheld_and_says_it_was_read`,
+  `an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice`;
+  verdict-corpus case `shape-hostile-macro-defined-owner`.
+- Unit: `syntax::generated_owner_macros::tests`
+  (`the_changed_tail_is_the_one_difference_between_two_expansions`,
+  `a_change_outside_the_tail_or_no_change_has_no_changed_tail`,
+  `the_invocation_start_names_only_the_generating_invocation`),
+  `facts::macro_generated_owners::tests`
+  (`a_one_line_invocation_edit_changes_the_generated_tail`,
+  `an_edit_that_renames_the_owner_or_changes_nothing_has_no_change`),
+  `classify::macro_item_names::tests::may_define_beside_skips_only_the_named_invocation`.
+
 ### Bounded `.map(owner)` iterator chains (#9478 slice A)
 
 An `assert_eq!` whose one operand is a bounded iterator chain and whose other
@@ -5255,6 +5306,14 @@ ordinary classification rules.
 Implementation: `substitute_owner_call`.
 
 ## Implementation Mapping
+
+- `crates/ripr/src/analysis/classifier.rs`: `generated_owner_probe` reads an
+  ownerless one-line invocation edit as the generated function's tail edit
+  (`facts::generated_owner_change`, `syntax::changed_owner_tail`) (#9478);
+  `syntax/source_snapshot.rs` reads the generated owner's item nesting from
+  its invocation; `classify/owner_pin.rs` (`scope_has_owner_twin`) and
+  `classify/context.rs` (`generated_owner_invocation`, with
+  `MacroSites::may_define_beside`) skip only the owner's own invocation.
 
 - `crates/ripr/src/analysis/facts/test_helpers.rs` and
   `crates/ripr/src/analysis/syntax/ra/closure_callbacks.rs`: same-file
@@ -5629,6 +5688,45 @@ text of the owner, `w` and the related tests, other than on a single-line
 plain unaliased `use`: a `static TOTAL: fn(u32) -> u32 = w;` or a `const`
 could feed `w` an input the reading never sees, even on `w`'s own closing
 line. Like the rest of this section, this only downgrades.
+
+#### Through a local helper call (#18353)
+
+The fold used to stop at any call, so an owner whose change is invisible only
+through a helper (`if inv(x) > 50 { x * 11 }` with `fn inv(x: u32) -> u32 {
+100 - x }` under `assert_eq!(api(80), 0)`, or `id(w) * 11` at `w = 0`) kept
+`yes` while the same shape without the helper read `weak`. This reading, and
+its forwarding-wrapper form, now evaluates a bare call `name(a1, .., an)` by
+folding the helper's own text at the folded argument values, under the
+helper's own parameter and return widths. The call is read only when all of
+the following hold, and any other shape keeps today's reading:
+
+1. Exactly one function named `name` exists in the index. It is a
+   module-level free production function with a body and no receiver, in the
+   owner's file and in the same inline `mod` nesting, so the bare call
+   resolves to it. Its header spells no generics, `async`, `unsafe` or
+   `extern`. It is not the owner. Its attributes are only `inline`,
+   `must_use`, `cold`, `track_caller`, `doc` or a lint level, so it carries no
+   attribute macro that could rewrite its body and no `cfg` or `cfg_attr`
+   attribute: a cfg-gated definition can be one arm of a pair whose other arm
+   imports another function under the same name
+   (`#[cfg(not(feature = "fast"))] use other::identity as inv;`), which the
+   index holds no function for, so the one indexed body need not be the one
+   that runs.
+2. Every occurrence of `name` in the owner's body and in its baseline is a
+   bare call: not a binding, a closure, a nested `fn`, a path, a method or a
+   macro.
+3. The helper's block names neither itself nor the owner. The helper fold
+   reads no further helper (depth one), so a helper that calls anything does
+   not fold.
+4. Every helper parameter and its return type are recognized integer types.
+   The return width equals the width the owner's fold holds its results to.
+   Every argument folds to an integer inside its parameter's width, and the
+   helper's body folds to an integer.
+
+Only this withholding-only reading passes helpers to the fold. Every fold
+that grants credit (the exact-input separation and unary-tail readings, the
+contradiction verdicts and the relational truth reading) still stops at a
+call.
 
 #### Receivers, tuple results and other changed syntax (#15272)
 

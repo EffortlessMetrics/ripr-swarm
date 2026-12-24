@@ -19,10 +19,11 @@ use crate::analysis::classify::{
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
-    owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
-    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, removed_exit_guard, returned_array_construction_plain,
-    returned_comparison_view, reveal_outcome, same_test_pairing_missing_summary,
+    owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
+    parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
+    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
+    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
+    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
     setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -37,6 +38,7 @@ use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Evidence line for a finding kept out of `reachable_unrevealed` because its
 /// related tests are proximity guesses and a production caller chain leads to
@@ -723,6 +725,14 @@ impl ClassifiedProbeEvidence {
         } else {
             Default::default()
         };
+        // #18353: the helpers the invisibility fold may evaluate, read only
+        // for a return-value probe, the one family that fold serves.
+        let fold_helpers = context
+            .owner_fn
+            .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
+            .map(|owner| {
+                crate::analysis::test_grip_evidence::FoldHelpers::for_owner(owner, context.index)
+            });
         // #17347: an owner that casts its enum receiver is folded at each
         // asserted variant's declared discriminant.
         let receiver_discriminants = context
@@ -775,6 +785,7 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                fold_helpers: fold_helpers.as_ref(),
                 owner_file_source: context
                     .owner_fn
                     .zip(context.owner_file_changed_lines.as_deref())
@@ -820,6 +831,7 @@ impl ClassifiedProbeEvidence {
                     before,
                     &context.probe.expression,
                     &test_summaries,
+                    fold_helpers.as_ref(),
                 )
                 .unwrap_or(infect)
             }
@@ -1808,6 +1820,9 @@ impl ClassifiedProbeEvidence {
             .as_deref()
             .filter(|_| matches!(context.probe.family, ProbeFamily::Predicate))
             .and_then(|line| predicate_initialized_field(line, &context.probe.expression));
+        let pairing_returned_tuple = matches!(context.probe.family, ProbeFamily::Predicate)
+            .then(|| returned_tuple_holding_predicate(context.probe, context.owner_fn))
+            .flatten();
         // #13037: an exact pin of a bare owner call whose literal arguments
         // statically run the owner into the branch returning the changed
         // expression observes that expression's value. Same execution,
@@ -1848,7 +1863,11 @@ impl ClassifiedProbeEvidence {
             })
         };
         let reached_tail_pin = |test: &TestSummary, assertion: &OracleFact| {
-            matches!(context.probe.family, ProbeFamily::ReturnValue)
+            let tuple_text = pairing_returned_tuple
+                .as_ref()
+                .filter(|returned| returned.may_be_bypassed)
+                .map(|returned| returned.text.as_str());
+            (matches!(context.probe.family, ProbeFamily::ReturnValue) || tuple_text.is_some())
                 && owner_name_unique
                 && owner_types_are_primitive()
                 && bool_field_pin_admitted(test, assertion)
@@ -1864,30 +1883,49 @@ impl ClassifiedProbeEvidence {
                             test,
                             owner,
                         );
-                    crate::analysis::test_grip_evidence::return_seam_tail_reached_by_call(
-                        owner,
-                        &context.probe.expression,
-                        context.probe.location.line,
-                        &assertion.text,
-                        qualified_owner_path.as_deref(),
-                        test,
-                        &|name| {
-                            // Only a top-level owner reads the file's
-                            // top-level constants by bare name; a nested
-                            // module resolves the name through its own
-                            // imports (#14950 review).
-                            owner_constants
-                                .as_deref()
-                                .filter(|source| {
-                                    owner
-                                        .start_line
-                                        .checked_sub(1)
-                                        .and_then(|index| source.lines().nth(index))
-                                        .is_some_and(|line| !line.starts_with(char::is_whitespace))
-                                })
-                                .and_then(|source| top_level_constant(source, name))
-                        },
-                    )
+                    let constant = |name: &str| {
+                        // Only a top-level owner reads the file's
+                        // top-level constants by bare name; a nested
+                        // module resolves the name through its own
+                        // imports (#14950 review).
+                        owner_constants
+                            .as_deref()
+                            .filter(|source| {
+                                owner
+                                    .start_line
+                                    .checked_sub(1)
+                                    .and_then(|index| source.lines().nth(index))
+                                    .is_some_and(|line| !line.starts_with(char::is_whitespace))
+                            })
+                            .and_then(|source| top_level_constant(source, name))
+                    };
+                    // #16006: a returned tuple a call may bypass is read by
+                    // the tuple reader; every other seam is one branch of an
+                    // `if` tail.
+                    match tuple_text {
+                        Some(text) => {
+                            crate::analysis::test_grip_evidence::returned_tuple_tail_reached_by_call(
+                                owner,
+                                text,
+                                context.probe.location.line,
+                                &assertion.text,
+                                qualified_owner_path.as_deref(),
+                                test,
+                                &constant,
+                            )
+                        }
+                        None => {
+                            crate::analysis::test_grip_evidence::return_seam_tail_reached_by_call(
+                                owner,
+                                &context.probe.expression,
+                                context.probe.location.line,
+                                &assertion.text,
+                                qualified_owner_path.as_deref(),
+                                test,
+                                &constant,
+                            )
+                        }
+                    }
                 })
         };
         // #16968: an integration test pins the owner through the package's
@@ -2733,6 +2771,32 @@ impl ClassifiedProbeEvidence {
                                 )
                             },
                         )
+                        && !pairing_returned_tuple
+                            .as_ref()
+                            .zip(context.owner_fn)
+                            .is_some_and(|(returned, owner)| {
+                                owner_tuple_component_read_masked_anywhere(
+                                    test,
+                                    &assertion.text,
+                                    &owner.name,
+                                    returned.component_index,
+                                    &|helper| {
+                                        context.index.files().get(&test.file).is_some_and(
+                                            |facts| {
+                                                let source = facts.data().source.as_ref();
+                                                crate::analysis::classify::helper_ignores_its_argument(
+                                                    source, helper,
+                                                ) || crate::analysis::classify::helper_tuple_projection_masks_kept_component(
+                                                    source,
+                                                    helper,
+                                                    returned.component_index,
+                                                )
+                                            },
+                                        )
+                                    },
+                                ) || (returned.may_be_bypassed
+                                    && !reached_tail_pin(test, assertion))
+                            })
                 },
                 // The same owner-pin decision and binding defeats reveal
                 // applied, so pairing cannot credit a pin reveal refused.
@@ -3953,7 +4017,31 @@ fn transitive_caller_names(
 /// index, or a query against another index, is computed fresh and never
 /// cached, so a key can only ever name the same caller set.
 /// Caller sets by owner slot — the memo payload for `OwnerCallerNames`.
-type OwnerCallerSets = BTreeMap<usize, BTreeSet<(Option<String>, String)>>;
+type OwnerCallerSets = BTreeMap<usize, Arc<CallersByName>>;
+
+/// One owner's transitive callers: the impl types each caller name was found
+/// under. Every related test's every call asks for one name, and an owner in
+/// a large workspace has thousands of callers, so a query must not scan the
+/// set (#19968: that scan ran for an hour on one large code move).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::analysis) struct CallersByName(BTreeMap<String, BTreeSet<Option<String>>>);
+
+impl CallersByName {
+    fn from_set(callers: BTreeSet<(Option<String>, String)>) -> Self {
+        let mut by_name: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
+        for (ty, name) in callers {
+            by_name.entry(name).or_default().insert(ty);
+        }
+        Self(by_name)
+    }
+
+    /// Whether a caller named `name`, of type `ty` when one is given, is held.
+    fn contains(&self, ty: Option<&str>, name: &str) -> bool {
+        self.0.get(name).is_some_and(|types| {
+            ty.is_none_or(|ty| types.iter().any(|held| held.as_deref() == Some(ty)))
+        })
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct OwnerCallerNames {
@@ -3966,8 +4054,8 @@ pub(in crate::analysis) struct OwnerCallerNames {
 
 impl OwnerCallerNames {
     /// Whether a caller named `name` (optionally of type `ty`) reaches
-    /// `owner`: a cache hit scans the cached set under its borrow and never
-    /// clones. Misses walk once, then cache by move.
+    /// `owner`. A hit is one name lookup, made outside the lock so workers
+    /// asking about the same owner do not wait for each other.
     pub(in crate::analysis) fn caller_reaches(
         &self,
         index: &RustIndex,
@@ -3975,19 +4063,21 @@ impl OwnerCallerNames {
         ty: Option<&str>,
         name: &str,
     ) -> bool {
-        let matches = |caller: &(Option<String>, String)| {
-            caller.1 == name && ty.is_none_or(|ty| caller.0.as_deref() == Some(ty))
-        };
         let Some(slot) = self.slot_key(index, owner) else {
-            return transitive_caller_names(owner, index).iter().any(matches);
+            return CallersByName::from_set(transitive_caller_names(owner, index))
+                .contains(ty, name);
         };
-        if let Some(cached) = self.by_owner_slot.borrow().get(&slot) {
-            return cached.iter().any(matches);
-        }
-        let callers = self.walk(owner, index);
-        let found = callers.iter().any(matches);
-        self.by_owner_slot.borrow_mut().insert(slot, callers);
-        found
+        self.callers_at(slot, owner, index).contains(ty, name)
+    }
+
+    fn callers_at(
+        &self,
+        slot: usize,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> Arc<CallersByName> {
+        self.by_owner_slot
+            .get_or_build(&slot, || CallersByName::from_set(self.walk(owner, index)))
     }
 
     /// `transitive_caller_names(owner, index)`, computed once per owner per run.
@@ -4000,14 +4090,11 @@ impl OwnerCallerNames {
         let Some(slot) = self.slot_key(index, owner) else {
             return transitive_caller_names(owner, index);
         };
-        if let Some(cached) = self.by_owner_slot.borrow().get(&slot) {
-            return cached.clone();
-        }
-        let callers = self.walk(owner, index);
-        self.by_owner_slot
-            .borrow_mut()
-            .insert(slot, callers.clone());
-        callers
+        self.callers_at(slot, owner, index)
+            .0
+            .iter()
+            .flat_map(|(name, types)| types.iter().map(move |ty| (ty.clone(), name.clone())))
+            .collect()
     }
 
     /// The cache cells, so tests can inspect them between queries. A guard
@@ -4227,6 +4314,7 @@ fn forwarding_wrapper_invisibility(
     before: &str,
     after: &str,
     test_summaries: &[&TestSummary],
+    fold_helpers: Option<&crate::analysis::test_grip_evidence::FoldHelpers>,
 ) -> Option<StageEvidence> {
     let (wrapper, arguments) = sole_forwarding_wrapper(index, owner, test_summaries)?;
     if crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
@@ -4286,6 +4374,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
+        fold_helpers,
         !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
         Some(index),
     )? {

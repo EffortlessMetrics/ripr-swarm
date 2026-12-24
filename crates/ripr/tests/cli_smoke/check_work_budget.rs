@@ -26,6 +26,9 @@
 //! `expected_matches_neither_version` folds the current owner before the
 //! baseline proof so pins on the new value avoid `folded_baseline()` (#19861).
 //!
+//! Measured 2026-12-24 on Linux x86_64, one worker: 1067 reads after merging
+//! main `e7d7494861` (#19709 byte-literal call read) atop #19861.
+//!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
 //! meaning anything. A deliberate cost raises the ceiling in the same change
@@ -45,7 +48,7 @@ const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 1278 (#19785 stacked with #19069).
+/// Total indexed reads across all rows. Measured: 1067 (#19785 on `e7d7494861`).
 const READS_CEILING: u64 = 1_320;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A

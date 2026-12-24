@@ -14580,6 +14580,8 @@ fn looks_like_builder_method(line: &str) -> bool {
 }
 
 mod earlier_exit;
+mod unread_argument;
+pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
 
 #[cfg(test)]
 mod method_hop_rows;
