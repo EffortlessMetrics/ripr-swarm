@@ -43,6 +43,7 @@
 
 mod beside_owner_type;
 mod call_term_fold;
+mod loop_range_bound;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
@@ -5833,6 +5834,16 @@ enum ReturnPathGate {
         /// RIPR-SPEC-0360 call-in-term: the callee the pinned run folds through.
         term: Option<call_term_fold::CallPin>,
     },
+    /// RIPR-SPEC-0370: the changed `for` header walks an integer range bound
+    /// on one integer parameter and returns the accumulator local.
+    LoopRangeBound {
+        bound: crate::analysis::syntax::loop_accumulator::LoopRangeBound,
+        changed_line: usize,
+        owner_body: String,
+        old_owner_body: String,
+        old_line: String,
+        new_line: String,
+    },
     /// RIPR-SPEC-0197 rule 3: the changed tail is the owner's whole body and
     /// one pure `&&` or `||` chain over its parameters. The pinned call
     /// must evaluate every operand on some run.
@@ -6489,7 +6500,7 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        Self::establish_for_diff(probe, owner, index, None, None)
+        Self::establish_for_diff(probe, owner, index, None, None, None)
     }
 
     /// `owner_file_changed_lines` are the new-side lines the diff adds or
@@ -6500,6 +6511,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         paired_old_function: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
+        owner_old_body: Option<&str>,
     ) -> Option<Self> {
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
@@ -6558,6 +6570,42 @@ impl OwnerReturnPin {
         })
         .flatten();
         let gate_expression = enclosing_err.as_deref().unwrap_or(&probe.expression);
+        let loop_range_bound_gate = (matches!(probe.family, ProbeFamily::ReturnValue)
+            && probe.before.as_deref().is_some())
+        .then(|| {
+            let bound = crate::analysis::syntax::loop_accumulator::loop_range_bound_at(
+                &owner.body,
+                changed_line,
+            )?;
+            let current_line = owner.body.lines().nth(changed_line)?;
+            let before_range = probe.before.as_deref()?;
+            let new_line = current_line.to_string();
+            let old_line = if current_line.contains(&probe.expression) {
+                current_line.replacen(&probe.expression, before_range, 1)
+            } else if let Some(span) = range_span_in_for_line(current_line) {
+                current_line.replacen(span, before_range, 1)
+            } else {
+                before_range.to_string()
+            };
+            crate::analysis::syntax::loop_accumulator::loop_range_header_is_sole_owner_change(
+                &owner.body,
+                owner_old_body,
+                owner.start_line,
+                changed_line,
+                &old_line,
+                &new_line,
+                owner_file_changed_lines,
+            )
+            .then(|| ReturnPathGate::LoopRangeBound {
+                bound,
+                changed_line,
+                owner_body: owner.body.to_string(),
+                old_owner_body: owner_old_body.unwrap_or(owner.body.as_str()).to_string(),
+                old_line,
+                new_line,
+            })
+        })
+        .flatten();
         let path = match return_path_gate_from(
             &owner.body,
             gate_expression,
@@ -6574,13 +6622,10 @@ impl OwnerReturnPin {
                 old_line: old_line.to_owned(),
             },
             Some(path) => path,
+            _ if let Some(gate) = loop_range_bound_gate => gate,
             // #9870: an exact Result.map rewrite needs an Ok pin, which
             // establishes that its callback ran. SPEC-0265's iterator tail
             // instead reads the pinned input on the test side.
-            // This fallback implements that spec's amendment of the pin's
-            // closure refusal ("a closure in the tail no longer refuses it
-            // on this shape") and must stay unguarded: 0265's keeping-pair
-            // registry is what tells a closure-carried change apart there.
             None if matches!(probe.family, ProbeFamily::ReturnValue)
                 && let Some(accumulator) =
                     crate::analysis::syntax::loop_accumulator::loop_accumulator_at(
@@ -8857,6 +8902,35 @@ impl OwnerReturnPin {
                 {
                     return false;
                 }
+                if let ReturnPathGate::LoopRangeBound {
+                    bound,
+                    changed_line,
+                    owner_body,
+                    old_owner_body,
+                    old_line,
+                    new_line,
+                } = path
+                    && !call_text.is_some_and(|text| {
+                        let pin = loop_range_bound::LoopRangeBoundPin {
+                            changed_line: *changed_line,
+                            owner_body,
+                            old_owner_body,
+                            bound,
+                            expected,
+                            old_line,
+                            new_line,
+                        };
+                        loop_range_bound::pinned_run_discriminates(
+                            test,
+                            loan.as_ref(),
+                            text,
+                            &self.name,
+                            &pin,
+                        )
+                    })
+                {
+                    return false;
+                }
                 // #9444: a walk over an empty literal visits nothing.
                 // A rendered or indexed comparison (`format!("{}", call)`,
                 // `vec![call][0]`) carries no call text, so the assertion's
@@ -10387,6 +10461,13 @@ fn pin_call(owner: &FunctionSummary, index: &RustIndex) -> Option<PinCall> {
     })
 }
 
+/// The range substring of a `for _ in RANGE {` header line.
+fn range_span_in_for_line(line: &str) -> Option<&str> {
+    let after_in = line.split_once(" in ")?.1;
+    let range = after_in.split('{').next()?.trim();
+    range.contains("..").then_some(range)
+}
+
 impl ReturnPathGate {
     /// The prelude variant names this gate's exit reasoning relies on.
     fn prelude_names(&self) -> &'static [&'static str] {
@@ -10413,7 +10494,7 @@ impl ReturnPathGate {
             Self::Adaptor { requires_ok, .. } => {
                 !requires_ok || constructor_call_span(expected.trim(), "Ok").is_some()
             }
-            Self::LoopAccumulator { .. } => true,
+            Self::LoopAccumulator { .. } | Self::LoopRangeBound { .. } => true,
             Self::Head(head) | Self::EarlyHead(head) => {
                 constructor_call_span(expected.trim(), head).is_some()
             }
