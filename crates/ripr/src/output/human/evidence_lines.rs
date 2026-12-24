@@ -197,6 +197,8 @@ pub(crate) fn plain_static_limit(token: &str) -> String {
         "property_based_test" => "test inputs generated at run time",
         "unresolved_pytest_fixture" => "a pytest fixture ripr cannot read",
         "unsupported_syntax" => "syntax ripr does not model",
+        // Not a `StaticLimitKind`: the Python caller walk names its own limit.
+        "python_transitive_reach_unresolved" => "call chain from the tests not followed",
         other => return other.replace('_', " "),
     };
     plain.to_string()
