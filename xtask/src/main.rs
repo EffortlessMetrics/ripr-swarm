@@ -405,8 +405,8 @@ pub(crate) use reports::{
     GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics, first_line_difference,
     fixture_cache_dir, fixture_contract_violations,
     golden_assistant_loop_health_contract_violations_at, golden_drift_semantics, golden_drift_type,
-    goldens_check_failure_message, json_string_values_for_key, next_pending_heading,
-    normalize_golden_text, parse_reason, run_fixture, run_fixture_outputs, validate_bless_reason,
+    goldens_check_failure_message, json_string_values_for_key, normalize_golden_text, parse_reason,
+    run_fixture, run_fixture_outputs, validate_bless_reason,
 };
 #[cfg(test)]
 pub(crate) use reports::{
@@ -21573,10 +21573,14 @@ fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
         let Some(fixture) = fixture_name_from_expected_output(&change.path) else {
             continue;
         };
-        let changelog = format!("fixtures/{fixture}/expected/CHANGELOG.md");
-        if !changed_paths.contains(changelog.as_str()) {
+        // #12090: a bless writes its own file under `expected/changelog.d/`;
+        // the older shared `expected/CHANGELOG.md` still counts.
+        if !changed_paths
+            .iter()
+            .any(|path| reports::is_bless_record_path(&fixture, path))
+        {
             missing.push(format!(
-                "{} changed without `{changelog}`",
+                "{} changed without a bless record under `fixtures/{fixture}/expected/changelog.d/`",
                 format_changed_path(change)
             ));
         }
@@ -21589,7 +21593,7 @@ fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
 fn fixture_name_from_expected_output(path: &str) -> Option<String> {
     let rest = path.strip_prefix("fixtures/")?;
     let (fixture, after_fixture) = rest.split_once('/')?;
-    if after_fixture.starts_with("expected/") && after_fixture != "expected/CHANGELOG.md" {
+    if after_fixture.starts_with("expected/") && !reports::is_bless_record_path(fixture, path) {
         Some(fixture.to_string())
     } else {
         None
@@ -22472,7 +22476,10 @@ fn is_static_language_candidate(path: &str) -> bool {
     // Skip fixture CHANGELOG files (#2338): these contain bless reasons that
     // may legitimately reference banned words (e.g. "reword 'proven'"). They
     // are bookkeeping, not product output or source prose.
-    if path.contains("/expected/CHANGELOG.md") || path == "expected/CHANGELOG.md" {
+    if path.contains("/expected/CHANGELOG.md")
+        || path == "expected/CHANGELOG.md"
+        || path.contains("/expected/changelog.d/")
+    {
         return false;
     }
     let extensions = [

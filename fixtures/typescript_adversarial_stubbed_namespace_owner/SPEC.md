@@ -68,4 +68,4 @@ probe:src_discount.ts:typescript_preview:2396aec1 -> weakly_exposed
 
 Re-bless this fixture on Linux when the classifier wording or the digest changes:
 `cargo xtask goldens bless typescript_adversarial_stubbed_namespace_owner --reason "RIPR-SPEC-0243:
-<reviewed change>"`, which records the reason in this fixture's `expected/CHANGELOG.md`.
+<reviewed change>"`, which records the reason under this fixture's `expected/changelog.d/`.

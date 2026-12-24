@@ -42,7 +42,7 @@ probe:src_wrap.js:typescript_preview:9db1f9ea -> weakly_exposed
 
 Re-bless this fixture on Linux when the classifier wording or the digest changes:
 `cargo xtask goldens bless javascript_dropped_term_dead_store_control --reason "RIPR-SPEC-0248:
-<reviewed change>"`, which records the reason in this fixture's `expected/CHANGELOG.md`.
+<reviewed change>"`, which records the reason under this fixture's `expected/changelog.d/`.
 
 ## Must Not
 

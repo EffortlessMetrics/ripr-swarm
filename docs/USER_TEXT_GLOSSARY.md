@@ -227,7 +227,8 @@ Wording changes reach committed goldens (`expected/human.txt`,
    done
    ```
 
-   Each bless appends to that fixture's `expected/CHANGELOG.md`. Review the
+   Each bless writes a record file under that fixture's
+   `expected/changelog.d/`. Review the
    diff of `human.txt`: only the intended wording should move.
 4. `cargo xtask check-user-text --ratchet` lowers the ceilings the change
    earned, then `cargo xtask precommit` must pass.
