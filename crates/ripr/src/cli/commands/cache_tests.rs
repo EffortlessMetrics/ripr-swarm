@@ -972,7 +972,7 @@ fn clear_removes_only_owned_layers_and_preserves_mixed_root() -> Result<(), Stri
 fn clear_derives_every_producer_layer_and_preserves_unrelated_data() -> Result<(), String> {
     let root = temp_dir("all-layers");
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    for &layer in CACHE_LAYER_NAMES {
+    for &layer in crate::analysis::seam_cache::cache_layer_names() {
         let path = root.join(layer);
         fs::create_dir_all(&path).map_err(|error| error.to_string())?;
         fs::write(path.join("entry.json"), b"{}").map_err(|error| error.to_string())?;
@@ -990,11 +990,11 @@ fn clear_derives_every_producer_layer_and_preserves_unrelated_data() -> Result<(
     )?;
     let intact = root.is_dir()
         && unrelated.is_file()
-        && CACHE_LAYER_NAMES
+        && crate::analysis::seam_cache::cache_layer_names()
             .iter()
             .all(|layer| !root.join(layer).exists());
     remove_base(&root)?;
-    if planned != CACHE_LAYER_NAMES.len() {
+    if planned != crate::analysis::seam_cache::cache_layer_names().len() {
         return Err(format!("cache plan omitted a producer layer: {planned}"));
     }
     if !intact {

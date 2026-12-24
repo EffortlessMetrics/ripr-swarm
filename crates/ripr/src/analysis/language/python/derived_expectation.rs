@@ -820,17 +820,29 @@ impl FileBindings {
         }
     }
 
-    /// The assignments of every method `name` a class of this file defines. An
-    /// inherited test is named after the class that runs it, so the class that
-    /// writes its body is not known here; each candidate counts, which can only
-    /// relate more operands.
-    fn inherited_locals(&self, name: &str) -> Vec<&Bindings> {
+    /// The assignments written in the body of an inherited `test`. The test is
+    /// named after the class that runs it, so the method that writes the body
+    /// is found by where it stands in this file.
+    fn inherited_locals(&self, source: &str, test: &PythonTest) -> Vec<&Bindings> {
+        let line_start: usize = source
+            .split_inclusive('\n')
+            .take(test.line.saturating_sub(1))
+            .map(str::len)
+            .sum();
+        let line = source.get(line_start..).unwrap_or_default();
+        let start = line_start + (line.len() - line.trim_start().len());
+        let body = start..start + test.body_text.len();
         self.locals
             .iter()
-            .filter(|(qualified, _)| {
+            .filter(|(qualified, locals)| {
                 qualified
                     .rsplit_once('.')
-                    .is_some_and(|(_, member)| member == name)
+                    .is_some_and(|(_, member)| member == test.name)
+                    && locals
+                        .by_name
+                        .values()
+                        .flatten()
+                        .any(|(at, _)| body.contains(&(*at as usize)))
             })
             .map(|(_, locals)| locals)
             .collect()
@@ -1068,7 +1080,7 @@ impl<'a> TestScope<'a> {
             }
         }
         let locals = file
-            .map(|(_, file)| {
+            .map(|(source, file)| {
                 // A test read through a subclass in another module is written
                 // under its mixin's name here, whatever this file binds to
                 // the subclass's name.
@@ -1077,7 +1089,7 @@ impl<'a> TestScope<'a> {
                 {
                     return vec![own];
                 }
-                file.inherited_locals(&test.name)
+                file.inherited_locals(source, test)
             })
             .unwrap_or_default();
         Self {
