@@ -1456,7 +1456,12 @@ fn stub_body(
                     signature.name
                 )
             };
-            match value_traits(&ty, source) {
+            // An unsized `&mut [T]` or `&mut str` target is bound as an owned
+            // `Vec<T>` or `String` above; a bare `let expected: [T]` does not
+            // compile, so the expected value takes the same owned type. The
+            // element type decides whether it can be compared.
+            let (ty, compared) = owned_expected_type(&ty);
+            match value_traits(&compared, source) {
                 ValueTraits::PartialEqAndDebug => {
                     lines.push(format!(
                         "let expected_{binding}: {ty} = todo!(\"{}\");",
@@ -2010,6 +2015,26 @@ fn owned_mut_binding(inner: &str, binding: &str) -> (String, String) {
         );
     }
     (inner.to_string(), format!("&mut {binding}"))
+}
+
+/// The type of the expected value for a `&mut <inner>` target, and the type
+/// whose traits decide whether it can be asserted with `assert_eq!`. A slice
+/// or `str` target is held in the owned stand-in [`owned_mut_binding`] binds
+/// (`Vec<T>`, `String`), which compares as its element type or `str` does;
+/// any other target keeps its own type.
+fn owned_expected_type(inner: &str) -> (String, String) {
+    if let Some(element) = inner
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .filter(|element| !is_array_length_suffix(element))
+    {
+        let element = element.trim();
+        return (format!("std::vec::Vec<{element}>"), element.to_string());
+    }
+    if inner == "str" {
+        return ("std::string::String".to_string(), inner.to_string());
+    }
+    (inner.to_string(), inner.to_string())
 }
 
 /// True when the text between the outer brackets of `[..]` is `T; N`, a
