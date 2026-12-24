@@ -620,6 +620,14 @@ esac
             altered = dict(item, workflow_run=dict(item["workflow_run"], head_sha=wrong.get("head_sha", run["head_sha"])))
             (root / "record").write_text(json.dumps(dict(total_count=1, artifacts=[altered])))
             self.invoke("locate", ok=False)
+        # The Actions API names the PR head even when the checkout uses its preview.
+        Path(self.env["GITHUB_EVENT_PATH"]).write_text(json.dumps({"pull_request":{"head":{"sha":"d"*40}}}))
+        for event, expected in [("workflow_dispatch", run["head_sha"]), ("pull_request", "d"*40)]:
+            for sha in (expected, "f"*40):
+                (root / "run").write_text(json.dumps(dict(run, event=event, head_sha=sha)))
+                artifact = dict(item, workflow_run=dict(item["workflow_run"], head_sha=sha))
+                (root / "record").write_text(json.dumps(dict(total_count=1, artifacts=[artifact])))
+                self.invoke("locate", GITHUB_EVENT_NAME=event, ok=sha == expected)
 
     def test_guide_uses_only_the_exact_locked_offline_package(self):
         self.prepare_pair()

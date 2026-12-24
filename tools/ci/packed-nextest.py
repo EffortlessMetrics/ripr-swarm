@@ -338,6 +338,11 @@ def locate():
     repo, run, attempt = (os.environ[k] for k in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
     github = transport["GitHub"](repo)
     name = f"ripr-package-{run}-{attempt}"
+    event, head = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_SHA"]
+    if event == "pull_request":
+        head = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())["pull_request"]["head"]["sha"]
+    require(event in {"merge_group", "pull_request", "workflow_dispatch"} and re.fullmatch("[0-9a-f]{40}", head),
+            "unsupported package request")
     for poll in range(25):
         result = github.api(f"runs/{run}/artifacts?name={name}&per_page=2")
         items = result["artifacts"]
@@ -348,8 +353,7 @@ def locate():
                     and 0 < item["size_in_bytes"] <= transport["LIMIT"], "invalid package upload")
             source = github.api(f"runs/{run}")
             require(source["repository"]["full_name"] == repo and str(source["id"]) == run
-                    and source["event"] == os.environ["GITHUB_EVENT_NAME"]
-                    and (source["event"] != "merge_group" or source["head_sha"] == os.environ["GITHUB_SHA"])
+                    and source["event"] == event and source["head_sha"] == head
                     and str(source["run_attempt"]) == attempt, "superseded package request")
             transport["check_source"](item, {"run_id": int(run)}, source)
             artifact = transport["positive"](item["id"])
