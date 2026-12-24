@@ -178,6 +178,9 @@ jobs:
     env:
       CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
       CARGO_TERM_COLOR: always
+      # Cargo distinguishes empty from absent for rerun-if-env-changed.
+      # Keep the full library selection stable after native inventory.
+      RIPR_LIB_TEST_AREAS: ''
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -575,7 +578,6 @@ jobs:
       - name: Repository policy preflight
         id: precommit
         env:
-          RIPR_LIB_TEST_AREAS: ''
           RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
         # Includes dependency, process (with CLI exit vocabulary), and network

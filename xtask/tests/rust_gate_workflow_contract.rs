@@ -1358,6 +1358,42 @@ list-wrapper = "@tool:ripr-ci:list-deadline"
 "#;
 
 const PACKED_READER: &str = include_str!("../../tools/ci/packed-nextest.py");
+fn gate_keeps_full_lib_tests(workflow: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(workflow) else {
+        return false;
+    };
+    let [doc] = documents.as_slice() else {
+        return false;
+    };
+    let job = &doc["jobs"]["rust-gates"];
+    let key = "RIPR_LIB_TEST_AREAS";
+    job["env"][key].as_str() == Some("")
+        && job["steps"].as_vec().is_some_and(|steps| {
+            !steps.is_empty() && steps.iter().all(|step| step["env"][key].is_badvalue())
+        })
+}
+
+#[test]
+fn native_policy_and_later_gate_steps_share_the_full_library_build() {
+    const SETTING: &str = "      RIPR_LIB_TEST_AREAS: ''\n";
+    assert!(gate_keeps_full_lib_tests(WORKFLOW));
+    for changed in [
+        WORKFLOW.replace(SETTING, ""),
+        WORKFLOW.replace(SETTING, "      RIPR_LIB_TEST_AREAS: cli\n"),
+        WORKFLOW.replace(SETTING, "").replace(
+            "        id: precommit\n        env:\n",
+            "        id: precommit\n        env:\n          RIPR_LIB_TEST_AREAS: ''\n",
+        ),
+        WORKFLOW.replace(
+            "        id: promotion_honesty\n        env:\n",
+            "        id: promotion_honesty\n        env:\n          RIPR_LIB_TEST_AREAS: cli\n",
+        ),
+    ] {
+        assert_ne!(changed, WORKFLOW);
+        assert!(!gate_keeps_full_lib_tests(&changed));
+    }
+}
+
 fn packed_steps_are_closed(shards: &str) -> bool {
     let Ok(docs) = yaml_rust2::YamlLoader::load_from_str(shards) else {
         return false;
