@@ -4884,9 +4884,14 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         )?;
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-        // #20286: a `mut` parameter reassigned before the comparison has
-        // no boundary value of its own, so `rate` stays a fill-in there.
-        let rate_line = if source.contains("mut rate") {
+        // #20286: a `mut` parameter reassigned before the comparison, a
+        // `let rate = ..` rebinding and a macro call naming `rate` (which
+        // could rebind it) leave no boundary value of the parameter's own,
+        // so `rate` stays a fill-in there.
+        let rate_line = if ["mut rate", "let rate", "debug_assert!(rate"]
+            .iter()
+            .any(|form| source.contains(form))
+        {
             "let rate: u32 = todo!("
         } else {
             "let rate: u32 = 10_000;"
