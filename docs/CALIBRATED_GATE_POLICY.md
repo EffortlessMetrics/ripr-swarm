@@ -68,6 +68,8 @@ either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 | Recommendation calibration | Records whether this class of recommendation was useful, noisy, correctly placed, suppressed correctly, or unknown. |
 | Mutation calibration | Imported confidence evidence only. RIPR does not run mutation testing in the gate. |
 | Baseline | Lets baseline-aware modes distinguish existing debt from new policy-eligible gaps. |
+| Acknowledgement ledger (`--acknowledgements`) | Acknowledges named blocking candidates one canonical gap at a time. See [Per-finding acknowledgements](#per-finding-acknowledgements). |
+| Exception policy (`--exception-policy`) | Enforces dates and required entries on a ledger of temporary exceptions. It suppresses no finding. See [Exception policy ledger](#exception-policy-ledger). |
 
 Missing optional inputs remain visible as warnings, unknown confidence, or
 omitted input fields. Missing required inputs for the selected mode produce
@@ -118,9 +120,66 @@ Finding: still visible
 Reason: policy-eligible gap acknowledged by ripr-waive
 ```
 
+The label is not scoped to a finding. When it is present, every blocking
+candidate that no acknowledgement ledger row matches is acknowledged, with
+`acknowledgement_global_scope: true` on the decision policy. It does not expire
+and has no match limit. Passing `--acknowledgements` does not narrow it; to
+accept only named findings, use the ledger and leave the label off the PR. The
+label acknowledges candidates only: it does not clear a block that comes from an
+exception-policy violation or from a changed file that `calibrated-gate` could
+not read or parse. `--acknowledgement-label` replaces the default `ripr-waive`.
+
 Use waivers when the recommendation should stay in the review record but should
 not block this PR. The gate report still names the seam, missing discriminator,
 suggested test shape, and policy reason when that data exists.
+
+### Per-finding acknowledgements
+
+`ripr gate evaluate` and `ripr gate check` accept `--acknowledgements PATH`, a
+TOML ledger whose rows each name one canonical gap. A relative path resolves
+under `--root`. No PR label is needed for a row to apply.
+
+```toml
+schema_version = 1
+
+[[acknowledgements]]
+acknowledgement_id = "ack-pricing-threshold"
+canonical_gap_id = "gap:dedf923a13a00573"
+reason = "accepted for this PR"
+actor = "reviewer"
+created_at = "2026-01-01"
+expires_at = "2026-01-31"
+```
+
+Copy `canonical_gap_id` from the decision in `gate-decision.json`. A decision
+without one cannot be matched by a row. The other fields shown are required,
+except `expires_at`. Optional fields are:
+
+| Field | Effect |
+| --- | --- |
+| `seam_id` | The row matches only a candidate with this seam id as well. |
+| `expires_at` | The row stops applying after this date (UTC). Without it the row does not expire. |
+| `max_matches` | How many candidates the row may acknowledge in one run. Defaults to `1`; `0` is rejected. |
+| `review_after` | Recorded on the decision. The gate does not enforce it. |
+| `repository` | The row matches only when this equals the `--root` value, compared as path text. |
+
+The ledger header may also set `root`, compared with `--root` the same way.
+
+A row only changes a candidate that would otherwise block, so it has no effect
+in `visible-only`. A matched candidate is `acknowledged` and records the row's
+id, actor, and reason with `acknowledgement_global_scope: false`. An unmatched
+one stays `blocking`, unless an acknowledgement label is present (see above). If
+every row that matches a candidate is expired or has used up `max_matches`, the
+candidate stays `blocking` even with the label, and its policy carries
+`acknowledgement_limitation`. A row that does not match because of `seam_id` or
+`repository` does not have that effect, so the label still waives the candidate.
+
+A missing or malformed ledger, a duplicate `acknowledgement_id`, an unknown key,
+or a header `root` that does not match is a `config_error`; the gate does not
+fall back to the label. The generated GitHub workflow does not pass
+`--acknowledgements`.
+
+### Suppressions
 
 Suppressions are different. A suppressed or configured-off candidate cannot
 block, but it should remain visible in decision metadata when it appears in the
@@ -132,6 +191,31 @@ The sample reviewer workflow for applying, auditing, and removing
 `ripr-waive` lives in [CI strategy](CI.md#waiver-and-label-workflows). Use that
 flow when moving a repository from `visible-only` to `acknowledgeable`; keep
 waivers as PR labels and suppressions as durable repository policy.
+
+## Exception Policy Ledger
+
+`--exception-policy PATH` loads a dated `quality-gate-exceptions` TOML ledger.
+An exception in it is a record with enforced dates, not a waiver: it never
+suppresses, acknowledges, or reclassifies a finding. Per-candidate decisions,
+`summary` counts, and `new_unsuppressed` do not depend on its entries.
+
+Each entry's `scope` is required, non-blank descriptive text. It is copied to
+the active entry in `gate-decision.json` and is not matched against any path,
+class, seam, or gap id. A value such as `ripr_plus_total` is a note to readers,
+not a selector.
+
+The ledger can only make the gate stricter or noisier, in every mode including
+`visible-only`:
+
+- an expired entry, a missing `required_active` id, or an active entry under a
+  `status = "final"` ledger is a blocking violation;
+- a passed `review_after` date blocks under `due_review = "fail"` (the default)
+  and is a warning under `"warn"`;
+- a missing or malformed ledger is a `config_error`.
+
+An active entry with no violation leaves the status as it would be without the
+ledger. The field list and report shape are in the
+[output schema](OUTPUT_SCHEMA.md#exception_policy-ledger-section-top-level-additive-1442).
 
 ## CI Behavior
 
@@ -198,8 +282,8 @@ Top-level statuses are:
 | --- | --- |
 | `pass` | An enforcing mode (`acknowledgeable`, `baseline-check`, `calibrated-gate`) recorded no advisory, suppressed, unknown-confidence, acknowledged, or blocking candidates and no warnings. Not reachable in `visible-only`. |
 | `advisory` | Either advisory evidence was recorded without a block or acknowledgement, or the mode is `visible-only`, which never blocks on findings and reads `advisory` for every completed run that an exception-policy violation does not block, including one that recorded nothing. |
-| `acknowledged` | At least one policy-eligible candidate was acknowledged by a configured label and none blocked. |
-| `blocked` | At least one policy-eligible candidate blocks under the explicit mode. |
+| `acknowledged` | At least one policy-eligible candidate was acknowledged by a configured label or an acknowledgement ledger row and nothing blocked. |
+| `blocked` | At least one policy-eligible candidate blocks under the explicit mode, an exception-policy violation blocks, or `calibrated-gate` could not read or parse a changed file. |
 | `config_error` | Required input or policy configuration is invalid. |
 
 In `visible-only` mode the `advisory` token therefore does not say whether

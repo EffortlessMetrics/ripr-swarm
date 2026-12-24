@@ -13174,7 +13174,7 @@ Field contract:
 - `summary.evaluated` - candidate count considered after parsing inputs.
 - `summary.blocking` - count of candidate decisions that make the gate fail.
 - `summary.acknowledged` - count of candidate decisions made non-failing by an
-  acknowledgement label.
+  acknowledgement label or an `--acknowledgements` ledger row.
 - `summary.advisory` - count of visible non-blocking decisions.
 - `summary.suppressed` - count of suppressed or configured-hidden candidates
   preserved in the gate report.
@@ -13326,6 +13326,15 @@ list names exception ids that MUST be active. Each `[[exception]]` requires
 `removal_criteria`, and `YYYY-MM-DD` `created`, `review_after`, and `expires`
 dates; `issue` is optional metadata. Unknown keys, blank required fields,
 malformed dates, and duplicate ids are load errors.
+
+An exception never suppresses, acknowledges, or reclassifies a finding:
+`decisions[]`, `summary`, and `new_unsuppressed` do not depend on the ledger's
+entries. Its violations appear in the `exception_policy` section, add to gate
+`warnings` when non-blocking, and set the top-level `status` (and so the exit
+code) when blocking.
+`scope` is descriptive metadata: it must be non-blank and is copied to
+`active[].scope`, but it is not matched against any path, class, seam, or gap
+id.
 
 Enforcement, evaluated against today's UTC date; ripr owns these semantics
 while the consumer owns only the ledger content:
