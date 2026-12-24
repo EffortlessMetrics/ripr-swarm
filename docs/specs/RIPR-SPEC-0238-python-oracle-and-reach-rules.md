@@ -1762,6 +1762,20 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     A changed element on its own line of a multi-line literal bound by
     `return` or an assignment is judged as the joined enclosing literal, so
     the same rules apply as for a one-line literal.
+    A literal slice or negative index is resolved to the elements it reads
+    (#20312). When the assertion is one equality (`assert L == R`, or a
+    two-operand `assertEqual`, `assertListEqual` or `assertSequenceEqual`),
+    one operand is a dotted name or call followed only by a chain of
+    subscripts, each a decimal integer or a slice of decimal integers with
+    at least one slice or negative index among them, and the other operand
+    is a literal, the chain is applied to the positions of the changed
+    literal as Python applies it. The assertion observes the change exactly
+    when a changed position is among those selected:
+    `triple(1, 2, 3)[:1] == [1]` does not observe a change to the second
+    element and `triple(1, 2, 3)[-2] == 4` does. A literal with an unpacked
+    or generated element, an index out of range, a zero step, a computed
+    bound, a subscript below a single element and any other assertion shape
+    keep the reading above.
 11. **The f-string length gate reads the crediting assertion.** For a
     changed f-string whose literal text changed and whose interpolations
     did not, an assertion that is a pure `len(...)` aggregate cannot

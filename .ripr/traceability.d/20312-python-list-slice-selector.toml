@@ -1,0 +1,16 @@
+# RIPR-SPEC-0238 rule 10: a literal slice or negative index on a changed list literal (#20312).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/list_subscript.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/list_subscript_tests.rs::a_literal_subscript_chain_selects_what_python_selects",
+  "crates/ripr/src/analysis/language/python/sink_alignment/list_subscript_tests.rs::an_assertion_outside_the_closed_form_is_not_resolved",
+  "crates/ripr/src/analysis/language/python/sink_alignment/list_subscript_tests.rs::a_slice_that_leaves_out_the_changed_element_does_not_credit",
+  "crates/ripr/src/analysis/language/python/sink_alignment/list_subscript_tests.rs::a_slice_or_negative_index_that_reads_the_changed_element_credits",
+]
+fixtures = [
+  "fixtures/python_list_slice_omits_changed_element_weakly_exposed",
+  "fixtures/python_list_slice_reads_changed_element_control",
+]

@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+mod list_subscript;
 mod owner_name_reference;
 mod route_json;
 use route_json::{json_equivalent_keys, reads_response_json};
@@ -897,7 +898,7 @@ fn parse_list_literal_elements(line: &str) -> Option<Vec<String>> {
 fn list_changed_indices_and_values(
     old_line: Option<&str>,
     new_line: &str,
-) -> Option<(Vec<usize>, Vec<String>)> {
+) -> Option<(Vec<usize>, Vec<String>, Option<usize>)> {
     let old = parse_list_literal_elements(old_line?)?;
     let new = parse_list_literal_elements(new_line)?;
     // A length change is discriminated by `len(...)`, so it is NOT gated here.
@@ -915,7 +916,13 @@ fn list_changed_indices_and_values(
     if changed_indices.is_empty() {
         None
     } else {
-        Some((changed_indices, changed_values))
+        // The literal has as many elements at run time as it spells only when
+        // none is unpacked or generated.
+        let fixed_len = new
+            .iter()
+            .all(|element| !element.starts_with('*') && !element.contains(" for "))
+            .then_some(new.len());
+        Some((changed_indices, changed_values, fixed_len))
     }
 }
 
@@ -2078,8 +2085,18 @@ pub(super) fn sink_alignment_and_rows(
             list_equality_discriminates
         } else if let Some((changed_keys, changed_values)) = &dict_change {
             oracle_observes_changed_dict_element(&unit.text, changed_keys, changed_values)
-        } else if let Some((changed_indices, changed_values)) = &list_change {
-            oracle_observes_changed_list_element(&unit.text, changed_indices, changed_values)
+        } else if let Some((changed_indices, changed_values, len)) = &list_change {
+            // A literal slice or negative index names the elements it reads,
+            // so the assertion observes the change exactly when a changed
+            // element is among them (#20312).
+            match len.and_then(|len| list_subscript::selected_list_elements(&unit.text, len)) {
+                Some(selected) => changed_indices.iter().any(|index| selected.contains(index)),
+                None => oracle_observes_changed_list_element(
+                    &unit.text,
+                    changed_indices,
+                    changed_values,
+                ),
+            }
         } else {
             true
         }
@@ -2876,6 +2893,9 @@ mod builtin_token_tests;
 
 #[cfg(test)]
 mod helper_origin_tests;
+
+#[cfg(test)]
+mod list_subscript_tests;
 
 #[cfg(test)]
 mod row_sink_alignment_tests;
