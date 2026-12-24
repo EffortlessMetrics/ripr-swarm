@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::binding_return_flow"))]
-use super::{BindingReturnFlow, evaluate_binding_return_flow};
+use super::{BindingReturnFlow, evaluate_binding_return_flow, same_file_functions_named};
 use crate::analysis::facts::{FunctionSourceRole, FunctionSummary};
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::domain::{DeltaKind, Probe, ProbeFamily, ProbeId, SourceLocation, SymbolId};
@@ -72,11 +72,11 @@ fn decide_with(
         &helpers,
         &related,
         &|name| {
-            facts
-                .functions
-                .iter()
-                .filter(|function| function.name == name)
-                .count()
+            same_file_functions_named(
+                &facts.source,
+                facts.functions.iter().map(|function| &function.name),
+                name,
+            )
         },
         &[source.as_str()],
         &std::collections::BTreeSet::new(),
@@ -155,6 +155,25 @@ fn a_renamed_binding_is_not_evaluated() -> Result<(), String> {
     assert_eq!(
         decide(body, PIN, "    let output = helper(amount * 9);", NEW)?,
         None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_raw_fn_rival_inside_a_macro_rules_body_withholds_binding_return_credit() -> Result<(), String>
+{
+    let lib = format!(
+        "{HELPER}\npub fn score(amount: i64) -> i64 {{\n    let result = helper(amount * 8);\n    result\n}}\nmacro_rules! declare_rival {{\n    () => {{\n        pub fn r#score(_: i64) -> i64 {{ 0 }}\n    }};\n}}\ndeclare_rival!();\n{PIN}\n"
+    );
+    assert!(
+        decide(
+            "    let result = helper(amount * 8);\n    result",
+            &lib,
+            OLD,
+            NEW
+        )?
+        .is_none(),
+        "a macro-defined raw rival must refuse the binding-return flow"
     );
     Ok(())
 }

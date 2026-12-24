@@ -155,6 +155,76 @@ pub(super) fn check(args: &[String]) -> Result<(), CommandError> {
     commands::check(args).map_err(CommandError::from)
 }
 
+pub(super) fn doctor(args: &[String]) -> Result<(), CommandError> {
+    #[cfg(unix)]
+    {
+        use crate::analysis::cancellation::{self, AnalysisCancellationToken};
+        use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let native = Arc::new(AtomicBool::new(false));
+        let mut registrations = Vec::new();
+        for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+            // Observe native escape BEFORE setting the flag, so the first
+            // signal cooperates and a sequential repeat terminates immediately.
+            let conditional =
+                signal_hook::flag::register_conditional_default(signal, Arc::clone(&native));
+            let cancellation = signal_hook::flag::register(signal, Arc::clone(&interrupted));
+            let force = signal_hook::flag::register(signal, Arc::clone(&native));
+            match (conditional, cancellation, force) {
+                (Ok(conditional), Ok(cancellation), Ok(force)) => {
+                    registrations.push((conditional, cancellation, force));
+                }
+                (conditional, cancellation, force) => {
+                    // A partial registration falls back to native signal
+                    // handling and releases whatever did register.
+                    native.store(true, Ordering::SeqCst);
+                    for id in [conditional, cancellation, force].into_iter().flatten() {
+                        signal_hook::low_level::unregister(id);
+                    }
+                }
+            }
+        }
+        struct DoctorSignalGuard {
+            registrations: Vec<(signal_hook::SigId, signal_hook::SigId, signal_hook::SigId)>,
+            native: Arc<AtomicBool>,
+        }
+        impl Drop for DoctorSignalGuard {
+            fn drop(&mut self) {
+                self.native.store(true, Ordering::SeqCst);
+                for (_conditional, cancellation, force) in self.registrations.drain(..) {
+                    signal_hook::low_level::unregister(cancellation);
+                    signal_hook::low_level::unregister(force);
+                    // The conditional default registration is deliberately
+                    // kept for the rest of the process: unregistering the
+                    // last action for a signal does not restore the previous
+                    // disposition in signal-hook-registry, so SIGTERM would
+                    // be caught and ignored while doctor reports its final
+                    // error (#17168 review). With `native` now set, the kept
+                    // registration performs the native action instead.
+                }
+            }
+        }
+        let _guard = DoctorSignalGuard {
+            registrations,
+            native: Arc::clone(&native),
+        };
+        let token = AnalysisCancellationToken::with_interrupt_flags(
+            Arc::clone(&interrupted),
+            Arc::clone(&native),
+        );
+        let result = cancellation::with_token(&token, || commands::doctor(args));
+        if interrupted.load(Ordering::SeqCst) {
+            return Err(CommandError::Interrupted(
+                "doctor interrupted; rerun the same command when ready.".to_string(),
+            ));
+        }
+        result
+    }
+    #[cfg(not(unix))]
+    commands::doctor(args)
+}
+
 #[cfg(unix)]
 pub(super) struct SignalRegistration {
     cancellation: signal_hook::SigId,
