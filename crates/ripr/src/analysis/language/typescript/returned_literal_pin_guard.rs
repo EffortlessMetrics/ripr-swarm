@@ -17,8 +17,10 @@
 //! every oracle-eligible related test must call the owner itself (directly
 //! or through a barrel that re-exports it under its own name), sit in a
 //! file the diff leaves untouched, and hold nothing but exact whole-call
-//! assertions expecting that literal; and the code of those files must name
-//! the owner nowhere else but its import. A weaker assertion, a negated or
+//! assertions expecting that literal; the code of those files must name the
+//! owner nowhere else but its import; no other source of the workspace may
+//! name it outside a plain re-export; and the replaced expression must do
+//! nothing but compute its value. A weaker assertion, a negated or
 //! dynamic expected side, a member or wrapper of the result, a spy on a call
 //! the old expression made, or an assertion expecting any other value keeps
 //! the existing verdict.
@@ -34,6 +36,8 @@
 
 use super::literal_arm_return_guard::{owner_returns, returned_literal_text, scalar_constant};
 use super::*;
+use oxc_ast::ast::{CallExpression, ChainElement};
+use oxc_syntax::operator::UnaryOperator;
 
 /// The changed return: the literal it yields after the edit.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +45,9 @@ pub(crate) struct ReturnedLiteralPin {
     pub(crate) new_value: ArmConstant,
     /// The literal as written on the head side (`true`, `'guest'`).
     pub(crate) new_text: String,
+    /// Names the replaced expression calls `.test(...)` on; each must be a
+    /// plain module regex.
+    pub(crate) old_regexes: Vec<String>,
 }
 
 /// `Some` when the changed line `line` is a one-line `return <scalar
@@ -71,18 +78,11 @@ pub(crate) fn returned_literal_pin(
     if scalar_constant(old_text).is_some() {
         return None;
     }
-    // The replaced expression must read one of the owner's parameters. A
-    // constant (`return NaN;` to `return 0;`) gave every call another value,
-    // so an assertion expecting the new literal failed before the edit and
-    // does tell the versions apart.
-    let masked_old = ts_mask_literals_and_comments(old_text);
-    if !owner
-        .params
-        .iter()
-        .any(|param| super::classifier::word_occurrences(&masked_old, param) > 0)
-    {
-        return None;
-    }
+    // The replaced expression must do nothing but compute its value, and read
+    // one of the owner's parameters. A constant (`return NaN;` to `return
+    // 0;`) gave every call another value, so an assertion expecting the new
+    // literal failed before the edit and does tell the versions apart.
+    let old_regexes = effect_free_parameter_read(owner, old_text)?;
     let source = owner.source_text.as_deref()?;
     let changed = line.checked_sub(owner.source_start_line())?;
     if source.lines().nth(changed).map(str::trim) != Some(line_text.trim()) {
@@ -99,6 +99,7 @@ pub(crate) fn returned_literal_pin(
     Some(ReturnedLiteralPin {
         new_value,
         new_text: new_text.to_string(),
+        old_regexes,
     })
 }
 
@@ -110,21 +111,32 @@ pub(crate) fn ts_returned_literal_already_expected(
     change: &ReturnedLiteralPin,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
-    all_tests: &[TypeScriptTest],
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
     changed_paths: &[PathBuf],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
+    let (Some(root), Some(sources)) = (workspace_root, sources) else {
+        return false;
+    };
+    // The driver lists every changed path; a context that lists none cannot
+    // say a test is unchanged.
+    if changed_paths.is_empty() {
+        return false;
+    }
+    let Some(module) = snapshot_text(root, &owner.file) else {
+        return false;
+    };
     // A second mention of the owner in its module may be a recursive call,
     // an alias or a wrapper that feeds the changed result through another
     // expression (`!isOdd(n - 1)`), where an assertion expecting the literal
     // can still tell the versions apart.
-    if !workspace_root.is_some_and(|root| owner_named_once_in_code(owner, root)) {
-        return false;
-    }
-    // A test of an exported wrapper is not a related test once another test
-    // calls the owner itself, yet it may expect a result the edit changes.
-    if a_test_names_an_entry(owner, all_tests) {
+    if !owner_named_once_in_code(owner, &module)
+        || !change
+            .old_regexes
+            .iter()
+            .all(|name| module_regex_const(&module, name))
+    {
         return false;
     }
     let mut accounted: Vec<AccountedFile<'_>> = Vec::new();
@@ -202,29 +214,285 @@ pub(crate) fn ts_returned_literal_already_expected(
             expected_seen = true;
         }
     }
+    let nameless = module.contains("export default")
+        || module.contains(&format!("module.exports = {}", owner.name));
     expected_seen
-        && workspace_root.is_some_and(|root| {
-            accounted
-                .iter()
-                .all(|file| owner_named_only_in_checks(file, owner, root))
+        && accounted
+            .iter()
+            .all(|file| owner_named_only_in_checks(file, owner, nameless, root))
+        && no_other_source_names_owner(owner, nameless, &accounted, sources)
+        && !super::discovery::workspace_may_hold_component_sources(root)
+}
+
+/// The analysed snapshot of `file`, decoded and with LF line ends.
+fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
+    crate::analysis::committed_source::read_source_bytes(root, file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)
+        .map(super::bounded_read::normalize_crlf)
+}
+
+/// Methods that only read their receiver and arguments.
+const READING_METHODS: [&str; 12] = [
+    "startsWith",
+    "endsWith",
+    "includes",
+    "indexOf",
+    "has",
+    "trim",
+    "toLowerCase",
+    "toUpperCase",
+    "slice",
+    "charAt",
+    "isArray",
+    "isInteger",
+];
+
+/// `Some` when evaluating `text` only computes a value and reads at least one
+/// of the owner's parameters: names, literals, member reads, operators, the
+/// [`READING_METHODS`] and `.test(...)` on a regex. The names `.test` is
+/// called on are returned for the caller to check against the module. Any
+/// other call may write state another check reads.
+fn effect_free_parameter_read(owner: &TypeScriptOwner, text: &str) -> Option<Vec<String>> {
+    let params = owner.params.clone();
+    super::parse::parse_on_worker(&owner.file, text, move |file, text, allocator| {
+        let expression = oxc_parser::Parser::new(allocator, text, super::source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        let mut names = Vec::new();
+        let mut regexes = Vec::new();
+        (only_reads(&expression, &mut names, &mut regexes)
+            && names.iter().any(|name| params.contains(name)))
+        .then_some(regexes)
+    })
+    .ok()?
+}
+
+fn only_reads(
+    expression: &Expression<'_>,
+    names: &mut Vec<String>,
+    regexes: &mut Vec<String>,
+) -> bool {
+    match expression {
+        Expression::Identifier(name) => {
+            names.push(name.name.to_string());
+            true
+        }
+        Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_) => true,
+        Expression::StaticMemberExpression(member) => only_reads(&member.object, names, regexes),
+        Expression::ParenthesizedExpression(inner) => only_reads(&inner.expression, names, regexes),
+        Expression::TSAsExpression(inner) => only_reads(&inner.expression, names, regexes),
+        Expression::TSNonNullExpression(inner) => only_reads(&inner.expression, names, regexes),
+        Expression::UnaryExpression(unary) => {
+            !matches!(unary.operator, UnaryOperator::Delete)
+                && only_reads(&unary.argument, names, regexes)
+        }
+        Expression::BinaryExpression(binary) => {
+            only_reads(&binary.left, names, regexes) && only_reads(&binary.right, names, regexes)
+        }
+        Expression::LogicalExpression(logical) => {
+            only_reads(&logical.left, names, regexes) && only_reads(&logical.right, names, regexes)
+        }
+        Expression::ConditionalExpression(choice) => {
+            only_reads(&choice.test, names, regexes)
+                && only_reads(&choice.consequent, names, regexes)
+                && only_reads(&choice.alternate, names, regexes)
+        }
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::CallExpression(call) => only_reading_call(call, names, regexes),
+            ChainElement::StaticMemberExpression(member) => {
+                only_reads(&member.object, names, regexes)
+            }
+            _ => false,
+        },
+        Expression::CallExpression(call) => only_reading_call(call, names, regexes),
+        _ => false,
+    }
+}
+
+fn only_reading_call(
+    call: &CallExpression<'_>,
+    names: &mut Vec<String>,
+    regexes: &mut Vec<String>,
+) -> bool {
+    let Expression::StaticMemberExpression(callee) = &call.callee else {
+        return false;
+    };
+    let method = callee.property.name.as_str();
+    let receiver = if method == "test" {
+        match &callee.object {
+            Expression::Identifier(name) => {
+                regexes.push(name.name.to_string());
+                true
+            }
+            Expression::RegExpLiteral(_) => true,
+            _ => false,
+        }
+    } else {
+        READING_METHODS.contains(&method) && only_reads(&callee.object, names, regexes)
+    };
+    receiver
+        && call.arguments.iter().all(|argument| {
+            argument
+                .as_expression()
+                .is_some_and(|argument| only_reads(argument, names, regexes))
         })
 }
 
-/// `true` when a test names an exported function, of any module, whose code
-/// reaches the owner (`module_entries`), or when such an entry is a default
-/// export, which a test may import under any name.
-fn a_test_names_an_entry(owner: &TypeScriptOwner, all_tests: &[TypeScriptTest]) -> bool {
-    owner.module_entries.iter().any(|entry| {
-        entry.exported_as_default
-            || all_tests.iter().any(|test| {
-                super::classifier::word_occurrences(&test.body_text, &entry.name) > 0
-                    || test.imports_in_file.iter().any(|import| {
-                        import.imported.as_deref() == Some(entry.name.as_str())
-                            && super::classifier::word_occurrences(&test.body_text, &import.local)
-                                > 0
-                    })
-            })
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !is_word(c))
+        .filter(|word| !word.is_empty())
+}
+
+/// `true` when the module declares `ident` exactly once, at column zero, as
+/// `const ident = /pattern/flags;` (optionally exported), with flags drawn
+/// from `dimsuv` only: a global or sticky regex keeps `lastIndex` between
+/// calls, so `.test` on it is not a pure read. A second binding of the name in
+/// any scope refuses, and so does any other occurrence of the name that is not
+/// a `<ident>.test(` call: a parameter, a destructured binding, a catch
+/// binding or a re-export of the same name can shadow or alias the regex, and
+/// none of them is followed by `.test(`.
+fn module_regex_const(module_source: &str, ident: &str) -> bool {
+    if ident.is_empty() || !words(ident).any(|word| word == ident) {
+        return false;
+    }
+    let masked = ts_mask_literals_and_comments(module_source);
+    let mut declarations = 0usize;
+    for (at, _) in masked.match_indices(ident) {
+        let before = masked.get(..at).unwrap_or("");
+        let after = masked.get(at + ident.len()..).unwrap_or("");
+        if before.chars().next_back().is_some_and(is_word)
+            || after.chars().next().is_some_and(is_word)
+        {
+            continue;
+        }
+        let declares = matches!(
+            before.trim_end().rsplit(|c: char| !is_word(c)).next(),
+            Some("const" | "let" | "var" | "function" | "class" | "type" | "interface" | "enum")
+        );
+        if declares {
+            declarations += 1;
+        } else if !after.starts_with(".test(") {
+            return false;
+        }
+    }
+    declarations == 1
+        && module_source
+            .lines()
+            .filter(|line| regex_const_line(line, ident))
+            .count()
+            == 1
+}
+
+fn regex_const_line(line: &str, ident: &str) -> bool {
+    let rest = line.strip_prefix("export ").unwrap_or(line);
+    let Some(rest) = rest.strip_prefix("const ") else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix(ident) else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix('=') else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    regex_literal_flags(rest).is_some_and(|flags| flags.chars().all(|c| "dimsuv".contains(c)))
+}
+
+/// The flags of `text` when it is exactly one regex literal and a `;`.
+fn regex_literal_flags(text: &str) -> Option<&str> {
+    let mut chars = text.char_indices().skip(1);
+    let mut in_class = false;
+    let mut end = None;
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '/' if !in_class => {
+                end = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let end = end.filter(|end| *end > 1)?;
+    if !text.starts_with('/') {
+        return None;
+    }
+    let rest = text.get(end + 1..)?;
+    let flags_len = rest
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(rest.len());
+    let (flags, tail) = rest.split_at_checked(flags_len)?;
+    (tail.trim() == ";").then_some(flags)
+}
+
+/// `true` when no source of the workspace, other than the owner's module and
+/// the test files judged here, spells the owner's name outside a re-export
+/// under that name. Such a file may be a test ripr did not relate, or a
+/// wrapper a test reaches the owner through. Strings and comments count.
+/// `nameless` owners can be imported under any name, so a file that spells
+/// the owner's module name refuses too.
+fn no_other_source_names_owner(
+    owner: &TypeScriptOwner,
+    nameless: bool,
+    accounted: &[AccountedFile<'_>],
+    sources: &std::collections::HashMap<PathBuf, String>,
+) -> bool {
+    let own = normalized_path(&owner.file);
+    let judged: Vec<String> = accounted
+        .iter()
+        .map(|file| normalized_path(&file.test.file))
+        .collect();
+    let stem = module_stem(&owner.file);
+    if nameless && stem.is_none() {
+        return false;
+    }
+    sources.iter().all(|(path, text)| {
+        let path = normalized_path(path);
+        path == own
+            || judged.contains(&path)
+            || (super::classifier::word_occurrences(text, &owner.name)
+                == plain_reexport_mentions(text, &owner.name)
+                && !(nameless
+                    && stem
+                        .is_some_and(|stem| super::classifier::word_occurrences(text, stem) > 0)))
     })
+}
+
+/// The name an import path spells the module by; `None` for an `index` file.
+fn module_stem(file: &Path) -> Option<&str> {
+    file.file_name()?
+        .to_str()?
+        .split('.')
+        .next()
+        .filter(|stem| !stem.is_empty() && *stem != "index")
+}
+
+/// Mentions of `name` inside `export { .. } from ..` lists that keep the name.
+fn plain_reexport_mentions(text: &str, name: &str) -> usize {
+    text.split("export {")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}'))
+        .filter(|(_, after)| after.trim_start().starts_with("from"))
+        .map(|(members, _)| {
+            members
+                .split(',')
+                .filter(|member| member.trim() == name)
+                .count()
+        })
+        .sum()
 }
 
 /// One test file and the assertions judged in it.
@@ -250,6 +518,22 @@ const UNREAD_CHECK_WORDS: [&str; 8] = [
     "extend",
 ];
 
+/// Substrings of code that can count, replace or intercept what the replaced
+/// expression did: a mock, spy or stub, a patched prototype, a proxy or a
+/// coercion hook.
+const REPLACING_WORDS: [&str; 10] = [
+    "mock",
+    "spy",
+    "stub",
+    "vi.fn",
+    "jest.fn",
+    "prototype",
+    "defineproperty",
+    "proxy",
+    "valueof",
+    "toprimitive",
+];
+
 /// `true` when the code of the test file names the owner only in its import
 /// statements and once inside the observed argument of each judged assertion.
 /// Any other mention (a hook, a helper, an alias, a callback argument, a
@@ -259,14 +543,10 @@ const UNREAD_CHECK_WORDS: [&str; 8] = [
 fn owner_named_only_in_checks(
     file: &AccountedFile<'_>,
     owner: &TypeScriptOwner,
+    nameless: bool,
     root: &Path,
 ) -> bool {
-    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &file.test.file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-        .map(super::bounded_read::normalize_crlf)
-    else {
+    let Some(source) = snapshot_text(root, &file.test.file) else {
         return false;
     };
     let masked = ts_mask_literals_and_comments(&source);
@@ -274,7 +554,14 @@ fn owner_named_only_in_checks(
         || UNREAD_CHECK_WORDS
             .iter()
             .any(|word| super::classifier::word_occurrences(&masked, word) > 0)
+        // An escape can spell any name.
+        || source.contains("\\u")
+        || !file.test.mocks_in_file.is_empty()
     {
+        return false;
+    }
+    let lowered = masked.to_ascii_lowercase();
+    if REPLACING_WORDS.iter().any(|word| lowered.contains(word)) {
         return false;
     }
     let mut names = file.names.clone();
@@ -283,6 +570,39 @@ fn owner_named_only_in_checks(
     let Some(imports) = import_lines(&source, file.test, &owner.name, &names) else {
         return false;
     };
+    // Code outside the imports may load the module again, or reach it through
+    // a namespace object by a key no name scan sees.
+    let namespaces: Vec<&str> = file
+        .test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.namespace)
+        .map(|import| import.local.as_str())
+        .collect();
+    let stem = module_stem(&owner.file);
+    if nameless
+        && file.test.imports_in_file.iter().any(|import| {
+            import.imported.as_deref() == Some("default")
+                && stem.is_none_or(|stem| {
+                    super::classifier::word_occurrences(&import.source, stem) > 0
+                })
+                && !names.contains(&import.local.as_str())
+        })
+    {
+        return false;
+    }
+    if masked.lines().zip(&imports).any(|(text, import)| {
+        !*import
+            && (["import", "require"]
+                .iter()
+                .any(|word| super::classifier::word_occurrences(text, word) > 0)
+                || namespaces.iter().any(|local| {
+                    super::classifier::word_occurrences(text, local)
+                        != text.matches(&format!("{local}.")).count()
+                }))
+    }) {
+        return false;
+    }
     // Owner mentions per code line, import lines left out.
     let mentions: Vec<usize> = masked
         .lines()
@@ -417,17 +737,9 @@ fn same_literal(expected: &str, change: &ReturnedLiteralPin) -> bool {
 /// `true` when the word-bounded owner name occurs exactly once in the code
 /// of the owner's module (comments and literals masked), not counting a
 /// file-level export of the owner under its own name.
-fn owner_named_once_in_code(owner: &TypeScriptOwner, root: &Path) -> bool {
-    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        .ok()
-        .flatten()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .map(super::bounded_read::normalize_crlf)
-    else {
-        return false;
-    };
-    let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
-    super::classifier::word_occurrences(&ts_mask_literals_and_comments(&source), &owner.name)
+fn owner_named_once_in_code(owner: &TypeScriptOwner, source: &str) -> bool {
+    let exported = super::owner_export_line::owner_export_line_mentions(source, &owner.name);
+    super::classifier::word_occurrences(&ts_mask_literals_and_comments(source), &owner.name)
         == 1 + exported
 }
 

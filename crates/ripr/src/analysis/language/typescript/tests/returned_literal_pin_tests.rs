@@ -28,6 +28,7 @@ fn a_return_replaced_by_a_literal_is_located() {
         Some(ReturnedLiteralPin {
             new_value: ArmConstant::Boolean(true),
             new_text: "true".to_string(),
+            old_regexes: vec!["SCRIPT_RE".to_string()],
         })
     );
 }
@@ -400,7 +401,7 @@ fn a_constant_replaced_by_the_expected_literal_keeps_exposed() -> Result<(), Str
 #[test]
 fn a_string_literal_every_assertion_expects_is_not_exposed() -> Result<(), String> {
     let source = "const SCRIPT_RE = /^x/;\n\n\nexport function isScript(protocol: string): string {\n  return 'script';\n}\n";
-    let old = "  return String(SCRIPT_RE.exec(protocol));";
+    let old = "  return protocol.slice(0, 6);";
     let pinned = finding_for(
         "pin-string",
         source,
@@ -548,35 +549,181 @@ fn a_check_and_an_import_over_several_lines_are_read() -> Result<(), String> {
     Ok(())
 }
 
-/// `isSafe('https:')` was `true` and is `false` after the edit: its test
-/// notices the change although it never names `isScript`. A wrapper no test
-/// calls changes nothing.
+/// Another source names the owner: a wrapper whose test expects a result the
+/// edit changes, or a test ripr did not relate. Neither is judged, so the
+/// verdict stays. A barrel that re-exports the owner by name is no use of it.
 #[test]
-fn a_tested_wrapper_in_another_module_keeps_exposed() -> Result<(), String> {
-    let wrapper = "import { isScript } from './script';\n\nexport function isSafe(protocol: string) {\n  return !isScript(protocol);\n}\n";
-    let wrapper_test = "import { expect, test } from 'vitest';\nimport { isSafe } from '../src/safe';\n\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n";
+fn another_source_that_names_the_owner_keeps_exposed() -> Result<(), String> {
     let changed = SCRIPT.replacen(OLD_RETURN, NEW_RETURN, 1);
     let test = vitest("    expect(isScript('blob:')).toBe(true);\n");
-    let tested = finding_beside(
-        "pin-wrapper-tested",
+    for (label, path, text) in [
+        (
+            "pin-wrapper-function",
+            "src/safe.ts",
+            "import { isScript } from './script';\nexport function isSafe(p: string) {\n  return !isScript(p);\n}\n",
+        ),
+        (
+            "pin-wrapper-object",
+            "src/safe.ts",
+            "import { isScript } from './script';\nexport const api = { check: isScript };\n",
+        ),
+        (
+            "pin-module-constant",
+            "src/safe.ts",
+            "import { isScript } from './script';\nexport const HTTPS_SAFE = !isScript('https:');\n",
+        ),
+        (
+            "pin-renamed-export",
+            "src/safe.ts",
+            "export { isScript as other } from './script';\n",
+        ),
+        (
+            "pin-dynamic-import",
+            "tests/other.test.ts",
+            "import { expect, test } from 'vitest';\ntest('o', async () => {\n  const m = await import('../src/script');\n  expect(m['isScript']('https:')).toBe(false);\n});\n",
+        ),
+        (
+            "pin-top-level-check",
+            "test/check.js",
+            "import assert from 'node:assert';\nimport { isScript } from '../src/script';\nassert.strictEqual(isScript('https:'), false);\n",
+        ),
+        (
+            "pin-component",
+            "src/App.vue",
+            "<script setup>\nimport { isScript } from './script';\n</script>\n",
+        ),
+    ] {
+        let finding = finding_beside(
+            label,
+            &changed,
+            &test,
+            vec![one_line(5, OLD_RETURN, NEW_RETURN)],
+            &[(path, text)],
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+        assert!(!names_the_literal(&finding), "{label}");
+    }
+    let barrel = finding_beside(
+        "pin-named-barrel",
         &changed,
         &test,
         vec![one_line(5, OLD_RETURN, NEW_RETURN)],
-        &[
-            ("src/safe.ts", wrapper),
-            ("tests/safe.test.ts", wrapper_test),
-        ],
+        &[(
+            "src/named.ts",
+            "export {\n  isScript,\n} from './script';\n",
+        )],
     )?;
-    assert_eq!(tested.class, ExposureClass::Exposed);
-    assert!(!names_the_literal(&tested));
-    let untested = finding_beside(
-        "pin-wrapper-untested",
-        &changed,
-        &test,
-        vec![one_line(5, OLD_RETURN, NEW_RETURN)],
-        &[("src/safe.ts", wrapper)],
+    assert_eq!(barrel.class, ExposureClass::WeaklyExposed);
+    assert!(names_the_literal(&barrel), "{:?}", barrel.missing);
+    Ok(())
+}
+
+/// The related file can reach the owner by a key no name scan sees, or watch
+/// what the replaced expression did.
+#[test]
+fn a_related_file_that_can_see_past_the_checks_keeps_the_verdict() -> Result<(), String> {
+    let pinned = "    expect(isScript('blob:')).toBe(true);\n";
+    let beside = |extra: &str| {
+        vitest(pinned)
+            .replace(
+                "import { isScript }",
+                "import * as S from '../src/script';\nimport { isScript }",
+            )
+            .replace(
+                "  it('reads",
+                &format!("  it('other', () => {{\n    {extra}\n  }});\n  it('reads"),
+            )
+    };
+    for (label, test) in [
+        (
+            "pin-namespace-key",
+            beside("expect(S['isScript']('https:')).toBe(false);"),
+        ),
+        (
+            "pin-namespace-values",
+            beside("expect(Object.values(S)[0]('https:')).toBe(false);"),
+        ),
+        (
+            "pin-spied-regex",
+            vitest(&format!(
+                "    const seen = vi.spyOn(RegExp.prototype, 'test');\n{pinned}    if (seen.mock.calls.length !== 1) throw new Error('unread');\n"
+            )),
+        ),
+        (
+            "pin-escaped-name",
+            beside("expect(isScr\\u0069pt('https:')).toBe(false);"),
+        ),
+    ] {
+        let finding = literal_edit(label, &test)?;
+        assert!(
+            !names_the_literal(&finding),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // The same file without the second reading is judged.
+    let control = literal_edit(
+        "pin-namespace-control",
+        &beside("expect(S.isScript('data:')).toBe(true);"),
     )?;
-    assert_eq!(untested.class, ExposureClass::WeaklyExposed);
-    assert!(names_the_literal(&untested), "{:?}", untested.missing);
+    assert!(names_the_literal(&control), "{:?}", control.missing);
+    Ok(())
+}
+
+/// A replaced expression that calls code ripr does not know may write state
+/// another check reads; a member that shares a parameter's name reads no
+/// parameter.
+#[test]
+fn an_old_expression_that_may_do_more_than_read_is_refused() {
+    let owner = owner(OWNER_TEXT);
+    for old in [
+        "  return seen.delete(protocol);",
+        "  return check(protocol);",
+        "  return (last = protocol) !== '';",
+        "  return protocol++ > 0;",
+        "  return new Set(protocol).size > 0;",
+        "  return config.protocol;",
+    ] {
+        assert_eq!(
+            returned_literal_pin(&owner, 5, NEW_RETURN, Some(old)),
+            None,
+            "{old}"
+        );
+    }
+    for old in [
+        "  return protocol?.length > 0;",
+        "  return protocol.startsWith('x') || /^y/.test(protocol);",
+        "  return typeof protocol === 'string';",
+    ] {
+        assert!(
+            returned_literal_pin(&owner, 5, NEW_RETURN, Some(old)).is_some(),
+            "{old}"
+        );
+    }
+}
+
+/// `.test` on a global regex keeps `lastIndex`, so dropping the call can
+/// change a later one.
+#[test]
+fn a_stateful_or_unknown_module_regex_keeps_exposed() -> Result<(), String> {
+    for (label, declaration) in [
+        ("pin-global-regex", "const SCRIPT_RE = /^x/gi;"),
+        ("pin-object-test", "const SCRIPT_RE = makeTester();"),
+    ] {
+        let source = format!(
+            "{declaration}\n\n\nexport function isScript(protocol: string): boolean {{\n  return true;\n}}\n"
+        );
+        let finding = finding_for(
+            label,
+            &source,
+            &vitest("    expect(isScript('blob:')).toBe(true);\n"),
+            vec![one_line(
+                5,
+                "  return SCRIPT_RE.test(protocol);",
+                NEW_RETURN,
+            )],
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
     Ok(())
 }

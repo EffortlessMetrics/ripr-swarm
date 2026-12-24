@@ -5692,21 +5692,36 @@ keys); do not take the next number.
     helper, a local bound to the call, an alias, a callback argument, a
     nested call, a second call on the line, a registration not read as a
     test;
-  - a test that names an exported function of any module whose code reaches
-    the owner, or a default export that does;
+  - any other TypeScript or JavaScript source of the workspace that spells the
+    owner's name, a string or comment included, outside an `export { owner }
+    from` list that keeps the name: a wrapper a test may reach the owner
+    through, a helper, a test ripr did not relate. For an owner that is its
+    module's default export, a source that spells the module's file name
+    counts too;
+  - a workspace with a `.vue`, `.svelte` or `.astro` file, or one whose
+    sources were not all read;
+  - a replaced expression that may do more than compute its value. It may
+    hold names, literals, member reads, operators, `.test(...)` on a regex
+    literal or on a module `const` regex without `g` or `y`, and the methods
+    `startsWith`, `endsWith`, `includes`, `indexOf`, `has`, `trim`,
+    `toLowerCase`, `toUpperCase`, `slice`, `charAt`, `isArray` and
+    `isInteger`;
   - a related test's file whose code holds `try`, `catch`, `fails`,
     `failing`, `expectFailure`, `resolves`, `rejects` or `extend`: a caught
     or expected failure passes when the comparison fails, and a promise
     modifier rejects a plain literal;
+  - a related test's file that uses a mock, spy, stub, patched prototype,
+    proxy or coercion hook, spells a `\u` escape, loads a module outside its
+    import lines, or uses a namespace object other than as `S.member`;
   - a non-direct relation, a truthiness or other non-exact assertion, a
     negated, dynamic, mock or error expected side, a member or transform of
     the result, and any assertion expecting another value (`0` and `-0` are
     different values).
 
-  Known limits: a tested wrapper the export graph does not connect to the
-  owner (a class method, more hops than it follows) does not keep the
-  verdict; an old expression whose own side effect decides a later call's
-  path is not modelled.
+  Known limits: a source that reaches the owner without spelling its name (a
+  computed key, `Object.values` of the module in another file), a getter or
+  a custom object behind one of the listed methods, and a caller named only
+  in markdown, HTML or JSON are not seen.
   `tests/returned_literal_pin_tests.rs` pins the reader
   (`a_return_replaced_by_a_literal_is_located` and its refusals) and the
   production path: `a_literal_every_row_already_expects_is_not_exposed`,
@@ -5720,7 +5735,10 @@ keys); do not take the next number.
   `an_owner_mention_outside_the_judged_checks_keeps_the_verdict`,
   `a_caught_expected_or_promised_check_keeps_the_verdict`,
   `an_unchanged_test_is_taken_to_hold_before_the_edit`,
-  `a_tested_wrapper_in_another_module_keeps_exposed`,
+  `another_source_that_names_the_owner_keeps_exposed`,
+  `a_related_file_that_can_see_past_the_checks_keeps_the_verdict`,
+  `an_old_expression_that_may_do_more_than_read_is_refused`,
+  `a_stateful_or_unknown_module_regex_keeps_exposed`,
   `a_check_and_an_import_over_several_lines_are_read`,
   `an_owner_named_again_in_its_module_keeps_exposed` and
   `a_string_literal_every_assertion_expects_is_not_exposed`. Not covered:

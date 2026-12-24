@@ -36,12 +36,12 @@ Language
 Preview actionability
   authority: preview_advisory_only
   gap state: unknown
-  category: incomplete_repair_packet
+  category: missing_target_shape
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
-  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
-  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/script.ts:4 (typescript_preview_probe) source=probe:src_script.ts:typescript_preview:3760cd11 owner=isScript
 
 Static exposure
@@ -52,14 +52,13 @@ Evidence
   - reach yes: 1 related test(s) found for owner `isScript`
   - infection unknown: TypeScript preview adapter does not yet model infection
   - propagation unknown: TypeScript preview adapter does not yet model propagation
-  - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change makes `isScript` return `true`, and every related exact assertion on `isScript` already expects `true`, so none of them can tell the two versions apart. Add a case whose expected value is not `true`
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator weak: TypeScript preview adapter: strong oracle found but every exact assertion expects the literal the changed return now yields; no related test expects a result the edit changes
   - local flow reaches returned value: return true; (line 4)
   - related test tests/script.test.ts:11 isScript <computed title, line 11> uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change makes `isScript` return `true`, and every related exact assertion on `isScript` already expects `true`, so none of them can tell the two versions apart. Add a case whose expected value is not `true`
-  - missing discriminator return value == true: changed TypeScript returned-value at line 4 lacks a concrete preview discriminator
+  - Every related exact assertion on `isScript` already expects `true`, which the changed `return true` yields for any input, so a test that passed before the edit still passes after it. Add a case where the replaced expression gives another result, and expect that result
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -69,12 +68,11 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/script.ts:4: `return true;`
   related test: tests/script.test.ts:11 isScript <computed title, line 11>
   oracle: exact_value (strong)
-  missing discriminator: return value == true
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: Add a case where the replaced expression gives a result other than the new literal, and expect that result; every related exact assertion already expects the literal.
   verify: npx --no-install vitest run tests/script.test.ts
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,11 +80,11 @@ TypeScript preview card (advisory)
 
 TypeScript repair packet (advisory)
   status: not actionable
-  limitation: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  TypeScript preview advisory: every related exact assertion on `isScript` expects `true`, the value the edit now returns; add a case with a different expected value. No actionable repair packet is emitted
+  Add a case where the replaced expression gives a result other than the new literal, and expect that result; every related exact assertion already expects the literal
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_returned_literal_every_row_expects/input --diff <cwd>/fixtures/typescript_returned_literal_every_row_expects/diff.patch --mode fast probe:src_script.ts:typescript_preview:3760cd11

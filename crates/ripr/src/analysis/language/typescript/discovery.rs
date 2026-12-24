@@ -208,6 +208,68 @@ pub(crate) fn collect_workspace_typescript_files_with_handwritten(
     visit_workspace_with_handwritten(root, max_entries, handwritten, excluded_file_patterns)
 }
 
+/// `true` when `path` is a component file whose `<script>` block can call a
+/// TypeScript function (`.vue`, `.svelte`, `.astro`); the workspace scan never
+/// reads these.
+pub(crate) fn is_component_source_path(path: &str) -> bool {
+    let lowered = path.to_ascii_lowercase();
+    [".vue", ".svelte", ".astro"]
+        .iter()
+        .any(|extension| lowered.ends_with(extension))
+}
+
+/// `true` when the workspace holds a component file (see
+/// [`is_component_source_path`]) the TS/JS scan cannot read, or when this
+/// bounded walk cannot tell: a directory it cannot list, or more entries than
+/// the same total-entry backstop the source walk uses. It prunes the same
+/// directory names, never follows links, and reads no file.
+pub(crate) fn workspace_may_hold_component_sources(root: &Path) -> bool {
+    let max_entries = ts_workspace_file_limit_from_env(std::env::var(TS_MAX_WORKSPACE_FILES_ENV))
+        .unwrap_or(DEFAULT_TS_MAX_WORKSPACE_FILES);
+    let max_total_entries = ts_workspace_entry_backstop(max_entries);
+    let mut total_entries = 0usize;
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            total_entries += 1;
+            if total_entries > max_total_entries {
+                return true;
+            }
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if is_typescript_dir_pruned_from_discovery(name) {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                return true;
+            };
+            if file_type.is_symlink() {
+                // A linked directory is not followed; a linked component
+                // file still counts.
+                if is_component_source_path(name) {
+                    return true;
+                }
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if is_component_source_path(name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether `path` is a TS/JS source the walker admits: a routed extension,
 /// minus `*.generated.*` (and the same generated-name family the walk
 /// already refuses). Directories, assets, and other non-source entries are

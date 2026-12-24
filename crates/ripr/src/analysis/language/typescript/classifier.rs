@@ -12232,7 +12232,7 @@ fn classify_resolved_owner_once(
             change,
             owner,
             related_candidates,
-            all_tests,
+            sources.filter(|_| context.collection_member_scan.workspace_read_complete),
             &context.changed_paths,
             alias_map,
             workspace_root,

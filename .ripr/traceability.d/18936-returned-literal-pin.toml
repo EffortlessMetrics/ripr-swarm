@@ -19,8 +19,11 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_unchanged_test_is_taken_to_hold_before_the_edit",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_owner_mention_outside_the_judged_checks_keeps_the_verdict",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_caught_expected_or_promised_check_keeps_the_verdict",
-  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_tested_wrapper_in_another_module_keeps_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_check_and_an_import_over_several_lines_are_read",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::another_source_that_names_the_owner_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_related_file_that_can_see_past_the_checks_keeps_the_verdict",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_old_expression_that_may_do_more_than_read_is_refused",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_stateful_or_unknown_module_regex_keeps_exposed",
 ]
 fixtures = [
   "fixtures/typescript_returned_literal_every_row_expects",
