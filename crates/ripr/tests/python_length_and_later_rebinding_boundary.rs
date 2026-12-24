@@ -1,7 +1,8 @@
 //! Public-API cases for boundary inputs the Python reader could not place
 //! (#20255): a condition on a sequence's length, and a parameter the owner
 //! rebinds only after the changed condition. Also a table of argument lists
-//! passed as `f(*args)` (#20516).
+//! passed as `f(*args)` (#20516), and a changed condition below guards that
+//! let only some calls through (#20517).
 //!
 //! Every refusal case also carries a test that passes its input through a
 //! `*list(args)` row, which the reader cannot see, so a refused shape reads
@@ -658,6 +659,194 @@ fn a_table_whose_boundary_stays_unplaced_fails_closed() -> Result<(), String> {
             &table(rows, ""),
         )?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}
+
+/// The real function of #20517: two guards, a chain, and arms that rebind the
+/// compared parameter.
+fn clamp(guards: &str, floor: &str, ceil: &str) -> String {
+    format!(
+        "def pick(value, floor=None, ceil=None):\n{guards}    if {floor}:\n        value = floor\n        mark = \"<\"\n    elif {ceil}:\n        value = ceil\n        mark = \">\"\n    else:\n        mark = \"\"\n    return mark + str(value)\n"
+    )
+}
+
+const GUARDS: &str = "    import math\n\n    if value is None:\n        return None\n    if not math.isfinite(value):\n        return \"nan\"\n";
+const FLOOR: [&str; 2] = [
+    "floor is not None and value < floor",
+    "floor is not None and value <= floor",
+];
+const CEIL: [&str; 2] = [
+    "ceil is not None and value > ceil",
+    "ceil is not None and value >= ceil",
+];
+
+fn floor_edit(guards: &str, tests: &str) -> Result<Value, String> {
+    let [before, after] = FLOOR.map(|condition| format!("    if {condition}:"));
+    finding(&clamp(guards, FLOOR[1], CEIL[0]), &before, &after, tests)
+}
+
+fn ceil_edit(tests: &str) -> Result<Value, String> {
+    let [before, after] = CEIL.map(|condition| format!("    elif {condition}:"));
+    finding(&clamp(GUARDS, FLOOR[0], CEIL[1]), &before, &after, tests)
+}
+
+#[test]
+fn a_boundary_input_that_passes_the_guards_above_is_credited() -> Result<(), String> {
+    let none = "def test_none():\n    assert pick(None) is None\n\n\n";
+    let on = asserts(&[("2, floor=2", "<2")]);
+    for tests in [on.clone(), format!("{none}{on}")] {
+        let found = floor_edit(GUARDS, &(tests + UNREAD))?;
+        assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    }
+    let found = ceil_edit(&(asserts(&[("5, ceil=5", ">5")]) + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    // An input the reader cannot follow does not hide it either, but beside
+    // rows off the boundary no missing input is named.
+    let unread = "([float(\"nan\")], \"nan\")";
+    let found = floor_edit(GUARDS, &table(&format!("{unread}, ([1, 1], \"<1\")"), ""))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    let found = floor_edit(GUARDS, &table(&format!("{unread}, ([3, 1], \"3\")"), ""))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        !missing(&found).contains("value == floor"),
+        "{}",
+        missing(&found)
+    );
+    // A row the guard sends away does not hide the row on the boundary.
+    let rows = table("([None], None), ([1, 1], \"<1\")", "");
+    let found = floor_edit(GUARDS, &rows)?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    Ok(())
+}
+
+#[test]
+fn an_input_off_the_boundary_or_kept_from_it_is_a_named_gap() -> Result<(), String> {
+    for (name, found, bound) in [
+        (
+            "above the floor",
+            floor_edit(GUARDS, &asserts(&[("3, floor=2", "3")]))?,
+            "value == floor",
+        ),
+        (
+            "above the ceiling",
+            ceil_edit(&asserts(&[("6, ceil=5", ">5")]))?,
+            "value == ceil",
+        ),
+        (
+            "the arm above takes it",
+            ceil_edit(&asserts(&[("5, floor=6, ceil=5", "<6")]))?,
+            "value == ceil",
+        ),
+        (
+            "a guard returns at the bound",
+            floor_edit(
+                "    if value == 2:\n        return \"two\"\n",
+                &asserts(&[("2, floor=2", "two")]),
+            )?,
+            "value == floor",
+        ),
+    ] {
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        assert!(
+            missing(&found).contains(bound),
+            "{name}: {}",
+            missing(&found)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_guard_the_reader_cannot_follow_keeps_the_rebound_answer() -> Result<(), String> {
+    let on = asserts(&[("2, floor=2", "<2")]) + UNREAD;
+    for (name, guards) in [
+        ("a call", "    if check(value):\n        return None\n"),
+        (
+            "another math",
+            "    from fake import math\n    if not math.isfinite(value):\n        return None\n",
+        ),
+        (
+            "an else arm",
+            "    if value is None:\n        return None\n    else:\n        value += 1\n",
+        ),
+        (
+            "an arm that stays",
+            "    if value == 2:\n        floor = 1\n",
+        ),
+        (
+            "a comparison that raises",
+            "    if value < ceil:\n        return None\n",
+        ),
+        ("a rebinding", "    value = value + 1\n"),
+        ("a loop", "    for _ in range(2):\n        value += 1\n"),
+        (
+            "an import of the name",
+            "    import floor\n    if value is None:\n        return None\n",
+        ),
+    ] {
+        let found = floor_edit(guards, &on)?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    // A test that replaces the function decides what the guard answers.
+    let patched = format!(
+        "def test_patched(monkeypatch):\n    monkeypatch.setattr(\"math.isfinite\", bool)\n    assert pick(2, floor=2) == \"<2\"\n\n\n{UNREAD}"
+    );
+    assert_ne!(class(&floor_edit(GUARDS, &patched)?), "exposed");
+    Ok(())
+}
+
+#[test]
+fn another_operand_or_an_equal_result_is_no_witness() -> Result<(), String> {
+    let gate = |condition: &str| {
+        format!(
+            "def pick(value, flag=True):\n    if value is None:\n        return None\n    if {condition}:\n        value = 0\n        return \"big\"\n    return \"small\"\n"
+        )
+    };
+    for (before, after, call, result, expected) in [
+        (
+            "value > 5 and flag",
+            "value >= 5 and flag",
+            "5",
+            "big",
+            "exposed",
+        ),
+        (
+            "value > 5 and flag",
+            "value >= 5 and flag",
+            "5, False",
+            "small",
+            "weakly_exposed",
+        ),
+        (
+            "flag and value > 5",
+            "flag and value >= 5",
+            "5, False",
+            "small",
+            "weakly_exposed",
+        ),
+        (
+            "value > 5 or flag",
+            "value >= 5 or flag",
+            "5",
+            "big",
+            "weakly_exposed",
+        ),
+        // Both versions hold at 5.
+        ("value == 5", "value >= 5", "5", "big", "weakly_exposed"),
+    ] {
+        let found = finding(
+            &gate(after),
+            &format!("    if {before}:"),
+            &format!("    if {after}:"),
+            &(asserts(&[(call, result)]) + UNREAD),
+        )?;
+        assert_eq!(
+            class(&found),
+            expected,
+            "{after} at {call}: {}",
+            missing(&found)
+        );
     }
     Ok(())
 }

@@ -2194,10 +2194,31 @@ A rebinding below the changed condition does not count either (#20255): when
 the owner's first statement below any docstring is an `if` and the changed line
 belongs to its condition (`if value <= floor: value = floor`), the comparison
 read the call's argument. Any statement above it keeps the limitation, because
-it may leave, raise or change the other operand. So does a condition that holds
+it may leave, raise or change the other operand, except the guards below. So does a condition that holds
 anything but names, constants, attributes, operators, comparisons, subscripts,
 tuple, list or set displays and calls: a walrus binds, and a lambda or a
 comprehension may read the operand later.
+
+Guards above such a condition are followed call by call (#20517). The changed
+line is then the whole one-line header of an `if` in the owner body or of an
+`elif` in its chain, the edit changes one comparison of it, and any other
+operand joined to that comparison by `and` is unchanged. Above it the owner may
+hold a docstring, plain imports that bind no parameter name, and `if`
+statements without `else` or `elif`. A call gets to the comparison when each
+condition above and each unchanged operand has a known result from the call's
+literal arguments that lets it through: a comparison with one operator, `is None`, `is not None`, the truth
+of a number, a boolean or `None`, `not`, `and`, `or`, or `math.isfinite`,
+`math.isnan` or `math.isinf` of a number, where `math` is only ever the plain
+import and no related test names the function. A call for which a guard ending in
+`return` or `raise` holds, one an earlier arm of the chain takes, and one for
+which an unchanged operand is false never get to the comparison, so they are
+neither witnesses nor observed values. The calls that do are placed like an
+unrebound parameter's. A call with a result that is not known, or a guard that holds and does not
+leave, is an unread call: it is no witness, and no missing input is named beside
+it. When every call is known not to get there, the boundary is missing. When no
+call is known to get there and one may, or when the edit's two comparisons agree
+where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation
+stays.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes

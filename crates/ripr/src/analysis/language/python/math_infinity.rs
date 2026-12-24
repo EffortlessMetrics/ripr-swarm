@@ -35,6 +35,18 @@ pub(super) fn stdlib_math_unrebound(source: &str) -> bool {
     walked && top_level == 1 && uses.imports == 1
 }
 
+/// Every import that binds `math`, in any scope, is a plain `import math`, and
+/// nothing binds, replaces or hands out the name another way (#20517). At least
+/// one such import exists; the caller checks that it ran.
+pub(super) fn every_import_is_stdlib_math(source: &str) -> bool {
+    let Ok(module) = super::source_facts::parse_module_result(Path::new("<math-infinity>"), source)
+    else {
+        return false;
+    };
+    let mut uses = MathUses { imports: 0 };
+    uses.fold_mod(module).is_ok() && uses.imports > 0
+}
+
 fn plain_math(alias: &ast::Alias) -> bool {
     alias.name.as_str() == "math" && alias.asname.is_none()
 }

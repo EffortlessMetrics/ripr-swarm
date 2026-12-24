@@ -67,6 +67,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod after_guards;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
@@ -492,7 +493,7 @@ fn boundary_evidence_from_test_calls(
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
     // rows alone cannot show that no call reaches the boundary.
     let setup_side = setup_side::setup_side_owner_channel(owner, related_candidates);
-    let gaps = gaps || setup_side.is_some();
+    let mut gaps = gaps || setup_side.is_some();
     // A once-bound `local = len(param)` takes the length of the literal string
     // each call passes, so the comparison against it is readable (#11103).
     let mut derived_locals: Vec<String> = Vec::new();
@@ -558,6 +559,8 @@ fn boundary_evidence_from_test_calls(
             }))
         .then_some(walk)
     });
+    // Calls an earlier condition keeps from the changed one (#20517).
+    let mut unreached: Vec<CallRow> = Vec::new();
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         // A changed `!=` comparison reads its old operands against the same
         // call arguments, so a rebound old operand is as unplaceable as a
@@ -590,6 +593,34 @@ fn boundary_evidence_from_test_calls(
                     || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
                         && !later_rebinding::only_after_the_condition(source, owner, line_text)))
             {
+                if !split_off_boundary
+                    && let Some(reach) = after_guards::split(
+                        (line_text, old_line_text),
+                        owner,
+                        source,
+                        &rows,
+                        &constants,
+                        related_candidates,
+                    )
+                {
+                    if reach.reaching.is_empty() {
+                        return Some(PythonBoundaryEvidence {
+                            activation: BoundaryActivation::Missing,
+                            observed_calls: Default::default(),
+                            discriminator: discriminator.filter(|_| !gaps),
+                            observed_values: Vec::new(),
+                            reason: format!(
+                                "no strong related test call to `{}` gets to the changed boundary of `{condition}`: an earlier condition decides the result for every input the tests pass",
+                                owner.name
+                            ),
+                        });
+                    }
+                    rows = reach.reaching;
+                    gaps |= !reach.unknown.is_empty();
+                    unreached.extend(reach.unreached);
+                    unreached.extend(reach.unknown);
+                    continue;
+                }
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
                 // value the predicate reads and the boundary may be reached
@@ -764,7 +795,7 @@ fn boundary_evidence_from_test_calls(
 
     let mut observed_calls = ObservedCalls::default();
     let mut call_counts = BTreeMap::new();
-    for row in &rows {
+    for row in rows.iter().chain(&unreached) {
         // Each source call contributes one row or one run of parametrized
         // cases. Two distinct calls on a line must stay ambiguous (#17225).
         if row.expansion.is_some_and(|case| !case.first) {
