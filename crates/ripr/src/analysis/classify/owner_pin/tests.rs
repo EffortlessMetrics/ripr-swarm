@@ -16584,7 +16584,7 @@ fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned
         );
         matches!(
             return_path_gate(&body, changed, 2),
-            Some(ReturnPathGate::ErrVariant { qualifier, variant, siblings, converters })
+            Some(ReturnPathGate::ErrVariant { qualifier, variant, siblings, converters, .. })
                 if qualifier == "E"
                     && variant == "Invalid"
                     && siblings == ["Other"]

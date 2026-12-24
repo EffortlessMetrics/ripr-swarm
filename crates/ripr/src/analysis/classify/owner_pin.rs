@@ -43,11 +43,11 @@
 
 mod beside_owner_type;
 mod call_term_fold;
-mod converting_exit;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
+mod converting_exit;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
@@ -5794,12 +5794,12 @@ enum ReturnPathGate {
     /// ([`error_enum_admits_variant_pin`]), so an associated constant
     /// (`Type::NO_EQUALS`) never passes for a sibling.
     ErrVariant {
-        qualifier: String,
-        variant: String,
-        siblings: Vec<String>,
         /// #15274: the remaining exits that end in `map_err`, `ok_or` or
         /// `ok_or_else` ([`converting_exit`]).
         converters: Vec<converting_exit::ConvertedExit>,
+        qualifier: String,
+        variant: String,
+        siblings: Vec<String>,
     },
     /// #6692: a field of a hand-written `Clone::clone`'s returned struct
     /// literal. The pinned value must be the clone's own receiver
@@ -6691,20 +6691,20 @@ impl OwnerReturnPin {
                 workspace_enum_declares_variant(qualifier, variant, index)
             }) {
                 Some((qualifier, variant)) => ReturnPathGate::ErrVariant {
+                    converters: Vec::new(),
                     qualifier,
                     variant,
                     siblings: Vec::new(),
-                    converters: Vec::new(),
                 },
                 None => ReturnPathGate::Head("Err"),
             },
             other => other,
         };
         if let ReturnPathGate::ErrVariant {
+            converters,
             qualifier,
             variant,
             siblings,
-            converters,
         } = &path
             && (!error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
                 || !converting_exit::exits_established(
