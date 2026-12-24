@@ -376,6 +376,12 @@ fn a_construction_the_gate_cannot_read_keeps_exposed() -> Result<(), String> {
                 "assertEqual on the default",
                 "import unittest\nfrom models import Item\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertEqual(Item(name=\"ab\").tag, \"none\")\n",
             ),
+            // pytest: 1 passed -> 1 error (the requested fixture asserts on
+            // the default)
+            tag(
+                "a fixture that asserts on the default",
+                "import pytest\nfrom models import Item\n\n\n@pytest.fixture\ndef checked():\n    assert Item(name=\"a\").tag == \"none\"\n\n\ndef test_it(checked):\n    assert Item(name=\"none\").name == \"none\"\n",
+            ),
             // pytest: 1 passed -> 1 passed (the environment supplies the
             // value; not modelled, the earlier class stands)
             Case {
@@ -450,6 +456,15 @@ fn a_class_that_can_carry_the_default_elsewhere_keeps_exposed() -> Result<(), St
                 old_line: TAG_OLD,
                 new_line: TAG_NEW,
                 test: "from models import Item\n\n\ndef test_it():\n    assert Item(tag=\"none\").tag == \"none\"\n",
+            },
+            // pytest: 1 passed -> 1 passed (the file binds the class name a
+            // second time, so the class is not read; the earlier class stands)
+            Case {
+                label: "the class name is rebound after the class",
+                source: "def wrap(cls):\n    class W(cls):\n        @property\n        def label(self):\n            return \"none\"\n    return W\n\n\nclass Item:\n    name = \"none\"\n    tag = \"none\"\n\n\nItem = wrap(Item)\n",
+                old_line: PLAIN_OLD,
+                new_line: PLAIN_NEW,
+                test: "from models import Item\n\n\ndef test_it():\n    assert Item().name == \"none\"\n",
             },
             // pytest: 2 passed -> 1 failed, 1 passed
             Case {

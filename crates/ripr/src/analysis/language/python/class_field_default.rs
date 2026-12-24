@@ -27,8 +27,9 @@
 //! - a related test with an oracle has any statement other than a docstring,
 //!   `pass`, a once-bound local built from the class with literal arguments,
 //!   or an `assert` comparing a literal with a field read on such an object;
-//! - the class name in the test is not the owner's class by import, or the
-//!   test rebinds it;
+//! - the class name in the test is not the owner's class by import, the test
+//!   rebinds it, the owner's file binds it twice, or the test requests a
+//!   fixture the workspace defines;
 //! - for the other-field shape, the read field or the changed field is named
 //!   anywhere else in the owner's file (a validator, a property, an alias);
 //! - for the supplied-keyword shape, the field is private, its annotation is
@@ -137,16 +138,28 @@ pub(super) fn python_class_field_default_gap(
     {
         return None;
     }
+    // A second binding of the class name in the file (a wrapper, a later
+    // class) is what a test imports, not this class.
+    if count_bindings(&module.body, &owner.name) != 1 {
+        return None;
+    }
     let fields = plain_fields(class, &module.body)?;
     let class_text =
         source.get(usize::from(class.range.start())..usize::from(class.range.end()))?;
+    // `Item.tag = ...` after the class replaces the field on the class.
+    let stored_on_class = mentions_word(
+        &source.replacen(class_text, "", 1),
+        &format!("{}.{name}", owner.name),
+    );
     // The other-field shape: nothing else in the file names the changed
     // field, so no code of this file carries its default into another field.
     let name_alone_in_file = word_count(source, name) == 1;
     // The supplied-keyword shape: the keyword fills this field and nothing
     // else in the class stands in for it.
-    let keyword_fills_field =
-        new.scalar && !name.starts_with('_') && word_count(class_text, name) == 1;
+    let keyword_fills_field = new.scalar
+        && !name.starts_with('_')
+        && word_count(class_text, name) == 1
+        && !stored_on_class;
     let other_field_is_alone =
         |field: &str| fields.contains(field) && word_count(source, field) == 1;
 
@@ -402,7 +415,9 @@ fn test_is_blind(
     admit: &mut dyn FnMut(&str, bool) -> bool,
 ) -> bool {
     let class_names = owner_class_locals(test, owner, &owner.name);
+    // A fixture the test requests can assert on the object it builds.
     if class_names.is_empty()
+        || !test.fixture_defs.is_empty()
         || test
             .decorators
             .iter()
