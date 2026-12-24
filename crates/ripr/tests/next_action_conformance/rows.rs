@@ -1708,6 +1708,447 @@ pub fn control_missing_artifact(fixture: &BoundaryFixture) -> RowReport {
     )
 }
 
+/// Slice 6, discriminator 12 (wrong root): selecting an attempt under a
+/// different root must not resolve the attempt recorded under the real
+/// root, and the read must not create attempt state under the wrong root.
+pub fn control_attempt_wrong_root(fixture: &BoundaryFixture, decoy: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let decoy_arg = decoy.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "control_attempt_wrong_root",
+            "control: attempt wrong root",
+            "ripr status --json",
+            true,
+            true,
+            result,
+            reason,
+            "attempt unresolved under the wrong root; real root still resolves",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return fail(
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the wrong-root control",
+            "attempt setup failed",
+            "",
+        );
+    }
+    let attempt_id = ids[0].clone();
+    let wrong = match run_ripr(
+        &decoy.root,
+        &[
+            "status",
+            "--root",
+            &decoy_arg,
+            "--attempt",
+            &attempt_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "wrong-root status failed",
+                &attempt_id,
+            );
+        }
+    };
+    if !wrong.status.success() {
+        return fail(
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&wrong.stderr),
+            "attempt refused under the wrong root",
+            &attempt_id,
+        );
+    }
+    let wrong_json = match parse_json_output(&wrong) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "wrong-root status invalid",
+                &attempt_id,
+            );
+        }
+    };
+    let attempt = &wrong_json["attempt"];
+    if !attempt["state"].is_null() || !attempt["seam_id"].is_null() {
+        return fail(
+            RowResult::WrongSubject,
+            "the attempt resolved under a root that does not record it",
+            "attempt leaked across roots",
+            &attempt_id,
+        );
+    }
+    if attempt["status_class"] != "corrupt_or_unavailable" {
+        return fail(
+            RowResult::WrongSubject,
+            "wrong-root attempt was not reported corrupt_or_unavailable",
+            "wrong-root attempt misclassified",
+            &attempt_id,
+        );
+    }
+    if !attempt_ids(&decoy.root).is_empty() {
+        return fail(
+            RowResult::WrongSubject,
+            "read-only status created attempt state under the wrong root",
+            "decoy store mutated",
+            &attempt_id,
+        );
+    }
+    let real = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            &attempt_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "real-root status failed",
+                &attempt_id,
+            );
+        }
+    };
+    let real_json = match parse_json_output(&real) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "real-root status invalid",
+                &attempt_id,
+            );
+        }
+    };
+    if real_json["attempt"]["attempt_id"] != attempt_id || real_json["attempt"]["state"].is_null() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "the attempt no longer resolves under its recorded root",
+            "real attempt unresolved",
+            &attempt_id,
+        );
+    }
+    row!(
+        "control_attempt_wrong_root",
+        "control: attempt wrong root",
+        "ripr status --json",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "attempt stayed corrupt_or_unavailable under the wrong root with no state created there; the recorded root still resolves it",
+        "attempt unresolved under the wrong root; real root still resolves",
+        "wrong root unvalidated, real root resolved",
+        &attempt_id,
+        &root_arg,
+    )
+}
+
+/// Content-Length framed LSP driver for `ripr lsp --stdio` (#6307 slice 5).
+struct LspSession {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    messages: std::sync::mpsc::Receiver<Value>,
+    pending: std::collections::VecDeque<Value>,
+    next_id: u64,
+}
+
+impl LspSession {
+    fn spawn(fixture: &BoundaryFixture) -> Result<Self, String> {
+        use std::io::Read;
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&fixture.root)
+            .args(["lsp", "--stdio"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| format!("spawn ripr lsp: {error}"))?;
+        let stdin = child.stdin.take().ok_or("lsp stdin missing")?;
+        let mut stdout = child.stdout.take().ok_or("lsp stdout missing")?;
+        let (sender, messages) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer: Vec<u8> = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                }
+                while let Some(header_end) = find_subslice(&buffer, b"\r\n\r\n") {
+                    let header = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+                    let Some(length) = header.lines().find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    }) else {
+                        break;
+                    };
+                    let body_start = header_end + 4;
+                    if buffer.len() < body_start + length {
+                        break;
+                    }
+                    let body = buffer[body_start..body_start + length].to_vec();
+                    buffer.drain(..body_start + length);
+                    let Ok(value) = serde_json::from_slice::<Value>(&body) else {
+                        continue;
+                    };
+                    if sender.send(value).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let mut session = Self {
+            child,
+            stdin,
+            messages,
+            pending: std::collections::VecDeque::new(),
+            next_id: 0,
+        };
+        // A Unix root already starts with `/`; a fourth slash is not a valid
+        // file URI, and the server then publishes nothing.
+        let root_path = fixture.root.to_string_lossy().replace('\\', "/");
+        let root_uri = format!("file:///{}", root_path.trim_start_matches('/'));
+        let init = session.request(
+            "initialize",
+            serde_json::json!({
+                "processId": null, "rootUri": root_uri,
+                "initializationOptions": {
+                    "baseRef": "HEAD", "checkMode": "instant", "diagnosticProfile": "full"
+                },
+                "capabilities": {
+                    "textDocument": {"publishDiagnostics": {"relatedInformation": true}}
+                },
+                "workspaceFolders": [{ "uri": root_uri, "name": "fixture" }]
+            }),
+        )?;
+        if init.get("error").is_some() {
+            return Err(format!("lsp initialize failed: {init}"));
+        }
+        session.notify("initialized", serde_json::json!({}))?;
+        // Initializing alone does not guarantee the server has run analysis;
+        // its own refresh command is the advertised route that does.
+        let refresh = session.request(
+            "workspace/executeCommand",
+            serde_json::json!({ "command": "ripr.refresh", "arguments": [] }),
+        )?;
+        if refresh.get("error").is_some() {
+            return Err(format!("lsp refresh failed: {refresh}"));
+        }
+        Ok(session)
+    }
+
+    fn send(&mut self, value: &Value) -> Result<(), String> {
+        use std::io::Write;
+        let body = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+        self.stdin
+            .write_all(header.as_bytes())
+            .and_then(|()| self.stdin.write_all(&body))
+            .and_then(|()| self.stdin.flush())
+            .map_err(|error| format!("lsp write: {error}"))
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.send(&serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params}))
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(
+            &serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )?;
+        let deadline = std::time::Duration::from_secs(180);
+        loop {
+            let message = self
+                .messages
+                .recv_timeout(deadline)
+                .map_err(|error| format!("lsp reply timeout for {method}: {error}"))?;
+            if message.get("id") == Some(&serde_json::json!(id)) {
+                return Ok(message);
+            }
+            // Notifications that arrive while a response is in flight (for
+            // example diagnostics published by a refresh) belong to the
+            // caller's stream, not to this request; retain them.
+            self.pending.push_back(message);
+        }
+    }
+
+    fn next_message(
+        &mut self,
+        deadline: std::time::Duration,
+    ) -> Result<Value, std::sync::mpsc::RecvTimeoutError> {
+        if let Some(message) = self.pending.pop_front() {
+            return Ok(message);
+        }
+        self.messages.recv_timeout(deadline)
+    }
+
+    fn await_diagnostics(&mut self) -> Result<Vec<Value>, String> {
+        let deadline = std::time::Duration::from_secs(180);
+        let mut collected = Vec::new();
+        loop {
+            let message = self
+                .next_message(deadline)
+                .map_err(|error| format!("lsp diagnostics timeout: {error}"))?;
+            if message.get("method") == Some(&serde_json::json!("textDocument/publishDiagnostics"))
+                && let Some(diagnostics) = message
+                    .pointer("/params/diagnostics")
+                    .and_then(Value::as_array)
+            {
+                collected.extend(diagnostics.iter().cloned());
+            }
+            // Analysis first publishes delivery-limitation markers (pending,
+            // withdrawn) with no finding identity; only a diagnostic that
+            // carries a subject can satisfy this row.
+            if collected.iter().any(|diagnostic| {
+                let data = &diagnostic["data"];
+                !data["finding_id"].is_null()
+                    || !data["canonical_gap_id"].is_null()
+                    || !data["diagnostic_id"].is_null()
+            }) {
+                return Ok(collected);
+            }
+        }
+    }
+}
+
+impl Drop for LspSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Slice 5: the LSP surface must project the same finding subject the CLI
+/// check produced for the same fixture and diff source, as a diagnostic on
+/// the changed file.
+pub fn lsp_projection_parity(fixture: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "lsp_projection_parity",
+            "projection parity (LSP)",
+            "ripr lsp --stdio",
+            true,
+            true,
+            result,
+            reason,
+            "same finding subject via LSP diagnostic",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let check = match run_ripr(
+        &fixture.root,
+        &["check", "--root", &root_arg, "--worktree", "--json"],
+    ) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let report = match parse_json_output(&check) {
+        Ok(value) => value,
+        Err(reason) => return fail(RowResult::InstrumentFailure, &reason, "invalid json", ""),
+    };
+    let finding = report["findings"]
+        .as_array()
+        .and_then(|findings| findings.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let cli_id = finding["canonical_gap"]["id"]
+        .as_str()
+        .or_else(|| finding["id"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let cli_probe = finding["id"].as_str().unwrap_or_default().to_string();
+    if cli_id.is_empty() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "check produced no finding to project through LSP",
+            "no cli finding",
+            "",
+        );
+    }
+    let mut session = match LspSession::spawn(fixture) {
+        Ok(session) => session,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "lsp spawn failed",
+                &cli_id,
+            );
+        }
+    };
+    let diagnostics = match session.await_diagnostics() {
+        Ok(diagnostics) => diagnostics,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "no diagnostics",
+                &cli_id,
+            );
+        }
+    };
+    let matched = diagnostics.iter().any(|diagnostic| {
+        let data = &diagnostic["data"];
+        data["finding_id"] == cli_probe
+            || data["finding_id"] == cli_id
+            || data["canonical_gap_id"] == cli_id
+            || data["diagnostic_id"] == cli_id
+    });
+    if !matched {
+        return fail(
+            RowResult::WrongSubject,
+            "lsp diagnostics did not carry the check finding subject",
+            "different subject via LSP",
+            &cli_id,
+        );
+    }
+    row!(
+        "lsp_projection_parity",
+        "projection parity (LSP)",
+        "ripr lsp --stdio",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "lsp published a diagnostic carrying the check finding subject",
+        "same finding subject via LSP diagnostic",
+        "diagnostic matched the check finding id",
+        &cli_id,
+        &root_arg,
+    )
+}
+
 /// Minimal JSON-RPC driver for `ripr mcp --stdio` (#6307 slice 2). One
 /// request is in flight at a time; replies are matched by `id`.
 struct McpSession {

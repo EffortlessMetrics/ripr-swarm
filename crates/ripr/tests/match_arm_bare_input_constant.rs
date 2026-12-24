@@ -855,6 +855,256 @@ fn a_duplicate_layout_with_differing_ancestor_scopes_does_not_credit() -> Result
     assert_not_exposed("duplicate layout, differing ancestor scopes", &classes)
 }
 
+/// #20074: an inline parent whose mounted declaration is spelled in a way
+/// the old text scan missed. `decl` replaces the `mod tests;` line inside
+/// `pub mod outer`, and the test file is written at `test_path`.
+fn inline_mounted_classes(
+    decl: &[&str],
+    test_path: &str,
+    import: &str,
+    expected: u32,
+) -> Result<Vec<String>, String> {
+    let mut lines: Vec<String> = vec![
+        "pub mod consts;".into(),
+        "pub mod outer {".into(),
+        format!("    {import}"),
+        "    pub enum Kind {".into(),
+        "        Alpha,".into(),
+        "        Beta,".into(),
+        "    }".into(),
+        "    pub fn pick(k: Kind) -> u32 {".into(),
+        "        match k {".into(),
+        "            Kind::Alpha => 1,".into(),
+        "            Kind::Beta => 7,".into(),
+        "        }".into(),
+        "    }".into(),
+        "    #[cfg(test)]".into(),
+    ];
+    lines.extend(decl.iter().map(|line| format!("    {line}")));
+    lines.push("}".into());
+    let lib = lines.join("\n") + "\n";
+    let at = lines
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = lines.len();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[("src/consts.rs", consts), (test_path, &tests)],
+    )
+}
+
+#[test]
+fn a_doc_comment_mentioning_path_does_not_hide_an_inline_parent() -> Result<(), String> {
+    assert_not_exposed(
+        "doc-comment path mention",
+        &inline_mounted_classes(
+            &["/// Mounted via #[path = \"zz.rs\"] in docs.", "mod tests;"],
+            "src/outer/tests.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn a_path_remapped_inline_parent_is_found_by_its_declaration_name() -> Result<(), String> {
+    assert_not_exposed(
+        "path-remapped tests file",
+        &inline_mounted_classes(
+            &["#[path = \"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )?;
+    // Control: the same remap with a variant import keeps `exposed`.
+    assert_exposed(
+        "path-remapped variant control",
+        &inline_mounted_classes(
+            &["#[path = \"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use self::Kind::*;",
+            7,
+        )?,
+    )
+}
+
+#[test]
+fn a_raw_named_inline_parent_declaration_is_found() -> Result<(), String> {
+    assert_not_exposed(
+        "raw-named tests declaration",
+        &inline_mounted_classes(
+            &["mod r#tests;"],
+            "src/outer/tests.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn a_raw_string_path_inline_parent_is_found() -> Result<(), String> {
+    assert_not_exposed(
+        "raw-string path remap",
+        &inline_mounted_classes(
+            &["#[path = r\"tz.rs\"] mod tests;"],
+            "src/outer/tz.rs",
+            "use crate::consts::Beta;",
+            1,
+        )?,
+    )
+}
+
+#[test]
+fn an_other_name_path_decoy_does_not_hide_the_own_parent() -> Result<(), String> {
+    // The real mount is `mod tests;` inside `outer`; an unrelated
+    // `#[path]` declaration of another name whose literal would name the
+    // same file from the declaring file's parent must not make it
+    // ambiguous.
+    let lib = "pub mod consts;\npub mod outer {\n    use crate::consts::Beta;\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n    pub fn pick(k: Kind) -> u32 {\n        match k {\n            Kind::Alpha => 1,\n            Kind::Beta => 7,\n        }\n    }\n    #[cfg(test)]\n    mod tests;\n}\nmod other {\n    #[path = \"outer/tests.rs\"]\n    mod helper;\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n         match k {\n            Kind::Alpha => 1,\n-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n        }\n    }\n";
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[
+            ("src/consts.rs", consts),
+            ("src/outer/tests.rs", tests),
+            ("src/other/outer/tests.rs", "pub fn h() {}\n"),
+        ],
+    )?;
+    assert_not_exposed("other-name path decoy", &classes)
+}
+
+/// #20074: the inline parent lives in a binary crate root
+/// (`src/bin/tool.rs`). Rust resolves its inline modules from `src/bin/`,
+/// not from a `tool/` stem directory, so the mounted test file is
+/// `src/bin/outer/tests.rs` and its `super::*` names `outer` there.
+fn bin_inline_parent_classes(
+    import: &str,
+    expected: u32,
+    decoy: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let import_line = format!("    {import}");
+    let tool_lines = [
+        "pub mod outer {",
+        import_line.as_str(),
+        "    pub enum Kind {",
+        "        Alpha,",
+        "        Beta,",
+        "    }",
+        "    pub fn pick(k: Kind) -> u32 {",
+        "        match k {",
+        "            Kind::Alpha => 1,",
+        "            Kind::Beta => 7,",
+        "        }",
+        "    }",
+        "    #[cfg(test)]",
+        "    mod tests;",
+        "}",
+        "pub mod consts;",
+        "fn main() {}",
+    ];
+    let tool_refs: Vec<&str> = tool_lines.to_vec();
+    let tool = tool_refs.join("\n") + "\n";
+    let at = tool_refs
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = tool_refs.len();
+    let mut diff = format!(
+        "diff --git a/src/bin/tool.rs b/src/bin/tool.rs\n--- a/src/bin/tool.rs\n+++ b/src/bin/tool.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in tool_refs.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use crate::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    let mut extra: Vec<(&str, &str)> = vec![
+        ("src/bin/tool.rs", &tool),
+        ("src/bin/consts.rs", consts),
+        ("src/bin/outer/tests.rs", &tests),
+    ];
+    if let Some(decoy_source) = decoy {
+        extra.push(("src/bin/other.rs", decoy_source));
+    }
+    changed_arm_classes_with("pub fn unused() {}\n", &diff, at as u64 + 1, "", &extra)
+}
+
+#[test]
+fn a_constant_imported_by_a_bin_root_inline_parent_is_not_read_as_the_variant() -> Result<(), String>
+{
+    assert_not_exposed(
+        "bin root inline parent",
+        &bin_inline_parent_classes("use crate::consts::Beta;", 1, None)?,
+    )
+}
+
+#[test]
+fn a_variant_imported_by_a_bin_root_inline_parent_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "bin root inline parent variant",
+        &bin_inline_parent_classes("use self::Kind::*;", 7, None)?,
+    )
+}
+
+/// Two binary roots in the same `src/bin/` directory declare the same inline
+/// layout, so the search cannot tell which root's `outer` the shared test
+/// file names. As for `lib.rs` and `main.rs`, differing parent scopes do not
+/// credit the bare input as the variant, and agreeing ones keep the reading.
+#[test]
+fn a_second_bin_root_with_the_same_inline_layout_follows_the_duplicate_rule() -> Result<(), String>
+{
+    let other_root = |import: &str| {
+        format!(
+            "pub mod outer {{\n    {import}\n    pub enum Kind {{\n        Alpha,\n        Beta,\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\npub mod consts;\nfn main() {{}}\n"
+        )
+    };
+    assert_not_exposed(
+        "second bin root, differing parent scopes",
+        &bin_inline_parent_classes(
+            "use self::Kind::*;",
+            7,
+            Some(&other_root("use crate::consts::Beta;")),
+        )?,
+    )?;
+    assert_exposed(
+        "second bin root, agreeing parent scopes",
+        &bin_inline_parent_classes(
+            "use self::Kind::*;",
+            7,
+            Some(&other_root("use self::Kind::*;")),
+        )?,
+    )
+}
+
 /// #19659 review: importing the library root itself (`use ::core;`) does not
 /// rebind it, so a glob rooted there stays exempt.
 #[test]
@@ -871,4 +1121,168 @@ fn importing_the_library_root_itself_keeps_the_exemption() -> Result<(), String>
         &[("src/a.rs", a), ("src/a/tests.rs", tests)],
     )?;
     assert_exposed("library root import", &classes)
+}
+
+/// #20056 item 3: a macro the established parent (`src/a.rs`, neither the owner's
+/// file nor the test file) defines and invokes at module level may
+/// generate the constant, or the import of it, so the bare input is not read
+/// as the variant. A macro that is only defined, or a different macro that
+/// is invoked instead, keeps the reading.
+#[test]
+fn a_macro_generated_parent_binding_is_not_read_as_the_variant() -> Result<(), String> {
+    let lib = "use Kind::*;\n\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\nmod a;\npub mod consts;\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,5 +9,5 @@\n     match k {\n         Kind::Alpha => 1,\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n     }\n }\n";
+    let constant_test =
+        "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    for (label, a) in [
+        (
+            "macro generates the constant",
+            "use super::*;\nmacro_rules! d {\n    () => {\n        #[allow(non_upper_case_globals)]\n        pub const Beta: Kind = Kind::Alpha;\n    };\n}\nd!();\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "macro generates the import",
+            "use super::*;\nmacro_rules! d {\n    () => {\n        pub use super::consts::Beta;\n    };\n}\nd!();\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "macro invoked through a path",
+            "use super::*;\nmacro_rules! d {\n    () => {\n        #[allow(non_upper_case_globals)]\n        pub const Beta: Kind = Kind::Alpha;\n    };\n}\nself::d!();\n#[cfg(test)]\nmod tests;\n",
+        ),
+    ] {
+        let classes = changed_arm_classes_with(
+            lib,
+            diff,
+            11,
+            "",
+            &[
+                ("src/a.rs", a),
+                ("src/a/tests.rs", constant_test),
+                ("src/consts.rs", CONSTS_FILE),
+            ],
+        )?;
+        assert_not_exposed(label, &classes)?;
+    }
+    // Control: the same macro, defined in the parent but never invoked,
+    // generates nothing, so the variant input keeps its reading.
+    let defined_only = "use super::*;\nmacro_rules! d {\n    () => {\n        #[allow(non_upper_case_globals)]\n        pub const Beta: Kind = Kind::Alpha;\n    };\n}\n#[cfg(test)]\nmod tests;\n";
+    let variant_test =
+        "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[
+            ("src/a.rs", defined_only),
+            ("src/a/tests.rs", variant_test),
+            ("src/consts.rs", CONSTS_FILE),
+        ],
+    )?;
+    assert_exposed("defined but uninvoked macro", &classes)?;
+    // Control: the parent defines `d` but invokes a different macro, so the
+    // defined macro expands nothing here and the reading also stands.
+    let other_invoked = "use super::*;\nmacro_rules! d {\n    () => {\n        #[allow(non_upper_case_globals)]\n        pub const Beta: Kind = Kind::Alpha;\n    };\n}\nother!();\n#[cfg(test)]\nmod tests;\n";
+    let classes = changed_arm_classes_with(
+        lib,
+        diff,
+        11,
+        "",
+        &[
+            ("src/a.rs", other_invoked),
+            ("src/a/tests.rs", variant_test),
+            ("src/consts.rs", CONSTS_FILE),
+        ],
+    )?;
+    assert_exposed("defined macro, different macro invoked", &classes)
+}
+
+/// #19663: tuple scrutinee `(k, n)` with a changed `(Kind::Beta, _) => 7`
+/// arm (line 10). A test-side constant named like the variant, or a name
+/// token in the other tuple position, must not credit that arm.
+const TUPLE_KIND_LIB: &str = "pub enum Kind {\n    Alpha,\n    Beta,\n    Gamma,\n}\n\npub fn f(k: Kind, n: u32) -> u32 {\n    match (k, n) {\n        (Kind::Alpha, _) => 1,\n        (Kind::Beta, _) => 7,\n        _ => 3,\n    }\n}\n";
+const TUPLE_KIND_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,7 +7,7 @@\n pub fn f(k: Kind, n: u32) -> u32 {\n     match (k, n) {\n         (Kind::Alpha, _) => 1,\n-        (Kind::Beta, _) => 6,\n+        (Kind::Beta, _) => 7,\n         _ => 3,\n     }\n }\n";
+
+#[test]
+fn a_constant_named_like_a_variant_in_a_tuple_scrutinee_is_not_exposed() -> Result<(), String> {
+    for (prelude, body) in [
+        (
+            "#[allow(non_upper_case_globals)]\nconst Beta: Kind = Kind::Alpha;\n",
+            "assert_eq!(f(Beta, 0), 1);",
+        ),
+        (
+            "#[allow(non_upper_case_globals)]\nconst Zebra: Kind = Kind::Alpha;\n",
+            "assert_eq!(f(Zebra, 0), 1);",
+        ),
+        ("", "assert_eq!(f(Kind::Alpha, 0), 1);"),
+        (
+            "",
+            "let Beta = 5;\n    assert_eq!(f(Kind::Alpha, Beta), 1);",
+        ),
+    ] {
+        let test = format!(
+            "use demo::f;\nuse demo::Kind;\n{prelude}\n#[test]\nfn picks() {{\n    {body}\n}}\n"
+        );
+        let classes = changed_arm_classes(TUPLE_KIND_LIB, TUPLE_KIND_DIFF, 10, &test)?;
+        if classes.iter().any(|class| class == "exposed") {
+            return Err(format!(
+                "{body} credited the changed tuple arm: {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_variant_input_in_a_tuple_scrutinee_keeps_its_reading() -> Result<(), String> {
+    for test in [
+        "use demo::f;\nuse demo::Kind;\n#[test]\nfn picks() {\n    assert_eq!(f(Kind::Beta, 0), 7);\n}\n",
+        "use demo::f;\nuse demo::Kind;\n#[test]\nfn picks() {\n    assert_eq!(f(demo::Kind::Beta, 0), 7);\n}\n",
+        "use demo::f;\nuse demo::Kind::*;\n#[test]\nfn picks() {\n    assert_eq!(f(Beta, 0), 7);\n}\n",
+    ] {
+        let classes = changed_arm_classes(TUPLE_KIND_LIB, TUPLE_KIND_DIFF, 10, test)?;
+        if classes.iter().any(|class| class != "exposed") {
+            return Err(format!("{test} read {classes:?} (want exposed)"));
+        }
+    }
+    Ok(())
+}
+
+/// #19663 review: a test file that declares its own `Kind` (here a struct
+/// with an associated constant) may bind `Kind::Beta` to that constant, so
+/// a qualified tuple component input keeps no credit there - the same
+/// rebinding distrust a plain scrutinee applies (#7620). The genuine
+/// controls above keep `exposed`.
+#[test]
+fn a_shadow_type_named_like_the_component_type_is_not_exposed() -> Result<(), String> {
+    let test = "use demo::f;\nstruct Kind;\nimpl Kind {\n    const Beta: demo::Kind = demo::Kind::Alpha;\n}\n#[test]\nfn picks() {\n    assert_eq!(f(Kind::Beta, 0), 1);\n}\n";
+    let classes = changed_arm_classes(TUPLE_KIND_LIB, TUPLE_KIND_DIFF, 10, test)?;
+    if classes.iter().any(|class| class == "exposed") {
+        return Err(format!(
+            "a shadowed Kind::Beta credited the changed tuple arm: {classes:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// #19663 review: a component parameter whose type is written qualified
+/// (`k: remote::Kind`) records no component type, as a plain scrutinee of
+/// that type does, so a qualified input at that position keeps the
+/// untyped reading even when the owner file declares a same-named enum.
+const QUALIFIED_COMPONENT_LIB: &str = "pub mod remote {\n    pub enum Kind {\n        Alpha,\n        Beta,\n    }\n}\npub enum Kind {\n    Alpha,\n    Beta,\n}\npub fn f(k: remote::Kind, n: u32) -> u32 {\n    match (k, n) {\n        (remote::Kind::Alpha, _) => 1,\n        (remote::Kind::Beta, _) => 7,\n        _ => 3,\n    }\n}\n";
+const QUALIFIED_COMPONENT_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -11,7 +11,7 @@\n pub fn f(k: remote::Kind, n: u32) -> u32 {\n     match (k, n) {\n         (remote::Kind::Alpha, _) => 1,\n-        (remote::Kind::Beta, _) => 6,\n+        (remote::Kind::Beta, _) => 7,\n         _ => 3,\n     }\n }\n";
+
+#[test]
+fn a_qualified_component_type_keeps_the_untyped_reading() -> Result<(), String> {
+    for test in [
+        "use demo::f;\n#[test]\nfn picks() {\n    assert_eq!(f(demo::remote::Kind::Beta, 0), 7);\n}\n",
+        "use demo::f;\nuse demo::remote::Kind;\n#[test]\nfn picks() {\n    assert_eq!(f(Kind::Beta, 0), 7);\n}\n",
+    ] {
+        let classes =
+            changed_arm_classes(QUALIFIED_COMPONENT_LIB, QUALIFIED_COMPONENT_DIFF, 14, test)?;
+        if classes.iter().any(|class| class == "exposed") {
+            return Err(format!(
+                "{test} credited the changed tuple arm: {classes:?}"
+            ));
+        }
+    }
+    Ok(())
 }
