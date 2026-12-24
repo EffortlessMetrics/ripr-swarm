@@ -3978,6 +3978,13 @@ fn repair_route_lookup(
                     && finding
                         .static_limit_kind
                         .is_some_and(|kind| kind.is_production_side_in_typescript()),
+                // #19440: every TypeScript `static_unknown` Next step without
+                // a structured limit asks for a hand check (reach through a
+                // caller, an unresolved callback, a registration that may
+                // never run); the class is the signal, not its wording.
+                exposure_not_established: finding.class
+                    == crate::domain::ExposureClass::StaticUnknown
+                    && finding.static_limit_kind.is_none(),
                 // #18347: `no_static_path_recommendation` asks for inspection
                 // only for some owners, so read the step this finding prints;
                 // every other finding keeps the existing tail.
@@ -3994,6 +4001,7 @@ fn repair_route_lookup(
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: false,
+                exposure_not_established: false,
                 inspect_first: false,
             });
         }
@@ -4013,6 +4021,7 @@ fn repair_route_lookup(
             language: crate::domain::LanguageId::Python.display_name().to_string(),
             reason: crate::output::human::plain_internal_wording(&reason),
             production_side_limit: false,
+            exposure_not_established: false,
             inspect_first: false,
         });
     }
@@ -4034,6 +4043,7 @@ fn repair_route_lookup(
                 language: language.to_string(),
                 reason,
                 production_side_limit: false,
+                exposure_not_established: false,
                 inspect_first: false,
             });
         }

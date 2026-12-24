@@ -454,6 +454,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
         production_side_limit: false,
+        exposure_not_established: false,
         inspect_first: false,
     }
     .advisory(gate);
@@ -471,6 +472,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
         reason: "static limit `dynamic_dispatch`".to_string(),
         production_side_limit: true,
         input_step: Some("try the input described in the Next step above"),
+        exposure_not_established: false,
         inspect_first: false,
     }
     .advisory(gate);
@@ -480,6 +482,54 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             && !production.contains("try the input"),
         "production-side limit must not ask for a test: {production}"
     );
+    // #19440: when the finding reads `static_unknown`, the Next step asks for
+    // a hand check, so the line must not ask for a new or stronger assertion.
+    let unknown = RepairRouteRefusal::PreviewPacketNotComplete {
+        input_step: None,
+        language: "TypeScript".to_string(),
+        reason: "its repair packet is not complete".to_string(),
+        production_side_limit: false,
+        exposure_not_established: true,
+        inspect_first: false,
+    }
+    .advisory(gate);
+    assert_eq!(
+        unknown,
+        "no repair start offered: ripr has no complete repair packet for this TypeScript \
+         finding (its repair packet is not complete); whether a test notices this change is \
+         not established, so check it by hand as the Next step above says before adding or \
+         strengthening a test, then rerun `ripr check`"
+    );
+    // A named missing input is the more specific recovery, so it wins.
+    let unknown_missed_input = RepairRouteRefusal::PreviewPacketNotComplete {
+        input_step: Some("add the missing input described in the Next step above"),
+        language: "TypeScript".to_string(),
+        reason: "its repair packet is not complete".to_string(),
+        production_side_limit: false,
+        exposure_not_established: true,
+        inspect_first: false,
+    }
+    .advisory(gate);
+    assert!(
+        unknown_missed_input.contains("add the missing input described in the Next step above"),
+        "{unknown_missed_input}"
+    );
+    // Control: the same refusal for an established gap keeps the test advice.
+    assert!(
+        preview.contains("add or strengthen the test by hand as the Next step above says"),
+        "an established gap keeps the test advice: {preview}"
+    );
+    // A production-side limit wins over the unknown class: no test clears it.
+    let production_unknown = RepairRouteRefusal::PreviewPacketNotComplete {
+        input_step: None,
+        language: "TypeScript".to_string(),
+        reason: "static limit `dynamic_dispatch`".to_string(),
+        production_side_limit: true,
+        exposure_not_established: true,
+        inspect_first: false,
+    }
+    .advisory(gate);
+    assert_eq!(production_unknown, production);
     // #18347: when the finding's Next step asks for inspection of existing
     // test calls first and a new test only when none observes the change, the
     // tail must not summarise it as "add or strengthen the test".
@@ -490,6 +540,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             "no trusted related test or observer is available for a bounded TypeScript repair route"
                 .to_string(),
         production_side_limit: false,
+        exposure_not_established: false,
         inspect_first: true,
     }
     .advisory(gate);
@@ -507,6 +558,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
         language: "Python".to_string(),
         reason: "analysis limit: code generated at run time".to_string(),
         production_side_limit: false,
+        exposure_not_established: false,
         inspect_first: false,
     }
     .advisory(gate);
