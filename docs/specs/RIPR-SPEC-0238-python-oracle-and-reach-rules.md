@@ -3217,6 +3217,22 @@ the first matching row wins (reach / observe / discriminate):
 | 7 | strong otherwise (orthogonal or error-path gate) | `weakly_exposed` | yes / weak / weak |
 | 8 | weaker than strong | `weakly_exposed` | yes / weak / weak |
 
+Row 5 applies to a free function whose edit only changes default values.
+Every strong related test must call the function and pass every changed
+parameter in each call it makes (#20448). The calls read are bare calls, calls
+through an import alias or a module receiver (`lib.clip(text, 3)`), and the
+same calls in the test-file helpers and fixtures the test uses. Row 5 does
+not apply, and the credit stays, when a test can use the default another way:
+
+- the test names the function anywhere but in such a call (`f = lib.clip`,
+  `partial(lib.clip)`, `getattr(lib, "clip")`), or a call holds `*args` or
+  `**kwargs`;
+- the function calls itself, directly or through its own module, without the
+  parameter;
+- the test, a helper or a fixture names a function or module value of the
+  same file that runs the function without the parameter, or a function of
+  another file that calls it.
+
 A changed signature default can be a fallback for an indexed lookup
 (#5573). For a single return of `items[i] if i < len(items) else default`
 or `next(islice(items, i, None), default)`, a strong check on an in-range

@@ -1,10 +1,9 @@
 use super::PythonOwner;
-use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
-use super::related_tests::{PythonRelatedCandidate, line_prefix_looks_like_comment_or_string};
+use super::related_tests::line_prefix_looks_like_comment_or_string;
 use super::source_facts::parse_module_result;
 use super::static_limits::is_simple_python_identifier;
 use crate::analysis::diff::ChangedLine;
-use crate::domain::{OracleStrength, OwnerKind};
+use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 /// A changed line that carries no runtime behavior, so there is no behavior delta
@@ -1538,16 +1537,6 @@ pub(super) fn matching_call_paren(text: &str, open_idx: usize) -> Option<usize> 
     None
 }
 
-/// The argument-list text of every direct free-function call to `name` in `body`
-/// (`render(...)` but not `obj.render(...)` and not `renderer(...)`). Balanced-paren
-/// aware; skips calls whose parentheses are unbalanced in the captured body text.
-pub(super) fn free_function_call_arglists<'a>(body: &'a str, name: &str) -> Vec<&'a str> {
-    call_arglists_with_offsets(body, name, false)
-        .into_iter()
-        .map(|(_, arglist)| arglist)
-        .collect()
-}
-
 /// Every call to `name` in `body` with the byte offset of its name. With
 /// `method_call` false only direct free calls count (`render(...)`, never
 /// `obj.render(...)`); with `method_call` true only attribute calls count
@@ -1631,60 +1620,6 @@ pub(super) fn changed_default_parameters(
         return declared_line_defaults(owner, new_line_text);
     }
     changed_default_value_params(old_line_text?, new_line_text)
-}
-
-/// Whether a changed default VALUE in a `def` header is left UN-exercised by every
-/// strong related oracle. When the change is a pure default-value change and every
-/// strong related test that calls the owner binds the changed parameter(s)
-/// explicitly (keyword or positional), the changed default is never reached, so a
-/// strong observing oracle cannot discriminate it (#1289 trap 45) — returns
-/// Some(changed-param names) naming what to exercise by omission. Returns None (no
-/// block) when no owner call can be analyzed or when at least one strong call
-/// omits a changed parameter.
-/// Fails open: any untracked shape yields None so a genuine exposure is never
-/// suppressed.
-pub(super) fn changed_default_overridden_params(
-    changed: &[ChangedDefaultParam],
-    owner: &PythonOwner,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
-) -> Option<Vec<String>> {
-    let mut saw_strong = false;
-    for candidate in related_candidates {
-        if !candidate.relation.uses_oracle() {
-            continue;
-        }
-        // The family-selected assertion (#5572), the one the row displays.
-        let is_strong = select_relevant_assertion(&candidate.test.assertions, Some(focus))
-            .assertion()
-            .is_some_and(|assertion| {
-                assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-            });
-        if !is_strong {
-            continue;
-        }
-        saw_strong = true;
-        let arglists = free_function_call_arglists(&candidate.test.body_text, &owner.name);
-        if arglists.is_empty() {
-            // A strong related test that reaches the owner without a direct
-            // `owner(...)` call (an alias, wrapper, or indirection this scanner does
-            // not resolve) might exercise the default. Fail open so a genuine
-            // exposure is never suppressed.
-            return None;
-        }
-        for arglist in arglists {
-            let Some(shape) = analyze_call_args(arglist) else {
-                return None; // unanalyzable call -> fail open
-            };
-            if changed.iter().any(|param| !shape.binds(param)) {
-                return None; // omission alone does not establish a fallback result
-            }
-        }
-    }
-    if !saw_strong {
-        return None; // no strong oracle -> the exposed branch is unreachable anyway
-    }
-    Some(changed.iter().map(|param| param.name.clone()).collect())
 }
 
 /// The defaults on one multi-line header line, each bound to the owner's

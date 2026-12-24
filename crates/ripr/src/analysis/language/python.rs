@@ -397,6 +397,9 @@ mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;
+mod overridden_default;
+#[cfg(test)]
+mod overridden_default_tests;
 mod owner_exact;
 mod owner_method_result;
 mod owner_reentry;
@@ -455,7 +458,7 @@ use no_behavior::{
 };
 #[cfg(test)]
 use no_behavior::{
-    analyze_call_args, changed_default_value_params, free_function_call_arglists,
+    analyze_call_args, call_arglists_with_offsets, changed_default_value_params,
     is_annotation_only_def_change, is_annotation_only_var_change, is_python_no_behavior_line,
 };
 use oracles::collect_assertions_from_statements;

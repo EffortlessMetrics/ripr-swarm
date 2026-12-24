@@ -4259,21 +4259,27 @@ fn analyze_call_args_classifies_positional_and_keyword() -> Result<(), String> {
 }
 
 #[test]
-fn free_function_call_arglists_matches_only_direct_calls() {
+fn free_call_arglists_matches_only_direct_calls() {
     let body =
         "render(\"Sam\")\nobj.render(\"X\")\nrenderer(\"Y\")\nrender(\"Z\", verbose=False)\n";
-    let calls = free_function_call_arglists(body, "render");
+    let calls: Vec<&str> = call_arglists_with_offsets(body, "render", false)
+        .into_iter()
+        .map(|(_, arglist)| arglist)
+        .collect();
     // `obj.render(...)` (method access) and `renderer(...)` (longer name) excluded.
     assert_eq!(calls, vec!["\"Sam\"", "\"Z\", verbose=False"]);
 }
 
 #[test]
-fn free_function_call_arglists_skips_comment_and_string_mentions() {
+fn free_call_arglists_skips_comment_and_string_mentions() {
     // A `# comment` or string literal that mentions the owner name must not be
     // read as a live call: a comment with `)` would otherwise break paren
     // matching and a string mention would invent a call that does not run.
     let body = "render(\"Sam\")\n# see also render(other)\nx = \"render(unparsed)\"\n";
-    let calls = free_function_call_arglists(body, "render");
+    let calls: Vec<&str> = call_arglists_with_offsets(body, "render", false)
+        .into_iter()
+        .map(|(_, arglist)| arglist)
+        .collect();
     // Only the first, real call is captured.
     assert_eq!(calls, vec!["\"Sam\""]);
 }
