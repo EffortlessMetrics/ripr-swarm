@@ -79,7 +79,7 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         // here.
         "diff-refusal",
         &[producer(
-            "crates/ripr/src/cli/commands.rs",
+            "crates/ripr/src/cli/commands/diff.rs",
             "const DIFF_REFUSAL_SCHEMA_VERSION: &str = \"",
             1,
         )],

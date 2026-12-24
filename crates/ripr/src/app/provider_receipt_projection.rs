@@ -53,7 +53,7 @@ pub enum ProductionRiprAnalysisDisposition {
         /// Native exposure classification for the changed behavior.
         native_status: ExposureClass,
         /// Related-test evidence summary from production analysis.
-        evidence: TestEvidenceSummary,
+        evidence: Box<TestEvidenceSummary>,
         /// Count of subjects included before any truncation disclosure.
         analyzed_subject_count: u64,
         /// When true, the receipt must disclose partial truncation.
