@@ -3166,7 +3166,7 @@ fn a_rebound_constructor_receiver_gets_no_constructor_rows() -> Result<(), Strin
             false,
             Some(&source),
         )?;
-        assert_ne!(finding.class, ExposureClass::Exposed, "{source}");
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{source}");
     }
     Ok(())
 }
