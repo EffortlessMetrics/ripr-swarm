@@ -19,7 +19,10 @@ use crate::analysis::inventory_classified_seams_at_with_config;
 use crate::analysis::language_outcome::LanguageCompletenessView;
 use crate::analysis::seams::SeamGripClass;
 use crate::analysis_outcome::AnalysisOutcome;
-use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
+use crate::app::causal_projection::{
+    CANONICAL_DELTA_RECOVERY, CanonicalDeltaLoad, CausalDeltaArtifact,
+    insert_canonical_delta_fields,
+};
 use crate::app::check_workspace_worktree_with_sources_open_rust_paths_and_progress;
 use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
@@ -1063,10 +1066,20 @@ fn push_unlisted_language_not_analyzed(
         .unavailable_adapter
         .not_enabled_language(&relative, snapshot.language_view.as_ref())
     {
+        let nested_suffix = snapshot
+            .unavailable_adapter
+            .nested_python_disclosure(&snapshot.root)
+            .map(|disclosure| disclosure.lsp_notice_suffix());
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         diagnostics.push(language_not_analyzed_diagnostic(
             language,
             &relative.to_string_lossy().replace('\\', "/"),
             &super::config::LspAnalysisConfig::default(),
+            suffix,
         ));
     }
 }
@@ -1833,20 +1846,39 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     );
     component_outcomes.push(cache_component_outcome(&gap_artifact_report.rejections));
 
-    let (causal_projection, causal_projection_warning) = CausalDeltaArtifact::load_optional(&root);
-    if let Some(warning) = causal_projection_warning {
-        component_outcomes.push(ComponentOutcome::failed(
-            AnalysisComponent::CausalProjection,
-            "causal_projection_unusable",
-            warning,
-            true,
-            "run ripr check to regenerate the causal delta artifact",
-        ));
-    } else if causal_projection.is_some() {
-        component_outcomes.push(ComponentOutcome::complete(
-            AnalysisComponent::CausalProjection,
-        ));
-    }
+    // #18061: the canonical delta applies only to the commit it compared. A
+    // file left from another branch or an older head is disclosed as stale,
+    // not projected onto the current checkout.
+    let causal_subject = crate::app::causal_projection::CausalDeltaSubject::checkout_head(&root);
+    let causal_projection = match CausalDeltaArtifact::read(&root, causal_subject.as_ref()) {
+        Ok(CanonicalDeltaLoad::Loaded(projection)) => {
+            component_outcomes.push(ComponentOutcome::complete(
+                AnalysisComponent::CausalProjection,
+            ));
+            Some(projection)
+        }
+        Ok(CanonicalDeltaLoad::Absent) => None,
+        Ok(CanonicalDeltaLoad::NotApplicable(reason)) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_stale",
+                reason,
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+        Err(error) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_unusable",
+                format!("causal comparison artifact omitted from projection: {error}"),
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+    };
 
     // Read, validate, and parse the gap decision ledger once per refresh so
     // the typed component outcome and the diagnostic projection share one
@@ -2606,6 +2638,9 @@ fn append_unavailable_language_diagnostics(
     view: Option<&LanguageCompletenessView>,
     grouped: &mut BTreeMap<Uri, Vec<Diagnostic>>,
 ) {
+    let nested_suffix = coverage
+        .nested_python_disclosure(root)
+        .map(|disclosure| disclosure.lsp_notice_suffix());
     for path in &coverage.named_paths {
         let Some(language) = coverage.not_enabled_language(Path::new(path), view) else {
             continue;
@@ -2613,10 +2648,17 @@ fn append_unavailable_language_diagnostics(
         let Ok(uri) = file_uri_for_path(&root.join(path)) else {
             continue;
         };
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         grouped
             .entry(uri)
             .or_default()
-            .push(language_not_analyzed_diagnostic(language, path, config));
+            .push(language_not_analyzed_diagnostic(
+                language, path, config, suffix,
+            ));
     }
 }
 
@@ -2774,8 +2816,10 @@ pub(super) fn language_not_analyzed_diagnostic(
     language: LanguageId,
     path: &str,
     config: &super::config::LspAnalysisConfig,
+    nested_python_suffix: Option<&str>,
 ) -> Diagnostic {
     let recovery = super::backend::language_adapter_not_enabled_recovery(language, Some(config), 1);
+    let nested = nested_python_suffix.unwrap_or("");
     let name = language.as_str();
     Diagnostic {
         range: Range::default(),
@@ -2786,7 +2830,7 @@ pub(super) fn language_not_analyzed_diagnostic(
         source: Some("ripr".to_string()),
         message: format!(
             "ripr did not analyze this file: the {name} adapter is not enabled, so having no \
-             findings here does not mean it is clean. Fix: {recovery}."
+             findings here does not mean it is clean. Fix: {recovery}.{nested}"
         ),
         data: Some(serde_json::json!({
             // Producer delivery stamp (#4325 model): the governed code is an

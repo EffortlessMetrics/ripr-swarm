@@ -17,6 +17,7 @@
 //! returned findings.
 
 mod boundary_input;
+mod default_build_view;
 mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
@@ -329,18 +330,73 @@ fn drop_unreached_test_files(
     let mut mentioned = None;
     let mut manifests = BTreeMap::new();
     let mut target_manifests = BTreeMap::new();
-    let suspects = loaded_files
-        .iter()
-        .filter(|(path, bytes)| {
-            !changed.contains(&workspace::normalize_path(path)) && holds_tests(bytes)
-        })
-        .filter(|(path, _)| {
-            let mentioned = mentioned
-                .get_or_insert_with(|| mentioned_module_names(root, &loaded_files, &mut manifests));
-            may_be_unreached(root, path, mentioned, &mut manifests, &mut target_manifests)
-        })
-        .map(|(path, _)| path.as_path())
-        .collect::<Vec<_>>();
+    // A shadowed integration-test root and every file its fully resolved
+    // module tree loads are asked whatever they hold (#19642): while an
+    // unbuilt root stays indexed its `mod` items still claim their children,
+    // so a child a built target also loads has two parents.
+    let shadowed_trees = workspace::loaded_files_in_shadowed_test_root_trees(
+        root,
+        loaded_files.iter().map(|(path, _)| path.as_path()),
+    );
+    let in_shadowed_tree = |path: &Path| shadowed_trees.iter().any(|tree| tree.contains(path));
+    // What the walk is asked without the #19642 rule: an unchanged
+    // test-holding file nothing visibly declares.
+    let mut plain_suspect = |path: &PathBuf, bytes: &[u8]| {
+        if changed.contains(&workspace::normalize_path(path)) || !holds_tests(bytes) {
+            return false;
+        }
+        // A mention spares a file the walk, and a spared file stays indexed.
+        // What a shadowed tree spells is no declaration any build reads, so
+        // it spares nothing: a file only such a tree names is asked like
+        // one nothing names.
+        let mentioned = mentioned.get_or_insert_with(|| {
+            mentioned_module_names(
+                root,
+                loaded_files
+                    .iter()
+                    .filter(|(path, _)| !in_shadowed_tree(path)),
+                &mut manifests,
+            )
+        });
+        may_be_unreached(root, path, mentioned, &mut manifests, &mut target_manifests)
+    };
+    // Whether the walk would be asked about a plain suspect if no tree were
+    // set aside, that is, with what the trees spell counted as mentions.
+    let mut all_mentioned = None;
+    let mut all_manifests = BTreeMap::new();
+    let mut all_target_manifests = BTreeMap::new();
+    let mut asked_without_trees = |path: &PathBuf| {
+        shadowed_trees.is_empty() || {
+            let mentioned = all_mentioned.get_or_insert_with(|| {
+                mentioned_module_names(root, loaded_files.iter(), &mut all_manifests)
+            });
+            may_be_unreached(
+                root,
+                path,
+                mentioned,
+                &mut all_manifests,
+                &mut all_target_manifests,
+            )
+        }
+    };
+    let mut plain_suspects = BTreeSet::new();
+    let mut suspects = Vec::new();
+    // Files asked only because a shadowed tree exists: they sit in one, or
+    // only a tree names them. Without that root the run would not walk for
+    // them, so their walk stays inside the workspace: an input the unbuilt
+    // root alone brings in is not read.
+    let mut tree_only_suspects = Vec::new();
+    for (path, bytes) in &loaded_files {
+        let plain = plain_suspect(path, bytes);
+        if plain {
+            plain_suspects.insert(workspace::normalize_path(path));
+        }
+        if plain && asked_without_trees(path) {
+            suspects.push(path.as_path());
+        } else if plain || in_shadowed_tree(path) {
+            tree_only_suspects.push(path.as_path());
+        }
+    }
     // A changed file the #4435 walk already proved unreached seeds no
     // probe, but its tests would still relate to the other changed files:
     // a new test file whose `mod` was forgotten is the common case.
@@ -358,16 +414,62 @@ fn drop_unreached_test_files(
             })
         })
         .collect::<BTreeSet<_>>();
-    if !suspects.is_empty() {
+    if !suspects.is_empty() || !tree_only_suspects.is_empty() {
         let mut probe = source_role_context.clone();
         probe.module_graph_orphans.clear();
-        workspace::apply_module_graph_evidence(root, &mut probe, suspects);
-        orphans.extend(
-            probe
-                .module_graph_orphans
-                .iter()
-                .map(|path| workspace::normalize_path(path)),
-        );
+        if !suspects.is_empty() {
+            workspace::apply_module_graph_evidence(root, &mut probe, suspects);
+        }
+        if !tree_only_suspects.is_empty() {
+            workspace::apply_module_graph_evidence_inside_workspace(
+                root,
+                &mut probe,
+                tree_only_suspects,
+            );
+        }
+        let reached = shadowed_trees
+            .iter()
+            .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
+            .map(workspace::normalize_path)
+            .collect::<BTreeSet<_>>();
+        let mut unreached = probe
+            .module_graph_orphans
+            .iter()
+            .map(|path| workspace::normalize_path(path))
+            // A changed file is asked only so its tree can be judged.
+            .filter(|path| !changed.contains(path))
+            .collect::<BTreeSet<_>>();
+        // Dropping an unbuilt root also removes the parent of every file it
+        // loads, and a test file left indexed without a parent reads as a
+        // target of its own. So a shadowed tree is settled only as a whole:
+        // each of its files is either dropped here or loaded by a test
+        // target `cargo test` runs, which then is its parent. Any other
+        // outcome (a changed file, an incomplete walk elsewhere, a loader
+        // that is a bench, an example, a library or a switched-off test)
+        // leaves the tree as it was before the #19642 rule.
+        // Trees can share a file, so a retraction in one can unsettle
+        // another: repeat until none moves.
+        loop {
+            let mut retracted = false;
+            for tree in &shadowed_trees {
+                let settled = tree.iter().all(|path| {
+                    let path = workspace::normalize_path(path);
+                    unreached.contains(&path) || orphans.contains(&path) || reached.contains(&path)
+                });
+                if !settled {
+                    for path in tree {
+                        let path = workspace::normalize_path(path);
+                        if !plain_suspects.contains(&path) {
+                            retracted |= unreached.remove(&path);
+                        }
+                    }
+                }
+            }
+            if !retracted {
+                break;
+            }
+        }
+        orphans.extend(unreached);
     }
     orphans.extend(cargo_skipped_test_files(
         root,
@@ -375,6 +477,30 @@ fn drop_unreached_test_files(
         &loaded_files,
         &holds_tests,
     ));
+    // #19999: a test-holding file in the tree of an integration-test root
+    // libtest does not run (a renamed harness-less or switched-off table on
+    // a `tests/<name>/main.rs`, discovery off, or a `#![no_main]` root)
+    // keeps no credit from that root, even though the switched target's own
+    // walk reaches it. A file a running test, library or binary target
+    // loads keeps its reading.
+    if !shadowed_trees.is_empty() {
+        let reached = shadowed_trees
+            .iter()
+            .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
+            .map(workspace::normalize_path)
+            .collect::<BTreeSet<_>>();
+        for (path, bytes) in &loaded_files {
+            let normalized = workspace::normalize_path(path);
+            if shadowed_trees
+                .iter()
+                .any(|tree| tree.contains(path.as_path()))
+                && holds_tests(bytes)
+                && !reached.contains(&normalized)
+            {
+                orphans.insert(normalized);
+            }
+        }
+    }
     if orphans.is_empty() {
         return loaded_files;
     }
@@ -476,11 +602,20 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 /// before `.rs` in a string (`#[path]`, `include!`), which may cross
 /// packages. A textual over-approximation: it only decides which files
 /// skip the walk, so a miss costs a walk and never a verdict.
+///
+/// It also holds the exact files each loaded file's module-tree scan
+/// resolves to (#19984): a name or stem alone no longer spares a file,
+/// because `mod strong;` inside an inline module and a literal
+/// `#[path = "Q/strong.rs"]` both name a different `strong.rs` than the
+/// one beside the declaring file.
 #[derive(Default)]
 struct MentionedModules {
     /// Per package, each declared module name and the files declaring it.
     declared: BTreeMap<Option<PathBuf>, BTreeMap<String, BTreeSet<PathBuf>>>,
     path_stems: BTreeSet<String>,
+    /// Resolved module-tree targets, by normalized target path, with the
+    /// files declaring them.
+    path_targets: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
 impl MentionedModules {
@@ -492,15 +627,54 @@ impl MentionedModules {
                 .is_some_and(|names| names.contains_key(name))
     }
 
-    /// Whether a mention that a built file could make spares `name`: a path
-    /// stem, or a `mod name` in a file that is itself a target root or is
-    /// spared the same way. A mention only from files nothing mentions in
-    /// turn (`tests/common/mod.rs` with no `mod common;`, a stray
-    /// `notes/x.rs`) spares nothing (#19651): rustc never loads such a
-    /// declarer, so its `mod` text cannot keep a test file built. A cycle
+    /// Whether a mention that a built file could make spares the file at
+    /// `candidate`: some loaded file's module-tree scan resolves a module
+    /// edge to exactly that file, and the declaring file is itself a target
+    /// root or is spared the same way. A mention only from files nothing
+    /// mentions in turn (`tests/common/mod.rs` with no `mod common;`, a
+    /// stray `notes/x.rs`) spares nothing (#19651): rustc never loads such
+    /// a declarer, so its `mod` text cannot keep a test file built. A cycle
     /// spares nothing; the walk then decides, which costs a parse and never
     /// a verdict.
+    ///
+    /// The match is on the resolved target, not the declared name or the
+    /// literal's stem (#19984): `mod wrapper { #[path = "Q/strong.rs"] mod
+    /// strong; }` in `tests/real.rs` loads `tests/wrapper/Q/strong.rs`, so
+    /// it spares neither `tests/Q/strong.rs` nor an unloaded
+    /// `tests/N/strong.rs` that merely shares the stem.
     fn spared_by_reachable_mention(
+        &self,
+        root: &Path,
+        candidate: &Path,
+        manifests: &mut BTreeMap<PathBuf, bool>,
+        visiting: &mut BTreeSet<(Option<PathBuf>, String)>,
+    ) -> bool {
+        let candidate = PathBuf::from(workspace::normalize_path(candidate));
+        let Some(declarers) = self.path_targets.get(&candidate) else {
+            return false;
+        };
+        declarers.iter().any(|declarer| {
+            let Some(declarer_name) = non_root_module_name(root, declarer, manifests) else {
+                return true;
+            };
+            // Every `mod.rs` shares the stem `mod`, so a `"x/mod.rs"` literal
+            // names no particular declarer; the walk resolves real paths.
+            let stem = declarer.file_stem().and_then(|stem| stem.to_str());
+            stem.is_some_and(|stem| stem != "mod" && self.path_stems.contains(stem))
+                || self.declarer_is_reachable(
+                    root,
+                    &owning_manifest_dir(root, declarer, manifests),
+                    &declarer_name,
+                    manifests,
+                    visiting,
+                )
+        })
+    }
+
+    /// Whether a `mod name` mention of `name` comes from a file that is
+    /// itself a target root or is spared the same way (the #19651
+    /// reachable-declarer recursion, keyed by name as before).
+    fn declarer_is_reachable(
         &self,
         root: &Path,
         package: &Option<PathBuf>,
@@ -521,11 +695,9 @@ impl MentionedModules {
             let Some(declarer_name) = non_root_module_name(root, declarer, manifests) else {
                 return true;
             };
-            // Every `mod.rs` shares the stem `mod`, so a `"x/mod.rs"` literal
-            // names no particular declarer; the walk resolves real paths.
             let stem = declarer.file_stem().and_then(|stem| stem.to_str());
             stem.is_some_and(|stem| stem != "mod" && self.path_stems.contains(stem))
-                || self.spared_by_reachable_mention(
+                || self.declarer_is_reachable(
                     root,
                     &owning_manifest_dir(root, declarer, manifests),
                     &declarer_name,
@@ -586,9 +758,9 @@ fn owning_manifest_dir(
     })
 }
 
-fn mentioned_module_names(
+fn mentioned_module_names<'a>(
     root: &Path,
-    loaded_files: &[(PathBuf, Vec<u8>)],
+    loaded_files: impl IntoIterator<Item = &'a (PathBuf, Vec<u8>)>,
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> MentionedModules {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -648,8 +820,118 @@ fn mentioned_module_names(
                 .path_stems
                 .insert(String::from_utf8_lossy(&bytes[start..at]).into_owned());
         }
+        // The exact files this file's module edges resolve to (#19984), so
+        // the spare above can compare resolved targets instead of names.
+        let directory = path.parent().unwrap_or_else(|| Path::new(""));
+        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
+        // The directory this file's modules resolve below: its own
+        // directory, plus its stem when it is not a root or `mod.rs`
+        // (#19984; the landed scan carries the inline prefix on the edge,
+        // so the stem is the declaring file's contribution here).
+        let module_dir = match path.file_stem() {
+            Some(stem)
+                if path.file_name().is_some_and(|name| {
+                    name != "mod.rs" && name != "lib.rs" && name != "main.rs"
+                }) =>
+            {
+                directory.join(stem)
+            }
+            _ => directory.to_path_buf(),
+        };
+        let mut targets: Vec<PathBuf> = Vec::new();
+        for edge in &scan.edges {
+            use crate::analysis::syntax::RustModuleTreeEdge;
+            match edge {
+                RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::Include(target) => {
+                    targets.push(normalized_join(directory, target));
+                }
+                RustModuleTreeEdge::BlockPath {
+                    inline,
+                    path: target,
+                }
+                | RustModuleTreeEdge::InlinePath {
+                    inline,
+                    path: target,
+                } => {
+                    let mut base = module_dir.clone();
+                    for part in inline {
+                        base.push(part);
+                    }
+                    targets.push(normalized_join(&base, target));
+                }
+                RustModuleTreeEdge::Default { inline, name } => {
+                    let stem_dir = match path.file_stem() {
+                        Some(stem) if path.file_name().is_some_and(|n| n != "mod.rs") => {
+                            directory.join(stem)
+                        }
+                        _ => directory.to_path_buf(),
+                    };
+                    for base in [directory.to_path_buf(), stem_dir] {
+                        let mut dir = base;
+                        for part in inline {
+                            dir.push(part);
+                        }
+                        targets.push(dir.join(format!("{name}.rs")));
+                        targets.push(dir.join(name).join("mod.rs"));
+                    }
+                }
+                RustModuleTreeEdge::UnresolvedPath {
+                    inline,
+                    name,
+                    candidates,
+                    default_applies,
+                    ..
+                } => {
+                    for candidate in candidates {
+                        targets.push(normalized_join(directory, candidate));
+                    }
+                    if *default_applies {
+                        let mut dir = directory.to_path_buf();
+                        for part in inline {
+                            dir.push(part);
+                        }
+                        targets.push(dir.join(format!("{name}.rs")));
+                        targets.push(dir.join(name).join("mod.rs"));
+                    }
+                }
+            }
+        }
+        for target in targets {
+            mentioned
+                .path_targets
+                .entry(PathBuf::from(workspace::normalize_path(&target)))
+                .or_default()
+                .insert(path.clone());
+        }
     }
     mentioned
+}
+
+/// Lexically joins `target` onto `directory`, resolving `.` and `..`
+/// segments the way a relative `#[path]` resolution does. A `..` that
+/// climbs past the directory's depth is kept, not discarded.
+fn normalized_join(directory: &Path, target: &Path) -> PathBuf {
+    if target.is_absolute() {
+        return target.to_path_buf();
+    }
+    let mut parts: Vec<std::path::Component> = Vec::new();
+    for component in directory.components().chain(target.components()) {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if matches!(parts.last(), Some(std::path::Component::Normal(_))) {
+                    parts.pop();
+                } else if !matches!(
+                    parts.last(),
+                    Some(std::path::Component::RootDir | std::path::Component::Prefix(_))
+                ) {
+                    parts.push(component);
+                }
+            }
+            _ => parts.push(component),
+        }
+    }
+    parts.iter().collect()
 }
 
 /// The outer attributes written directly before the item keyword at `at`,
@@ -863,19 +1145,11 @@ fn may_be_unreached(
     if below_shadowed_main {
         return true;
     }
-    let module_name = match file_name {
+    match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
-        "mod.rs" => parent_name.unwrap_or_default(),
-        _ => file_name.trim_end_matches(".rs"),
-    };
-    let package = owning_manifest_dir(root, path, manifests);
-    !mentioned.spared_by_reachable_mention(
-        root,
-        &package,
-        module_name,
-        manifests,
-        &mut BTreeSet::new(),
-    )
+        _ => {}
+    }
+    !mentioned.spared_by_reachable_mention(root, path, manifests, &mut BTreeSet::new())
 }
 
 /// The `[workspace.package] edition` a target manifest inherits, read
@@ -2185,6 +2459,12 @@ fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
     finding.class == ExposureClass::StaticUnknown
         && finding.related_tests.is_empty()
         && finding.static_limit_kind.is_none()
+        // #18829: a helper-name clash already names its reason and its
+        // definition sites, and a name-only walk cannot tell the same-named
+        // functions apart, so that finding keeps its own next step.
+        && !finding
+            .stop_reasons
+            .contains(&StopReason::HelperIdentityUnresolved)
 }
 
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
@@ -3394,6 +3674,9 @@ impl RustAdapter {
             &format!("loaded_files_{}", loaded_files.len()),
             unreached_started.elapsed(),
         );
+        // #19134: integration-test sources are read the way a plain
+        // `cargo test` compiles them for a declared custom `cfg` nothing sets.
+        let loaded_files = default_build_view::apply(&options.root, loaded_files);
         // #8547: when the dependent-scope admission probe already built
         // the changed packages' index, reuse it as the main index: only
         // the admitted extras (and any file whose bytes moved since the
@@ -3787,6 +4070,14 @@ impl RustAdapter {
         let classified: Vec<ClassifiedProbe> = if seeded_probes.is_empty() {
             Vec::new()
         } else {
+            // #15037: a scoped index leaves package files out, and a gated
+            // re-export in one of them can swap the owner a test reaches.
+            let omitted_gates = crate::analysis::diff::OmittedGateSources::read(
+                &options.root,
+                &index_files,
+                &analyzable_rust_files,
+                &mut rust_consumed_sources,
+            )?;
             let related_test_candidate_index = classify::RelatedTestCandidateIndex::new(&index)
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
@@ -3804,31 +4095,34 @@ impl RustAdapter {
                 // changed file's declarations on both sides, for the shared
                 // base-owner identity. #14952: also every file that may hold
                 // a gated `use`, an `include!` or a module-emitting macro.
-                .with_module_declarations(crate::analysis::diff::ModuleDeclarations::read(
-                    index
-                        .files()
-                        .iter()
-                        .filter(|(_, facts)| {
-                            // The facts list every parsed declaration; the
-                            // lexical test keeps a file the index could not
-                            // parse, which then reads as unreadable. A gate
-                            // outside a declaration has its own lexical
-                            // superset, owned beside the scanner.
-                            !facts.module_declarations.is_empty()
+                .with_module_declarations(
+                    crate::analysis::diff::ModuleDeclarations::read_with_omitted(
+                        index
+                            .files()
+                            .iter()
+                            .filter(|(_, facts)| {
+                                // The facts list every parsed declaration; the
+                                // lexical test keeps a file the index could not
+                                // parse, which then reads as unreadable. A gate
+                                // outside a declaration has its own lexical
+                                // superset, owned beside the scanner.
+                                !facts.module_declarations.is_empty()
                                 || crate::analysis::diff::may_declare_module(&facts.source)
                                 || crate::analysis::diff::ModuleDeclarations::may_hold_outside_gate(
                                     &facts.source,
                                 )
-                        })
-                        .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
-                    changed_files.iter().map(|changed| {
-                        (
-                            changed,
-                            crate::analysis::rust_index::find_file_facts(&index, &changed.path)
-                                .map(|facts| facts.data().source.as_ref()),
-                        )
-                    }),
-                ));
+                            })
+                            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+                        changed_files.iter().map(|changed| {
+                            (
+                                changed,
+                                crate::analysis::rust_index::find_file_facts(&index, &changed.path)
+                                    .map(|facts| facts.data().source.as_ref()),
+                            )
+                        }),
+                        &omitted_gates,
+                    ),
+                );
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
             let graph_counter = classify::InheritedGraphCounter::capture();

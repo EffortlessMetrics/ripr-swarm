@@ -185,6 +185,51 @@ Test discovery:
   An uninherited mixin is not collected, nor a `Test*` class that pytest
   skips because it or a same-file ancestor defines `__init__` or `__new__`
   or is a dataclass
+- the `test`-prefixed methods of a mixin written in a sibling test module
+  that a top-level `unittest.TestCase` subclass inherits (#17852, #6650):
+  `class LRUCacheTest(unittest.TestCase, CacheTestMixin)` with
+  `from . import CacheTestMixin` (the package's `tests/__init__.py`) or
+  `from .mixins import CacheTestMixin` (`tests/mixins.py`). The mixin's
+  module reads each uncollected top-level class's members as tests of that
+  class, with its own imports and module facts; the consumer's module
+  records its class's first base it cannot see into, the members its class
+  and earlier local bases already define, and its class and module controls.
+  The workspace pass joins them under `LRUCacheTest.test_x`. The joined test
+  keeps the file and lines its body is written in; its runnable selector
+  and pytest's `python_files` rule read the consumer's module. It is read
+  only when the base name and the mixin class are each their module's only
+  binding of the name, the import names exactly one module file in the
+  consumer's own directory (a second candidate on disk counts even when ripr
+  did not read it), and no other opaque base precedes the mixin.
+  A member the consumer or an earlier local base binds (a method, a nested
+  class, or an assignment target, tuple, list and starred unpacking
+  included) is not inherited; a class body with any statement whose
+  bindings this read does not model (a loop, `with`, `if`, `try`, import,
+  `del`, `match`, an assignment expression) inherits nothing from another
+  module. The inherited test earns no credit unless a runner selects the
+  consumer's module by name: unittest's `test*.py`, pytest's `test_*.py` or
+  `*_test.py`, or a `python_files` option that every pytest section above the
+  module sets and that matches it. A consumer in `tests/size_cases.py` under
+  default discovery reads the `test_activation_unestablished` limit.
+  The same limit applies when a class on either side may change the run: it
+  replaces a `TestCase` member, its `setUp`, `setUpClass` or `setUpModule`
+  does more than store values or call the parent hook (for a mixin, only when
+  it is listed before `TestCase`, whose own members otherwise win), a decorator wraps one of those hooks,
+  `setUpModule` is imported or assigned, it has a metaclass or
+  a decorator that is not a recognized mark, another base is outside its
+  module, a module-level statement or function names it (`CacheTest.test_x =
+  None`), or the test reads through `self` a member that either class computes
+  at run time (`want = size(1)`). A skip or xfail mark on the mixin or one of
+  its bases controls the inherited test, and a local in the mixin's method that
+  holds the changed code's own result (`want = size(1)`) is not an
+  independent expectation.
+  A substitution in the consumer's module (a patch started in its setup
+  hooks, `setUpModule` or top-level code, or `tests.size = ...`) is read as if
+  the test were written there.
+  Such a test never supplies a repair placement: it is edited in one module
+  and run through another, and a placement names one file for both. When it
+  is the first runnable related test, the placement is withheld rather than
+  passed to a later relation
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
 - pytest fixture and parameter names captured from test function signatures
@@ -406,7 +451,35 @@ mock expectations, and custom `assert_*` helpers.
     or non-literal argument stays smoke, except a plain name that is a direct,
     settled pytest parametrize argname of the test with recorded cases, rebound
     nowhere in the body (no statement binding and no `:=`) and not a
-    Hypothesis input (#15310), which counts as the row's literal. The patch veto is narrowed
+    Hypothesis input (#15310), which counts as the row's literal. A bare
+    `assert recv.m(lit, ..)` / `assert not recv.m(..)` is read the same way when
+    `recv` is an inline `Cls(..)` or a local whose only binding in the test
+    function is one top-level `name = Cls(..)` before the assertion and the
+    local appears nowhere else in the function but as the receiver of such
+    assertions on the same method (no alias, container, argument, attribute
+    read or write, or call of another method on it, asserted or not), every constructor argument is a literal,
+    `Cls` is imported from the module of the one workspace class that owns the
+    method, and the method provably returns `bool` (#18687). The class has no
+    decorator, keyword, base other than `object`, `__new__` or
+    `__getattribute__`, and its module does not replace the method (`X.m = ..`,
+    `del X.m`, `setattr(`); a fixture, parameter, attribute, factory result,
+    dotted constructor or non-literal constructor argument stays smoke. A class
+    `__init__` must only store a parameter or a literal in `self.<name>`; any
+    call, control flow or `super()` there refuses. Any attribute write whose
+    name is the method or a dunder (`X.__new__ = ..`, `X.__init__ = ..`) or
+    whose target path starts at the class or an alias of it (`X.at = ..`; an
+    alias is a plain or annotated `A = X` or an import `as A` of it),
+    and the text `__class__`, `setattr(`, `__setattr__` or `__dict__`, refuse when
+    found anywhere in the owner module, the whole test file or a package
+    `__init__.py` above the owner file. A call of a known-bool builtin
+    (`isinstance`, `callable`, `hasattr`, `issubclass`)
+    counts as a `bool` operand; so does a string predicate (`startswith`,
+    `endswith`, `isdigit`, ..) on a `str` or `bytes` literal, but not on a name
+    or attribute, whose type nothing establishes, and only with a literal
+    argument of the receiver's kind (`"abc".startswith(prefix)` raises on a
+    non-string `prefix`). Residual, not established: a
+    custom `__eq__` returning a non-bool, a lying `-> bool` annotation, and
+    rewrites from a module other than those three. The patch veto is narrowed
     only to a closed allow-list (#10391): a test file keeps the credit when
     every occurrence of a name containing `patch`, `mock`, `Mock`, `setattr`,
     `delattr` or `monkey` is an exact `monkeypatch.setenv(` / `delenv(` /
@@ -714,7 +787,11 @@ it (`Version.__init__` reaching `_validate_epoch`), following bare-name calls
 for at most twelve hops in the helper's file and at most 64 callers over
 every hop, nearest first; each caller is followed once, so mutually recursive
 callers end the walk (#18927: tomli's tests call `loads`, four calls above
-`parse_inline_table`). The relation is uncertain,
+`parse_inline_table`). A call through a local alias the caller's own scope
+binds to the helper's name (`parse_escapes = parse_basic_str_escape`, then
+`parse_escapes(src, pos)`) is followed like a bare call; branches are not
+read, so each name bound to the alias counts, and a parameter or a name the
+scope binds itself is no helper (#19035). The relation is uncertain,
 carries no graded oracle, and never reaches `exposed`, however exact the test's
 assertion on the entry point is. In a `weakly_exposed`
 finding the row still shows its test's family-selected assertion and kind,
@@ -925,6 +1002,18 @@ another route can answer as well it is withheld, and so is a generic caller
 relation that rests on that request alone, whether the handler shares the
 helper's module or not; a test that calls the handler itself keeps its
 relation.
+On an explicit live diff, a literal standard-library
+`runpy.run_module("package.module", run_name="__main__")` test can supply
+the weak `run_module_as_main` relation on the resolved module's final
+`__name__ == "__main__"` guard and its sole direct call. The reader admits
+a direct test statement and the standard stdout-capture witness. The relation
+supplies reach only. An ordinary import, unresolved runner, dynamic module or
+other run name supplies no such relation (#17248). Module docstrings and other
+standalone string-literal statements before the entry guard do not count as
+header effects, and the literal module name resolves through the same admitted
+import-root spellings as other Python identity (`probe.entry` under a `src/`
+layout, not only at the repository root) (#19518).
+
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
 as the first argument of `<runner>.invoke(` (`runner.invoke(hello, [...])`),
@@ -1648,7 +1737,33 @@ values defined in RIPR-SPEC-0026:
   repair shape; `functools.lru_cache` (bare or called with arguments), and
   bare `functools.cache` / `functools.cached_property`, including the same
   names qualified as `functools.*`, are not this limit when they bind from
-  `functools`). A deleted decorator line of a function or method that lives
+  `functools`; Django template-library registrations `register.filter`,
+  `register.simple_tag`, `register.simple_block_tag` and `register.tag`, bare
+  or called, and `register.inclusion_tag(...)` in its call form only (bare
+  `@register.inclusion_tag` takes the function as the template name and binds
+  Django's inner decorator), are not this limit on a module-level function
+  bound once whose own `def` carries the registration with only literal call
+  arguments (a function argument such as `@register.filter(replace)` returns
+  that function, which wraps the owner), when `register` is bound once to `template.Library()` from
+  `from django import template` or to `Library()` from
+  `from django.template import Library`, because they return the function
+  unchanged (#18099). A pydantic validator (`field_validator`,
+  `model_validator`, `validator`, `root_validator` on a method of a top-level
+  class, the decorator bound once by an unaliased `from pydantic import` /
+  `from pydantic.v1 import` or spelled `pydantic.<name>` after `import
+  pydantic`, and the class deriving from pydantic's `BaseModel` directly or
+  through at most four same-module classes) keeps the limit, is reached by a
+  test that builds that exact model (`Model(...)` or a validating class method
+  such as `Model.model_validate(...)`) as `constructor_call` reach evidence,
+  and names the model-construction next step; a lookalike decorator or a
+  model of unestablished ancestry gets neither, and construction of a subclass
+  that inherits the validator is not yet read as reach; a view or permission decorator (`login_required`, `*_required`,
+  `require_*`, `csrf_protect`, `authorize`, `admins_only` and similar) keeps
+  the limit and names a request-client next step with an allowed and a
+  rejected caller, and an exemption decorator (`csrf_exempt`,
+  `login_not_required`, `*_exempt`, `*_not_required`) keeps the limit and
+  names a request that the relaxed check would otherwise reject, instead of
+  calling the undecorated function). A deleted decorator line of a function or method that lives
   on is a base-side (`base_deleted`) record on that owner and always takes
   this limit, whatever decorators the owner keeps and whatever its tests
   assert; it earns no exposure credit. Its multi-line continuation lines are
@@ -1855,7 +1970,18 @@ compared parameter of that call is left unread, or comparison operands that
 all resolve, such as a parameter's literal default),
 and when no strong related test makes a recognized owner call at all (an
 implicit dunder such as `__bool__`, a construct-call `Owner()(...)`); an
-operand the owner rebinds keeps the same limitation. One rebinding is read
+operand the owner rebinds keeps the same limitation. A constructor dunder
+(`__init__`, `__post_init__`) whose strong related tests build its class is
+not such a case: when the constructor rows cannot read what those builds
+pass (a base class other than `object` or a class of the module holding
+only undecorated, non-dunder methods with no defaults or computed
+annotations that nothing else in the module spells, a body that replaces the input, a factory, subclass or setup-side build), the
+finding fails closed the same way and says the inputs of those builds could
+not be read (#19864; before, it kept the oracle verdict, and a test whose
+inputs never reached the boundary read `exposed`). A dataclass field that
+the class body binds again only to literals keeps its place among the
+inputs with an unknown default: a build that passes it is read, and one
+that leaves it out is an unread input (#19864 option 2). One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
 call binds it to a numeric literal the conversion leaves equal (integers for
@@ -2124,6 +2250,30 @@ read-out: the boolean the classifier uses is derived from the surfaced
   match keep the `dynamic_dispatch` abstention. The builtin-attribute list is
   a finite catalogue of the Python 3.14 literal types, not a general claim
   about Python semantics (#9619, #9421).
+  `strong_oracle_observes_constructor_store` (`direct`) credits a changed
+  `self.<attr> = <value>` of `__init__`, or a changed default on the one-line
+  `def __init__` header that such a store reads, when a straight-line pytest
+  test reads the attribute off the built instance (`lock = Lock()`, then
+  `assert lock.<attr> is True`, or `Lock().<attr>` inline) and compares it
+  with a literal by `==`, `!=`, `is` or `is not`. The credit computes the
+  stored value before and after the edit and needs the comparison to hold for
+  exactly one of them, so it reads only a stored literal, parameter or
+  `not <parameter>` whose parameter the construction binds to a literal or
+  leaves to a literal default (`None`, `bool`, `int`, `str`; identity only
+  against `None`, `True`, `False`). The store is a one-line top-level
+  statement, the only write of the attribute in `__init__`, with no `return`
+  above it and no rebinding of the parameter either side of the edit reads;
+  `__init__` uses its receiver
+  only for plain instance attributes (no method call, property read or bare
+  use); the class is plain, has no base, decorator, metaclass, attribute hook
+  or class-level name for the attribute, and the module neither writes on the
+  class, hands it to a call, nor loads its name for anything but a
+  construction. The test file imports the class and at most `pytest`. Up to
+  the assertion the test names the class only to construct it and touches
+  the instance only through plain attribute reads, and every earlier
+  assertion is a literal comparison that holds before the edit; a fixture, a parameter the call passes, an equal value (`1` ->
+  `True` under `==`), an assertion both values satisfy, or any doubt keeps
+  the prior reading (#17857).
   `strong_oracle_observes_changed_effect_channel` (`direct`) credits a
   changed write (`print`, a file write, a call on a passed collaborator, or
   a `self` field) whose strong oracle compares the channel that write
@@ -2676,8 +2826,9 @@ local name; and no top-level `def` or `class` of the caller's file may share
 it. A module-level assignment, or a second import inside a `try`/`if` block,
 that rebinds a name a top-level import already binds is not seen, so that
 top-level binding can still make an edge; that only moves `no_static_path` to
-`static_unknown`. A binding that exists only inside a function or a `try`/`if`
-block makes no edge. A star import, a parameter or
+`static_unknown`. A binding that exists only inside a module-level `try`/`if`
+block makes no edge; one inside the calling function's own body is read as
+below (#19926). A star import, a parameter or
 local rebinding, a binding passed as a value rather than called, and a
 same-named function of another module make no edge. When more than 32
 top-level functions of other modules call the helper, none of them is followed; with no
@@ -2698,6 +2849,24 @@ statement may rebind; a longer dotted receiver (`pkg.matrix.helper(`) makes
 no edge. The calls are a persisted per-file fact.
 Pinned by `python_module_qualified_helper_caller` and
 `python_module_qualified_helper_param_receiver`.
+
+An import in the calling function's own body is an edge too (#19926). When a
+top-level function of another module binds the helper with `from <helper
+module> import <name>` (aliased or not) in its own scope, including inside an
+`if`, `try`, `with`, `match` or loop block of that scope, and calls that local bare in
+its own scope or in a scope nested in it (`cached` importing `_wrapper` and
+calling it from its inner `decorator`), the first hop enters as for a
+module-level import and the finding reads the same `static_unknown`. The
+import's module must be the helper's module under the same provenance rules.
+The local must be bound exactly once in that scope, by that import; it must
+not be a parameter of the function (`*args` and `**kwargs` included), be
+declared `global`, or be bound in any nested scope (a parameter or type
+parameter of a nested `def`, `class` or `lambda`, a nested function or class
+local, a `nonlocal`, a comprehension target). An import inside a nested scope only, a
+call in the function's own decorators or parameter defaults, a routed
+handler, and a method make no edge. Module-level bindings of the same name do
+not matter, because the local shadows them. Pinned by
+`python_helper_imported_in_caller_body`.
 
 ## Bracketed String Argument Amendment (2026-11-16, #13875)
 
@@ -3416,7 +3585,11 @@ same way: it takes the first finite element under either operator. So is
 top-level `import math` and nothing else in it binds `math`, writes through it
 or passes the module on. Another import of the module (`import math as m`),
 a private attribute such as `math.__dict__`, a `"math"` string (a by-name lookup
-such as `sys.modules["math"]`) or a star import also refuses the seed. The
+such as `sys.modules["math"]`) or a star import also refuses the seed. So is
+`best = -inf` (`inf` for a minimum) when the module has exactly one top-level
+plain `from math import inf` and nothing else in it stores, deletes, binds or
+defines the name `inf` (#12954 residual). A trailing `#` comment on any of
+these recognised seed lines does not change the seed. The
 result-alias form reads the test's own assignment; an earlier test's call
 assigned to a local of the same name does not stand in for it. An assertion
 that the owner call on an empty literal list or tuple `is None` (or `== None`)
@@ -3477,3 +3650,16 @@ shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
+
+## Missing branch input guidance (#10705)
+
+When every readable related call to a Python function skips a direct parameter-to-literal
+equality guard around an edited exception message, the finding identifies the guard as the missing
+input. For a returned numeric fallback such as `value or 20`, the finding
+names a falsey input when all observed values are truthy. The explanation,
+first missing discriminator and repair recommendation agree on the missed
+input. The exception repair also retains its exception type and message check.
+
+The diagnosis requires direct, enumerable calls. A call that enters the
+branch, an unreadable argument or unresolved indirect reach withholds it.
+Assertion strength and the suggested test location keep their existing rules.

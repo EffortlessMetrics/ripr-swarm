@@ -134,15 +134,21 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     // stage and the activation rows (single authority, single scan).
     // Empty-hop chains stay off the relation/activation path (fail closed)
     // but the uniqueness stop is kept so #7080 can abstain as unknown.
-    let resolved_chain = owner_fn
-        .map(|owner| super::classify::resolve_chain(&owner.name, index, workspace_complete, &[]));
+    let (mut resolved_chain, private_rule_fired) = match owner_fn {
+        Some(owner) => {
+            let (chain, fired) = super::classify::resolve_chain_noting_private_rule(
+                &owner.name,
+                index,
+                workspace_complete,
+            );
+            (Some(chain), fired)
+        }
+        None => (None, false),
+    };
     // An `async fn` hop is not executed by a test that only constructs its
     // future (#7415, #11151): the chain is cut at the first non-synchronous
     // hop unless the test provably polls it (`hop_polling`).
-    let super::classify::PolledHops {
-        related: mut related_tests,
-        chain: helper_chain,
-    } = super::classify::related_through_polled_hops(
+    let mut polled = super::classify::related_through_polled_hops(
         probe,
         owner_fn,
         index,
@@ -151,6 +157,33 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         dependency_edges,
         candidate_index,
     );
+    // #15932 / #5334: ignoring an integration test's call of a lone private
+    // production function's name may let the chain progress to a real
+    // relation. When it relates no test, the finding is the reading without
+    // the rule, so the rule never turns an honest abstention into a verdict.
+    if private_rule_fired
+        && polled.related.is_empty()
+        && let Some(owner) = owner_fn
+    {
+        resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
+            &owner.name,
+            index,
+            workspace_complete,
+        ));
+        polled = super::classify::related_through_polled_hops(
+            probe,
+            owner_fn,
+            index,
+            workspace_complete,
+            resolved_chain.clone(),
+            dependency_edges,
+            candidate_index,
+        );
+    }
+    let super::classify::PolledHops {
+        related: mut related_tests,
+        chain: helper_chain,
+    } = polled;
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
@@ -464,6 +497,24 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    // Read only for a sole-change float probe: it scans the owner file.
+    context.owner_file_attributes_inert = changed_file
+        .zip(owner_fn)
+        .filter(|_| {
+            context.owner_sole_change.is_some()
+                && matches!(
+                    probe.family,
+                    crate::domain::ProbeFamily::ReturnValue | crate::domain::ProbeFamily::MatchArm
+                )
+        })
+        .is_some_and(|(changed, owner)| {
+            index.files().get(&owner.file).is_some_and(|facts| {
+                super::classify::attributes_inert(facts.data().source.as_ref())
+            }) && changed
+                .removed_lines
+                .iter()
+                .all(|removed| super::classify::attributes_inert(&removed.text))
+        });
     // #19067: a moved comparison threshold reads its boundary at an input
     // that separates the old and the new line.
     context.moved_threshold_probe = owner_fn
@@ -496,6 +547,17 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         .zip(owner_fn)
         .filter(|_| context.owner_sole_change.is_none())
         .and_then(|(changed, owner)| owner_old_body(changed, owner, probe.location.line));
+    context.owner_suffix_unchanged = changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+        let after = |at: usize| at > probe.location.line && at <= owner.end_line + 1;
+        !changed
+            .added_lines
+            .iter()
+            .any(|line| after(line.new_side_line))
+            && !changed
+                .removed_lines
+                .iter()
+                .any(|line| after(line.new_side_line))
+    });
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
@@ -1129,6 +1191,45 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
     }
 }
 
+/// Most definition sites a clash message lists before summarising the rest.
+const MAX_LISTED_DEFINITION_SITES: usize = 5;
+
+/// ` (defined at a.rs:1, b.rs:2)` for the workspace functions named `name`,
+/// so a clash names the definitions (#18829). Sites order by path then
+/// numeric line, use forward slashes, and past
+/// `MAX_LISTED_DEFINITION_SITES` end with `and N more`. Empty when none is
+/// indexed.
+fn definition_sites(index: &RustIndex, name: &str) -> String {
+    let mut sites: Vec<(String, usize)> = index
+        .functions()
+        .iter()
+        // A raw spelling (`r#weight`) declares the same name, so it is one of
+        // the clashing definitions.
+        .filter(|function| {
+            crate::analysis::syntax::unraw_identifier(&function.name)
+                == crate::analysis::syntax::unraw_identifier(name)
+        })
+        .map(|function| (super::normalize_path(&function.file), function.start_line))
+        .collect();
+    sites.sort_unstable();
+    sites.dedup();
+    if sites.is_empty() {
+        return String::new();
+    }
+    let mut listed: Vec<String> = sites
+        .iter()
+        .take(MAX_LISTED_DEFINITION_SITES)
+        .map(|(path, line)| format!("{path}:{line}"))
+        .collect();
+    if sites.len() > MAX_LISTED_DEFINITION_SITES {
+        listed.push(format!(
+            "and {} more",
+            sites.len() - MAX_LISTED_DEFINITION_SITES
+        ));
+    }
+    format!(" (defined at {})", listed.join(", "))
+}
+
 /// #7080: a helper chain refused only because an entry name is not unique
 /// is not "no test reaches the owner". Relation stays refused (fail closed);
 /// when a test actually calls that ambiguous name, the finding abstains as
@@ -1183,12 +1284,13 @@ fn withhold_helper_uniqueness_as_unknown(
             .stop_reasons
             .push(StopReason::HelperIdentityUnresolved);
     }
+    let definitions = definition_sites(index, entry);
     finding.missing = vec![format!(
-        "helper chain abstains: `{entry}` is not a unique function in the workspace"
+        "helper chain abstains: `{entry}` is not a unique function in the workspace{definitions}"
     )];
     finding.activation.missing_discriminators.clear();
     finding.recommended_next_step = Some(format!(
-        "ripr cannot tell which `{entry}` a test calls because that name is not unique in the workspace, so it does not claim that no test reaches this change. Disambiguate the function, or add a test that calls a unique owner, only if none already does."
+        "ripr cannot tell which `{entry}` a test calls because that name is not unique in the workspace{definitions}, so it does not claim that no test reaches this change. Call the changed function by its full path in a test, or give one of the same-named functions another name if the shared name is not intended."
     ));
     finding.evidence.retain(|line| {
         !line.contains("No static test path") && !line.contains(evidence::UNREFERENCED_IN_WORKSPACE)

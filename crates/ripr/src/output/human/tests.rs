@@ -378,6 +378,7 @@ fn empty_range_note_is_suppressed_when_it_would_be_untrue_or_redundant() -> Resu
         language: "typescript".to_string(),
         file_count: 1,
         sample_paths: vec!["src/a.ts".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: true,
         nested_packages: Vec::new(),
@@ -1091,6 +1092,7 @@ fn a_failed_enabled_adapter_keeps_its_own_line_beside_the_named_one() -> Result<
         language: "python".to_string(),
         file_count: 1,
         sample_paths: vec!["over.py".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: false,
         nested_packages: Vec::new(),
@@ -1856,6 +1858,63 @@ fn python_preview_finding(line: usize, carded: bool) -> Finding {
         finding.activation.missing_discriminators.clear();
     }
     finding
+}
+
+#[test]
+fn python_missing_input_drives_why_and_card_without_losing_the_exception_matcher()
+-> Result<(), String> {
+    let mut finding = python_preview_finding(1, true);
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.ripr.reveal.discriminate.state = StageState::Weak;
+    finding.ripr.infect.summary = "No related test input enters the branch `b == 0`.".into();
+    let input = "an input where `b == 0`";
+    let action = "Add a test case with an input where `b == 0` and check the exception message.";
+    finding.recommended_next_step = Some(action.into());
+    let exception = MissingDiscriminatorFact::equality_spelled(
+        "raises ValueError matching \"nope\"".into(),
+        "The changed raise has a different message.".into(),
+        None,
+    );
+    finding.activation.missing_discriminators = vec![exception];
+    let card = crate::output::python_repair_card::python_repair_card;
+    let why = super::sections::why_class_line;
+    let unmarked = card(&finding).ok_or("expected an ordinary exception card")?;
+    assert!(
+        unmarked
+            .recommended_test_shape
+            .contains("exception assertion")
+    );
+    assert_eq!(
+        why(&finding),
+        Some(format!(
+            "Why weak: {}",
+            crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+        ))
+    );
+
+    finding
+        .evidence
+        .push(format!("missing_activation_input: {input}"));
+    finding.activation.missing_discriminators.insert(
+        0,
+        MissingDiscriminatorFact::equality_spelled(
+            input.into(),
+            "The observed call passes b=2.".into(),
+            None,
+        ),
+    );
+    let marked = card(&finding).ok_or("expected a card for the unentered raise")?;
+    assert_eq!(marked.missing_discriminator, input);
+    assert_eq!(marked.recommended_test_shape, action);
+    assert_eq!(
+        marked.suggested_assertion,
+        "with pytest.raises(ValueError, match=\"nope\"): ..."
+    );
+    assert_eq!(
+        why(&finding).as_deref(),
+        Some("Why weak: No related test input enters the branch `b == 0`")
+    );
+    Ok(())
 }
 
 #[test]
@@ -9001,6 +9060,7 @@ fn render_emits_preview_disclosure_when_typescript_files_in_scope() {
             language: "typescript".to_string(),
             file_count: 2,
             sample_paths: vec!["src/discount.ts".to_string(), "src/pricing.ts".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -9061,6 +9121,7 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
                 language: "python".to_string(),
                 file_count: 1,
                 sample_paths: vec![sample.to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: false,
                 nested_packages: packages.iter().map(|p| p.to_string()).collect(),
@@ -9153,6 +9214,10 @@ fn render_python_not_enabled_note_names_every_changed_package() {
                 "services/a/src/x.py".to_string(),
                 "services/b/src/y.py".to_string(),
             ],
+            changed_paths: vec![
+                "services/a/src/x.py".to_string(),
+                "services/b/src/y.py".to_string(),
+            ],
             javascript_file_count: 0,
             enabled: false,
             nested_packages: vec!["services/a".to_string(), "services/b".to_string()],
@@ -9178,6 +9243,7 @@ fn render_python_not_enabled_note_names_every_changed_package() {
     );
     assert!(!rendered.contains("ripr check --root "), "got:\n{rendered}");
     output.preview_language_advisories[0].sample_paths = vec!["services/b/src/y.py".to_string()];
+    output.preview_language_advisories[0].changed_paths = vec!["services/b/src/y.py".to_string()];
     let one = render(&output);
     assert!(!one.contains("Your changes are in"), "got:\n{one}");
 }
@@ -9198,6 +9264,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
             language: "python".to_string(),
             file_count: 3,
             sample_paths: vec!["app/main.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -9302,6 +9369,7 @@ fn render_preview_disclosure_count_matches_advisory_file_count() {
             language: "typescript".to_string(),
             file_count: 7,
             sample_paths: vec!["src/lib.ts".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -9349,6 +9417,7 @@ fn render_emits_singular_perl_disclosure_when_adapter_disabled() {
             language: "perl".to_string(),
             file_count: 1,
             sample_paths: vec!["lib/Pricing.pm".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -9449,6 +9518,7 @@ fn render_not_enabled_disclosure_includes_language_specific_toml_block() {
             language: "python".to_string(),
             file_count: 3,
             sample_paths: vec!["app/models.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -9531,6 +9601,7 @@ fn render_not_enabled_disclosure_keeps_rust_when_root_has_rust_markers() -> Resu
             language: "python".to_string(),
             file_count: 1,
             sample_paths: vec!["app/models.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -10635,6 +10706,7 @@ fn preview_disclosure_counts_files_with_language_display_names() {
         language: language.to_string(),
         file_count,
         sample_paths: Vec::new(),
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled,
         nested_packages: Vec::new(),
@@ -10710,6 +10782,7 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
             language: "typescript".to_string(),
             file_count,
             sample_paths: Vec::new(),
+            changed_paths: Vec::new(),
             javascript_file_count,
             enabled,
             nested_packages: Vec::new(),
@@ -11000,4 +11073,39 @@ fn explicit_empty_range_puts_the_untracked_repair_under_start_here_once() -> Res
         "{rendered}"
     );
     Ok(())
+}
+
+/// #18905: a reach-family static limitation carries the route-specific
+/// `Next:`, so the generic `transitive_reach_unresolved` line is not printed
+/// above it. A limitation of another family, and no limitation at all, keep
+/// the generic line.
+#[test]
+fn reach_limitation_replaces_the_generic_reach_next_step() {
+    use crate::domain::{StaticLimitKind, StopReason};
+    let generic = format!(
+        "    Next: {}\n",
+        StopReason::TransitiveReachUnresolved.next_step()
+    );
+    let mut finding = sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.stop_reasons = vec![StopReason::TransitiveReachUnresolved];
+    for kind in [
+        StaticLimitKind::PythonTransitiveReachUnresolved,
+        StaticLimitKind::RustTransitiveReachUnresolved,
+        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+    ] {
+        finding.static_limit_kind = Some(kind);
+        let rendered = render_finding(&finding);
+        assert!(
+            rendered.contains("(transitive_reach_unresolved)\n"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains(&generic), "{kind:?}: {rendered}");
+    }
+    finding.static_limit_kind = Some(StaticLimitKind::MissingImportGraph);
+    let other = render_finding(&finding);
+    assert!(other.contains(&generic), "{other}");
+    finding.static_limit_kind = None;
+    let plain = render_finding(&finding);
+    assert!(plain.contains(&generic), "{plain}");
 }

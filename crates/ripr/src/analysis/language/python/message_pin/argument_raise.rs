@@ -129,6 +129,7 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
             "every strong related error assertion expects a literal message pattern ({names}) that none of the messages `{}` raises matches, and its body passes another call's result as an argument, which is evaluated first and can raise the expected error itself, so the assertion is not established to observe this function",
             owner.name
         ),
+        matches_neither_only: false,
     })
 }
 
@@ -233,30 +234,14 @@ fn literal_raise(raise: &ast::StmtRaise) -> Option<(String, String)> {
 
 /// Whether the exception body of `assertion` holds a call one of whose
 /// arguments is, or contains, another call. `None` when the body cannot be
-/// read: no body, a comparison joined after it, or text that does not parse.
+/// read: no body, a comparison joined after a body with no recorded end, or
+/// text that does not parse.
 pub(in crate::analysis::language::python) fn body_passes_a_call_result(
     assertion: &PythonAssertion,
 ) -> Option<bool> {
-    let rest = assertion
-        .gate_text
-        .strip_prefix(assertion.text.as_str())?
-        .strip_prefix('\n')?;
-    if rest
-        .lines()
-        .any(|line| line.trim_start().starts_with("assert "))
-    {
-        return None;
-    }
-    // The body keeps its own relative indentation; one more level under a
-    // header makes it a parseable suite whatever its base indent.
-    let suite: String = rest.lines().map(|line| format!(" {line}\n")).collect();
-    let Ok(Mod::Module(module)) =
-        parse_module_result(Path::new("<exception-body>"), &format!("if 1:\n{suite}"))
-    else {
-        return None;
-    };
+    let body = exception_body_statements(assertion)?;
     let mut found = false;
-    visit_exprs_in_statements(&module.body, &mut |expr| {
+    visit_exprs_in_statements(&body, &mut |expr| {
         let Expr::Call(call) = expr else {
             return;
         };
@@ -271,4 +256,45 @@ pub(in crate::analysis::language::python) fn body_passes_a_call_result(
         }
     });
     Some(found)
+}
+
+/// The parsed statements of the exception body of `assertion`, up to its
+/// recorded end. `None` when the body cannot be read: no body, a comparison
+/// joined after a body with no recorded end, or text that does not parse.
+pub(in crate::analysis::language::python) fn exception_body_statements(
+    assertion: &PythonAssertion,
+) -> Option<Vec<Stmt>> {
+    let gate_text = assertion.gate_text.as_str();
+    let rest = gate_text
+        .strip_prefix(assertion.text.as_str())?
+        .strip_prefix('\n')?;
+    let start = gate_text.len() - rest.len();
+    // The recorded body end excludes the rule 14 comparison joined after the
+    // `with` block (#19746 item 5). A fact without it cannot tell that
+    // comparison from the body, so an `assert` line keeps it unreadable.
+    let rest = match assertion
+        .exception_body_end
+        .filter(|end| (start..=gate_text.len()).contains(end))
+    {
+        Some(end) => gate_text.get(start..end)?,
+        None if rest
+            .lines()
+            .any(|line| line.trim_start().starts_with("assert ")) =>
+        {
+            return None;
+        }
+        None => rest,
+    };
+    // The body keeps its own relative indentation; one more level under a
+    // header makes it a parseable suite whatever its base indent.
+    let suite: String = rest.lines().map(|line| format!(" {line}\n")).collect();
+    let Ok(Mod::Module(module)) =
+        parse_module_result(Path::new("<exception-body>"), &format!("if 1:\n{suite}"))
+    else {
+        return None;
+    };
+    match module.body.into_iter().next()? {
+        Stmt::If(header) => Some(header.body),
+        _ => None,
+    }
 }

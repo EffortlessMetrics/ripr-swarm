@@ -34,6 +34,7 @@ use super::{
     candidate_call_rows, owner_call_names,
 };
 use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, nested_blocks};
+use crate::analysis::language::python::call_chain::signature_runs_code;
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statements, walk_expr,
 };
@@ -272,11 +273,31 @@ fn dataclass_inputs(
     {
         return None;
     }
-    if parameters
-        .iter()
-        .any(|parameter| class_scope_bindings(&module, class, &parameter.name) != 1)
-    {
-        return None;
+    // A field bound more than once in the class scope keeps the parameter
+    // when every binding is a literal (`retries = 0` after the methods): a
+    // literal cannot take the field out of `__init__` or reorder it, only
+    // change its default. The default is then unknown, so a call that
+    // passes the field still binds it and a call that leaves it out stays
+    // unread (#19864 option 2). Any other rebinding (`field(...)`,
+    // unpacking, an assignment expression) abstains. Each field must be
+    // annotated once, or the positional order is not the one read.
+    for (at, parameter) in parameters.iter_mut().enumerate() {
+        if class_scope_bindings(&module, class, &parameter.name) == 1 {
+            continue;
+        }
+        // A second annotation (`retries: ClassVar[int] = 5`, possibly inside
+        // a class-level `if`) can take the field out of `__init__` (#19937
+        // review), so the field's own annotation must be its only one.
+        if !class_binds_only_literals(&module, class, &parameter.name)
+            || class_scope_annotations(&module, class, &parameter.name) != 1
+            || aliases
+                .iter()
+                .take(at)
+                .any(|(name, _)| *name == parameter.name)
+        {
+            return None;
+        }
+        parameter.default = None;
     }
     // The line reader must see the same fields, in the same order, as the
     // class body's annotated statements: `a: int; pad: int = 9` is two
@@ -428,6 +449,12 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
                 && import.names.iter().any(|alias| {
                     alias.name.as_str() == "dataclass" && alias.asname.is_none()
                 })
+                // #19745: every alias that binds `dataclass` must be that
+                // plain import; `field as dataclass` later in the same
+                // statement rebinds it.
+                && import.names.iter().all(|alias| {
+                    alias.asname.as_ref().is_none_or(|name| name.as_str() != "dataclass")
+                })
         )
     };
     let import_dataclasses = |statement: &Stmt| {
@@ -436,6 +463,11 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
             Stmt::Import(import) if import.names.iter().any(|alias| {
                 alias.name.as_str() == "dataclasses" && alias.asname.is_none()
             })
+                // #19745: `import dataclasses, local_wrappers as dataclasses`
+                // binds the name last to the local module.
+                && import.names.iter().all(|alias| {
+                    alias.asname.as_ref().is_none_or(|name| name.as_str() != "dataclasses")
+                })
         )
     };
     // The decorator's name must come from that import at module level, not
@@ -587,9 +619,14 @@ fn method_stores(
     // change the value a store writes (`__setattr__` clamping `retries`,
     // #18123 review).
     let definition = class_definition(&module, class)?;
-    // Any explicit base abstains, `object` included: the module can rebind
-    // that name to a class with hooks (#18123 review).
-    if !definition.bases.is_empty()
+    // An explicit base abstains unless it is inert: `object` or a class of
+    // this module holding only plain methods, with no other mention of its
+    // name anywhere in the module (a rebinding, a patch or a hook would
+    // mention it) (#18123 review, #19864).
+    if !definition
+        .bases
+        .iter()
+        .all(|base| inert_base(&module, owner_source, class, base))
         || !definition.keywords.is_empty()
         || (owner.name == "__init__" && !definition.decorator_list.is_empty())
         // A class-level `match` can rebind a field through a capture
@@ -644,6 +681,109 @@ fn class_definition<'m>(module: &'m Mod, class: &str) -> Option<&'m ast::StmtCla
     }
 }
 
+/// Whether a base of `class <class>` adds no behavior: `object`, or a
+/// top-level class of this module with no bases, keywords or decorators
+/// whose body holds only a docstring, `pass`, `...` and plain methods. A
+/// plain method is an undecorated `def` or `async def` whose name is not a
+/// dunder (so it is no hook, constructor or `__init_subclass__`), whose
+/// signature runs no code when the class body runs (no default, only bare
+/// name or string annotations), and whose name is spelled nowhere else in
+/// the source, so nothing in this module calls,
+/// reads or reassigns it (#19864 review: a base with helper methods kept
+/// the on-boundary constructor test from its credit). The source must
+/// mention the base's name only in class base lists (and, for a module
+/// class, its own header), so nothing rebinds, patches, deletes or imports
+/// it, and no `global` in a function can reach it. A string or comment that
+/// spells either name only makes the reader abstain (#19864).
+fn inert_base(module: &Mod, source: &str, class: &str, base: &Expr) -> bool {
+    let Expr::Name(base) = base else {
+        return false;
+    };
+    let name = base.id.as_str();
+    if name == class {
+        return false;
+    }
+    let Mod::Module(body) = module else {
+        return false;
+    };
+    let mut base_uses = 0usize;
+    visit_statements(&body.body, &mut |statement| {
+        if let Stmt::ClassDef(definition) = statement {
+            base_uses += definition
+                .bases
+                .iter()
+                .filter(|listed| matches!(listed, Expr::Name(listed) if listed.id.as_str() == name))
+                .count();
+        }
+    });
+    let own_header = if name == "object" {
+        0
+    } else {
+        let Some(definition) = class_definition(module, name) else {
+            return false;
+        };
+        // A default or a computed annotation runs while the base's body
+        // runs, so it could bind a hook such as `__new__` in the base's
+        // namespace (`allocator=(__new__ := ...)`) without spelling it as a
+        // method (#19895 review).
+        let plain_method = |name: &str,
+                            decorators: &[Expr],
+                            arguments: &ast::Arguments,
+                            returns: Option<&Expr>| {
+            decorators.is_empty()
+                && !(name.starts_with("__") && name.ends_with("__"))
+                && identifier_mentions(source, name) == 1
+                && !signature_runs_code(arguments, returns)
+        };
+        let inert_body = definition.body.iter().all(|statement| match statement {
+            Stmt::Pass(_) => true,
+            Stmt::Expr(expression) => matches!(
+                expression.value.as_ref(),
+                Expr::Constant(constant)
+                    if matches!(constant.value, ast::Constant::Str(_) | ast::Constant::Ellipsis)
+            ),
+            Stmt::FunctionDef(function) => plain_method(
+                function.name.as_str(),
+                &function.decorator_list,
+                &function.args,
+                function.returns.as_deref(),
+            ),
+            Stmt::AsyncFunctionDef(function) => plain_method(
+                function.name.as_str(),
+                &function.decorator_list,
+                &function.args,
+                function.returns.as_deref(),
+            ),
+            _ => false,
+        });
+        if !definition.bases.is_empty()
+            || !definition.keywords.is_empty()
+            || !definition.decorator_list.is_empty()
+            || !inert_body
+        {
+            return false;
+        }
+        1
+    };
+    identifier_mentions(source, name) == base_uses + own_header
+}
+
+/// How many times `name` appears in `text` as a whole identifier.
+fn identifier_mentions(text: &str, name: &str) -> usize {
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(name)
+        .filter(|(start, _)| {
+            let end = start + name.len();
+            !text
+                .get(..*start)
+                .is_some_and(|before| before.chars().next_back().is_some_and(is_word))
+                && !text
+                    .get(end..)
+                    .is_some_and(|after| after.chars().next().is_some_and(is_word))
+        })
+        .count()
+}
+
 /// Whether the method body calls a method on `self`, or uses a `self.<attr>`
 /// that the class scope binds other than to a literal (a method, property
 /// or descriptor whose code may run on access).
@@ -687,6 +827,21 @@ fn class_binds_only_literals(module: &Mod, class: &str, name: &str) -> bool {
         };
         binds && !plain
     })
+}
+
+/// How many class-scope statements of `class <class>` annotate `name`,
+/// including those inside class-level compound statements (`if`, `try`).
+fn class_scope_annotations(module: &Mod, class: &str, name: &str) -> usize {
+    let annotations = std::cell::Cell::new(0usize);
+    class_body_binds(module, class, |statement| {
+        if matches!(statement, Stmt::AnnAssign(assign)
+            if matches!(assign.target.as_ref(), Expr::Name(target) if target.id.as_str() == name))
+        {
+            annotations.set(annotations.get() + 1);
+        }
+        false
+    });
+    annotations.get()
 }
 
 /// The body of the sole `def <method>` in the sole top-level `class <class>`.

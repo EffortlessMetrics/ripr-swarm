@@ -2122,15 +2122,26 @@ impl Backend {
             *shown = current;
             fresh
         };
+        let nested_suffix = self.latest_analysis.lock().ok().and_then(|snapshot| {
+            snapshot.as_ref().and_then(|value| {
+                value
+                    .unavailable_adapter
+                    .nested_python_disclosure(&value.root)
+                    .map(|disclosure| disclosure.lsp_notice_suffix())
+            })
+        });
         for (language, file_count) in fresh {
+            let mut notice =
+                unavailable_language_notice(self.analysis_config().as_ref(), &language, file_count);
+            if language == "python"
+                && let Some(suffix) = nested_suffix.as_deref()
+            {
+                notice.push_str(suffix);
+            }
             self.client
                 .send_notification::<ShowMessage>(ShowMessageParams {
                     typ: MessageType::WARNING,
-                    message: bounded_failure_message(&unavailable_language_notice(
-                        self.analysis_config().as_ref(),
-                        &language,
-                        file_count,
-                    )),
+                    message: bounded_failure_message(&notice),
                 })
                 .await;
         }
@@ -5457,6 +5468,9 @@ pub(super) fn deletion_only_scope_disclosure(
         requested_base,
         &deleted,
     )?;
+    if let Some(initial) = sentence.get_mut(..1) {
+        initial.make_ascii_uppercase();
+    }
     sentence.push_str(". ");
     sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
     Some(sentence)
@@ -7525,14 +7539,23 @@ impl Backend {
             }
             let seam = snapshot.classified_seam_by_id(seam_id)?;
             let (causal_projection, causal_projection_warning) =
-                crate::app::causal_projection::CausalDeltaArtifact::load_optional(&snapshot.root);
+                crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+                    &snapshot.root,
+                    crate::app::causal_projection::CausalDeltaSubject::checkout_head(
+                        &snapshot.root,
+                    )
+                    .as_ref(),
+                );
             if let Some(warning) = causal_projection_warning {
                 // Client-visible warning, not hidden stderr (#1997): the
                 // bounded/redacted message goes to the standard log channel.
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        super::component_outcome::bounded_message(&warning),
+                        super::component_outcome::bounded_message_with_recovery(
+                            crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
+                            &warning,
+                        ),
                     )
                     .await;
             }
@@ -9051,14 +9074,27 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
     let repair_kind = artifact
         .gap_state()
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
-    serde_json::json!({
+    let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,
         "file": file,
         "line": serde_json::Value::Null,
         "repair_kind": repair_kind,
         "verify_command": verify_command,
         "receipt_command": receipt_command,
-    })
+    });
+    // #18020: a nested project's verify command is relative to its
+    // `verify_cwd`; the top packet names it, like the gap diagnostic and
+    // copy action already do. Root-level artifacts omit the field and keep
+    // their previous packet byte-identically.
+    if let Some(cwd) = artifact.verify_cwd()
+        && let Some(object) = packet.as_object_mut()
+    {
+        object.insert(
+            "verify_cwd".to_string(),
+            serde_json::Value::String(cwd.to_string()),
+        );
+    }
+    packet
 }
 
 #[derive(Debug, PartialEq, Eq)]

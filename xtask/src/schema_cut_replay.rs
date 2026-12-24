@@ -1,12 +1,15 @@
 //! Live producer replay for the exact-cut schema sweep (#3920).
 //!
 //! `schema-producer-sweep` validates committed producer bytes on its own, but
-//! five published-schema rows have no committed bytes: `doctor`, `pr-evidence`,
-//! `review-comments`, `repair-attempt` and `execution_result` need a real
-//! producer run. The required gate feeds three of them from its own run; this
-//! module runs all five against one scratch repository so a qualification run
-//! can replay the whole packet with one command instead of reconstructing the
-//! recipe from prose.
+//! several published-schema rows have no committed bytes: `doctor`,
+//! `pr-evidence`, `review-comments`, the six authority rows replayed here
+//! (`repair-attempt`, `execution_result`, `badge`, `repo-exposure-summary`,
+//! `cache-export`, `cache-status`) and every other `Corpus::Authority` row need
+//! a real producer run or their named integration test. The required gate feeds
+//! three runtime rows from its own run; this module runs every live-replay
+//! producer against one scratch repository so a qualification run can replay
+//! the authority and runtime packet with one command instead of reconstructing
+//! the recipe from prose.
 //!
 //! Identity is bound twice. The scratch repository is built from files read
 //! with `git show REV:path`, never from the working tree, and the `ripr`
@@ -102,6 +105,66 @@ pub(crate) fn produce(root: &Path, rev: &str, ripr: &Path) -> Result<Vec<String>
     let evidence = out.join("pr-evidence.json");
     fs::copy(repo.join("target/ripr/pr/repo-exposure.json"), &evidence)
         .map_err(|e| format!("pr-evidence wrote no repo-exposure.json: {e}"))?;
+
+    let badge = out.join("badge.json");
+    write(
+        &badge,
+        &capture(
+            ripr,
+            &repo,
+            &["check", "--root", ".", "--format", "repo-badge-json"],
+        )?,
+    )?;
+
+    let summary = out.join("repo-exposure-summary.json");
+    write(
+        &summary,
+        &capture(
+            ripr,
+            &repo,
+            &[
+                "check",
+                "--root",
+                ".",
+                "--format",
+                "repo-exposure-summary-json",
+            ],
+        )?,
+    )?;
+
+    run(
+        ripr,
+        &repo,
+        &["agent", "brief", "--json", "--base", "HEAD", "--root", "."],
+    )?;
+    let export_dir = out.join("cache-export-dir");
+    let cache_export = out.join("cache-export.json");
+    write(
+        &cache_export,
+        &capture(
+            ripr,
+            &repo,
+            &[
+                "cache",
+                "export",
+                "--root",
+                ".",
+                "--out",
+                &export_dir.to_string_lossy(),
+            ],
+        )?,
+    )?;
+    seed_portable_cache(&repo)?;
+    let cache_status = out.join("cache-status.json");
+    write(
+        &cache_status,
+        &capture_with_env(
+            ripr,
+            &repo,
+            &["cache", "status", "--json"],
+            &[("RIPR_CACHE_DIR", "cache")],
+        )?,
+    )?;
 
     run(
         ripr,
@@ -241,39 +304,111 @@ pub(crate) fn produce(root: &Path, rev: &str, ripr: &Path) -> Result<Vec<String>
     fs::copy(&committed, &result)
         .map_err(|e| format!("verify-execute committed no result: {e}"))?;
 
-    Ok(artifact_specs(
-        root, &doctor, &evidence, &review, &attempt, &result,
-    ))
+    let specs = artifact_specs(
+        root,
+        &LiveReplayArtifactPaths {
+            doctor: &doctor,
+            pr_evidence: &evidence,
+            review_comments: &review,
+            badge: &badge,
+            repo_exposure_summary: &summary,
+            cache_export: &cache_export,
+            cache_status: &cache_status,
+            repair_attempt: &attempt,
+            execution_result: &result,
+        },
+    )?;
+    for id in LIVE_REPLAY_AUTHORITY_BINDING_IDS {
+        if !specs.iter().any(|spec| spec.starts_with(&format!("{id}="))) {
+            return Err(format!(
+                "live replay produced no artifact for authority binding {id}"
+            ));
+        }
+    }
+    Ok(specs)
 }
 
+/// Schema binding ids (`--live-replay` passes one `--artifact` per entry).
+pub(crate) const LIVE_REPLAY_BINDING_IDS: &[&str] = &[
+    "schemas/ripr/doctor.schema.json",
+    "schemas/ripr/pr-evidence.schema.json",
+    "schemas/ripr/review-comments.schema.json",
+    "schemas/ripr/badge.schema.json",
+    "schemas/ripr/repo-exposure-summary.schema.json",
+    "schemas/ripr/cache-export.schema.json",
+    "schemas/ripr/cache-status.schema.json",
+    "schemas/ripr/repair-attempt.schema.json",
+    "schemas/ripr/repair-assurance.schema.json#/$defs/execution_result",
+];
+
+/// Authority binding ids validated by [`LIVE_REPLAY_BINDING_IDS`] producers.
+pub(crate) const LIVE_REPLAY_AUTHORITY_BINDING_IDS: &[&str] = &[
+    "schemas/ripr/badge.schema.json",
+    "schemas/ripr/repo-exposure-summary.schema.json",
+    "schemas/ripr/cache-export.schema.json",
+    "schemas/ripr/cache-status.schema.json",
+    "schemas/ripr/repair-attempt.schema.json",
+    "schemas/ripr/repair-assurance.schema.json#/$defs/execution_result",
+];
+
+struct LiveReplayArtifactPaths<'a> {
+    doctor: &'a Path,
+    pr_evidence: &'a Path,
+    review_comments: &'a Path,
+    badge: &'a Path,
+    repo_exposure_summary: &'a Path,
+    cache_export: &'a Path,
+    cache_status: &'a Path,
+    repair_attempt: &'a Path,
+    execution_result: &'a Path,
+}
+
+const EXECUTION_RESULT_BINDING: &str =
+    "schemas/ripr/repair-assurance.schema.json#/$defs/execution_result";
+
 /// The `--artifact` values, one per row with no committed producer bytes.
-fn artifact_specs(
-    root: &Path,
-    doctor: &Path,
-    evidence: &Path,
-    review: &Path,
-    attempt: &Path,
-    result: &Path,
-) -> Vec<String> {
-    vec![
-        format!("schemas/ripr/doctor.schema.json={}", rel(root, doctor)),
-        format!(
-            "schemas/ripr/pr-evidence.schema.json={}",
-            rel(root, evidence)
-        ),
-        format!(
-            "schemas/ripr/review-comments.schema.json={}",
-            rel(root, review)
-        ),
-        format!(
-            "schemas/ripr/repair-attempt.schema.json={}",
-            rel(root, attempt)
-        ),
-        format!(
-            "schemas/ripr/repair-assurance.schema.json#/$defs/execution_result={}#/result",
-            rel(root, result)
-        ),
-    ]
+fn artifact_specs(root: &Path, paths: &LiveReplayArtifactPaths<'_>) -> Result<Vec<String>, String> {
+    let files = [
+        paths.doctor,
+        paths.pr_evidence,
+        paths.review_comments,
+        paths.badge,
+        paths.repo_exposure_summary,
+        paths.cache_export,
+        paths.cache_status,
+        paths.repair_attempt,
+        paths.execution_result,
+    ];
+    if files.len() != LIVE_REPLAY_BINDING_IDS.len() {
+        return Err(format!(
+            "LIVE_REPLAY_BINDING_IDS lists {} ids but the replay wrote {} files",
+            LIVE_REPLAY_BINDING_IDS.len(),
+            files.len()
+        ));
+    }
+    let specs: Vec<String> = LIVE_REPLAY_BINDING_IDS
+        .iter()
+        .zip(files)
+        .map(|(id, file)| {
+            if *id == EXECUTION_RESULT_BINDING {
+                format!("{id}={}#/result", rel(root, file))
+            } else {
+                format!("{id}={}", rel(root, file))
+            }
+        })
+        .collect();
+    Ok(specs)
+}
+
+/// One populated cache directory with both a recognized layer and a foreign
+/// file, matching the portable `ok` state exercised in `cache_clear_safety`.
+fn seed_portable_cache(base: &Path) -> Result<(), String> {
+    let cache = base.join("cache");
+    let layer = cache.join("repo-file-facts");
+    fs::create_dir_all(&layer).map_err(|e| format!("create cache layer: {e}"))?;
+    write(&layer.join("entry.json"), "{}")?;
+    write(&cache.join("note.txt"), "mine")?;
+    Ok(())
 }
 
 /// The binary's `--version` line is `ripr X (<sha>[-dirty])`. Only an exact,
@@ -390,13 +525,22 @@ fn run(program: &Path, cwd: &Path, args: &[&str]) -> Result<(), String> {
 /// Runs a command and returns stdout; a nonzero exit is an error that carries
 /// stderr, so a producer that starts failing names itself instead of turning
 /// into a `not_run` row.
-fn capture(program: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> {
-    // Scratch repositories must not inherit an outer repository's identity.
-    let output = Command::new(program)
+fn capture_with_env(
+    program: &Path,
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<String, String> {
+    let mut command = Command::new(program);
+    command
         .current_dir(cwd)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_INDEX_FILE");
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let output = command
         .args(args)
         .output()
         .map_err(|e| format!("spawn {}: {e}", program.display()))?;
@@ -412,6 +556,10 @@ fn capture(program: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> 
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
+}
+
+fn capture(program: &Path, cwd: &Path, args: &[&str]) -> Result<String, String> {
+    capture_with_env(program, cwd, args, &[])
 }
 
 #[cfg(test)]
@@ -433,10 +581,21 @@ mod tests {
     }
 
     #[test]
-    fn the_five_specs_name_distinct_rows_the_sweep_binds() -> Result<(), String> {
+    fn live_replay_specs_name_distinct_rows_the_sweep_binds() -> Result<(), String> {
         let p = Path::new("x.json");
-        let specs = artifact_specs(Path::new("."), p, p, p, p, p);
-        assert_eq!(specs.len(), 5);
+        let paths = LiveReplayArtifactPaths {
+            doctor: p,
+            pr_evidence: p,
+            review_comments: p,
+            badge: p,
+            repo_exposure_summary: p,
+            cache_export: p,
+            cache_status: p,
+            repair_attempt: p,
+            execution_result: p,
+        };
+        let specs = artifact_specs(Path::new("."), &paths)?;
+        assert_eq!(specs.len(), LIVE_REPLAY_BINDING_IDS.len());
         let sweep = include_str!("schema_producer_sweep.rs");
         let mut seen = std::collections::BTreeSet::new();
         for spec in &specs {
@@ -448,6 +607,15 @@ mod tests {
                 "{path} is not bound"
             );
             assert!(seen.insert(schema.to_string()), "{schema} repeated");
+        }
+        for id in LIVE_REPLAY_BINDING_IDS {
+            let (path, _) = id.split_once('#').unwrap_or((id, ""));
+            assert!(
+                specs.iter().any(|spec| {
+                    spec.starts_with(&format!("{path}=")) || spec.starts_with(&format!("{id}="))
+                }),
+                "LIVE_REPLAY_BINDING_IDS lists {id} but artifact_specs omits it"
+            );
         }
         Ok(())
     }

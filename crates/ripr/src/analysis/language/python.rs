@@ -32,6 +32,7 @@ mod assertion_selection;
 mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
+mod dead_local_store;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -303,6 +304,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 // merge queue ejects one of them (#19099). Add a line here only for a module
 // several siblings import through this file.
 mod approx_band;
+mod approx_behind_name;
 mod arm_activation;
 mod bool_oracle;
 mod boundary;
@@ -316,6 +318,7 @@ mod classify;
 mod coarse_projection;
 mod conditional_defs;
 mod conditional_expression;
+mod constructor_store;
 mod dataclass_default;
 mod deleted_lines;
 mod derived_expectation;
@@ -331,10 +334,12 @@ mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
+mod imported_mixins;
 mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
+mod loop_entry;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -346,6 +351,7 @@ mod may_reach;
 mod membership_activation;
 mod membership_constant;
 mod message_pin;
+mod module_entry;
 mod module_value;
 mod range_activation;
 mod test_local_literal;
@@ -363,6 +369,7 @@ use classify::{
 mod bound_receiver_guard;
 mod call_variant;
 mod closure_argument;
+mod compound_atom_boundary;
 mod connective_swap;
 mod constant_arithmetic;
 mod constructor_raise;
@@ -382,6 +389,7 @@ mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
 mod method_result_local;
+mod mixin_run_hooks;
 mod module_constants;
 mod module_parse;
 mod nested_result;
@@ -487,6 +495,7 @@ pub(in crate::analysis::language) use source_utils::is_test_file as is_python_te
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
+mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
 mod forwarding_decorator;
@@ -497,6 +506,7 @@ mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
 mod string_transform;
+mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
@@ -715,18 +725,20 @@ struct PythonOwner {
     /// The first decorator of such a function the adapter cannot follow.
     #[serde(default)]
     opaque_decorator: Option<String>,
-    /// Names a routed handler's own scope calls as bare `name(` calls: the
-    /// same reading as `module_callees`, with nested `def` blocks and
-    /// `lambda` tails removed. The route-helper relation (#14150) claims the
-    /// handler calls the helper itself, so a call that runs only if the
-    /// handler invokes a nested scope does not count. Empty for other owners.
+    /// Names this function's own scope calls as bare `name(` calls: the same
+    /// reading as `module_callees`, with nested `def` blocks and `lambda`
+    /// tails removed. The route-helper relation (#14150) claims the handler
+    /// calls the helper itself, and the dunder limit on a module helper
+    /// (#19921) names the dunder as calling it, so a call that runs only if
+    /// the function invokes a nested scope does not count for either. Empty
+    /// for a route handler that another decorator may wrap.
     route_scope_callees: Vec<String>,
     /// The names among `route_scope_callees` that the handler awaits a call
     /// of: an `await` of a call of that bare name in the handler's own code.
     /// The body of a coroutine function runs through such a call, and through
     /// others that are not read, so the route-helper relation follows an
     /// `async def` helper only through an awaited one (#15882 review). Empty
-    /// for other owners.
+    /// wherever `route_scope_callees` is.
     route_scope_awaited_callees: Vec<String>,
     /// Names this function/method body loads as values rather than calls (a
     /// dispatch-dict entry, a `functools.partial` argument, a callback), minus
@@ -735,6 +747,21 @@ struct PythonOwner {
     /// a function no test calls (#18171).
     #[serde(default)]
     value_refs: Vec<String>,
+    /// Names this function/method body calls through a local alias it binds
+    /// in its own scope (`parse = parse_basic` then `parse(...)`, #19035).
+    /// Read only by the caller walk, which follows such a call as it follows
+    /// a bare call: a reach edge, never an oracle. Empty where
+    /// `module_callees` is.
+    #[serde(default)]
+    alias_callees: Vec<String>,
+    /// The `from M import name` statements of this function's own scope
+    /// whose local name its body calls bare and nothing else in it binds
+    /// (`from ._impl import _pick` then `_pick(...)`, #19926). Read only by
+    /// the cross-module caller relation (#12955), which follows such a call
+    /// as it follows a call under a module-level import: reach, never an
+    /// oracle. Empty for routed handlers and where `module_callees` is.
+    #[serde(default)]
+    local_import_callees: Vec<PythonImport>,
     /// `receiver.name` spellings this function/method body calls as
     /// `receiver.name(`, where `receiver` is one bare name that is not a
     /// parameter and that the body does not rebind. Read only to follow a
@@ -808,6 +835,13 @@ struct PythonOwner {
     /// workspace pass fills it, which leaves such clients unidentified.
     #[serde(default)]
     route_app_aliases: Vec<route_apps::RouteAppAlias>,
+    /// A class-method owner decorated with a pydantic validator whose
+    /// decorator resolves to a `pydantic` import and whose class derives,
+    /// within its own module, from `pydantic.BaseModel`
+    /// (`decorator_guidance.rs`, #18099). Building the model then runs it.
+    /// `false` for every lookalike, which keeps construction reach closed.
+    #[serde(default)]
+    pydantic_validator: bool,
     /// Registered generated Hypothesis state machines whose class calls this
     /// owner (`generated_machine.rs`, #10761). Empty until the workspace pass
     /// fills it, which keeps every consumer on today's reading.
@@ -919,6 +953,12 @@ struct PythonTest {
     /// Same-file value helpers the body calls by bare name (#15350); filled
     /// by `value_helpers.rs` and read only as reach-only relations.
     value_helpers: Vec<value_helpers::PythonValueHelper>,
+    /// Source text of each same-module function and same-class method the
+    /// body calls by bare name or through `self.`, followed through their
+    /// own such calls (#19495): a helper can replace the owner method on a
+    /// receiver it is handed. Read only by the bound-receiver guard.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replacing_helpers: Vec<String>,
     parametrized: bool,
     /// The original single parametrization is a plain two-argument literal call.
     simple_literal_parametrize: bool,
@@ -954,9 +994,27 @@ struct PythonTest {
     /// How the test and its module can rebind names and attributes; guards
     /// module-constant boundary resolution (`boundary.rs`, #4227).
     constant_rebinding: module_constants::PythonTestRebinding,
+    /// The module the runner collects this test from, when that is not
+    /// `file`: a `test*` member of a mixin class defined in `file` that a
+    /// `TestCase` subclass in a sibling test module inherits (#17852, #6650).
+    /// `file`, `line` and `body_text` stay where the body is written; the
+    /// runner's selector names this module. Filled by the workspace pass
+    /// (`imported_mixins.rs`); `None` for every test read in its own module.
+    #[serde(default)]
+    collected_from: Option<PathBuf>,
+    /// The early exit the body always takes, when assertions sit after it
+    /// and so never run (#19498). Named by the repair card and next step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taken_exit: Option<oracles::taken_exit::TakenExit>,
 }
 
 impl PythonTest {
+    /// The module the runner collects this test from (`collected_from`, or
+    /// the file its body is written in).
+    fn collected_file(&self) -> &Path {
+        self.collected_from.as_deref().unwrap_or(&self.file)
+    }
+
     /// Whether pytest certainly passes `name`'s parametrize value to the
     /// test itself: a direct argname whose `indirect=` the read settled.
     /// Such a parameter runs no fixture code (#10685).
@@ -1149,6 +1207,22 @@ struct PythonBareBoolCall {
     /// pytest parametrize argname with recorded cases, that the body does
     /// not rebind and Hypothesis does not generate (#15310).
     names_settled: bool,
+    /// Set for `assert recv.m(..)`: [`Self::callee`] is then the method name
+    /// and the receiver the class the call is read against (#18687).
+    #[serde(default)]
+    receiver: Option<PythonBoolReceiver>,
+}
+
+/// The receiver of a bare boolean method assertion (`bool_oracle/method.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PythonBoolReceiver {
+    /// The bare class name the receiver is constructed from: spelled inline
+    /// (`P("")`), or filled once the test settles a local bound to one call.
+    class: String,
+    /// The plain local name the call is made on (`p.is_dir()`), when not inline.
+    local: Option<String>,
+    /// Whether `class` is shown to be the receiver's class.
+    settled: bool,
 }
 
 #[derive(
@@ -1286,11 +1360,15 @@ fn python_unlinked_owner_next_step(
     ))
 }
 
+/// `unbound_method_owner` is the changed method's qualified name when every
+/// related test calls a method of that name on a receiver ripr cannot tie to
+/// the owner's class (#19943): there is then no related test to strengthen.
 fn python_recommended_next_step(
     class: &ExposureClass,
     owner: &PythonOwner,
     probe_family: &ProbeFamily,
     has_oracle_eligible_relation: bool,
+    unbound_method_owner: Option<&str>,
     missing_discriminators: &[MissingDiscriminatorFact],
 ) -> Option<String> {
     match class {
@@ -1302,27 +1380,24 @@ fn python_recommended_next_step(
         _ if !has_oracle_eligible_relation => None,
         _ => {
             let missing = &missing_discriminators.first()?.value;
-            let action = match probe_family {
-                ProbeFamily::Predicate => "strengthen the existing related test with a focused boundary assertion",
-                ProbeFamily::ReturnValue => {
-                    "strengthen the existing related test with an exact return-value assertion"
-                }
-                ProbeFamily::ErrorPath => {
-                    "strengthen the existing related test with an exception assertion"
-                }
-                ProbeFamily::FieldConstruction => {
-                    "strengthen the existing related test with a field/object assertion"
-                }
+            let assertion = match probe_family {
+                ProbeFamily::Predicate => "a focused boundary assertion",
+                ProbeFamily::ReturnValue => "an exact return-value assertion",
+                ProbeFamily::ErrorPath => "an exception assertion",
+                ProbeFamily::FieldConstruction => "a field/object assertion",
                 ProbeFamily::SideEffect | ProbeFamily::CallDeletion => {
-                    "strengthen the existing related test with an output/log/call-effect assertion"
+                    "an output/log/call-effect assertion"
                 }
-                ProbeFamily::MatchArm | ProbeFamily::StaticUnknown => {
-                    "strengthen the existing related test with a focused assertion"
-                }
+                ProbeFamily::MatchArm | ProbeFamily::StaticUnknown => "a focused assertion",
             };
-            Some(format!(
-                "Python preview: {action} for the missing check `{missing}`."
-            ))
+            Some(match unbound_method_owner {
+                Some(method) => format!(
+                    "Python preview: ripr cannot tie the related test's call to the changed class; add a test that calls `{method}` on its own class with {assertion} for the missing check `{missing}`."
+                ),
+                None => format!(
+                    "Python preview: strengthen the existing related test with {assertion} for the missing check `{missing}`."
+                ),
+            })
         }
     }
 }
@@ -1806,6 +1881,10 @@ impl PythonAdapter {
             PathBuf,
             Vec<module_constants::PythonModuleAttributeWrite>,
         )> = Vec::new();
+        let mut exported_mixin_tests: BTreeMap<PathBuf, imported_mixins::ExportedMixins> =
+            BTreeMap::new();
+        let mut imported_mixin_uses: Vec<(PathBuf, Vec<imported_mixins::PythonImportedMixinUse>)> =
+            Vec::new();
         let mut generated_machines_by_file: BTreeMap<
             PathBuf,
             Vec<generated_machine::PythonGeneratedMachine>,
@@ -1925,11 +2004,33 @@ impl PythonAdapter {
                             .insert(relative.clone(), facts.generated_machines);
                     }
                     all_tests.extend(facts.tests);
+                    if !facts.exported_mixin_tests.is_empty() {
+                        exported_mixin_tests.insert(
+                            relative.clone(),
+                            imported_mixins::ExportedMixins {
+                                tests: facts.exported_mixin_tests,
+                                overriding: facts.overriding_mixins,
+                            },
+                        );
+                    }
+                    if !facts.imported_mixin_uses.is_empty() {
+                        imported_mixin_uses.push((relative.clone(), facts.imported_mixin_uses));
+                    }
                 } else {
                     all_owners.extend(facts.owners);
                 }
             }
         }
+        // Before every pass that reads tests: an inherited test is one more
+        // test of its consumer class (#17852).
+        imported_mixins::attach_imported_mixin_tests(
+            &mut all_tests,
+            &imported_mixin_uses,
+            &exported_mixin_tests,
+            // A module that exists but was not read still makes the name
+            // ambiguous.
+            |path| workspace_read.sources.contains_key(path) || options.root.join(path).exists(),
+        );
         // Before every reader of the test list: a class that no runner
         // collects contributes no test (#17880).
         plain_case_bases::drop_tests_of_plain_case_base_classes(
@@ -2014,6 +2115,11 @@ impl PythonAdapter {
         bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
             workspace_read.sources.get(file).map(String::as_str)
         });
+        bool_oracle::mark_replaced_method_owners(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            |file| workspace_read.sources.get(file).map(String::as_str),
+        );
         known_equality_helpers::credit_known_equality_helpers(&mut all_tests, |file| {
             workspace_read.sources.get(file).map(String::as_str)
         });
@@ -2049,6 +2155,9 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
+        bool_oracle::mark_repair_blocked_by_runtime_rewrite(&mut all_owners, &|file| {
+            workspace_read.sources.get(file).map(String::as_str)
+        });
         // A client over a factory that returns a route's application, or over
         // an application that includes its router, is identified through
         // these aliases (#14144, #14145).
@@ -2256,10 +2365,11 @@ impl PythonAdapter {
         // The exception-class reading needs the real framework's semantics;
         // keep this per-run fact separate from other module-value credit.
         let pytest_import_unshadowed = import_path_admission.admitted()
-            && exception_variant::pytest_import_unshadowed(
+            && import_identity::external_module_unshadowed(
                 &options.root,
                 &import_roots,
                 extension_names.as_ref(),
+                Path::new("pytest.py"),
             );
         let import_shadow_for = |file: &Path| {
             shadowed_import
@@ -2373,9 +2483,9 @@ impl PythonAdapter {
             // docstring prompt sits in the changed module itself), not an
             // edited test, so it never takes the edited-test path.
             if !test.doctest_example
-                && python_changed_files
-                    .iter()
-                    .any(|changed| changed.path == test.file)
+                && python_changed_files.iter().any(|changed| {
+                    changed.path == test.file || changed.path == test.collected_file()
+                })
             {
                 test.constant_rebinding.edited_in_diff = true;
             }
@@ -2386,6 +2496,31 @@ impl PythonAdapter {
             .filter(|changed| !changed.added_lines.is_empty() || !changed.removed_lines.is_empty())
             .map(|changed| changed.path.clone())
             .collect();
+        let entry_tests = if options.diff_file.is_some()
+            && crate::analysis::committed_source::current_overlay().is_none()
+            && import_path_admission.admitted()
+            && all_tests
+                .iter()
+                .any(|test| test.body_text.contains("run_module"))
+            && ["runpy.py", "io.py", "contextlib.py", "unittest.py"]
+                .iter()
+                .all(|module| {
+                    import_identity::external_module_unshadowed(
+                        &options.root,
+                        &import_roots,
+                        extension_names.as_ref(),
+                        Path::new(module),
+                    )
+                }) {
+            module_entry::target_tests(
+                &all_tests,
+                &workspace_read.sources,
+                &unshadowed_modules,
+                &foreign_index,
+            )
+        } else {
+            BTreeMap::new()
+        };
         let doctest_prompts: BTreeSet<(PathBuf, usize)> = all_tests
             .iter()
             .filter(|test| test.doctest_example)
@@ -2553,6 +2688,10 @@ impl PythonAdapter {
                     type_checking_block::type_checking_only_line_ranges(&changed.path, source)
                 })
                 .unwrap_or_default();
+            let entry = entry_tests.get(&changed.path).and_then(|tests| {
+                let source = workspace_read.sources.get(&changed.path)?;
+                Some((module_entry::entry_lines(&changed.path, source)?, tests))
+            });
             let brackets = BracketEvidence::of(&workspace_read, &changed.path, &old_source);
             // An import line that replaces an import line re-points a name
             // (`from a import x` -> `from b import x`, or `old as x,` inside a
@@ -2690,6 +2829,9 @@ impl PythonAdapter {
                         && changed.removed_lines.is_empty(),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    entry_test_indices: entry
+                        .filter(|(lines, _)| lines.contains(&added.line))
+                        .map_or(&[], |(_, tests)| tests.as_slice()),
                     imported_raise_class_sole_site: pytest_import_unshadowed
                         && unshadowed_modules.contains(&changed.path)
                         && added.text.trim_start().starts_with("raise ")
@@ -2930,6 +3072,11 @@ mod enclosing_exit_tests;
 mod handler_entry_tests;
 #[cfg(test)]
 mod integer_expression_tests;
+#[cfg(test)]
+mod loop_entry_tests;
+
+#[cfg(test)]
+mod local_helper_reach_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;
@@ -2976,6 +3123,8 @@ mod source_facts_tests;
 mod call_variant_tests;
 #[cfg(test)]
 mod closure_argument_tests;
+#[cfg(test)]
+mod compound_atom_boundary_tests;
 #[cfg(test)]
 mod connective_swap_tests;
 #[cfg(test)]
@@ -3040,6 +3189,8 @@ mod capability_disposition_tests;
 #[cfg(test)]
 mod approx_band_tests;
 #[cfg(test)]
+mod approx_behind_name_tests;
+#[cfg(test)]
 mod callee_patch_tests;
 #[cfg(test)]
 mod helper_inline_tests;
@@ -3061,6 +3212,8 @@ mod receiver_attribute_call_tests;
 #[cfg(test)]
 mod same_class_caller_reach_tests;
 
+#[cfg(test)]
+mod constructor_store_tests;
 #[cfg(test)]
 mod imported_literal_tests;
 #[cfg(test)]
@@ -3111,6 +3264,8 @@ mod python_tests;
 
 #[cfg(test)]
 mod class_identity_tests;
+#[cfg(test)]
+mod imported_mixins_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]

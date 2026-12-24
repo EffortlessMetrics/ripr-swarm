@@ -9,15 +9,15 @@
 
 mod fmt_dispatch;
 mod fmt_live;
+mod fmt_option_branch;
 
 use super::super::rust_index::{
     FunctionSummary, RustIndex, TestSummary, extract_identifier_tokens,
 };
 use super::text::is_rust_whitespace;
 use crate::analysis::extract::{
-    ShadowAuthority, fact_body_defines_callee_fn, fact_body_let_shadow_line,
-    mask_comments_and_strings, string_literal_spans, test_body_defines_callee_fn,
-    test_body_let_shadow_line,
+    ShadowAuthority, direct_call_start_offset_in_body, mask_comments_and_strings,
+    string_literal_spans,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
 use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
@@ -48,6 +48,7 @@ mod into_dispatch;
 mod invoked_closure;
 mod iterator_dispatch;
 mod member_qualifier;
+mod module_helper;
 mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
@@ -944,6 +945,27 @@ fn wrapper_seam_callee(probe: &Probe) -> Option<(String, Option<String>)> {
     })
 }
 
+/// Whether a same-named local definition or `let` binding defeats this call
+/// site under the active shadow authority (#3727, #19929).
+fn call_site_shadows_callee(
+    shadow_authority: ShadowAuthority<'_>,
+    masked_body: &str,
+    stored_body: &str,
+    start_line: usize,
+    callee: &str,
+    call: &crate::analysis::facts::CallFact,
+) -> bool {
+    let body_line = call.line.saturating_sub(start_line);
+    let call_offset =
+        direct_call_start_offset_in_body(stored_body, body_line, callee, call.text.as_ref());
+    match call_offset {
+        Some(offset) => {
+            shadow_authority.body_shadows_call_at(masked_body, callee, offset, body_line)
+        }
+        None => shadow_authority.body_shadows_callee_at_line(masked_body, callee, body_line),
+    }
+}
+
 /// Whether a captured call's explicit qualifier conflicts with the wrapper's
 /// qualified callee. A call with no qualifier, or the same qualifier, does
 /// not conflict; a different qualifier names another function (#5335).
@@ -1077,10 +1099,27 @@ pub(in crate::analysis) fn find_related_tests_with_candidate_index<'a>(
 /// A helper-chain hop whose caller is a `Display`/`Debug` `fmt` owner (#8999):
 /// the caller, the indexed functions named like it (the exactly-one-impl gate)
 /// and its memoized dispatch context.
+/// #20090: the test's own format strings and those of every workspace
+/// function it calls use plain placeholders only, so no formatter option
+/// (width, precision, `#`, sign, zero padding) is set when it formats.
+fn test_sets_no_format_option(test: &TestSummary, index: &RustIndex) -> bool {
+    fmt_option_branch::formats_without_options(&test.body)
+        && test.calls.iter().all(|call| {
+            index
+                .functions()
+                .iter()
+                .filter(|function| function.name == call.name)
+                .all(|function| fmt_option_branch::formats_without_options(&function.body))
+        })
+}
+
 struct FmtEntryHop<'a> {
     caller: &'a FunctionSummary,
     /// The caller's impl self type, for the entity-identity refusals.
     self_type: String,
+    /// #20090: every call below this hop sits in a block of the `fmt` body
+    /// that runs only when a formatter option is set.
+    needs_format_option: bool,
     same_name_ids: Vec<&'a str>,
     context: std::sync::Arc<Option<fmt_dispatch::FmtContext>>,
 }
@@ -1092,6 +1131,14 @@ struct MethodEntryHop<'a> {
     /// The caller's impl self type, for receiver binding and the
     /// entity-identity refusals.
     self_type: String,
+    identity: super::call_identity::OwnerCallIdentity,
+}
+
+/// #5334: a helper-chain hop whose caller is an inherent associated function
+/// without a receiver (`Version::parse(text)`): the public entry a test reaches
+/// as the spelled path `Type::name(..)`.
+struct AssocEntryHop<'a> {
+    caller: &'a FunctionSummary,
     identity: super::call_identity::OwnerCallIdentity,
 }
 
@@ -1411,6 +1458,14 @@ fn find_related_tests_with_candidates<'a>(
             && probe.location.file.ends_with(&owner.file)
             && fmt_live::line_is_dead(owner, probe.location.line)
     });
+    // #20090: the changed line sits in a block of the `fmt` body that runs
+    // only when the caller asked for a formatter option (the `else` of
+    // `if f.width().is_none()`). A test that sets none does not run it.
+    let owner_line_needs_format_option = owner_fn.is_some_and(|owner| {
+        fmt_dispatch::is_fmt_dispatch_owner(owner)
+            && probe.location.file.ends_with(&owner.file)
+            && fmt_option_branch::line_needs_format_option(owner, probe.location.line)
+    });
     let fmt_entry_hops: Vec<FmtEntryHop<'_>> = helper_chain
         .map(|chain| {
             chain
@@ -1438,10 +1493,17 @@ fn find_related_tests_with_candidates<'a>(
                         fmt_live::calls_only_in_dead_code(&chain.hops[hop_at].caller, callee)
                     })
                 })
-                .map(|(_, hop)| hop)
-                .filter_map(|hop| {
+                .filter_map(|(at, hop)| {
+                    let callee = match at {
+                        0 => owner_name,
+                        _ => chain.hops[at - 1].caller.name.as_str(),
+                    };
                     Some(FmtEntryHop {
                         caller: &hop.caller,
+                        needs_format_option: fmt_option_branch::calls_only_under_format_option(
+                            &hop.caller,
+                            callee,
+                        ),
                         self_type: impl_self_type_name(&hop.caller.id.0)?,
                         same_name_ids: index
                             .functions()
@@ -1494,6 +1556,64 @@ fn find_related_tests_with_candidates<'a>(
                             index, caller,
                         )?,
                     })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #5334: a chain whose entry is an inherent associated function without a
+    // receiver (`impl Version { pub fn parse(text) }`), called by a test as the
+    // spelled path `Version::parse(..)`. Every hop up through the entry is a
+    // direct call, the entry is the one inherent function of its name on its
+    // bare impl type, and no trait, trait impl or unplaced function shares the
+    // name. The test's type name is bound by the same lexical authority the
+    // receiver entry uses.
+    let assoc_entry_hops: Vec<AssocEntryHop<'_>> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| {
+                    chain.hops[..=*at]
+                        .iter()
+                        .all(|hop| !hop.through_macro && !hop.module_qualified)
+                })
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    matches!(caller.item.container, FunctionContainer::Inherent { .. })
+                        && !caller.item.has_self_param
+                        && !caller.source_role.is_evidence_role()
+                        && !caller
+                            .attrs
+                            .iter()
+                            .chain(&caller.impl_attrs)
+                            .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
+                        && super::helper_transfer::inherent_entry_type_is_unambiguous(index, caller)
+                })
+                .filter_map(|caller| {
+                    Some(AssocEntryHop {
+                        caller,
+                        identity: super::call_identity::assoc_entry_type_identity(index, caller)?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // #5334: a chain hop that is a free helper of a sibling module file of an
+    // integration-test crate (`tests/util/mod.rs`), which the same-file
+    // helper credit never lends. Every hop up through it is a direct call.
+    let module_helper_hops: Vec<&FunctionSummary> = helper_chain
+        .map(|chain| {
+            chain
+                .hops
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| chain.hops[..=*at].iter().all(|hop| !hop.through_macro))
+                .map(|(_, hop)| &hop.caller)
+                .filter(|caller| {
+                    caller.item.container == FunctionContainer::Free
+                        && caller.source_role
+                            == crate::analysis::facts::FunctionSourceRole::Production
                 })
                 .collect()
         })
@@ -1612,6 +1732,7 @@ fn find_related_tests_with_candidates<'a>(
         // A formatting macro or `to_string()` on a value typed as the owner's
         // self type runs a changed `Display`/`Debug` `fmt` without naming it.
         let dispatches_to_fmt = !owner_line_is_dead_fmt_code
+            && !(owner_line_needs_format_option && test_sets_no_format_option(test, index))
             && owner_fn.is_some_and(|owner| {
                 let context = fmt_context.get_or_init(|| fmt_contexts.context(index, owner));
                 Option::as_ref(context).is_some_and(|context| {
@@ -1739,19 +1860,6 @@ fn find_related_tests_with_candidates<'a>(
                 // authority ignores the masked body: its facts came from
                 // real syntax, so comments and strings never became facts.
                 let body = mask_comments_and_strings(&test.body);
-                let (fn_shadows, let_shadow_line) = match shadow_authority {
-                    ShadowAuthority::ParserBodyFacts {
-                        nested_fn_names,
-                        let_bindings,
-                    } => (
-                        fact_body_defines_callee_fn(nested_fn_names, callee),
-                        fact_body_let_shadow_line(let_bindings, callee),
-                    ),
-                    ShadowAuthority::LexicalMaskedBody => (
-                        test_body_defines_callee_fn(&body, callee),
-                        test_body_let_shadow_line(&body, callee),
-                    ),
-                };
                 test.calls.iter().any(|call| {
                     call.name == *callee
                         // A call with an explicit qualifier that differs from
@@ -1762,15 +1870,14 @@ fn find_related_tests_with_candidates<'a>(
                             callee,
                             qualifier.as_deref(),
                         )
-                        // Defeat only when a shadow PRECEDES the call: fn
-                        // items hoist (whole body), `let` bindings are
-                        // positional (shadow at or before the call line;
-                        // `CallFact` carries no column, so a same-line
-                        // initializer stays conservatively defeated).
-                        && !(fn_shadows
-                            || let_shadow_line.is_some_and(|shadow_line| {
-                                test.start_line + shadow_line <= call.line
-                            }))
+                        && !call_site_shadows_callee(
+                            shadow_authority,
+                            &body,
+                            &test.body,
+                            test.start_line,
+                            callee,
+                            call,
+                        )
                 })
             });
         // #3296 review: the test-to-entry edge must also be a direct
@@ -1788,12 +1895,13 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             &hop.caller,
                             call.line,
-                        )) || own_crate_qualified_entry_call(
-                            index,
-                            test,
-                            &hop.caller,
-                            call.line,
-                        ))
+                        )) || (member_entry_shares_the_owners_package(&hop.caller, owner_fn)
+                            && own_crate_qualified_entry_call(
+                                index,
+                                test,
+                                &hop.caller,
+                                call.line,
+                            )))
                         // #6780 Devin review: a test-local closure or nested
                         // fn named like the hop caller shadows it, so the
                         // call never reaches the helper.
@@ -2044,23 +2152,25 @@ fn find_related_tests_with_candidates<'a>(
             && !property_only_owner_call
             && test_in_owner_package
             && fmt_entry_hops.iter().any(|entry| {
-                Option::as_ref(&entry.context).is_some_and(|context| {
-                    fmt_dispatch::test_dispatches_to_fmt(
+                !(entry.needs_format_option && test_sets_no_format_option(test, index))
+                    && Option::as_ref(&entry.context).is_some_and(|context| {
+                        fmt_dispatch::test_dispatches_to_fmt(
+                            test,
+                            entry.caller,
+                            &entry.same_name_ids,
+                            context,
+                        )
+                    })
+                    && !impl_identity_is_shadowed(
                         test,
                         entry.caller,
-                        &entry.same_name_ids,
-                        context,
+                        &entry.self_type,
+                        index
+                            .files()
+                            .get(&test.file)
+                            .map(|facts| facts.data().source.as_ref()),
+                        index,
                     )
-                }) && !impl_identity_is_shadowed(
-                    test,
-                    entry.caller,
-                    &entry.self_type,
-                    index
-                        .files()
-                        .get(&test.file)
-                        .map(|facts| facts.data().source.as_ref()),
-                    index,
-                )
             });
         // #8999: a plain inherent method entry is judged separately too, on
         // the same in-package terms. The receiver must be bound to the impl's
@@ -2106,6 +2216,26 @@ fn find_related_tests_with_candidates<'a>(
                             index,
                         ))
             });
+        // #5334: a spelled `Type::name(..)` call of an associated-function
+        // entry. In-package only, like the receiver routes; the call's own
+        // path must settle on the entry through the shared owner-call
+        // identity, and the test's type name must bind to the entry's type.
+        let calls_assoc_entry = !calls_helper_entry
+            && !calls_helper_method_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && assoc_entry_hops
+                .iter()
+                .any(|entry| test_calls_assoc_entry(test, entry, index));
+        // #5334: a bare call of a helper that lives in a sibling module file of
+        // the test's own integration-test crate and is the one name the file's
+        // lone glob import brings in.
+        let calls_module_helper_entry = !calls_helper_entry
+            && !property_only_owner_call
+            && test_in_owner_package
+            && module_helper_hops
+                .iter()
+                .any(|helper| module_helper::test_calls_module_helper(test, helper, index));
         // #9638: a receiver call of a method hop's caller (`v.grow(8)` for
         // `fn grow(&mut self, ..) { self.try_grow(..) }`). It does not ride
         // the free-call bypasses of `calls_helper_entry`: a receiver call has
@@ -2162,6 +2292,8 @@ fn find_related_tests_with_candidates<'a>(
                 || calls_trait_method_entry
                 || dispatches_to_helper_fmt_entry
                 || calls_helper_method_entry
+                || calls_assoc_entry
+                || calls_module_helper_entry
                 || hands_owner_path_to_helper
                 || reaches_owner_through_blanket_impl);
 
@@ -3262,6 +3394,19 @@ fn own_crate_qualified_entry_call(
     own_crate_qualified_entry_path(index, test, caller, call_line).is_some()
 }
 
+/// #20001: whether a workspace member's entry `caller` may relate its own
+/// tests to `owner`: only when both are items of one package. A chain that
+/// crosses into another member forwards no result this analysis reads, so
+/// relating the test would replace the named reach limit with a gap the test
+/// may already close. The root package's entries keep their existing reading.
+fn member_entry_shares_the_owners_package(
+    caller: &FunctionSummary,
+    owner: Option<&FunctionSummary>,
+) -> bool {
+    let package = package_prefix(&caller.file);
+    package.is_none() || owner.is_some_and(|owner| package_prefix(&owner.file) == package)
+}
+
 /// [`own_crate_qualified_entry_call`] with the established spelling: the
 /// `<crate>::<module path>::<entry>` path the call at `call_line` writes,
 /// which the helper-transfer entry pin (#9638) reads as the entry's operand.
@@ -3274,25 +3419,42 @@ pub(super) fn own_crate_qualified_entry_path(
     if !super::call_identity::under_tests_dir(&test.file)
         || path_is_absolute_form(&test.file)
         || path_is_absolute_form(&caller.file)
-        || package_prefix(&test.file).is_some()
-        || package_prefix(&caller.file).is_some()
+        || package_prefix(&test.file) != package_prefix(&caller.file)
     {
         return None;
     }
-    // The entry is an item of the root package's library: at the crate root,
+    // The entry is an item of its package's library: at the crate root,
     // or (#8999) in a `src/` file module or inline module whose path is read
     // from the layout with no `#[path]` remap in the package and no binary
-    // sharing the module.
+    // sharing the module. #20001: the package may be a workspace member, so
+    // the library root is that member's own `src/lib.rs`.
+    let caller_package = package_prefix(&caller.file);
+    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
     let composes_under_library_root =
         super::owner_pin::target_root(&caller.file, index, &BTreeSet::new())
-            .is_some_and(|root| root == Path::new("src/lib.rs"));
+            .is_some_and(|root| root == library_root);
     let module = super::call_identity::root_library_item_module_path(index, caller)
         .filter(|_| composes_under_library_root)?;
     let facts = index.files().get(&test.file)?;
     // The one identifier the package's library is imported as: `[lib] name`
     // when set, else the package name (hyphens folded). The package name is
-    // not a second spelling when `[lib] name` differs.
-    let crate_name = index.root_library_name.as_deref()?;
+    // not a second spelling when `[lib] name` differs. For the root package
+    // this is the root manifest's name; for a member it is the one import
+    // name the member's manifest gives this test (#20001).
+    let member_crate_name;
+    let crate_name = match &caller_package {
+        None => index.root_library_name.as_deref()?,
+        Some(_) => {
+            let names = index.member_crates.import_names(&test.file, &library_root);
+            match names.as_slice() {
+                [only] => {
+                    member_crate_name = only.clone();
+                    member_crate_name.as_str()
+                }
+                _ => return None,
+            }
+        }
+    };
     let masked_file = mask_comments_and_strings(&facts.source);
     let code_line = call_line
         .checked_sub(1)
@@ -3557,7 +3719,16 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
     crate_name: &str,
 ) -> bool {
     let normalized_test = normalize_path(file);
-    let test_segments: Vec<&str> = normalized_test.split('/').collect();
+    // #20001: read the shape package-relative, so a workspace member's
+    // `m/tests/<name>.rs` is a test-crate root just as the root package's is.
+    let package_relative = match package_prefix(file) {
+        Some(package) => normalized_test
+            .strip_prefix(&package)
+            .unwrap_or(&normalized_test)
+            .to_string(),
+        None => normalized_test.clone(),
+    };
+    let test_segments: Vec<&str> = package_relative.split('/').collect();
     is_test_crate_root_shape(&test_segments)
         && crate_name_unshadowed_in_file(index, file, body, crate_name)
 }
@@ -7647,6 +7818,69 @@ fn helper_borne_method_entry(
     })
 }
 
+/// The self type of the one standard `impl FromStr for T` whose `from_str` is
+/// `owner` (#5334), by the `str::parse` dispatch's standard-impl authority.
+pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
+    owner: &'a FunctionSummary,
+    index: &RustIndex,
+) -> Option<&'a str> {
+    parse_dispatch::sole_std_impl_type(owner, index)
+}
+
+/// #5334: whether `test` calls the associated-function `entry` as the spelled
+/// path `Type::name(..)`. The call is read by the shared owner-call identity
+/// ([`super::call_identity::text_calls_only_owner`]: a method site, a bare
+/// call and a path naming another impl all refuse), the type name must bind
+/// to the entry's data type in the test's scope, and the test must not rebind
+/// the type. A private entry is unreachable from an integration test.
+fn test_calls_assoc_entry(
+    test: &TestSummary,
+    entry: &AssocEntryHop<'_>,
+    index: &RustIndex,
+) -> bool {
+    if super::call_identity::is_plain_integration_test(index, test)
+        && super::call_identity::owner_is_private_to_its_crate(index, entry.caller)
+    {
+        return false;
+    }
+    spelled_assoc_call_binds_entry_type(test, entry.caller, &entry.identity, index)
+}
+
+/// #5334: `test` (or a helper read as one) holds a call fact of `entry` whose
+/// spelled path `Type::name(..)` settles on the entry through the shared
+/// owner-call identity, with the type name bound to the entry's data type in
+/// the test's scope and not rebound by the test.
+pub(in crate::analysis::classify) fn spelled_assoc_call_binds_entry_type(
+    test: &TestSummary,
+    entry: &FunctionSummary,
+    identity: &super::call_identity::OwnerCallIdentity,
+    index: &RustIndex,
+) -> bool {
+    let Some(self_type) = impl_self_type_name(&entry.id.0) else {
+        return false;
+    };
+    // The qualifier is the one type segment: `std::path::PathBuf::new()`
+    // beside an import of a workspace `PathBuf` names another function.
+    let spelled = test.calls.iter().any(|call| {
+        call.name == entry.name
+            && (test.start_line..=test.end_line).contains(&call.line)
+            && super::helper_transfer::call_spells_type_path(&call.text, &entry.name, &self_type)
+            && super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
+    });
+    spelled
+        && identity.binds_assoc_entry_type(test, index, &entry.name)
+        && !impl_identity_is_shadowed(
+            test,
+            entry,
+            &self_type,
+            index
+                .files()
+                .get(&test.file)
+                .map(|facts| facts.data().source.as_ref()),
+            index,
+        )
+}
+
 /// #16976: every call line of the test that names `entry` has its receivers
 /// typed as the entry's impl type by [`super::helper_transfer::receivers_are_entry_type`],
 /// and at least one such line exists.
@@ -8246,9 +8480,10 @@ fn assertion_calls_resolve(
     let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
         return false;
     };
+    let file_for_block_on = test_module_syntax(index, test);
     let mut matching = syntax
         .descendants()
-        .filter(|node| node_executes_in(node, function.syntax()))
+        .filter(|node| node_executes_in(node, function.syntax(), file_for_block_on.as_ref()))
         .filter_map(ast::MacroCall::cast)
         .filter(|call| {
             let offset = u32::from(call.syntax().text_range().start()) as usize;
@@ -8395,6 +8630,16 @@ pub(in crate::analysis::classify) fn assertion_has_closed_candidate_values(
     }) && candidate_seen
 }
 
+/// Syntax tree of the whole `test` file, for import-aware admission when a
+/// probe parses only the test function body as a fragment.
+pub(super) fn test_module_syntax(index: &RustIndex, test: &TestSummary) -> Option<SyntaxNode> {
+    index
+        .source_syntax
+        .get(index, &test.file)?
+        .tree()
+        .map(|tree| tree.syntax().clone())
+}
+
 /// Walk only syntax executed by the outer function. Item declarations,
 /// closures and async blocks do not execute their bodies by being declared.
 /// Even an invoked nested function stays unresolved here; its body cannot
@@ -8441,7 +8686,9 @@ fn function_calls_resolve(
     let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
         return false;
     };
-    let executable = |node: &SyntaxNode| node_executes_in(node, function.syntax());
+    let file_for_block_on = index.and_then(|index| test_module_syntax(index, test));
+    let executable =
+        |node: &SyntaxNode| node_executes_in(node, function.syntax(), file_for_block_on.as_ref());
     // #17528: a call inside a closure the test binds and then invokes by name
     // runs too. Only plain calls take this wider scope; assertion operands
     // keep the strict boundary below.
@@ -8459,6 +8706,7 @@ fn function_calls_resolve(
             node,
             function.syntax(),
             &callee_runs,
+            file_for_block_on.as_ref(),
         )
     };
     let binding_admitted = |call: &ast::MacroCall| {
@@ -8505,20 +8753,43 @@ fn function_calls_resolve(
                     &|call| executable(call.syntax()) && binding_admitted(call),
                     resolves,
                     &callee_runs,
+                    file_for_block_on.as_ref(),
                 )
         })
 }
 
 /// Both source and synthetic assertion trees obey the same execution boundary.
 /// Constructing an unpolled future does not execute calls in its body.
-pub(super) fn node_executes_in(node: &SyntaxNode, function: &SyntaxNode) -> bool {
+pub(super) fn node_executes_in(
+    node: &SyntaxNode,
+    function: &SyntaxNode,
+    file_for_block_on: Option<&SyntaxNode>,
+) -> bool {
+    let function_body = ast::Fn::cast(function.clone());
+    let admits_async_block = |block: &ast::BlockExpr| {
+        function_body.as_ref().is_some_and(|body| {
+            if let Some(file) = file_for_block_on {
+                crate::analysis::syntax::block_expr_scope_executes(block, body, file)
+            } else if let Some(file) = function.ancestors().last() {
+                crate::analysis::syntax::block_expr_scope_executes(block, body, &file)
+            } else {
+                false
+            }
+        })
+    };
     node.ancestors()
         .skip(1)
         .take_while(|scope| scope != function)
         .all(|scope| {
-            !ast::Item::can_cast(scope.kind())
-                && !ast::ClosureExpr::can_cast(scope.kind())
-                && ast::BlockExpr::cast(scope).is_none_or(|block| block.async_token().is_none())
+            if ast::Item::can_cast(scope.kind()) || ast::ClosureExpr::can_cast(scope.kind()) {
+                return false;
+            }
+            if let Some(block) = ast::BlockExpr::cast(scope)
+                && block.async_token().is_some()
+            {
+                return admits_async_block(&block);
+            }
+            true
         })
 }
 
@@ -8800,7 +9071,7 @@ fn assertion_arguments_resolve_with(
             }
         } else if syntax
             .descendants()
-            .filter(|node| node_executes_in(node, wrapper.syntax()))
+            .filter(|node| node_executes_in(node, wrapper.syntax(), None))
             .any(|node| resolves(node, Some(call.syntax())))
         {
             return true;
@@ -10178,6 +10449,9 @@ fn owner_call_relation_reason_gated(
                 test, owner_name, &impl_type, trait_name, index,
             )
         })
+        // #19634: `use demo::C as D; D::check(..)` names the owner's type
+        // through a renaming import whose spelled path settles on it.
+        || super::call_identity::renamed_type_call_names_owner(index, owner, test)
     {
         RelationReason::DirectOwnerCall
     } else {
@@ -10640,6 +10914,10 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
     }
 }
 
+/// How far [`primitive_name_in_type_position`] looks back for a `//` on the
+/// name's line (#20012).
+const LINE_COMMENT_LOOKBACK: usize = 1024;
+
 /// Whether an unqualified primitive-type spelling (`f32`) whose preceding
 /// text ends at `before` (whitespace skipped) and which ends at `after`
 /// stands where only a type can: a return type (`-> f32`), a cast target
@@ -10682,11 +10960,20 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
     if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
         return false;
     }
-    let head_line = head
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |newline| newline + 1);
-    if head[head_line..].windows(2).any(|pair| pair == b"//") {
+    // Look back over the name's own line for a `//`, at most
+    // `LINE_COMMENT_LOOKBACK` bytes: an unbounded scan made a one-line file
+    // quadratic in its length (#20012). A line longer than that keeps the
+    // naming, as a comment would.
+    let window_start = before
+        .min(bytes.len())
+        .saturating_sub(LINE_COMMENT_LOOKBACK);
+    let window = &head[window_start..];
+    let line_start = window.iter().rposition(|byte| *byte == b'\n');
+    if line_start.is_none() && window_start > 0 {
+        return false;
+    }
+    let line = &window[line_start.map_or(0, |newline| newline + 1)..];
+    if line.windows(2).any(|pair| pair == b"//") {
         return false;
     }
     // `f32::` reads as a path through the type only when a plain segment

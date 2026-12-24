@@ -313,6 +313,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         setup_receivers: Vec::new(),
         fixture_defs: Vec::new(),
         value_helpers: Vec::new(),
+        replacing_helpers: Vec::new(),
         parametrized: false,
         simple_literal_parametrize: false,
         direct_parametrized: Vec::new(),
@@ -325,6 +326,8 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
         constant_rebinding: Default::default(),
+        taken_exit: None,
+        collected_from: None,
         doctest_example: false,
     }
 }

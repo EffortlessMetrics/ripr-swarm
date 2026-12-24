@@ -430,18 +430,24 @@ fn boundary_evidence_from_test_calls(
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     // A constructor dunder is reached by building its class (#17850).
-    if rows.is_empty()
-        && let Some(source) = owner_source
-        && let Some(built) = constructor_rows::constructor_call_rows(
-            owner,
-            source,
-            &constants,
-            &strong_candidates(related_candidates, focus),
-        )
-        && !built.is_empty()
-    {
-        rows = built;
-        gaps = false;
+    let constructor_dunder = rows.is_empty()
+        && owner.owner_kind == Some(super::OwnerKind::Method)
+        && matches!(owner.name.as_str(), "__init__" | "__post_init__")
+        && !owner.class_path.is_empty();
+    let mut constructor_unread = false;
+    if constructor_dunder && let Some(source) = owner_source {
+        let strong = strong_candidates(related_candidates, focus);
+        match constructor_rows::constructor_call_rows(owner, source, &constants, &strong) {
+            Some(built) if !built.is_empty() => {
+                rows = built;
+                gaps = false;
+            }
+            // #19864: the tests build the class, but the rows cannot read
+            // what those builds pass (a base class, an input set left open).
+            // Falling back to the oracle verdict would credit a test whose
+            // inputs never reach the boundary, so no call is established.
+            _ => constructor_unread = !strong.is_empty(),
+        }
     }
     // A call the runner makes outside the related test bodies (module scope,
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
@@ -663,6 +669,18 @@ fn boundary_evidence_from_test_calls(
                 reason: format!(
                     "no strong related test call to `{}` binds a literal argument, and some pass inputs in a form static evidence cannot read (a `*args` unpack, a test local, a parametrize row naming a value), so no call is established to reach the changed boundary of `{condition}`",
                     owner.name
+                ),
+            });
+        }
+        if constructor_unread {
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::UnreadInput,
+                observed_calls: Default::default(),
+                discriminator: None,
+                observed_values,
+                reason: format!(
+                    "the related tests build `{}`, but static evidence cannot read the inputs those builds pass to `{}` (for example through a base class or a build it cannot follow), so no call is established to reach the changed boundary of `{condition}`",
+                    owner.class_path, owner.name
                 ),
             });
         }
@@ -1587,7 +1605,7 @@ fn list_or_unresolved(mut values: Vec<String>) -> String {
 /// The boolean condition of a changed predicate line: the control prefix
 /// (`if`/`elif`/`while`) and trailing `:` stripped, or the condition between
 /// ` if ` and ` else ` of a conditional expression.
-fn predicate_condition(line_text: &str) -> String {
+pub(super) fn predicate_condition(line_text: &str) -> String {
     if let Some(condition) = python_return_comparison(line_text) {
         return condition.to_string();
     }
@@ -1894,7 +1912,7 @@ fn literal_slice(operand: &str) -> Option<(&str, Option<i64>, Option<i64>)> {
 
 /// The name a gate operand reads from the call: the sliced name, or the
 /// operand itself.
-fn operand_name(operand: &str) -> &str {
+pub(super) fn operand_name(operand: &str) -> &str {
     literal_slice(operand).map_or(operand, |(name, _, _)| name)
 }
 
@@ -3383,6 +3401,27 @@ mod literals_equal_tests;
 #[cfg(test)]
 mod call_line_text_tests;
 
+/// The seed line without a trailing `#` comment. A `#` inside a quoted
+/// string (the `float("-inf")` seed) is not a comment.
+fn without_trailing_comment(line: &str) -> String {
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, ch) {
+            (Some(active), '\\') if active != '\'' => escaped = true,
+            (Some(active), ch) if ch == active => quote = None,
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '#') => return line[..index].trim_end().to_string(),
+            _ => {}
+        }
+    }
+    line.to_string()
+}
+
 /// A deliberately narrow unresolved case: an adjacent comparison change in
 /// the first statement of a loop, observed by one direct literal-sequence or literal-tuple value
 /// assertion. The loop element and accumulator are not owner arguments, so a
@@ -3537,12 +3576,15 @@ pub(super) fn unresolved_loop_list_boundary(
             if line == owner.start_line + 3 =>
         {
             let indent = indentation(definition);
+            // A trailing comment on the seed line does not change the seed.
+            let seed = without_trailing_comment(initial);
+            let seed = seed.trim();
             let seeded = if none_guarded {
                 // `best = None` takes the first element through the guard,
                 // then compares the rest exactly as the `xs[0]` forms do.
-                initial.trim() == format!("{right} = None")
+                seed == format!("{right} = None")
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
-            } else if initial.trim().starts_with(&format!("{right} = float(")) {
+            } else if seed.starts_with(&format!("{right} = float(")) {
                 // `best = float("-inf")` (`"inf"` for a minimum) takes the first
                 // finite element under either operator, then compares the rest
                 // exactly as the `xs[0]` forms do.
@@ -3555,11 +3597,9 @@ pub(super) fn unresolved_loop_list_boundary(
                     format!("{right} = float(\"{infinity}\")"),
                     format!("{right} = float('{infinity}')"),
                 ]
-                .contains(&initial.trim().to_string())
+                .contains(&seed.to_string())
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
-            } else if initial.trim().starts_with(&format!("{right} = "))
-                && initial.trim().ends_with("math.inf")
-            {
+            } else if seed.starts_with(&format!("{right} = ")) && seed.ends_with("math.inf") {
                 // `best = -math.inf` (`math.inf` for a minimum) is the same
                 // infinity once nothing in the module can rebind `math`.
                 let infinity = if new_op.starts_with('>') {
@@ -3567,11 +3607,23 @@ pub(super) fn unresolved_loop_list_boundary(
                 } else {
                     "math.inf"
                 };
-                initial.trim() == format!("{right} = {infinity}")
+                seed == format!("{right} = {infinity}")
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
                     && super::math_infinity::stdlib_math_unrebound(source)
+            } else if seed == format!("{right} = -inf") || seed == format!("{right} = inf") {
+                // `from math import inf` with `best = -inf` (`inf` for a
+                // minimum) is the same infinity once the import is the one
+                // plain stdlib binding and nothing rebinds `inf`.
+                let infinity = if new_op.starts_with('>') {
+                    "-inf"
+                } else {
+                    "inf"
+                };
+                seed == format!("{right} = {infinity}")
+                    && loop_line.trim() == format!("for {left} in {}:", parameter.name)
+                    && super::math_infinity::imported_math_inf_unrebound(source)
             } else {
-                initial.trim() == format!("{right} = {}[0]", parameter.name)
+                seed == format!("{right} = {}[0]", parameter.name)
                     // `for x in xs:` also visits `xs[0]` first; comparing it
                     // with itself keeps `best` or rebinds it to the same object.
                     && [

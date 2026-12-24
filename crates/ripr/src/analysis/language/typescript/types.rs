@@ -79,6 +79,12 @@ pub(crate) struct TypeScriptOwner {
     /// set on a top-level declaration whose export name the module binds to
     /// another value (#17992, `module.exports = { price: flat }`).
     pub(crate) commonjs_whole_function: bool,
+    /// Public export names the module binds to another value. A test that
+    /// imports one of these names does not reach the same-named declaration
+    /// unless blocked only by [`commonjs_whole_function`] would also cut
+    /// barrel and wrapper paths for an aliased local (#19408).
+    #[serde(default)]
+    pub(crate) rebound_export_slots: Vec<String>,
     /// `true` for a `ModuleFunction` owner whose declarator initializer is a
     /// call with a function-valued argument (`export const X =
     /// factory("X", (inst, def) => { ... })`). The callback body runs when the
@@ -199,6 +205,81 @@ pub(crate) struct TypeScriptBarrelReach {
     pub(crate) module: String,
 }
 
+/// One syntactic `vi.mock` / `jest.mock` registration discovered in a file.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TypeScriptMockRegistration {
+    pub(crate) specifier: String,
+    pub(crate) file: PathBuf,
+    pub(crate) line: usize,
+}
+
+impl TypeScriptMockRegistration {
+    pub(crate) fn new(specifier: impl Into<String>, file: PathBuf, line: usize) -> Self {
+        Self {
+            specifier: specifier.into(),
+            file,
+            line,
+        }
+    }
+
+    pub(crate) fn specifier(&self) -> &str {
+        &self.specifier
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_specifier(specifier: impl Into<String>) -> Self {
+        Self {
+            specifier: specifier.into(),
+            file: PathBuf::new(),
+            line: 0,
+        }
+    }
+}
+
+impl serde::Serialize for TypeScriptMockRegistration {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("TypeScriptMockRegistration", 3)?;
+        state.serialize_field("specifier", &self.specifier)?;
+        state.serialize_field("file", &self.file)?;
+        state.serialize_field("line", &self.line)?;
+        state.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TypeScriptMockRegistration {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Legacy(String),
+            Full {
+                specifier: String,
+                #[serde(default)]
+                file: PathBuf,
+                #[serde(default)]
+                line: usize,
+            },
+        }
+        match Wire::deserialize(deserializer)? {
+            Wire::Legacy(specifier) => Ok(Self {
+                specifier,
+                file: PathBuf::new(),
+                line: 0,
+            }),
+            Wire::Full {
+                specifier,
+                file,
+                line,
+            } => Ok(Self {
+                specifier,
+                file,
+                line,
+            }),
+        }
+    }
+}
+
 /// Test block extracted from a TypeScript / JavaScript test file.
 ///
 /// Covers syntax-first Jest/Vitest `test('name', fn)`, `it('name', fn)`,
@@ -220,13 +301,13 @@ pub(crate) struct TypeScriptTest {
     /// The original body remains available for snippets and oracle evidence.
     pub(crate) reach_body_text: Option<String>,
     pub(crate) assertions: Vec<TypeScriptAssertion>,
-    /// Module paths referenced by syntactic `vi.mock("...")` /
-    /// `jest.mock("...")` calls discovered at the top level of the
-    /// containing test file. Populated once per file and cloned into
-    /// every `TypeScriptTest` parsed from that file so the classifier
-    /// can surface the `mocked_module` static-limit without re-parsing.
-    /// Empty when no syntactic mock indirection is present.
-    pub(crate) mocks_in_file: Shared<String>,
+    /// Module mocks referenced by syntactic `vi.mock("...")` /
+    /// `jest.mock("...")` calls discovered in the containing test file
+    /// (or merged from a runner setup file). Populated once per file and
+    /// cloned into every `TypeScriptTest` parsed from that file so the
+    /// classifier can surface the `mocked_module` static-limit without
+    /// re-parsing. Empty when no syntactic mock indirection is present.
+    pub(crate) mocks_in_file: Shared<TypeScriptMockRegistration>,
     /// Runtime imports discovered at the top level of the containing test
     /// file. Used only to map relative named or namespace imports back to a
     /// source owner before considering alias calls related.
@@ -237,6 +318,9 @@ pub(crate) struct TypeScriptTest {
     /// Imported roots whose whole-file uses can rebind, mutate or escape
     /// their member value. Rule 15 cannot infer enum identity through them.
     pub(crate) unstable_member_roots_in_file: Shared<String>,
+    /// Named value imports whose uses preserve the identity of static methods.
+    #[serde(default)]
+    pub(crate) stable_static_class_imports: Shared<String>,
     /// Names the enclosing scopes bind for this test (declarations,
     /// `beforeEach`/`beforeAll` assignments, callback parameters), each
     /// resolved to its innermost scope. Used only to find receivers built
@@ -260,6 +344,8 @@ pub(crate) struct TypeScriptTest {
     /// per directly called member (#15923); read those through
     /// [`TypeScriptTest::namespace_member_calls_in_file`].
     /// Populated once per file by `extract_tests`.
+    /// Named imports whose namespace object retains its identity also carry
+    /// the `(local, member)` pairs they call directly (#18443).
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the
@@ -628,6 +714,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.type_only_import_locals);
         test.unstable_member_roots_in_file
             .share_with(&previous.unstable_member_roots_in_file);
+        test.stable_static_class_imports
+            .share_with(&previous.stable_static_class_imports);
         test.identity_helpers_in_file
             .share_with(&previous.identity_helpers_in_file);
         test.default_member_only_locals_in_file
