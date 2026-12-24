@@ -591,7 +591,9 @@ fn runtime_rewrite_blocks_only_the_written_method_of_the_written_class() -> Resu
 fn runtime_rewrite_reads_each_closure_file_once_for_every_class() -> Result<(), String> {
     // #20335: the scan covers every method owner of the workspace. Reading a
     // closure once per class held one parsed copy of up to 256 files per
-    // class and exhausted memory on a real repository.
+    // class and exhausted memory on a real repository. Two owner files of 40
+    // classes each share one closure of five files: five reads, not one per
+    // class and not one per owner file.
     let mut module = String::new();
     for index in 0..40 {
         module.push_str(&format!(
@@ -600,9 +602,10 @@ fn runtime_rewrite_reads_each_closure_file_once_for_every_class() -> Result<(), 
     }
     let sources = BTreeMap::from([
         (PathBuf::from("pkg/mod.py"), module.as_str()),
+        (PathBuf::from("pkg/twin.py"), module.as_str()),
         (
             PathBuf::from("pkg/__init__.py"),
-            "from . import sib, other\n",
+            "from . import mod, twin, sib, other\n",
         ),
         (
             PathBuf::from("pkg/sib.py"),
@@ -610,9 +613,28 @@ fn runtime_rewrite_reads_each_closure_file_once_for_every_class() -> Result<(), 
         ),
         (PathBuf::from("pkg/other.py"), "x = 1\n"),
     ]);
+    let mut owners = Vec::new();
+    for file in ["pkg/mod.py", "pkg/twin.py"] {
+        owners.extend(extract_owners(Path::new(file), module.as_str()));
+    }
     let before = closure_fact_reads();
-    assert_eq!(runtime_rewrite_blocked(&sources)?, ["C7.f"]);
-    assert_eq!(closure_fact_reads() - before, 4);
+    mark_repair_blocked_by_runtime_rewrite(&mut owners, &|path| sources.get(path).copied());
+    assert_eq!(closure_fact_reads() - before, 5);
+    // The alias is matched by name, so the twin file's same-named class is
+    // marked as well: over-refusing is the fail-closed side.
+    let marked: Vec<String> = owners
+        .iter()
+        .filter(|owner| owner.class_facts.repair_blocked_by_runtime_rewrite)
+        .map(|owner| {
+            format!(
+                "{}:{}.{}",
+                owner.file.display(),
+                owner.class_path,
+                owner.name
+            )
+        })
+        .collect();
+    assert_eq!(marked, ["pkg/mod.py:C7.f", "pkg/twin.py:C7.f"]);
     Ok(())
 }
 
