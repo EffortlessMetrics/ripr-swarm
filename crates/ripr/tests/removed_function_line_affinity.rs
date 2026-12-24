@@ -1,12 +1,18 @@
-//! End-to-end pin: a removed line of a function the diff removed is not
-//! related through an assertion that only spells one of its tokens (#20220).
+//! End-to-end pin: a removed line that sat inside a function body and has no
+//! owner in the current tree is not related through an assertion that only
+//! spells one of its tokens (#20220).
 //!
-//! Such a line has no owner in the current tree. An ownerless probe is how a
+//! The function was removed, whole or around a kept line. An ownerless probe is how a
 //! module-level item (a struct field, a constant's row) is read, and for
 //! those an assertion naming the item is how it is observed
 //! (`assertion_target_affinity` establishes reach). A line of a removed
 //! function was function-bodied: a test whose assertion calls a method of
 //! the same name (`"3".parse()`) never ran it.
+//!
+//! Recorded limit: a removed override of a trait's default method, pinned by
+//! a test that spells the override's expression, now reads as unreached. The
+//! token match was the only evidence, and it cannot tell that test from one
+//! that never ran the function.
 //!
 //! Seen on real mutants: a whole-body replacement of semver's `Deserialize`
 //! impls removed a local visitor's `string.parse().map_err(Error::custom)`,
@@ -94,6 +100,47 @@ index 26aefdb..2379023 100644
 -    visit(text)
 +    let _ = input;
 +    Ok(Default::default())
+"#;
+
+/// `visit` replaced by two items while its blank line stays as context, so
+/// its removed lines form two runs and the function is not removed whole.
+const SPLIT_LIB: &str = r#"use std::str::FromStr;
+
+#[derive(Debug, PartialEq, Default)]
+pub struct Version {
+    pub major: u32,
+}
+
+impl FromStr for Version {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        let major = text.parse::<u32>().map_err(|_| ())?;
+        Ok(Version { major })
+    }
+}
+
+pub fn keep_a() {}
+
+pub struct Marker;
+
+pub struct Other;
+
+pub fn keep_b() {}
+"#;
+
+const SPLIT_DIFF: &str = r#"diff --git a/src/lib.rs b/src/lib.rs
+index f7fe225..6a96274 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -19,2 +19 @@ pub fn keep_a() {}
+-fn visit(string: &str) -> Result<Version, ()> {
+-    let _n = 1;
++pub struct Marker;
+@@ -22,2 +21 @@ fn visit(string: &str) -> Result<Version, ()> {
+-    string.parse().map_err(drop)
+-}
++pub struct Other;
 "#;
 
 const PARSE_TEST: &str = r#"use demo::Version;
@@ -242,6 +289,12 @@ fn a_removed_nested_function_line_is_not_related_by_a_shared_method_name() -> Re
 fn a_removed_top_level_function_line_is_not_related_by_a_shared_method_name() -> Result<(), String>
 {
     removed_parse_line_is_not_credited(TOP_LEVEL_LIB, TOP_LEVEL_DIFF)
+}
+
+#[test]
+fn a_removed_function_split_by_a_kept_line_is_not_related_by_a_shared_method_name()
+-> Result<(), String> {
+    removed_parse_line_is_not_credited(SPLIT_LIB, SPLIT_DIFF)
 }
 
 #[test]
