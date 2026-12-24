@@ -24,7 +24,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_lib.rs:call_deletion:3c1f4033",
@@ -93,7 +93,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_lib.rs:return_value:14e206da",
@@ -161,7 +161,7 @@
 
       },
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:src_lib.rs:call_deletion:e24e8dec",

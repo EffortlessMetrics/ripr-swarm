@@ -24,7 +24,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_traits.rs:predicate:f881595c",

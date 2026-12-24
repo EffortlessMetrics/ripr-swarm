@@ -67,3 +67,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_public_method_helper_reach (7)
+
+Reason:
+RIPR-SPEC-0152: check JSON severity carries the shared effective severity (#17794)
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`

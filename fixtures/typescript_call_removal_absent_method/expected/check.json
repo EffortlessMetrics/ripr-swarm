@@ -14,7 +14,7 @@
       "id": "probe:src_audit.ts:typescript_preview:a853f862",
       "canonical_gap_id": "gap:typescript:typescript_preview:a853f862",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},

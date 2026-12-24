@@ -13,7 +13,7 @@
     {
       "id": "probe:src_m.ts:typescript_preview:a1a2cc39",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
