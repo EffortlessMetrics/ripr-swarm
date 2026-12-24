@@ -770,6 +770,30 @@ pub(super) fn star_export_names(owners: &[PythonOwner]) -> HashSet<&str> {
         .collect()
 }
 
+/// The top-level statements that bind `__all__` alone to a literal list or
+/// tuple of strings, or add one, and the names it lists after the last of
+/// them. None when the declaration is anything else ([`all_declaration_of`]).
+pub(super) fn literal_export_statements(body: &[Stmt]) -> Option<(Vec<&Stmt>, Vec<String>)> {
+    let AllDeclaration::Names(names) = all_declaration_of(body) else {
+        return None;
+    };
+    let mut statements = Vec::new();
+    for stmt in body {
+        match stmt {
+            Stmt::Assign(assign) if assign.targets.iter().any(is_all_name) => {
+                if assign.targets.len() != 1 {
+                    return None;
+                }
+            }
+            Stmt::AnnAssign(assign) if is_all_name(&assign.target) => {}
+            Stmt::AugAssign(assign) if is_all_name(&assign.target) => {}
+            _ => continue,
+        }
+        statements.push(stmt);
+    }
+    Some((statements, names))
+}
+
 fn all_declaration_of(body: &[Stmt]) -> AllDeclaration {
     let mut declaration = AllDeclaration::Absent;
     for stmt in body {

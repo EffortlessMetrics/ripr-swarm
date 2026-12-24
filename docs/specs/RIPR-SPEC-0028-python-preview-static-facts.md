@@ -1726,6 +1726,15 @@ It must derive this from AST string-expression spans in both source versions,
 not from triple-quote text alone. Assigned strings, f-strings, and a behavioral
 line replaced by a newly introduced docstring remain analyzable.
 
+A line of a module's `__all__` is read the same way when the edit only lists
+more names (#20256). On both sides every `__all__` binding must be a top-level
+literal list or tuple of strings, or a `+=` of one, on lines of its own; every
+old name must still be listed after the last of them; and the file may not name `__all__` anywhere
+else, comments and strings included, because code that reads the list can act
+on a new entry. A removed or renamed entry, a computed list, and the first
+`__all__` of a file that already had code keep their findings, since each can
+change what `from module import *` binds.
+
 The adapter must not emit a probe for the one-line `def` header of a new
 function (no removed counterpart) whose body holds another added behavior
 line: the body lines carry its behavior. A header with a default value, a
