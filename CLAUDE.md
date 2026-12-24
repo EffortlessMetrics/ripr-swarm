@@ -560,6 +560,16 @@ cargo xtask check-user-text
 Do not claim a gate passed when it did not run, timed out, or consumed zero
 subjects.
 
+Before applying `merge-ready`, dispatch the hosted pre-queue check on the pushed
+branch and wait for its `Focused tests result`:
+`gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches -f ref=<branch>`.
+With no inputs it runs the tests the branch touches, rustfmt, the queue's Clippy
+commands and goldens ([Focused tests before enqueue](docs/MERGE_FLOW.md#focused-tests-before-enqueue)).
+The PR-level Result runs no product check, so without this run the merge queue
+is the first place the change compiles its tests; 67 of about 80 queue breakers
+in one week had skipped it (#19956). Record the run link and head SHA in the PR.
+It is development evidence, not qualification or merge authority.
+
 ## PR convergence
 
 Use `.claude/skills/finish-pr/SKILL.md` for publication, review repair, CI,

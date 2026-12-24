@@ -252,28 +252,65 @@ readback. No resident polling worker is needed while native CI owns the wait.
 
 ### Focused tests before enqueue
 
-The `ripr` lib test does not build in a 15 GB cloud session container, so a
-change that touches it can otherwise reach the merge queue with its unit tests
-never run. A failing test there ejects the entry and rebuilds every entry behind
-it. Before the final review and enqueue, run the tests the change touches on a
-GitHub-hosted runner with the manual `Focused Tests` workflow
-(`focused-tests.yml`) on the pushed branch:
+The `ripr` lib test does not build in a 15 GB cloud session container, and its
+strict Clippy unit does not fit there either, so a change can otherwise reach
+the merge queue with its unit tests and lints never run. A failure there ejects
+the entry and rebuilds every entry behind it. Between 2026-12-17 and 2026-12-24,
+67 of about 80 pull requests that broke a queue group had run no hosted check
+first (#19956). Before the final review and before applying `merge-ready`, run
+the pre-queue check on the pushed branch with the manual `Focused Tests`
+workflow (`focused-tests.yml`). One command, no inputs:
+
+```bash
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
+  -f ref=<branch>
+```
+
+The default filter is `touched`. It reads the paths the branch changed since its
+merge base with `main` and selects from them (`cargo policy focused-selection`):
+
+| The branch changes | The run executes |
+| --- | --- |
+| `crates/ripr/**` outside `tests/`, or `crates/ripr-contract/**` | every `ripr` library unit test |
+| `crates/ripr/tests/<name>.rs` or `crates/ripr/tests/<name>/**` | that integration test binary only |
+| `xtask/**` | every `xtask` test |
+| `tools/repo-policy/**` | every `repo-policy` test |
+| `.github/**` or `policy/**` | every `xtask` and `repo-policy` test |
+| root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | all of the above |
+
+With `touched`, the `Focused checks` job also runs `cargo fmt --check`, the
+queue's three Clippy commands and, when `crates/ripr/**`, `crates/ripr-contract/**`
+or `fixtures/**` changed, `cargo xtask goldens check-with-fixtures`. Each of
+those steps runs even when an earlier one failed, so one dispatch reports every
+class. A typical product change costs about 40 runner minutes and finishes in
+about 20. What `touched` does not run: an existing integration test that a
+library change breaks, a change under shared test support
+(`crates/ripr/tests/common`, `support`, `fixtures`, `data`; the selection step
+prints those paths as `unmapped`), the editor suite, and anything that depends
+on entries queued ahead. It checks the branch head as pushed, so merge `main`
+first when the branch is behind. Widen with an explicit filterset when the
+change calls for it:
 
 ```bash
 gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
   -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
 ```
 
-`packages` is a space-separated list of workspace packages (default `ripr`), and
-`filter` is a nextest filterset (default `all()`). The run has two jobs: `lib`
+`packages` is a space-separated list of workspace packages (default `ripr`; not
+read by `touched`), and `filter` is `touched` or a nextest filterset (`all()`
+runs every test of the packages and costs about as much as the queue's own two
+shards). `checks` is `auto` (the checks job runs with `touched` only), `yes` or
+`no`. The test run has two jobs: `lib`
 builds only the library unit tests and runs the filter's `kind(lib)` tests, and
 `other` builds every target and runs the rest. One job for both stopped fitting
 its time limit (#19693). When a filter can match on one side only, add
 `-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
 the `lib` job skips a named package that has no library target, such as
 `xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
-in any job fails the `Focused tests result` job rather than passing, and that
-job is the one verdict to cite. Read the run with
+in any job fails the `Focused tests result` job rather than passing (`touched`
+may select no test, for a prose-only branch), and that job is the one verdict to
+cite: it also fails when the checks job failed. Record the run link and its
+`head_sha` in the pull request. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
 `head_sha` is the head you will enqueue. The branch must contain the workflow
 file, so a branch cut before it landed merges main first. This run is

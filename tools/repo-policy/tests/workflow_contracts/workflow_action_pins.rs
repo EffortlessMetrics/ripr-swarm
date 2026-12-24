@@ -9,7 +9,7 @@
 //! intentionally retain a floating stable compiler setup.
 //!
 //! #18470: repo-wide registration point. `compiler_setups_use_the_build_pin_or_a_named_exception`
-//! also asserts one literal totals triple `[69, 1, 2]`: 69 owned-build setups
+//! also asserts one literal totals triple `[70, 1, 2]`: 70 owned-build setups
 //! (the reviewed build pin above), one source MSRV setup, and two intentional
 //! stable controls. That literal is the only place a new workflow's setup is
 //! registered repo-wide. Adding a correctly pinned owned-build setup to any
@@ -116,13 +116,14 @@ const PINS: &[Pin] = &[
     ),
     (
         // #18716: this lane previously installed the compiler with a raw
-        // rustup run block, invisible to this inventory.
+        // rustup run block, invisible to this inventory. #19956 added the
+        // checks job's setup.
         "focused-tests.yml",
         "dtolnay/rust-toolchain",
         "v1",
         "683b588c487a69d01f6c6ddf40f036ff682cc2c8",
         Some("toolchain: 1.100.0"),
-        1,
+        2,
     ),
     (
         "future-clippy.yml",
@@ -456,8 +457,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 57,
-        "57 reviewed action steps retain their explicit selections"
+        total, 58,
+        "58 reviewed action steps retain their explicit selections"
     );
     Ok(())
 }
@@ -473,7 +474,7 @@ const REGISTERED_PER_FILE_COUNTS: &[(&str, [usize; 3])] = &[
     ("dx-scoreboard.yml", [1, 0, 0]),
     ("first-run-archive.yml", [1, 0, 0]),
     ("first-run-install.yml", [2, 0, 0]),
-    ("focused-tests.yml", [1, 0, 0]),
+    ("focused-tests.yml", [2, 0, 0]),
     ("future-clippy.yml", [1, 0, 1]),
     ("fuzz.yml", [1, 0, 0]),
     ("goldens-rebless.yml", [1, 0, 0]),
@@ -659,8 +660,8 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
         )
         .collect();
     assert!(
-        totals == [69, 1, 2] && changed.is_empty(),
-        "owned-build setup totals changed: expected [69, 1, 2] (69 owned-build setups, one source MSRV, two intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
+        totals == [70, 1, 2] && changed.is_empty(),
+        "owned-build setup totals changed: expected [70, 1, 2] (70 owned-build setups, one source MSRV, two intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
     );
     Ok(())
 }

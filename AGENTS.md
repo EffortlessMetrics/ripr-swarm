@@ -413,6 +413,16 @@ features, selected/executed/ignored subjects, artifacts and identity; Cargo test
 and nextest are not interchangeable by assertion. `check-pr` is non-release
 proof. Package/readiness, candidate qualification and publication are separate.
 
+Before applying `merge-ready`, dispatch the hosted pre-queue check on the pushed
+branch and wait for its `Focused tests result`:
+`gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches -f ref=<branch>`.
+With no inputs it runs the tests the branch touches, rustfmt, the queue's Clippy
+commands and goldens ([Focused tests before enqueue](docs/MERGE_FLOW.md#focused-tests-before-enqueue)).
+The PR-level Result runs no product check, so without this run the merge queue
+is the first place the change compiles its tests; 67 of about 80 queue breakers
+in one week had skipped it (#19956). Record the run link and head SHA in the PR.
+It is development evidence, not qualification or merge authority.
+
 For analyzer changes, work fixture-first and measure golden blast radius with
 `goldens check` and `dogfood`. Challenge goldens and self-confirming oracles with
 an independent invariant/corpus and a known-wrong/removal control. A setup or

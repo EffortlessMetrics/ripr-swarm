@@ -1,5 +1,5 @@
 name: Focused Tests
-run-name: ${{ format('Focused tests {0} [{1}] {2} ({3})', github.ref_name, inputs.packages, inputs.filter, inputs.legs) }}
+run-name: ${{ format('Focused tests {0} [{1}] {2} ({3})', github.ref_name, inputs.filter == 'touched' && 'selected' || inputs.packages, inputs.filter, inputs.legs) }}
 
 # Pre-enqueue focused test run on a GitHub-hosted runner (#17438).
 #
@@ -25,6 +25,18 @@ run-name: ${{ format('Focused tests {0} [{1}] {2} ({3})', github.ref_name, input
 # refuses `--lib` for it (#19774); with `legs=lib` and no library package
 # left, the leg fails. A name the metadata cannot settle is passed to Cargo.
 #
+# The default filter, `touched`, is the pre-queue check (#19956): a dispatch
+# with only `ref` reads the paths the branch changed since its merge base with
+# `main` and lets `cargo policy focused-selection` choose the invocations. A
+# `ripr` library change runs every library unit test; an edited integration
+# test runs its own binary; `xtask`, `tools/repo-policy`, `.github` and
+# `policy` changes run the automation packages that pin them. `packages` is
+# not read then. With `touched` the `Focused checks` job also runs rustfmt,
+# the queue's three Clippy commands and, when the change can move one, the
+# golden and fixture contracts; `checks` turns that job on or off for any
+# filter. Of about 80 pull requests that broke a queue group between
+# 2026-12-17 and 2026-12-24, 67 had run no hosted check first.
+#
 # It is manual development evidence only. It is not qualification, it is not a
 # required check, it never saves a cache, and nothing reads its result as merge
 # authority; `Ripr Rust Small Result` in the merge queue stays the proof of record.
@@ -37,9 +49,9 @@ on:
         default: ripr
         type: string
       filter:
-        description: nextest filterset passed to -E (for example `test(/lsp::/)` or `kind(lib)`); `all()` runs every test of the packages.
+        description: "`touched` selects tests from the paths the branch changed and ignores `packages`. Otherwise a nextest filterset passed to -E (for example `test(/lsp::/)`); `all()` runs every test of the packages."
         required: true
-        default: all()
+        default: touched
         type: string
       legs:
         description: Target groups to run. `lib` is the library unit tests, `other` is the binary and integration tests.
@@ -50,12 +62,21 @@ on:
           - both
           - lib
           - other
+      checks:
+        description: Run rustfmt, the queue's Clippy commands and (when the change can move them) the golden and fixture contracts. `auto` runs them with the `touched` filter only.
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - "yes"
+          - "no"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.filter }}-${{ inputs.legs }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.filter }}-${{ inputs.legs }}-${{ inputs.checks }}
   cancel-in-progress: true
 
 jobs:
@@ -155,10 +176,47 @@ jobs:
           fi
           free -m
 
+      # `touched` (#19956): the changed paths since the merge base with `main`
+      # go to the product-independent policy tool, which prints this leg's
+      # Cargo invocations as step outputs. Both legs compute the same selection.
+      - name: Select the tests the branch touches
+        id: touched
+        if: inputs.filter == 'touched'
+        env:
+          CARGO_BUILD_JOBS: "3"
+          RUSTUP_AUTO_INSTALL: "0"
+        run: |
+          set -o pipefail
+          base="$(git merge-base origin/main HEAD)"
+          git diff --name-only "$base" HEAD | cargo run --locked --quiet -p repo-policy -- focused-selection | tee -a "$GITHUB_OUTPUT"
+
+      # One nextest invocation per selected package group. Every invocation
+      # runs even when an earlier one failed, and one that finds no test fails.
+      - name: Run the tests the branch touches
+        if: inputs.filter == 'touched'
+        timeout-minutes: 70
+        env:
+          CARGO_BUILD_JOBS: "3"
+          RUSTUP_AUTO_INSTALL: "0"
+          NEXTEST_NO_TESTS: fail
+          LEG: ${{ matrix.leg }}
+          RUNS: ${{ matrix.leg == 'lib' && steps.touched.outputs.lib || steps.touched.outputs.other }}
+        run: |
+          { echo "### Focused tests, $LEG targets the branch touches (not qualification)"; echo "commit: $(git rev-parse HEAD)"; echo "selection: \`${RUNS:-none}\`"; } >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$RUNS" ] || { echo "::notice::the branch changes nothing the $LEG leg tests"; exit 0; }
+          IFS=';' read -ra runs <<< "$RUNS"
+          failed=0
+          for run in "${runs[@]}"; do
+            read -ra args <<< "$run"
+            cargo nextest run --locked --profile ci --no-fail-fast "${args[@]}" || failed=1
+          done
+          exit "$failed"
+
       # Inputs reach the shell only as environment values. Package names are
       # checked against the Cargo name grammar and passed as separate arguments;
       # the filter is one quoted argument that nextest parses itself.
       - name: Run the selected tests
+        if: inputs.filter != 'touched'
         timeout-minutes: 70
         env:
           CARGO_BUILD_JOBS: "3"
@@ -194,11 +252,120 @@ jobs:
         run: |
           if grep -qs '<testcase' target/nextest/ci/junit.xml; then echo "${LEG}_selected=yes" >> "$GITHUB_OUTPUT"; fi
 
-  # One verdict for the dispatch: every leg passed, and the filter selected at
-  # least one test somewhere. A filter that matches no test at all fails here.
+  # The queue's cheap gates on the branch head (#19956): rustfmt, the three
+  # Clippy commands of rust-gates.yml (a repo-policy test keeps the command
+  # lines equal) and the golden and fixture contracts. Later steps still run
+  # after an earlier one fails, so one dispatch reports every class.
+  focused-checks:
+    name: Focused checks (format, Clippy, goldens)
+    if: inputs.checks == 'yes' || (inputs.checks == 'auto' && inputs.filter == 'touched')
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Isolate hosted Rust toolchain
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
+        id: rust_toolchain
+
+      - name: Verify hosted Rust toolchain
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
+
+      # Needs no build, so an unformatted branch fails within the first minute.
+      - name: Formatting
+        env:
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo fmt --check
+
+      # Read-only use of the required gates' dependency cache; a miss builds cold.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
+          save-if: false
+
+      - name: Prepare locked owner-return fixture dependencies
+        if: ${{ !cancelled() }}
+        env:
+          RUSTUP_AUTO_INSTALL: "0"
+        run: |
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
+
+      # The same bounded swap recipe as rust-gates.yml (#15935): the lint of
+      # the `ripr` lib test unit peaks near the runner's 16 GB.
+      - name: Add swap headroom for the lint builds
+        if: ${{ !cancelled() }}
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the lint builds run without extra headroom (#15935)"
+          fi
+          free -m
+
+      - name: Strict all-features ripr Clippy
+        if: ${{ !cancelled() }}
+        env:
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo clippy -p ripr --all-targets --all-features -- -D warnings
+
+      - name: Strict workspace Clippy
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_BUILD_JOBS: "3"
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Strict Rust-only ripr library Clippy
+        if: ${{ !cancelled() }}
+        env:
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings
+
+      - name: Select the contracts the branch touches
+        id: touched
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_BUILD_JOBS: "3"
+          RUSTUP_AUTO_INSTALL: "0"
+        run: |
+          set -o pipefail
+          base="$(git merge-base origin/main HEAD)"
+          git diff --name-only "$base" HEAD | cargo run --locked --quiet -p repo-policy -- focused-selection | tee -a "$GITHUB_OUTPUT"
+
+      # The queue's goldens command, on the branch head as pushed. A branch
+      # behind `main` can still drift in the queue; merge `main` first.
+      - name: Golden and fixture contracts
+        if: ${{ !cancelled() && steps.touched.outputs.goldens == 'yes' }}
+        env:
+          CARGO_BUILD_JOBS: "3"
+          RUSTUP_AUTO_INSTALL: "0"
+        run: cargo xtask goldens check-with-fixtures
+
+  # One verdict for the dispatch: every leg and the checks job passed, and a
+  # filterset selected at least one test somewhere. A filterset that matches
+  # no test at all fails here; `touched` may select none (a prose-only branch).
   focused-tests-result:
     name: Focused tests result
-    needs: focused-tests
+    needs: [focused-tests, focused-checks]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -206,8 +373,11 @@ jobs:
       - name: Check the legs
         env:
           LEGS_RESULT: ${{ needs.focused-tests.result }}
+          CHECKS_RESULT: ${{ needs.focused-checks.result }}
+          FILTER: ${{ inputs.filter }}
           SELECTED: ${{ needs.focused-tests.outputs.lib_selected }}${{ needs.focused-tests.outputs.other_selected }}
         run: |
-          echo "legs: $LEGS_RESULT; a leg ran a test: ${SELECTED:-no}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "legs: $LEGS_RESULT; checks: $CHECKS_RESULT; a leg ran a test: ${SELECTED:-no}" | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$LEGS_RESULT" = success ] || { echo "::error::a focused test leg did not pass"; exit 1; }
-          [ -n "$SELECTED" ] || { echo "::error::the filter selected no test in any leg"; exit 1; }
+          [ "$CHECKS_RESULT" = success ] || [ "$CHECKS_RESULT" = skipped ] || { echo "::error::the focused checks job did not pass"; exit 1; }
+          [ -n "$SELECTED" ] || [ "$FILTER" = touched ] || { echo "::error::the filter selected no test in any leg"; exit 1; }
