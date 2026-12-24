@@ -933,8 +933,6 @@ fn split_args(value: &str) -> Option<Vec<String>> {
 /// The pytest options of one configuration section that decide collection.
 #[derive(Default)]
 struct IniRules {
-    /// The fixture registry can be changed by a configured pytest plugin.
-    configures_plugins: bool,
     python_files: Option<Vec<String>>,
     python_classes: Option<Vec<String>>,
     python_functions: Option<Vec<String>>,
@@ -949,6 +947,8 @@ struct IniRules {
     /// `addopts` contains `--runxfail`: an `xfail` mark is ignored and the
     /// test reports like any other (#17845 review).
     runxfail: bool,
+    /// The fixture registry can be changed by a configured pytest plugin.
+    configures_plugins: bool,
 }
 
 impl IniRules {
@@ -1033,11 +1033,11 @@ impl IniRules {
     }
 
     fn scan_addopts(&mut self, words: &[String]) {
+        self.configures_plugins |= words.iter().any(|word| word.starts_with("-p"));
         let mut index = 0;
         while index < words.len() {
             let word = &words[index];
             index += 1;
-            self.configures_plugins |= word.starts_with("-p");
             if let Some(long) = word.strip_prefix("--") {
                 let (name, inline) = match long.split_once('=') {
                     Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
