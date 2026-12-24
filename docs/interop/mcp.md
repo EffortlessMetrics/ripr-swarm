@@ -1128,8 +1128,10 @@ cancelled              superseded          attempt_invalid
 seam_not_found         policy_omitted      witness_unavailable
 identity_unnameable    budget_overflow     incomplete_inventory
 owner_opt_out          invalid_argument    stale_inventory
-id_ambiguous
 ```
+
+A `resources/read` of a gap, limitation or repair-card URI can also answer
+`id_ambiguous`, which is not in the tools' `outputSchema` `code` enum.
 
 Before the first successful refresh the evidence tools fail with
 `no_snapshot` and the repair-attempt / receipt reads fail with
