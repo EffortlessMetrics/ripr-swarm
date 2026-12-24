@@ -408,6 +408,11 @@ pin, including when the numeric model is unestablished.
   `weakly_exposed`) and
   `fixtures/rust_closure_adaptor_tail_boundary_on_boundary_control`
   (keeps `exposed`) in the evidence-promotion honesty corpus.
+- Rule 2 through a turbofish owner call (#15555), end to end in the same
+  corpus: `fixtures/rust_turbofish_empty_walk_no_promote` (an empty slice
+  stays `weakly_exposed`) and
+  `fixtures/rust_turbofish_walk_on_boundary_control` (an element on the
+  boundary keeps `exposed`).
 - `crates/ripr/tests/pinned_shape_limit.rs`: rule 4's credited pin and its
   keeping controls (branch or short circuit in the closure, unqualified
   path, `unwrap_or`, an operator on the join).
