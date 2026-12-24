@@ -4531,6 +4531,9 @@ fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), Str
         status_text
             .contains("strengthening the assertion of the test you added (`tests/pricing.rs`)")
             && status_text.contains("leaving the existing tests unchanged")
+            // #20247: the intended value, and a report on a mismatch.
+            && status_text.contains("the exact value the change is meant to produce")
+            && status_text.contains("report it instead of asserting it")
             && status_text.contains("--base <commit before your source change>")
             && !status_text.contains("the oracle of the related test"),
         "{status_text}"
