@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/suite_factory_tests.rs::callback_parameter_wrappers_preserve_proven_registrations",
+  "crates/ripr/src/analysis/language/typescript/tests/suite_factory_tests.rs::callback_parameter_wrapper_with_custom_assertions_keeps_only_reach",
+  "crates/ripr/src/analysis/language/typescript/tests/suite_factory_tests.rs::callback_parameter_wrappers_require_active_body_forwarding",
+  "crates/ripr/src/analysis/language/typescript/tests/suite_factory_tests.rs::callback_wrapper_decides_a_literal_title_skip_guard_per_call",
+  "crates/ripr/src/analysis/language/typescript/tests/suite_factory_tests.rs::callback_wrapper_refuses_a_skip_guard_it_cannot_decide",
+  "crates/ripr/src/analysis/language/typescript/tests/suite_factory_tests.rs::a_unicode_escape_inside_a_literal_does_not_stop_expansion",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/suite_factory/callback_wrapper.rs",
+  "crates/ripr/src/analysis/language/typescript/suite_factory.rs",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+]

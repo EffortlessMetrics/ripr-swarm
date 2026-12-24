@@ -1,0 +1,17 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::a_require_of_a_class_name_the_module_does_not_export_is_not_related",
+  "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::a_require_of_an_exported_class_name_stays_related",
+  "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::a_module_with_unreadable_exports_keeps_the_relation",
+  "crates/ripr/src/analysis/language/typescript/tests/unexported_class_import_tests.rs::barrel_rewrites_defaults_and_competing_bindings_keep_their_relations",
+  "crates/ripr/src/analysis/language/typescript/fact_store/tests.rs::schema_version_pins_ast_probe_shape_facts",
+  "fixtures/javascript_jest_cjs_unexported_class",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+  "crates/ripr/src/analysis/language/typescript/commonjs_reexports.rs",
+  "crates/ripr/src/analysis/language/typescript/fact_store.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/mod.rs",
+]

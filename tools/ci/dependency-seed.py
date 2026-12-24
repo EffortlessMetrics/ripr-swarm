@@ -33,7 +33,7 @@ SPEC = importlib.util.spec_from_file_location(
     "native_qualification", Path(__file__).with_name("main-qualification.py"))
 NATIVE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(NATIVE)
-SCHEMA = "ripr-shard-deps-v1"
+SCHEMA = "ripr-shard-deps-v2"
 SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 ARCHIVE_LIMIT = 512 * 1024 * 1024
 # The upload wraps these two fixed-name files in ZIP. Reserve a conservative
@@ -81,6 +81,14 @@ class SeedPayloadRejected(ValueError):
 
 class SeedValidationError(ValueError):
     """An explicit format, integrity or identity guard rejected its input."""
+
+
+class SeedProducerSuperseded(SeedValidationError):
+    def __init__(self, artifact_id, run_id, anchor, current_anchor, identity_matches):
+        super().__init__("producer_superseded_after_download")
+        self.recheck = {"artifact_id": artifact_id, "run_id": run_id,
+                        "main_anchor_before": anchor, "main_anchor_after": current_anchor,
+                        "run_identity_matches": identity_matches, "main_anchor_matches": current_anchor == anchor}
 
 
 class SeedTimeBudgetExceeded(ValueError):
@@ -145,7 +153,7 @@ def relative_member(name):
     require(not path.is_absolute() and str(path) == name
             and all(part not in {"", ".", ".."} for part in path.parts), "unsafe_member_path")
     require(len(path.parts) >= 3 and path.parts[0] == "debug"
-            and path.parts[1] in {"deps", ".fingerprint", "build"}, "outside_dependency_roots")
+            and path.parts[1] == "build", "outside_dependency_roots")
     return path
 
 
@@ -167,8 +175,9 @@ def compatibility(root, environment=None):
     require(not any(env.get(key) for key in INDIRECT_TOOLS), "unsupported_compiler_indirection")
     rustc = command(["rustc", "-vV"], root, environment=env).decode()
     cargo = command(["cargo", "-vV"], root, environment=env).decode()
-    require("\nrelease: 1.95.0\n" in rustc and "\nhost: x86_64-unknown-linux-gnu\n" in rustc
-            and cargo.startswith("cargo 1.95.0 "), "unsupported_compiler_layout")
+    # The member selector reads Cargo 1.100's unit-directory layout only.
+    require("\nrelease: 1.100.0\n" in rustc and "\nhost: x86_64-unknown-linux-gnu\n" in rustc
+            and cargo.startswith("cargo 1.100.0 "), "unsupported_compiler_layout")
     files = command([
         "git", "ls-files", "-z", "--", "Cargo.toml", "Cargo.lock", "rust-toolchain",
         "rust-toolchain.toml", ".cargo/config", ".cargo/config.toml",
@@ -415,11 +424,17 @@ def select_members(target, metadata, messages, cargo_home):
                 add(member, owner)
 
     def unit(path, package, owner):
-        require(path.parent == target / "debug" / "build", "outside_build_units")
-        require(re.fullmatch(re.escape(package["name"]) + r"-[0-9a-f]{16}", path.name),
-                "unsupported_build_unit")
+        # Cargo 1.100 keeps each unit's fingerprint, out and run state under
+        # debug/build/<package>/<unit hash>/; there is no deps/.fingerprint split.
+        require(path.parent == target / "debug" / "build" / package["name"], "outside_build_units")
+        require(re.fullmatch(r"[0-9a-f]{16}", path.name), "unsupported_build_unit")
         directory(path, owner)
-        directory(target / "debug" / ".fingerprint" / path.name, owner)
+        return path.name
+
+    def produced(filename):
+        path = Path(filename)
+        require(path.parent.name == "out", "unsupported_unit_output")
+        return path
 
     for row in messages:
         owner = row.get("package_id")
@@ -438,27 +453,23 @@ def select_members(target, metadata, messages, cargo_home):
                     "unknown_package_target")
             kinds = set(artifact_target["kind"])
             if kinds == {"custom-build"}:
-                files = [Path(name) for name in row["filenames"]]
-                require(files and all(path.name == "build-script-build" for path in files)
+                files = [produced(name) for name in row["filenames"]]
+                require(files and all(path.name == "build_script_build" for path in files)
                         and len({path.parent for path in files}) == 1, "unsupported_build_executable")
-                unit(files[0].parent, package, owner)
+                unit(files[0].parent.parent, package, owner)
             elif kinds <= LIB_KINDS and kinds and row.get("profile", {}).get("test") is False:
                 name = artifact_target["name"].replace("-", "_")
+                files = [produced(filename) for filename in row["filenames"]]
+                require(files and len({path.parent for path in files}) == 1, "ambiguous_library_unit")
                 hashes = set()
-                for filename in row["filenames"]:
-                    path = Path(filename)
-                    require(path.parent == target / "debug" / "deps", "outside_library_units")
+                for path in files:
                     match = re.fullmatch(r"(?:lib)?" + re.escape(name)
                                          + r"-([0-9a-f]{16})\.(?:rlib|rmeta|so|a)", path.name)
                     require(match is not None, "unsupported_library_unit")
                     hashes.add(match[1])
                 require(len(hashes) == 1, "ambiguous_library_hash")
-                hash_value = next(iter(hashes))
-                for path in (target / "debug" / "deps").iterdir():
-                    if re.fullmatch(r"(?:lib)?" + re.escape(name) + "-" + hash_value
-                                    + r"\.(?:rlib|rmeta|so|a|d)", path.name):
-                        add(path, owner)
-                directory(target / "debug" / ".fingerprint" / f"{package['name']}-{hash_value}", owner)
+                require(unit(files[0].parent.parent, package, owner) == next(iter(hashes)),
+                        "library_hash_outside_unit")
     require(selected and len(selected) <= MEMBER_LIMIT, "empty_or_oversized_member_inventory")
     return selected
 
@@ -874,8 +885,9 @@ def restore(root, key, api, runner_temp, downloader=None):
                 raise SeedPayloadRejected(str(error), artifact) from error
             require(api.get(f"actions/artifacts/{artifact['id']}") == artifact, "artifact_changed_after_download")
             current, current_anchor = landed_native(api, producer["sha"])
-            require(NATIVE.run_identity(current, producer["sha"]) == NATIVE.run_identity(run, producer["sha"])
-                    and current_anchor == anchor, "producer_superseded_after_download")
+            identity_matches = NATIVE.run_identity(current, producer["sha"]) == NATIVE.run_identity(run, producer["sha"])
+            if not identity_matches or current_anchor != anchor:
+                raise SeedProducerSuperseded(artifact["id"], producer["run_id"], anchor, current_anchor, identity_matches)
             promote_without_replacement(staging, target)
             return {"status": "hit", "artifact_id": artifact["id"], "artifact_digest": artifact["digest"],
                     "producer": producer, "main_anchor": anchor, "members": len(inventory),
@@ -965,6 +977,8 @@ def main():
         receipt.update(status="miss" if args.operation == "restore" else "not_produced", reason=str(error))
         if isinstance(error, SeedPayloadRejected):
             receipt["rejected_artifact"] = error.artifact
+        elif isinstance(error, SeedProducerSuperseded):
+            receipt["producer_recheck"] = error.recheck
     receipt["elapsed_seconds"] = round(time.monotonic() - started, 3)
     write_receipt(args.receipt, receipt)
     return 0

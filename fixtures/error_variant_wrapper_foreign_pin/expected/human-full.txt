@@ -35,7 +35,7 @@ Evidence
   - infection no: No test reaches the changed owner, so no test can activate this change
   - propagation yes: Changed behavior appears to influence call effect: try_parse_summary(raw).map_err(Into::into)
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches call effect: try_parse_summary(raw).map_err(Into::into) (line 39)
   - related test tests/errors.rs:4 try_parse_summary_with_foreign_pin misses: asserts, but not on the changed value; checked `if !matches!(result, Err(_)) { return Err("callee should fail closed".into()); }`
   - source enum variant value OtherError::MalformedSource at line 10

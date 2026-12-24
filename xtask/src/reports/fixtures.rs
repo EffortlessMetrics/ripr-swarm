@@ -24,7 +24,9 @@ use std::sync::OnceLock;
 
 mod observation_tail_return;
 mod preparation;
+mod shared_lines;
 mod transitional;
+mod wording_migrations;
 
 /// Result of a single fixture run: violation lines + optional run output.
 type FixtureResult = Result<(Vec<String>, Option<FixtureRun>), String>;
@@ -314,15 +316,32 @@ fn is_fixture_expectation_path(path: &str) -> bool {
     path.starts_with("fixtures/") && path.contains("/expected/")
 }
 
+/// Production analysis source: the classifiers whose verdicts every golden
+/// records. Test modules under `analysis/` cannot change a fixture's output.
+fn is_golden_analysis_source_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("crates/ripr/src/analysis/") else {
+        return false;
+    };
+    let file = rest.rsplit('/').next().unwrap_or(rest);
+    rest.ends_with(".rs")
+        && !rest.split('/').any(|component| component == "tests")
+        && file != "tests.rs"
+        && !file.ends_with("_tests.rs")
+}
+
 /// The first changed path that can make a golden stale: output-surface code
-/// (the renderers and domain vocabulary every golden is produced from) or a
-/// fixture expectation itself. Analysis-only, docs-only and test-only diffs
-/// do not pay for the fixture run.
+/// (the renderers and domain vocabulary every golden is produced from),
+/// production analysis source (the classifiers whose verdicts goldens record)
+/// or a fixture expectation itself. Analysis changes were skipped until
+/// 2026-12-20, when four merge-queue entries flipped fixtures already on main
+/// with analysis-only diffs (#19956). Docs-only and test-only diffs still do
+/// not pay for the fixture run.
 pub(crate) fn golden_staleness_trigger(changed: &[String]) -> Option<&str> {
-    changed
-        .iter()
-        .map(String::as_str)
-        .find(|path| crate::is_output_surface_path(path) || is_fixture_expectation_path(path))
+    changed.iter().map(String::as_str).find(|path| {
+        crate::is_output_surface_path(path)
+            || is_golden_analysis_source_path(path)
+            || is_fixture_expectation_path(path)
+    })
 }
 
 /// Run the assistant-loop-health corpus contract used by `goldens check`.
@@ -729,8 +748,10 @@ struct BlessSurface {
 }
 
 impl BlessSurface {
-    /// Share the gate's equivalence relation, retaining the canonical bytes of
-    /// an existing golden when only a platform projection or masked fact differs.
+    /// Share the gate's platform and masking equivalence, retaining the
+    /// canonical bytes of an existing golden when only a platform projection or
+    /// masked fact differs. Wording migrations stay canonical-byte differences
+    /// here so an explicit bless can drain retired wording.
     /// Read every source during planning, even if its target does not yet exist.
     fn differs(&self, fixture: &str, windows: bool) -> Result<bool, String> {
         fs::read(&self.source)
@@ -968,6 +989,7 @@ pub(crate) fn is_manifest_only_fixture_dir(path: &Path) -> bool {
                     | "issue_lifecycle_intake"
                     | "issue_lifecycle_real_rows"
                     | "incomplete_diff_corpus"
+                    | "go-judged-corpus"
                     | "github_unanalyzed_states"
                     | "orchestration_attempt_receipts"
                     | "packaged_repair_parity"
@@ -1958,21 +1980,46 @@ fn fixture_golden_comparisons(
     Ok(comparisons)
 }
 
+/// The gate's comparison. Unlike bless planning, it compares the shared report
+/// lines in `shared_lines` by class (#18710, #18169).
 fn compare_golden(
     fixture: &str,
     surface: &'static str,
     expected: &Path,
     actual: &Path,
 ) -> Result<GoldenComparison, String> {
-    compare_golden_for_host(fixture, surface, expected, actual, cfg!(windows))
+    compare_golden_with(
+        fixture,
+        surface,
+        expected,
+        actual,
+        cfg!(windows),
+        true,
+        true,
+    )
 }
 
+/// Bless planning's comparison: shared report lines stay byte-exact and
+/// wording migrations are not equivalence, so a wording change still rewrites
+/// every golden that carries it.
 fn compare_golden_for_host(
     fixture: &str,
     surface: &'static str,
     expected: &Path,
     actual: &Path,
     windows: bool,
+) -> Result<GoldenComparison, String> {
+    compare_golden_with(fixture, surface, expected, actual, windows, false, false)
+}
+
+fn compare_golden_with(
+    fixture: &str,
+    surface: &'static str,
+    expected: &Path,
+    actual: &Path,
+    windows: bool,
+    shared_lines_by_class: bool,
+    allow_wording_migrations: bool,
 ) -> Result<GoldenComparison, String> {
     let expected_text = read_text_lossy(expected)?;
     let expected_text = if surface != "check.json" {
@@ -1992,6 +2039,15 @@ fn compare_golden_for_host(
             mask_test_file_citations(&mask_repair_refusal_reason(&actual_text)),
         )
     };
+    let (expected_text, actual_text) =
+        if shared_lines_by_class && HUMAN_GOLDEN_SURFACES.contains(&surface) {
+            (
+                shared_lines::mask_shared_report_lines(fixture, &expected_text),
+                shared_lines::mask_shared_report_lines(fixture, &actual_text),
+            )
+        } else {
+            (expected_text, actual_text)
+        };
     let normalized_expected = normalize_golden_text(&expected_text);
     let normalized_actual = normalize_golden_text(&actual_text);
     let aliased = surface != "check.json"
@@ -2005,54 +2061,103 @@ fn compare_golden_for_host(
         surface,
         expected: expected.to_path_buf(),
         actual: actual.to_path_buf(),
-        matches: aliased || normalized_expected == normalized_actual,
+        matches: aliased
+            || normalized_expected == normalized_actual
+            || (allow_wording_migrations
+                && wording_migrations::matches_after_migration(
+                    surface,
+                    &normalized_expected,
+                    &normalized_actual,
+                )),
         first_difference: first_line_difference(&normalized_expected, &normalized_actual),
     })
 }
 
 /// Fixture goldens pin the Bash action. On Windows the product instead gives
 /// manual guidance; project only exact, simple fixture-owned actions, keeping
-/// the selected test token and requiring the expected fixture root.
+/// the selected test token and requiring the expected fixture root. The adjacent
+/// confidence line belongs to the Bash action and has no Windows manual counterpart.
 fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bool) -> String {
     if !windows {
         return text.to_string();
     }
     let root = format!("<cwd>/fixtures/{fixture}/input");
-    text.split_inclusive('\n')
-        .map(|line| {
-            let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |s| (s, "\n"));
-            let (prefix, replacement) = if let Some(rest) =
-                body.strip_prefix("  Verify command (Bash): (cd -P -- ")
-            {
+    let retired_suffix_active = wording_migrations::VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+        .iter()
+        .any(|migration| migration.issue != 0);
+    let mut projected = String::new();
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |s| (s, "\n"));
+        let (prefix, replacement, confidence_prefix) =
+            if let Some(rest) = body.strip_prefix("  Verify command (Bash): (cd -P -- ") {
                 (
                     rest,
                     "  Suggested command (unverified; inspect and run from the selected root): ",
+                    "  Verify confidence: ",
                 )
             } else if let Some(rest) = body.strip_prefix("  verify (Bash): (cd -P -- ") {
                 (
                     rest,
                     "  suggested command (unverified; inspect and run from the selected root): ",
+                    "  verify confidence: ",
                 )
             } else {
-                return line.to_string();
+                projected.push_str(line);
+                continue;
             };
-            let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
-                return line.to_string();
-            };
-            let Some(selector) = selector.strip_suffix(") (high)") else {
-                return line.to_string();
-            };
-            if declared_root != root
-                || selector.is_empty()
-                || !selector
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
-            {
-                return line.to_string();
+        let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
+            projected.push_str(line);
+            continue;
+        };
+        let Some(selector) = selector.strip_suffix(')') else {
+            projected.push_str(line);
+            continue;
+        };
+        let mut retired_suffix = false;
+        let selector = if retired_suffix_active {
+            if let Some((selector, confidence)) = selector.rsplit_once(") (") {
+                if !matches!(confidence, "high" | "medium" | "low") {
+                    projected.push_str(line);
+                    continue;
+                }
+                retired_suffix = true;
+                selector
+            } else {
+                selector
             }
-            format!("{replacement}python -m pytest {selector}{newline}")
-        })
-        .collect()
+        } else {
+            selector
+        };
+        if declared_root != root
+            || selector.is_empty()
+            || !selector
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
+        {
+            projected.push_str(line);
+            continue;
+        }
+        if retired_suffix
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(confidence_prefix))
+        {
+            projected.push_str(line);
+            continue;
+        }
+        projected.push_str(&format!(
+            "{replacement}python -m pytest {selector}{newline}"
+        ));
+        if !retired_suffix
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(confidence_prefix))
+        {
+            lines.next();
+        }
+    }
+    projected
 }
 
 pub(crate) fn normalize_golden_text(value: &str) -> String {
@@ -2205,7 +2310,7 @@ const REPAIR_REFUSAL_RULES: &[RefusalRule] = &[
 ///
 /// Masking the whole tail of every refusal let wording regress with the gate
 /// green (#12003), so only an arm whose sentence embeds a language, file or
-/// command (`REPAIR_REFUSAL_RULES`) and the seam count keep a `<reason>` mask;
+/// command (`REPAIR_REFUSAL_RULES`) keep a `<reason>` mask and the seam count is masked alone;
 /// all other arms, including their evidence lists and advice, are compared
 /// verbatim. A repair start that flips to a refusal, or the refusal line
 /// disappearing, is also drift.
@@ -2280,7 +2385,8 @@ fn transitional_refusal_aliases_apply(
 }
 
 /// Replace the seam count of the untied-seams opening so the count (which
-/// moves with unrelated seams) is not golden-pinned.
+/// moves with unrelated seams) is not golden-pinned. The rest of the sentence,
+/// including its advice, is kept verbatim so rewording it is golden drift.
 fn normalize_seam_count(body: &str) -> Option<String> {
     let rest = body.strip_prefix("ripr found ")?;
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -2293,10 +2399,11 @@ fn normalize_seam_count(body: &str) -> Option<String> {
         .or_else(|| after.strip_prefix(" spot"))
         .or_else(|| after.strip_prefix(" seams"))
         .or_else(|| after.strip_prefix(" seam"))?;
-    after.strip_prefix(
+    let tail = after.strip_prefix(
         " in this finding's file, but could not tie one to this finding's changed line",
     )?;
-    Some(format!("{SEAMS_UNTIED_OPENING}<reason>"))
+    // Only the count is masked; the advice tail stays compared verbatim (#17303).
+    Some(format!("{SEAMS_UNTIED_OPENING}{tail}"))
 }
 
 /// Opening of the `PreviewPacketNotComplete` sentence (#12086). It embeds the
@@ -2606,7 +2713,34 @@ fn project_renderer_cwd(text: &str) -> String {
         // comparison fails loudly instead of passing on machine paths.
         return text.to_string();
     };
-    project_cwd_prefix(text, &format!("{}/", normalize_path(&cwd)))
+    let root = normalize_path(&cwd);
+    project_bare_root(&project_cwd_prefix(text, &format!("{root}/")), &root)
+}
+
+/// Replace the checkout path itself, with no path after it, by `<cwd>`. A
+/// withheld repair start names the Git top-level a fixture's `input/` root
+/// sits in, which is the checkout (#16428), so the rendered line carries the
+/// bare path: `(… top-level (/w), … rerun `ripr check` from /w, …`. Only an
+/// occurrence followed by a character that cannot continue a path segment
+/// is projected, so `/w-other` or `/w/x` (already projected) stay as they are.
+fn project_bare_root(text: &str, root: &str) -> String {
+    if root.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(root) {
+        let after = &rest[at + root.len()..];
+        let ends_path = after
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '/' | '\\' | '-' | '_' | '.')));
+        out.push_str(&rest[..at]);
+        out.push_str(if ends_path { "<cwd>" } else { root });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Replace `prefix` with `<cwd>/`. A checkout path that needs shell quoting
@@ -3955,8 +4089,56 @@ mod tests {
     }
 
     #[test]
-    fn windows_python_golden_projection_keeps_fixture_and_selector_identity() {
+    fn windows_python_golden_projection_drops_the_separate_confidence_line() {
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let full = bash
+            .replace("Verify command", "verify")
+            .replace("Verify confidence", "verify confidence");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &full, true),
+            manual.replace("Suggested command", "suggested command")
+        );
+    }
+
+    #[test]
+    fn windows_python_golden_projection_accepts_the_retired_suffix_during_migration() {
         let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let full = bash.replace("Verify command (Bash)", "verify (Bash)");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &full, true),
+            manual.replace("Suggested command", "suggested command")
+        );
+        let wrong_confidence = bash.replace("(high)", "(certain)");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &wrong_confidence, true),
+            wrong_confidence
+        );
+        let hybrid = format!("{bash}  Verify confidence: high\n");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &hybrid, true),
+            hybrid
+        );
+    }
+
+    #[test]
+    fn windows_python_golden_projection_keeps_fixture_and_selector_identity() {
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         assert_eq!(
             super::project_windows_python_verify_expected("py", bash, true),
@@ -3980,7 +4162,9 @@ mod tests {
             super::project_windows_python_verify_expected("py", &other, true),
             manual
         );
-        let full = bash.replace("Verify command (Bash)", "verify (Bash)");
+        let full = bash
+            .replace("Verify command (Bash)", "verify (Bash)")
+            .replace("Verify confidence", "verify confidence");
         assert_eq!(
             super::project_windows_python_verify_expected("py", &full, true),
             manual.replace("Suggested command", "suggested command")
@@ -3999,12 +4183,23 @@ mod tests {
             "docs/OUTPUT_SCHEMA.md",
             "policy/output_contracts.txt",
             "crates/ripr/src/lsp.rs",
+            // #19956: analysis-only diffs flipped fixtures already on main.
+            "crates/ripr/src/analysis/probe.rs",
+            "crates/ripr/src/analysis/classify/flow.rs",
+            "crates/ripr/src/analysis/language/python/oracles.rs",
+            "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message.rs",
         ] {
             let changed = paths(&["README.md", path]);
             assert_eq!(super::golden_staleness_trigger(&changed), Some(path));
         }
         for path in [
-            "crates/ripr/src/analysis/probe.rs",
+            // Analysis test modules cannot change what a fixture prints.
+            "crates/ripr/src/analysis/classify/flow/tests.rs",
+            "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs",
+            "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs",
+            "crates/ripr/src/analysis/classifier/tests.rs",
+            "crates/ripr/src/analysis/README.md",
+            "crates/ripr/tests/analysis/flow.rs",
             "docs/ROADMAP.md",
             "docs/golden-guide.md",
             "xtask/src/main.rs",
@@ -4358,6 +4553,19 @@ mod tests {
     }
 
     #[test]
+    fn bare_root_projection_names_only_the_whole_checkout_path() {
+        let line = "not the exact Git top-level (/w/repo), rerun `ripr check` from /w/repo, then";
+        assert_eq!(
+            project_bare_root(line, "/w/repo"),
+            "not the exact Git top-level (<cwd>), rerun `ripr check` from <cwd>, then"
+        );
+        assert_eq!(project_bare_root("at /w/repo", "/w/repo"), "at <cwd>");
+        for kept in ["/w/repo-other", "/w/repo/x", "/w/repo.bak", "/w/repo_2"] {
+            assert_eq!(project_bare_root(kept, "/w/repo"), kept, "{kept}");
+        }
+    }
+
+    #[test]
     fn human_normalizer_never_rewrites_source_text_backslashes() {
         let human = [
             "root: \\u{7b}",
@@ -4479,6 +4687,56 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn bless_rewrites_a_verify_confidence_migration_instead_of_nooping() -> Result<(), String> {
+        let (dir, expected, run) = parity_bless_fixture("bless-verify-confidence-migration")?;
+        let retired = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let current = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
+        fs::write(expected.join("human.txt"), retired).map_err(|error| error.to_string())?;
+        fs::write(run.actual_dir.join("human.txt"), current).map_err(|error| error.to_string())?;
+        assert!(
+            compare_golden_with(
+                "py",
+                "human.txt",
+                &expected.join("human.txt"),
+                &run.actual_dir.join("human.txt"),
+                false,
+                true,
+                true,
+            )?
+            .matches,
+            "the gate accepts the retired wording through the active migration"
+        );
+        assert!(
+            !compare_golden_with(
+                "py",
+                "human.txt",
+                &expected.join("human.txt"),
+                &run.actual_dir.join("human.txt"),
+                false,
+                false,
+                false,
+            )?
+            .matches,
+            "bless planning must still see the canonical-byte change"
+        );
+
+        let applied =
+            apply_bless_outputs_for_host(&expected, &run, &run.name, "verify confidence", false)?;
+        assert_eq!(applied.changed, vec![expected.join("human.txt")]);
+        assert_eq!(
+            fs::read_to_string(expected.join("human.txt")).map_err(|error| error.to_string())?,
+            current
+        );
+        let changelog =
+            fs::read_to_string(&applied.changelog).map_err(|error| error.to_string())?;
+        assert!(changelog.contains("- `expected/human.txt`"), "{changelog}");
+        fs::remove_dir_all(dir).map_err(|error| error.to_string())
+    }
+
     // Both host branches execute on every host; this is not native Windows
     // process qualification. The native entry point passes cfg!(windows).
     pub(super) fn parity_bless_fixture(
@@ -4564,12 +4822,16 @@ mod tests {
     #[test]
     fn bless_gate_equivalent_windows_output_preserves_canonical_bytes() -> Result<(), String> {
         let (dir, expected, run) = parity_bless_fixture("parity-windows-noop")?;
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         for surface in ["human.txt", "human-full.txt", "github.txt"] {
             let (golden, emitted) = if surface == "human-full.txt" {
                 (
-                    bash.replace("Verify command", "verify"),
+                    bash.replace("Verify command", "verify")
+                        .replace("Verify confidence", "verify confidence"),
                     manual.replace("Suggested command", "suggested command"),
                 )
             } else {
@@ -4620,7 +4882,10 @@ mod tests {
         // Refusing late would partially update check.json and lose canonical bytes.
         fs::write(&run.check_json, "{\"findings\":[{\"new\":true}]}")
             .map_err(|error| error.to_string())?;
-        let bash = "  verify (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  verify (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  verify confidence: high\n"
+        );
         let manual = "  suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         fs::write(expected.join("human-full.txt"), bash).map_err(|error| error.to_string())?;
         fs::write(&run.human_full_txt, manual).map_err(|error| error.to_string())?;
@@ -4692,7 +4957,10 @@ mod tests {
     #[test]
     fn bless_windows_projection_rejects_wrong_selector_and_root() -> Result<(), String> {
         let (dir, expected, run) = parity_bless_fixture("parity-identity")?;
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         for (golden, actual) in [
             (bash.to_string(), manual.replace("test_one", "test_two")),
@@ -5125,6 +5393,38 @@ mod tests {
             ),
             "  no repair start offered: classifying the finding's seams failed<reason>"
         );
+    }
+
+    /// #17303: only the untied-seams count is masked; the advice tail is pinned.
+    #[test]
+    fn untied_seams_mask_hides_only_the_count() {
+        let wrap = |body: &str| format!("  {REPAIR_REFUSAL_MARKER}{body}\n");
+        let sentence = |count: &str, noun: &str, tail: &str| {
+            format!(
+                "ripr found {count} {noun} in this finding's file, but could not tie one to this finding's changed line{tail}"
+            )
+        };
+        let tail = ", so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above";
+        let masked = |count: &str, noun: &str, tail: &str| {
+            mask_repair_refusal_reason(&wrap(&sentence(count, noun, tail)))
+        };
+        // The count (and its plural) varies: equal.
+        assert_eq!(masked("3", "spots", tail), masked("12", "spots", tail));
+        assert_eq!(masked("1", "spot", tail), masked("7", "spots", tail));
+        // The masked line keeps the advice tail verbatim.
+        assert!(masked("3", "spots", tail).ends_with(&format!("{tail}\n")));
+        // Negative experiment: advice reworded, truncated or dropped is drift.
+        for changed in [
+            ", so it cannot pick one for you; run `ripr pilot`",
+            ", so it cannot pick one for you",
+            "",
+        ] {
+            assert_ne!(
+                masked("3", "spots", tail),
+                masked("3", "spots", changed),
+                "tail `{changed}` must be drift"
+            );
+        }
     }
 
     #[test]
@@ -5826,9 +6126,9 @@ mod tests {
         let gripped = line(&format!("{} but", transitional::SEAM_GRIPPED));
         let untied_list = transitional::NO_SEAM_UNTIED_SURFACES;
         let gripped_list = transitional::NO_SEAM_GRIPPED_SURFACES;
-        if untied_list.len() != 44 || gripped_list.len() != 94 {
+        if untied_list.len() != 44 || gripped_list.len() != 93 {
             return Err(format!(
-                "expected 44 untied and 94 gripped surfaces, got {} and {}",
+                "expected 44 untied and 93 gripped surfaces, got {} and {}",
                 untied_list.len(),
                 gripped_list.len()
             ));

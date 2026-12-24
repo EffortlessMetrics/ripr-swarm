@@ -22,6 +22,7 @@ Linked issues:
 
 - #12109: internal Kani claim boundaries.
 - #12468: ambiguous harness-to-result joins.
+- #12579: bounded pre-run Kani availability discovery.
 - #14460: positive cover evidence before verification admission.
 
 Linked PRs:
@@ -111,6 +112,48 @@ Fixed identity strings and other bounds of existing harnesses remain unchanged;
 this does not establish packet validation, full-program behavior, or a full-lane
 qualification.
 
+### Exact self-computed oracle cap (#12109)
+
+The reveal-side scalar cap preserves the identity of weaker evidence. Its
+complete contract is:
+
+| Input strength | Self-computed | Independent |
+| --- | --- | --- |
+| Strong | Weak | Strong |
+| Medium | Weak | Medium |
+| Weak | Weak | Weak |
+| Smoke | Smoke | Smoke |
+| None | None | None |
+| Unknown | Unknown | Unknown |
+
+`reveal/cap_contract.rs` declares literal expected variants independently of
+the production rank function. The same declaration generates the symbolic
+domain and a wildcard-free expected-value match that rejects duplicate
+patterns. A removed row, duplicate row or new enum constructor must fail
+compilation. The exact-mapping harness calls the production cap and requires a
+reachable cover for every strength/Boolean pair. The scalar function and its
+domain selection contain no loops or recursion; no unwind exclusion is needed.
+
+The ordinary controls separately exercise the production reveal caller over
+pre-extracted assertion facts, both credited and uncredited related rows, and
+specific direct-call detection examples. They require the intended related
+row to exist before checking its strength. These controls do not prove that
+arbitrary source extraction, call relations or self-computation detection are
+sound. A literal independent expected value retains its strong evidence.
+
+Maintain this obligation with `cargo test --locked -p ripr --lib self_computed`
+and `cargo xtask kani --harness self_computed_cap`. When the enum, rank, cap,
+detector or caller changes, review the literal table and affected caller
+examples, rerun the affected controls, and retain the exact source, tools,
+effective options, native status and cover results. A changed verifier
+configuration needs new qualification, not reuse of an older green result.
+The retained wrong-implementation control returns `None` for self-computed
+inputs and preserves independent inputs: it satisfies the old rank laws but
+must fail the exact contract. For native adequacy qualification, run that
+temporary mutation through the same exact-mapping harness, require an actual
+assertion counterexample, restore the production code, and rerun the positive
+proof. Compilation failure or timeout is not the required negative witness.
+
 ### Terminal character policy (#12109)
 
 `terminal_text::kani_proofs::needs_terminal_escape_covers_controls_and_bidi` retains
@@ -184,6 +227,27 @@ failure does not convert a failed harness into an unobserved timeout or upgrade
 a successful-looking row into complete-run assurance. This does not establish
 native-source provenance or inventory completeness.
 
+The `cargo kani --version` availability probe uses the shared bounded child
+owner and requires both output streams to finish. Its separate deadline is the
+smaller of 10 seconds and the requested `--timeout-secs` verification budget
+(with a one-second minimum). A failed, signaled, status-less or timed-out probe
+reports an explicit NOT-ESTABLISHED reason and never starts verification.
+This preliminary allowance is **in addition to** the subsequent
+`--timeout-secs` verification deadline. Process cleanup and bounded pipe drains
+can add their own grace periods; the probe budget is not a whole-command
+deadline. `--allow-empty` never overrides unavailable tooling.
+
+Discovery retains distinct safe failure classes: executable/interpreter not
+found, permission-denied launch, other launch failure, process observation or
+termination failure, incomplete/failed capture, descendant-cleanup failure,
+missing Kani subcommand, and unsuccessful exit. The missing-subcommand class
+requires Cargo's exact uncolored stderr line `` error: no such command: `kani` ``
+and exit code 101. Other nonzero exits stay ordinary unsuccessful exits.
+Reports contain fixed diagnostic vocabulary and process exit status, never
+arbitrary version stdout, stderr or low-level error text. Successful discovery
+retains its text capture for callers; it does not authenticate native proof or
+provide byte-exact artifact custody.
+
 The command exits nonzero when any harness is `FAILED` or `NOT-ESTABLISHED`,
 when `cargo kani` is not runnable, and when no harness is found unless
 `--allow-empty` is passed. `--allow-empty` is a local opt-out for sparse
@@ -219,7 +283,9 @@ generations remain null, registered claims remain zero, and claim assurance is
 not established. Proof-file rechecks are not complete or atomic consumed-source
 custody. Captured text is not guaranteed to preserve original pipe bytes.
 Provider/solver authenticity and process-tree cleanup remain unobserved.
-The existing preflight deadline repair remains separately owned by #12581.
+The `@preflight` invocation records the one bounded availability probe: its
+budget as `timeout_ms`, exit status, timeout state and both streams, on refusal
+too. Markdown derives a fixed-vocabulary refusal from that record.
 
 See the [observation contract and maintenance runbook](../verification/kani-observation.md)
 for byte budgets, publication/retention rules, schema, consumer requirements and
@@ -344,6 +410,27 @@ It does not claim:
 - Constant-only harness witnesses:
   `production_cap_is_256_mib`, `exit_code_constants_match_documented_table`,
   `generation_counter_saturates_at_max`, `default_budget_is_valid`.
+
+The Linux synthetic-process integration controls in
+`xtask/tests/kani_version_probe.rs` exercise normal and unavailable discovery,
+the failure classes above that can be induced at the real command boundary,
+both owning packages, persisted reports and the empty opt-out. An independent
+watchdog reexecutes the test in an owned session, uses file-backed captures and
+retains the primary's wait identity until all live session members are stopped.
+Its clock does not call the probe's deadline implementation. A controlled hung
+probe with an inherited-pipe descendant proves this watchdog fires before the
+probe deadline and confirms both descendant identities are no longer live.
+The existing isolated-session controls continue to cover normal completion,
+cleanup failures and unrelated-session preservation. These controls do not run
+Kani and make no non-Linux process-tree claim.
+
+The command controls run through `cargo test -p xtask --test
+kani_version_probe` against the actual CLI binary. Useful focused selectors
+include
+`run::tests::complete_capture_rejects_a_pipe_that_outlives_the_drain_grace`,
+`run::tests::typed_capture_retains_cleanup_failure_when_both_drains_also_fail`
+and the `run::test_session::tests::` group. Native Kani execution and hosted
+platform coverage remain separate evidence.
 
 ## Implementation Mapping
 

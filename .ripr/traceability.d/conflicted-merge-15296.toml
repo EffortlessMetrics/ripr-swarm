@@ -7,6 +7,8 @@ tests = [
   "crates/ripr/src/analysis/diff/limitations_tests.rs::conflict_region_split_across_zero_context_hunks_stays_quarantined",
   "crates/ripr/tests/check_conflicted_merge.rs::conflicted_rust_file_offers_no_findings_and_check_exits_incomplete",
   "crates/ripr/tests/check_conflicted_merge.rs::doctor_names_the_in_progress_merge_and_its_next_step",
+  "crates/ripr/tests/check_conflicted_merge.rs::doctor_names_an_interrupted_git_am_not_a_rebase",
+  "crates/ripr/tests/check_conflicted_merge.rs::doctor_names_an_interrupted_revert",
 ]
 code = [
   "crates/ripr/src/analysis/diff/parse.rs",

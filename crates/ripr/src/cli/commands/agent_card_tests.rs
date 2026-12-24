@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 /// #5007: every deliberate named refusal kind renders the versioned
@@ -42,6 +43,7 @@ fn refusal_envelope_names_kind_seam_message_and_remedy() -> Result<(), String> {
             root: std::path::PathBuf::from("."),
             root_explicit: true,
             seam_id: "seam-a".to_string(),
+            base: None,
             json: true,
         };
         let rendered = render_agent_card_refusal(&options, kind, "the exact human prose.")?;
@@ -279,7 +281,7 @@ fn prose_test_decision_with_limitations(
         },
         NextActionClass::RunCommand,
         Some(NextActionCommandRef {
-            command_id: "ripr:agent:packet".to_string(),
+            command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
             role: CommandRole::Inspection,
             display: "ripr agent packet --seam-id seam:demo --json".to_string(),
         }),
@@ -510,6 +512,43 @@ fn plain_brief_not_ready_uses_plain_words_and_stays_capped() -> Result<(), Strin
     }
     if !text.contains("and 4 more") || lines.len() > 18 {
         return Err(format!("limits/cap wrong ({} lines):\n{text}", lines.len()));
+    }
+    Ok(())
+}
+
+/// #17731: a limit is a full sentence, so the brief joins two of them
+/// without leaving `.;` between them, and the done-when line names the
+/// result `ripr check` prints after the repair (the change stays listed).
+#[test]
+fn plain_brief_joins_sentence_limits_and_names_the_check_result() -> Result<(), String> {
+    let mut card = prose_test_card();
+    card.limitations = vec![
+        "No exact assertion location.".to_string(),
+        "No runtime proof. ".to_string(),
+    ];
+    let brief = |card: &RepairCardV1| {
+        agent_card_plain_lines(
+            card,
+            "ripr agent packet --seam-id seam:demo --json",
+            None,
+            None,
+            None,
+        )
+    };
+    let lines = brief(&card);
+    let limits = "  Limits: No exact assertion location; No runtime proof";
+    if !lines.iter().any(|line| line == limits) {
+        return Err(format!("limits line wrong:\n{}", lines.join("\n")));
+    }
+    card.limitations.push("A third limit.".to_string());
+    let lines = brief(&card);
+    let capped = format!("{limits}; and 1 more (see --verbose)");
+    if !lines.contains(&capped) {
+        return Err(format!("capped limits line wrong:\n{}", lines.join("\n")));
+    }
+    let done = "  Done when: the new test passes and `ripr check` reports no test gap for it.";
+    if !lines.iter().any(|line| line == done) {
+        return Err(format!("done-when line wrong:\n{}", lines.join("\n")));
     }
     Ok(())
 }
@@ -762,7 +801,7 @@ fn plain_brief_is_short_and_free_of_ledger_vocabulary() -> Result<(), String> {
 fn prose_falls_back_without_canonical_action() -> Result<(), String> {
     let mut card = prose_test_card();
     card.next_action = Some(crate::domain::RepairCardCommandRef {
-        command_id: "ripr:agent:packet".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
         role: "inspection".to_string(),
         display: "ripr agent packet --seam-id seam:demo --json".to_string(),
     });
@@ -777,8 +816,12 @@ fn prose_falls_back_without_canonical_action() -> Result<(), String> {
     let card = prose_test_card();
     let lines = agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None);
     let text = lines.join("\n");
-    if !text.contains("  next action: none (instruction fix_site_ready") {
+    if !text.contains("  next action: none (instruction: fix site found, no exact edit ready;") {
         return Err(format!("legacy refusal line lost:\n{text}"));
+    }
+    // #10250: one spelling of the instruction state on the card.
+    if text.contains("fix_site_ready") {
+        return Err(format!("raw instruction wire name printed:\n{text}"));
     }
     Ok(())
 }
@@ -792,7 +835,7 @@ fn prose_words_enums_for_a_newcomer_and_omits_the_schema_line() -> Result<(), St
     let text = agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None)
         .join("\n");
     for expected in [
-        "  snapshot: workspace:demo @ abc123 (committed HEAD)",
+        "  snapshot: workspace:demo @ abc123 (this seam's files match committed HEAD)",
         "  instruction: fix site found, no exact edit ready (fix site: yes, suggested assertion: no)",
         "  done when: the selected route closes the gap; the focused test passes; edits stay inside the edit cage; mutation testing is not requested; the snapshot is current",
     ] {
@@ -826,12 +869,99 @@ fn prose_words_enums_for_a_newcomer_and_omits_the_schema_line() -> Result<(), St
     let text = agent_card_prose_lines(&other, "ripr agent packet --seam-id seam:demo --json", None)
         .join("\n");
     for expected in [
-        "(your uncommitted working tree)",
+        "(uncommitted changes in this seam's files)",
         "ripr does not run the focused test",
         "the uncommitted draft snapshot is accepted",
     ] {
         if !text.contains(expected) {
             return Err(format!("missing alternate wording {expected:?}:\n{text}"));
+        }
+    }
+    // #10250: the remaining done-when variants word differently too.
+    let mut other = prose_test_card();
+    other.done_when.static_movement = StaticMovementGoal::ImprovedAccordingToSelectedRoute;
+    other.done_when.mutation_confirmation = MutationConfirmationGoal::OptionalSeparateConfirmation;
+    let text = agent_card_prose_lines(&other, "ripr agent packet --seam-id seam:demo --json", None)
+        .join("\n");
+    for expected in [
+        "  done when: the selected route improves the gap;",
+        "; mutation confirmation is optional and separate;",
+    ] {
+        if !text.contains(expected) {
+            return Err(format!("missing alternate wording {expected:?}:\n{text}"));
+        }
+    }
+    Ok(())
+}
+
+/// #10250: every instruction state has its own plain wording on both the
+/// instruction line and the no-next-action fallback line, and neither line
+/// prints the wire spelling (underscore-free states included).
+#[test]
+fn prose_words_every_instruction_state_once() -> Result<(), String> {
+    let cases = [
+        (
+            FixInstructionState::FixSiteReady,
+            "fix_site_ready",
+            "fix site found, no exact edit ready",
+        ),
+        (
+            FixInstructionState::StaticLimitation,
+            "static_limitation",
+            "static limitation, no bounded repair route",
+        ),
+        (
+            FixInstructionState::Stale,
+            "stale",
+            "stale, refresh the analysis first",
+        ),
+        (
+            FixInstructionState::InspectOnly,
+            "inspect_only",
+            "inspect only, nothing to fix",
+        ),
+        (
+            FixInstructionState::Unavailable,
+            "unavailable",
+            "no witness available",
+        ),
+    ];
+    for (state, wire, words) in cases {
+        // A new variant fails to compile here until the table names it.
+        match state {
+            FixInstructionState::FixSiteReady
+            | FixInstructionState::StaticLimitation
+            | FixInstructionState::Stale
+            | FixInstructionState::InspectOnly
+            | FixInstructionState::Unavailable => {}
+        }
+        if super::wire_name(&state) != wire {
+            return Err(format!(
+                "wire spelling of {state:?} moved; update this table"
+            ));
+        }
+        let mut card = prose_test_card();
+        card.instruction.state = state;
+        card.readiness.repair_ready = true;
+        let text =
+            agent_card_prose_lines(&card, "ripr agent packet --seam-id seam:demo --json", None)
+                .join("\n");
+        let instruction = format!("  instruction: {words} (");
+        let fallback = format!("  next action: none (instruction: {words}; repair_ready=true;");
+        for expected in [&instruction, &fallback] {
+            if !text.contains(expected.as_str()) {
+                return Err(format!("missing {expected:?} for {state:?}:\n{text}"));
+            }
+        }
+        for line in text.lines().filter(|line| {
+            line.starts_with("  instruction: ") || line.starts_with("  next action: ")
+        }) {
+            if line.contains(&format!("instruction {wire}"))
+                || line.contains(&format!("instruction: {wire};"))
+                || line.contains(&format!("instruction: {wire} ("))
+            {
+                return Err(format!("wire spelling {wire:?} printed: {line}"));
+            }
         }
     }
     Ok(())

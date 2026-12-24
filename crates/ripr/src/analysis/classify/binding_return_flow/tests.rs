@@ -1,4 +1,5 @@
-use super::{BindingReturnFlow, evaluate_binding_return_flow};
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::binding_return_flow"))]
+use super::{BindingReturnFlow, evaluate_binding_return_flow, same_file_functions_named};
 use crate::analysis::facts::{FunctionSourceRole, FunctionSummary};
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::domain::{DeltaKind, Probe, ProbeFamily, ProbeId, SourceLocation, SymbolId};
@@ -18,6 +19,19 @@ fn decide(
     tests: &str,
     old: &str,
     new: &str,
+) -> Result<Option<BindingReturnFlow>, String> {
+    decide_with(body, tests, old, new, &|_, _| true)
+}
+
+fn decide_with(
+    body: &str,
+    tests: &str,
+    old: &str,
+    new: &str,
+    assertion_runs: &dyn Fn(
+        &crate::analysis::rust_index::TestSummary,
+        &crate::analysis::facts::OracleFact,
+    ) -> bool,
 ) -> Result<Option<BindingReturnFlow>, String> {
     let source = format!("{}\n{tests}\n", owner_source(body));
     let facts = RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), &source)?;
@@ -58,15 +72,35 @@ fn decide(
         &helpers,
         &related,
         &|name| {
-            facts
-                .functions
-                .iter()
-                .filter(|function| function.name == name)
-                .count()
+            same_file_functions_named(
+                &facts.source,
+                facts.functions.iter().map(|function| &function.name),
+                name,
+            )
         },
         &[source.as_str()],
         &std::collections::BTreeSet::new(),
+        None,
+        assertion_runs,
     ))
+}
+
+/// #18859: a pin the execution admission refuses (an uncalled closure, a
+/// literal-false block, a `should_panic` test) leaves the flow unread
+/// instead of discriminating; the same pin admitted discriminates.
+#[test]
+fn a_pin_that_never_runs_is_not_evaluated() -> Result<(), String> {
+    let body = "    let result = helper(amount * 8);\n    result";
+    let admitted = decide_with(body, PIN, OLD, NEW, &|_, _| true)?;
+    assert!(
+        matches!(admitted, Some(BindingReturnFlow::Discriminated(_))),
+        "{admitted:?}"
+    );
+    let refused = decide_with(body, PIN, OLD, NEW, &|_, oracle| {
+        !oracle.text.contains("score(10)")
+    })?;
+    assert_eq!(refused, None);
+    Ok(())
 }
 
 #[test]
@@ -121,6 +155,25 @@ fn a_renamed_binding_is_not_evaluated() -> Result<(), String> {
     assert_eq!(
         decide(body, PIN, "    let output = helper(amount * 9);", NEW)?,
         None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_raw_fn_rival_inside_a_macro_rules_body_withholds_binding_return_credit() -> Result<(), String>
+{
+    let lib = format!(
+        "{HELPER}\npub fn score(amount: i64) -> i64 {{\n    let result = helper(amount * 8);\n    result\n}}\nmacro_rules! declare_rival {{\n    () => {{\n        pub fn r#score(_: i64) -> i64 {{ 0 }}\n    }};\n}}\ndeclare_rival!();\n{PIN}\n"
+    );
+    assert!(
+        decide(
+            "    let result = helper(amount * 8);\n    result",
+            &lib,
+            OLD,
+            NEW
+        )?
+        .is_none(),
+        "a macro-defined raw rival must refuse the binding-return flow"
     );
     Ok(())
 }
@@ -207,6 +260,8 @@ fn a_duplicate_owner_name_is_unreadable() -> Result<(), String> {
                 .count(),
             &[source.as_str()],
             &std::collections::BTreeSet::new(),
+            None,
+            &|_, _| true,
         ),
         None
     );

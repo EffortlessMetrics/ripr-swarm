@@ -1,7 +1,7 @@
 include!("queue.rs");
 
 pub(super) fn run_with_live_currentness(options: Options) -> Result<(), String> {
-    ensure_command_root(&options.root, "swarm queue")?;
+    ensure_command_root_noted(&options.root, "swarm queue")?;
     let contents = read_gap_ledger(&options.gap_ledger)?;
     match render_from_gap_ledger_contents_with_live_currentness(&options, &contents)? {
         Some(rendered) => {

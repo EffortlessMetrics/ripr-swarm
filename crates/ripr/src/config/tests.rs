@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 use super::python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 #[cfg(feature = "lang-python")]
 use super::python::{PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS};
@@ -215,10 +216,7 @@ fn perl_producer_diagnostic_expected_values_match_managed_allowlist() -> Result<
 }
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-config-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -1111,7 +1109,7 @@ fn generated_init_config_banner_discloses_defaults_and_language_pin() -> Result<
     let generated = generated_init_config();
     for needle in [
         "every value below is a built-in",
-        "which starts at [\"rust\"] plus any Python or",
+        "which lists the languages `ripr init` detected",
         "enables languages it detects from project markers",
         "deleting this file is not identical",
         "ripr config validate",
@@ -1529,6 +1527,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "typescript.resolve_tsconfig_paths",
     ];
     let captured_elsewhere = [
+        "analysis.base_ref",
         "analysis.include_unchanged_tests",
         "analysis.mode",
         "languages.enabled",
@@ -1570,7 +1569,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "source_path",
         "source_text",
         "languages_enabled_explicit",
-        "deprecation_warnings",
+        "load_warnings",
         "workspace_crates",
         "verification_contract_decision",
     ] {
@@ -1737,6 +1736,7 @@ proptest! {
             analysis: Some(RawAnalysisConfig {
                 mode: spanned_value(mode),
                 include_unchanged_tests,
+                base_ref: None,
                 production_like_targets: None,
                 test_harnesses: None,
             }),
@@ -2114,9 +2114,15 @@ fn a_valid_key_in_the_wrong_table_names_its_table() -> Result<(), String> {
 fn a_config_error_summary_keeps_the_table_hint_but_no_source_text() -> Result<(), String> {
     // #4532/#4534: doctor JSON and editor notices carry the summary, which
     // must keep the allowlisted hint and drop the parser's source excerpt.
-    let Err(message) = parse_config("secret_marker_mode = 1\nmode = \"draft\"\n") else {
+    // The file lists both errors (#17935); the summary is the first one in
+    // file order, so the second error's key never reaches it.
+    let Err(message) = parse_config("mode = \"draft\"\nsecret_marker_mode = 1\n") else {
         return Err("a top-level `mode` must be refused".to_string());
     };
+    assert!(
+        message.contains("secret_marker_mode"),
+        "the full message lists the second error too, got {message}"
+    );
     let summary = config_error_summary(&message);
     assert!(
         !summary.contains('\n') && !summary.contains("secret_marker"),

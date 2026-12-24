@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -5,11 +6,8 @@ fn args(values: &[&str]) -> Vec<String> {
 }
 
 fn unique_command_test_dir(name: &str) -> PathBuf {
-    let nanos = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos(),
-        Err(_) => 0,
-    };
-    std::env::temp_dir().join(format!("ripr-{name}-{nanos}"))
+    let suffix = crate::testing::unique_temp_suffix();
+    std::env::temp_dir().join(format!("ripr-{name}-{suffix}"))
 }
 
 #[test]
@@ -84,7 +82,7 @@ fn no_flag_default_is_explicit_top_ten() {
         Ok(Options {
             root: PathBuf::from("."),
             gap_ledger: PathBuf::from("target/ripr/reports/gap-decision-ledger.json"),
-            language: "python".to_string(),
+            language: "all".to_string(),
             top: 10,
         })
     );

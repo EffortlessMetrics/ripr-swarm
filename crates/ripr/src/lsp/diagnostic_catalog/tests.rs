@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 
 const EXPOSURE_CLASSES: [ExposureClass; 7] = [
@@ -348,12 +349,36 @@ fn named_fixture_families_earn_catalog_metadata() -> Result<(), String> {
         );
     }
 
+    // #17006: the failed-analysis marker is catalogued with the pending
+    // marker's metadata under its own code.
+    let failed = require(DIAGNOSTIC_ANALYSIS_FAILED_CODE)?;
+    if failed.code == pending.code
+        || failed.actionability != pending.actionability
+        || failed.recovery_kinds != pending.recovery_kinds
+        || failed.default_severity != pending.default_severity
+    {
+        return Err("failed must share pending's metadata under its own code".to_string());
+    }
+
     let unsupported = require(DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE)?;
     if unsupported.actionability != FixInstructionState::InspectOnly
         || !unsupported.recovery_kinds.is_empty()
         || unsupported.unavailable_reason != Some(CatalogUnavailableReason::NoBoundedAction)
     {
         return Err("unsupported must stay typed no_bounded_action".to_string());
+    }
+
+    // #17338: the empty-scope marker has its own code, distinct from the
+    // not-analyzed code, and names the base/refresh recovery it serves.
+    let empty_scope = require(DIAGNOSTIC_EMPTY_SCOPE_CODE)?;
+    if empty_scope.code == unsupported.code
+        || empty_scope.actionability != FixInstructionState::InspectOnly
+        || empty_scope.default_severity != CatalogDefaultSeverity::Information
+        || allow_recovery(empty_scope, CatalogRecoveryKind::RepairConfiguration).is_none()
+        || allow_recovery(empty_scope, CatalogRecoveryKind::RefreshAnalysis).is_none()
+        || !recovery_is_coherent(empty_scope)
+    {
+        return Err("empty scope must be its own inspect-only Information code".to_string());
     }
 
     for code in [DIFF_SCOPE_OVERSIZED_CODE, DIAGNOSTIC_BUDGET_OMITTED_CODE] {

@@ -5,24 +5,25 @@ use crate::analysis::seams::{
 };
 use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::{Confidence, StageEvidence, StageState};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[test]
 fn property_cache_identity_separates_operational_failure_recovery() {
     use crate::analysis::workspace::MetadataProbeFailure;
-    let missing = proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
-    let capture = proptest_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
+    let missing = provider_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))));
+    let capture = provider_cache_identity(Err(MetadataProbeFailure::CaptureCreate(
         std::io::ErrorKind::NotFound,
     )));
     assert_ne!(missing, capture);
-    assert_ne!(missing, proptest_cache_identity(Ok(None)));
+    assert_ne!(missing, provider_cache_identity(Ok(None)));
     assert_ne!(
         missing,
-        proptest_cache_identity(Ok(Some("verified-generation".into())))
+        provider_cache_identity(Ok(Some("verified-generation".into())))
     );
     assert_eq!(
         missing,
-        proptest_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
+        provider_cache_identity(Err(MetadataProbeFailure::UnsuccessfulExit(Some(101))))
     );
 }
 
@@ -200,7 +201,6 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     let root = Path::new("/workspace");
     let base = cache_base_dir(root);
     let full = RepoSeamFactCache::at(root);
-    let compact = RepoSeamFactCache::at_compact_classified(root);
     let corpus = RepoCorpusFingerprintCache::at(root);
     let files = RepoFileFactCache::at(root);
     #[cfg(feature = "lang-typescript")]
@@ -210,19 +210,14 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     let scans = RepoModuleTreeScanCache::at(root);
     let counts = RepoSeamCountCache::at(root);
     let scoped = RepoScopedInventoryCache::at(root);
-    let mut produced: Vec<&std::path::Path> = vec![
-        &full.dir,
-        &full.sharded_dir,
-        &compact.dir,
-        &compact.sharded_dir,
-        &corpus.dir,
-        &files.dir,
-    ];
+    let macro_sites = RepoMacroSiteScanCache::at(root).entry_dir().0;
+    let mut produced: Vec<&std::path::Path> =
+        vec![&full.dir, &full.sharded_dir, &corpus.dir, &files.dir];
     #[cfg(feature = "lang-typescript")]
     produced.push(ts_facts.dir_path());
     #[cfg(feature = "lang-python")]
     produced.push(py_facts.dir_path());
-    produced.extend([&scans.dir, &counts.dir, &scoped.dir].map(PathBuf::as_path));
+    produced.extend([&scans.dir, &macro_sites, &counts.dir, &scoped.dir].map(PathBuf::as_path));
     let actual: BTreeSet<_> = produced
         .into_iter()
         .map(|path| {
@@ -240,7 +235,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     // features (the `cache clear` leftover convention, same as
     // `SeamCounts`), but no producer runs to produce them, so a build
     // without the feature cannot claim they were produced.
-    let expected: BTreeSet<_> = cache_layer_names()
+    let expected: BTreeSet<_> = CACHE_LAYER_NAMES
         .iter()
         .copied()
         .filter(|name| cfg!(feature = "lang-typescript") || *name != "typescript-file-facts")
@@ -250,10 +245,10 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
         actual, expected,
         "every produced layer must be maintainable"
     );
-    let registered: BTreeSet<_> = cache_layer_names().iter().copied().collect();
+    let registered: BTreeSet<_> = CACHE_LAYER_NAMES.iter().copied().collect();
     assert_eq!(
         registered.len(),
-        cache_layer_names().len(),
+        CACHE_LAYER_NAMES.len(),
         "duplicate layer name"
     );
     Ok(())
@@ -264,10 +259,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
 /// exactly the sharded half of each classified family.
 #[test]
 fn sharded_layers_carry_the_suffix_cache_maintenance_reads() {
-    let families = [
-        ClassifiedCacheFamily::SeamFacts,
-        ClassifiedCacheFamily::CompactClassifiedSeams,
-    ];
+    let families = [ClassifiedCacheFamily::SeamFacts];
     let mut sharded = BTreeSet::new();
     for family in families {
         let (layer, sharded_layer) = family.layers();
@@ -278,7 +270,7 @@ fn sharded_layers_carry_the_suffix_cache_maintenance_reads() {
         );
         sharded.insert(sharded_layer.name());
     }
-    let suffixed: BTreeSet<_> = cache_layer_names()
+    let suffixed: BTreeSet<_> = CACHE_LAYER_NAMES
         .iter()
         .copied()
         .filter(|name| name.ends_with("-sharded"))
@@ -418,7 +410,10 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.68 -> 1.69: item macros naming `serde_json` (#16388).
     // 1.69 -> 1.70: property macro binding-only identifiers (#10864).
     // 1.70 -> 1.71: expect-test fallback assertions require their receiver (#7878).
-    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.71");
+    // 1.71 -> 1.72: `Err(..)` payload error-path shape for any type name (#18664).
+    // 1.72 -> 1.73: method `.expect` in macro args not an `expect!` binding (#7901).
+    // 1.73 -> 1.74: block-level `#[path] mod` declarations (#19984).
+    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.74");
     // 1.4 -> 1.5: metadata-sourced harness validation (#3634) flips
     // verdicts for workspaces the manifest emulation approximated.
     // 1.5 -> 1.6: the #3636 reachability authority excludes
@@ -672,8 +667,14 @@ fn schema_versions_pin_the_role_composition_generation() {
     // bool payload is compared (#16400).
     // 1.230 -> 1.231: bare-name return tails reach the return sink (#13037).
     // 1.231 -> 1.233: type-qualified import-path affinity for impl owners (#16523).
-    // 1.236 -> 1.237: a seam in an unselected match arm reads activation unknown (#15401).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.237");
+    // 1.237 -> 1.238: an `#[ignore]`d test selects no match arm (#16942).
+    // 1.238 -> 1.239: a check-helper literal can activate a repo match arm (#16469).
+    // 1.239 -> 1.240: the fold reads casts and record-parameter fields (#14840).
+    // 1.240 -> 1.241: a seam takes only the arm its column sits in (#16945).
+    // 1.241 -> 1.243: a selected enum-variant arm starts a repair (#11111).
+    // 1.243 -> 1.248: a tuple-element return is evaluated (#17430).
+    // 1.248 -> 1.253: an inline-module import names a wrapper's limit (#12886).
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.254");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -879,9 +880,14 @@ fn schema_versions_pin_the_role_composition_generation() {
     // reading as full 1.230 (#16400).
     // 0.232 -> 0.233: same bare-name return tail rule as full 1.231 (#13037).
     // 0.233 -> 0.235: same type-qualified import-path affinity as full 1.233 (#16523).
-    // 0.238 -> 0.239: same enclosing-arm activation reading as full 1.237 (#15401).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.239");
-    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.239");
+    // 0.239 -> 0.240: same ignored-test arm reading as full 1.238 (#16942).
+    // 0.240 -> 0.241: same check-helper arm selection as full 1.239 (#16469).
+    // 0.241 -> 0.242: same cast and record-field fold as full 1.240 (#14840).
+    // 0.242 -> 0.243: same seam-column arm reading as full 1.241 (#16945).
+    // 0.243 -> 0.245: same variant-arm repair start as full 1.243 (#11111).
+    // 0.245 -> 0.250: same tuple-element return evaluation as full 1.248 (#17430).
+    // 0.250 -> 0.255: same inline-module wrapper import as full 1.253 (#12886).
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.256");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 
@@ -927,20 +933,25 @@ fn file_fact_store_compacts_bytes_without_changing_legacy_admission() -> Result<
     use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
     let scratch = integrity_scratch("compact-file-facts")?;
     let cache = RepoFileFactCache::at_dir(scratch.0.clone());
+    // Production and tests: the fixture needs both functions and tests. The
+    // test file's leading lib-test area gate (#17707) is an inner attribute,
+    // which is not valid after the production items, so it is left out.
+    let macros = format!(
+        "{}{}",
+        include_str!("../classify/macro_item_names.rs"),
+        include_str!("../classify/macro_item_names/tests.rs")
+            .lines()
+            .filter(|line| !line.starts_with("#![cfg(not(ripr_lib_test_skip"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
     let samples = [
         ("src/empty.rs", ""),
         (
             "src/unicode.rs",
             "pub fn café() -> &'static str { \"line\\n\\\"quoted\\\"\" }\n#[test] fn check() { assert_eq!(café(), \"line\\n\\\"quoted\\\"\"); }\n",
         ),
-        (
-            "src/macros.rs",
-            // Production and tests: the fixture needs both functions and tests.
-            concat!(
-                include_str!("../classify/macro_item_names.rs"),
-                include_str!("../classify/macro_item_names/tests.rs")
-            ),
-        ),
+        ("src/macros.rs", macros.as_str()),
     ];
     let mut stored_bytes = 0;
     let mut legacy_bytes = 0;
@@ -1331,81 +1342,55 @@ fn discarded_property_oracle_predecessor_misses_and_current_facts_reuse() -> Res
 
 #[test]
 fn favorable_classified_predecessors_miss_and_current_values_reuse() -> Result<(), String> {
-    for (previous_full, previous_compact) in [
-        ("1.27", "0.33"),
-        ("1.32", "0.38"),
-        ("1.33", "0.39"),
-        ("1.34", "0.40"),
-        ("1.35", "0.41"),
-        ("1.36", "0.42"),
-        ("1.37", "0.43"),
-        ("1.38", "0.44"),
-        ("1.71", "0.77"),
-        ("1.72", "0.78"),
-        ("1.73", "0.79"),
-        ("1.184", "0.186"),
+    for previous_full in [
+        "1.27", "1.32", "1.33", "1.34", "1.35", "1.36", "1.37", "1.38", "1.71", "1.72", "1.73",
+        "1.184",
     ] {
-        for compact in [false, true] {
-            for sharded in [false, true] {
-                let scratch = integrity_scratch("property-classified-generation")?;
-                let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
-                let mut current_key = empty_state().cache_key();
-                if compact {
-                    current_key.schema_version =
-                        COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION.to_string();
-                }
-                let previous_key = RepoSeamCacheKey {
-                    schema_version: if compact {
-                        previous_compact
-                    } else {
-                        previous_full
-                    }
-                    .to_string(),
-                    ..current_key.clone()
-                };
-                // Representative synthesized favorable classification, not
-                // a claimed capture from the old whole-analyzer execution.
-                let favorable = synthesized_discarded_oracle_classified();
-                let count = if sharded { 2 } else { 1 };
-                let store_limit = if sharded { 1 } else { 10 };
-                let favorable = vec![favorable; count];
-                cache.store_classified_seams_with_limit(
-                    &previous_key,
-                    &favorable,
-                    None,
-                    store_limit,
-                )?;
-                assert_classified_cache_values(&cache, &previous_key, &favorable)?;
+        for sharded in [false, true] {
+            let scratch = integrity_scratch("property-classified-generation")?;
+            let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+            let current_key = empty_state().cache_key();
+            let previous_key = RepoSeamCacheKey {
+                schema_version: previous_full.to_string(),
+                ..current_key.clone()
+            };
+            // Representative synthesized favorable classification, not
+            // a claimed capture from the old whole-analyzer execution.
+            let favorable = synthesized_discarded_oracle_classified();
+            let count = if sharded { 2 } else { 1 };
+            let store_limit = if sharded { 1 } else { 10 };
+            let favorable = vec![favorable; count];
+            cache.store_classified_seams_with_limit(
+                &previous_key,
+                &favorable,
+                None,
+                store_limit,
+            )?;
+            assert_classified_cache_values(&cache, &previous_key, &favorable)?;
+            assert!(matches!(
+                cache.load_classified_seams_with_fallback(&current_key)?,
+                CacheLoad::Miss
+            ));
+            if sharded {
+                assert!(cache.sharded_manifest_path(&previous_key).exists());
+                assert!(!cache.entry_path(&previous_key).exists());
+            } else {
+                let stale = std::fs::read(cache.entry_path(&previous_key))
+                    .map_err(|error| error.to_string())?;
+                std::fs::write(cache.entry_path(&current_key), stale)
+                    .map_err(|error| error.to_string())?;
                 assert!(matches!(
-                    cache.load_classified_seams_with_fallback(&current_key),
+                    cache.load_classified_seams_with_fallback(&current_key)?,
                     CacheLoad::Miss
                 ));
-                if sharded {
-                    assert!(cache.sharded_manifest_path(&previous_key).exists());
-                    assert!(!cache.entry_path(&previous_key).exists());
-                } else {
-                    let stale = std::fs::read(cache.entry_path(&previous_key))
-                        .map_err(|error| error.to_string())?;
-                    std::fs::write(cache.entry_path(&current_key), stale)
-                        .map_err(|error| error.to_string())?;
-                    assert!(matches!(
-                        cache.load_classified_seams_with_fallback(&current_key),
-                        CacheLoad::Miss
-                    ));
-                }
-                let mut corrected = sample_classified();
-                corrected.class = SeamGripClass::ReachableUnrevealed;
-                corrected.evidence.observe.state = StageState::No;
-                corrected.evidence.discriminate.state = StageState::No;
-                let corrected = vec![corrected; count];
-                cache.store_classified_seams_with_limit(
-                    &current_key,
-                    &corrected,
-                    None,
-                    store_limit,
-                )?;
-                assert_classified_cache_values(&cache, &current_key, &corrected)?;
             }
+            let mut corrected = sample_classified();
+            corrected.class = SeamGripClass::ReachableUnrevealed;
+            corrected.evidence.observe.state = StageState::No;
+            corrected.evidence.discriminate.state = StageState::No;
+            let corrected = vec![corrected; count];
+            cache.store_classified_seams_with_limit(&current_key, &corrected, None, store_limit)?;
+            assert_classified_cache_values(&cache, &current_key, &corrected)?;
         }
     }
     Ok(())
@@ -1416,13 +1401,10 @@ fn favorable_shard_predecessors_are_refused_with_current_outer_key() -> Result<(
     for previous in [
         "0.33", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44",
     ] {
-        for compact in [false, true] {
+        {
             let scratch = integrity_scratch("property-shard-generation")?;
             let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
-            let mut key = empty_state().cache_key();
-            if compact {
-                key.schema_version = COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION.to_string();
-            }
+            let key = empty_state().cache_key();
             let favorable = synthesized_discarded_oracle_classified();
             let favorable = vec![favorable; 2];
             cache.store_classified_seams_with_limit(&key, &favorable, None, 1)?;
@@ -1457,7 +1439,7 @@ fn favorable_shard_predecessors_are_refused_with_current_outer_key() -> Result<(
             )?;
             seeded.validate_integrity()?;
             assert!(matches!(
-                cache.load_classified_seams_with_fallback(&key),
+                cache.load_classified_seams_with_fallback(&key)?,
                 CacheLoad::Miss
             ));
             let corrected = vec![sample_classified(); 2];
@@ -1473,7 +1455,7 @@ fn assert_classified_cache_values(
     key: &RepoSeamCacheKey,
     expected: &[ClassifiedSeam],
 ) -> Result<(), String> {
-    let CacheLoad::Hit((actual, _, _)) = cache.load_classified_seams_with_fallback(key) else {
+    let CacheLoad::Hit((actual, _, _)) = cache.load_classified_seams_with_fallback(key)? else {
         return Err("expected an actual nonempty classified warm hit".to_string());
     };
     assert!(!actual.is_empty());
@@ -1716,8 +1698,7 @@ fn file_fact_generation_before_the_guarded_grammar_fixes_is_a_miss() -> Result<(
 }
 
 #[test]
-fn unavailable_cargo_identity_refuses_valid_full_and_compact_cache_payloads() -> Result<(), String>
-{
+fn unavailable_cargo_identity_refuses_valid_full_cache_payloads() -> Result<(), String> {
     let mut key = empty_state().cache_key();
     key.workspace_manifests_hash.push(':');
     key.workspace_manifests_hash
@@ -1727,8 +1708,8 @@ fn unavailable_cargo_identity_refuses_valid_full_and_compact_cache_payloads() ->
         Err(reason) => assert!(reason.contains(CARGO_INPUT_IDENTITY_UNAVAILABLE)),
         Ok(()) => return Err("unavailable key passed admission".to_string()),
     }
-    for label in ["full-unavailable", "compact-unavailable"] {
-        let dir = isolated_dir(label);
+    {
+        let dir = isolated_dir("full-unavailable");
         let cache = RepoSeamFactCache::at_dir(dir.clone());
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         let envelope = CacheEnvelope::new(key.clone(), vec![sample_classified()], None);
@@ -1737,23 +1718,16 @@ fn unavailable_cargo_identity_refuses_valid_full_and_compact_cache_payloads() ->
         // This is a valid checksummed same-key payload, so a miss must
         // come from admission, not missing or malformed cache bytes.
         assert!(matches!(
-            cache.load_single_classified_seams(&key),
+            cache.load_single_classified_seams(&key)?,
             CacheLoad::Hit(_)
         ));
         assert!(matches!(
-            cache.load_classified_seams_with_fallback(&key),
+            cache.load_classified_seams_with_fallback(&key)?,
             CacheLoad::Miss
         ));
-        for result in [
-            cache.store_classified_seams_with_limit(&key, &[sample_classified()], None, 10),
-            cache.store_compact_classified_seams_with_limit(&key, &[sample_classified()], 10),
-        ] {
-            match result {
-                Err(reason) => assert!(reason.contains(CARGO_INPUT_IDENTITY_UNAVAILABLE)),
-                Ok(_) => {
-                    return Err("unavailable key published classified evidence".to_string());
-                }
-            }
+        match cache.store_classified_seams_with_limit(&key, &[sample_classified()], None, 10) {
+            Err(reason) => assert!(reason.contains(CARGO_INPUT_IDENTITY_UNAVAILABLE)),
+            Ok(_) => return Err("unavailable key published classified evidence".to_string()),
         }
         std::fs::remove_dir_all(dir).map_err(|error| error.to_string())?;
     }
@@ -1786,6 +1760,7 @@ pub(super) fn sample_classified() -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -1795,10 +1770,7 @@ pub(super) fn sample_classified() -> ClassifiedSeam {
 }
 
 fn integrity_scratch(label: &str) -> Result<IntegrityScratch, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| err.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let path = std::env::temp_dir().join(format!("ripr-integrity-{label}-{stamp}"));
     std::fs::create_dir(&path).map_err(|err| err.to_string())?;
     Ok(IntegrityScratch(path))
@@ -1905,7 +1877,8 @@ fn full_and_sharded_envelopes_store_repeated_related_tests_once() -> Result<(), 
         }
         // Full: one table of 2 distinct tests; sharded: each shard holds its own.
         assert_eq!(stored_tests, if limit >= seams.len() { 2 } else { 5 });
-        let CacheLoad::Hit((loaded, _, _)) = cache.load_classified_seams_with_fallback(&key) else {
+        let CacheLoad::Hit((loaded, _, _)) = cache.load_classified_seams_with_fallback(&key)?
+        else {
             return Err(format!("{label}: stored seams must load"));
         };
         assert_eq!(
@@ -1933,71 +1906,64 @@ fn classified_reference_budget_rejects_single_and_late_shard_without_a_prefix() 
         seam(1, vec![test.clone(), test.clone()]),
         seam(2, vec![test]),
     ];
-    for compact in [false, true] {
-        for sharded in [false, true] {
-            let scratch = integrity_scratch("reference-budget")?;
-            let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
-            let mut key = empty_state().cache_key();
-            if compact {
-                key.schema_version = COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION.to_owned();
-            }
-            cache.store_classified_seams_with_limit(
-                &key,
-                &seams,
-                None,
-                if sharded { 1 } else { 10 },
+    for sharded in [false, true] {
+        let scratch = integrity_scratch("reference-budget")?;
+        let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+        let key = empty_state().cache_key();
+        cache.store_classified_seams_with_limit(
+            &key,
+            &seams,
+            None,
+            if sharded { 1 } else { 10 },
+        )?;
+        let load = || {
+            related_test_table::with_test_classified_reference_limit(3, || {
+                cache.load_classified_seams_with_fallback(&key)
+            })
+        };
+        assert!(matches!(load()?, CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 2));
+        related_test_table::take_test_reference_clones();
+        let path = if sharded {
+            let manifest = codec::decode_sharded_manifest(
+                &std::fs::read(cache.sharded_manifest_path(&key)).map_err(|err| err.to_string())?,
             )?;
-            let load = || {
-                related_test_table::with_test_classified_reference_limit(3, || {
-                    cache.load_classified_seams_with_fallback(&key)
-                })
-            };
-            assert!(matches!(load(), CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 2));
-            related_test_table::take_test_reference_clones();
-            let path = if sharded {
-                let manifest = codec::decode_sharded_manifest(
-                    &std::fs::read(cache.sharded_manifest_path(&key))
-                        .map_err(|err| err.to_string())?,
-                )?;
-                assert_eq!(manifest.shards.len(), 2);
-                // The manifest names a shard as `g<id>/shard-N.json`. Resolve it
-                // through the loader's own resolver so the path below is spelled
-                // the way the load-side reason spells it: on Windows a plain
-                // `join` keeps the `/` and the reason would not contain it (#13897).
-                cache.sharded_shard_path(&key, 1)?
-            } else {
-                cache.entry_path(&key)
-            };
-            let mut body: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).map_err(|err| err.to_string())?)
-                    .map_err(|err| err.to_string())?;
-            let seam_index = if sharded { 0 } else { 1 };
-            body["classified_seams"]["seams"][seam_index]["evidence"]["related_tests"] = if sharded
-            {
-                serde_json::json!([0, 0, 0, 0])
-            } else {
-                serde_json::json!([0, 0])
-            };
-            std::fs::write(
-                &path,
-                serde_json::to_vec(&body).map_err(|err| err.to_string())?,
-            )
-            .map_err(|err| err.to_string())?;
-            match load() {
-                CacheLoad::CorruptIgnored { reason } => {
-                    assert!(reason.contains("related-test reference limit"), "{reason}");
-                    assert!(reason.contains(&path.display().to_string()), "{reason}");
-                }
-                other => {
-                    return Err(format!("over-limit generation must be rejected: {other:?}"));
-                }
+            assert_eq!(manifest.shards.len(), 2);
+            // The manifest names a shard as `g<id>/shard-N.json`. Resolve it
+            // through the loader's own resolver so the path below is spelled
+            // the way the load-side reason spells it: on Windows a plain
+            // `join` keeps the `/` and the reason would not contain it (#13897).
+            cache.sharded_shard_path(&key, 1)?
+        } else {
+            cache.entry_path(&key)
+        };
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).map_err(|err| err.to_string())?)
+                .map_err(|err| err.to_string())?;
+        let seam_index = if sharded { 0 } else { 1 };
+        body["classified_seams"]["seams"][seam_index]["evidence"]["related_tests"] = if sharded {
+            serde_json::json!([0, 0, 0, 0])
+        } else {
+            serde_json::json!([0, 0])
+        };
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&body).map_err(|err| err.to_string())?,
+        )
+        .map_err(|err| err.to_string())?;
+        match load()? {
+            CacheLoad::CorruptIgnored { reason } => {
+                assert!(reason.contains("related-test reference limit"), "{reason}");
+                assert!(reason.contains(&path.display().to_string()), "{reason}");
             }
-            assert_eq!(
-                related_test_table::take_test_reference_clones(),
-                if sharded { 2 } else { 0 },
-                "only the earlier valid shard may expand references"
-            );
+            other => {
+                return Err(format!("over-limit generation must be rejected: {other:?}"));
+            }
         }
+        assert_eq!(
+            related_test_table::take_test_reference_clones(),
+            if sharded { 2 } else { 0 },
+            "only the earlier valid shard may expand references"
+        );
     }
     Ok(())
 }
@@ -2039,58 +2005,270 @@ fn classified_reference_budget_refuses_default_scale_amplification() -> Result<(
 
 #[test]
 fn same_key_classified_payload_and_metadata_edits_are_corrupt() -> Result<(), String> {
-    for compact in [false, true] {
-        let scratch = integrity_scratch(if compact { "compact" } else { "full" })?;
-        let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
-        let mut key = empty_state().cache_key();
-        if compact {
-            key.schema_version = COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION.to_owned();
+    let scratch = integrity_scratch("full")?;
+    let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+    let key = empty_state().cache_key();
+    let seams = vec![sample_classified()];
+    let limit = CachedSeamLimitInfo {
+        analyzed: 1,
+        total: 2,
+        source: SeamLimitSource::Configured,
+    };
+    for field in [
+        "classified_seams",
+        "seam_limit_info",
+        "lexical_fallback_files",
+    ] {
+        cache.store_classified_seams_with_limit_and_fallback(
+            &key,
+            &seams,
+            Some(&limit),
+            &[PathBuf::from("src/foo.rs")],
+            10,
+        )?;
+        if !matches!(cache.load_classified_seams_with_fallback(&key)?, CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 1)
+        {
+            return Err("actual seeded classified entry must warm hit".to_owned());
         }
-        let seams = vec![sample_classified()];
-        let limit = CachedSeamLimitInfo {
-            analyzed: 1,
-            total: 2,
-            source: SeamLimitSource::Configured,
+        edit_integrity_payload(&cache.entry_path(&key), field)?;
+        if !matches!(
+            cache.load_classified_seams_with_fallback(&key)?,
+            CacheLoad::CorruptIgnored { .. }
+        ) {
+            return Err(format!("{field} edit must reject matching-key entry"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ClassifiedLoadWork {
+    pub(super) reads_finished: usize,
+    pub(super) decodes_started: usize,
+    pub(super) decodes_finished: usize,
+    pub(super) validations_started: usize,
+}
+
+thread_local! {
+    static CLASSIFIED_LOAD_WORK: std::cell::Cell<ClassifiedLoadWork> =
+        std::cell::Cell::new(ClassifiedLoadWork::default());
+}
+
+pub(super) fn record_classified_load(update: impl FnOnce(&mut ClassifiedLoadWork)) {
+    CLASSIFIED_LOAD_WORK.with(|slot| {
+        let mut work = slot.get();
+        update(&mut work);
+        slot.set(work);
+    });
+}
+
+fn classified_load_work() -> ClassifiedLoadWork {
+    CLASSIFIED_LOAD_WORK.with(std::cell::Cell::get)
+}
+
+fn classified_load_deadline_when(
+    expired: impl Fn() -> bool + Send + Sync + 'static,
+) -> cancellation::AnalysisCancellationToken {
+    let now = std::time::Instant::now();
+    let budget = std::time::Duration::from_secs(1);
+    cancellation::AnalysisCancellationToken::with_budget(
+        now,
+        budget,
+        Arc::new(move || if expired() { now + budget } else { now }),
+    )
+}
+
+#[test]
+fn classified_cache_cancellation_precedes_bad_digest() -> Result<(), String> {
+    use cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+
+    let mut failures = Vec::new();
+    for (unit, stop_after) in [("single", 1), ("manifest", 1), ("last shard", 3)] {
+        let scratch = integrity_scratch("classified-cancel-corrupt")?;
+        let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+        let key = empty_state().cache_key();
+        let seams = vec![sample_classified(); 2];
+        cache.store_classified_seams_with_limit(&key, &seams, None, 1)?;
+        let path = match unit {
+            "single" => {
+                // Keep a valid sharded fallback under the same key.
+                cache.store_classified_seams_with_limit(&key, &seams, None, 2)?;
+                assert!(matches!(
+                    cache.load_sharded_classified_seams(&key)?,
+                    CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == seams.len()
+                ));
+                cache.entry_path(&key)
+            }
+            "manifest" => cache.sharded_manifest_path(&key),
+            _ => cache.sharded_shard_path(&key, 1)?,
         };
-        for field in [
-            "classified_seams",
-            "seam_limit_info",
-            "lexical_fallback_files",
-        ] {
-            if compact {
-                cache.store_compact_classified_seams_with_limit_and_fallback(
-                    &key,
-                    &seams,
-                    &[PathBuf::from("src/foo.rs")],
-                    10,
-                )?;
-                // Compact has no capped-run input; the full owner covers that field.
-                if field == "seam_limit_info" {
-                    continue;
+        assert_classified_cache_values(&cache, &key, &seams)?;
+        write_invalid_integrity(&path, Some("sha256:bad"))?;
+
+        let active = AnalysisCancellationToken::new();
+        INTEGRITY_WORK.with(|work| work.set((0, 0, 0)));
+        let result = with_token(&active, || cache.load_classified_seams_with_fallback(&key))?;
+        assert!(
+            matches!(result, CacheLoad::CorruptIgnored { ref reason }
+                if reason.contains(&*path.to_string_lossy())
+                    && reason.contains("mismatching semantic payload digest")),
+            "{unit} should report corruption at {}: {result:?}",
+            path.display()
+        );
+        assert_eq!(INTEGRITY_WORK.with(std::cell::Cell::get).0, stop_after);
+        assert_eq!(active.observed_abort(), None);
+
+        INTEGRITY_WORK.with(|work| work.set((0, 0, 0)));
+        let token = classified_load_deadline_when(move || {
+            INTEGRITY_WORK.with(std::cell::Cell::get).0 >= stop_after
+        });
+        let result = with_token(&token, || cache.load_classified_seams_with_fallback(&key));
+        let hashes = INTEGRITY_WORK.with(std::cell::Cell::get).0;
+        if result.as_ref().err().map(String::as_str) != Some("analysis cancelled: DeadlineExceeded")
+            || token.observed_abort() != Some(AnalysisAbortKind::DeadlineExceeded)
+            || hashes != stop_after
+        {
+            failures.push(format!(
+                "{unit}: result {result:?}, hashes {hashes}/{stop_after}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn classified_cache_cancellation_stops_before_the_next_load_phase() -> Result<(), String> {
+    use cancellation::{AnalysisAbortKind, with_token};
+
+    let mut failures = Vec::new();
+    // A sharded lookup first reads a missing single entry. Reaching the
+    // last shard then requires a verified manifest and first shard.
+    for (unit, reads, prior_units) in [("single", 1, 0), ("manifest", 2, 0), ("last shard", 4, 2)] {
+        let scratch = integrity_scratch("classified-cancel-phase")?;
+        let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+        let key = empty_state().cache_key();
+        let seams = vec![sample_classified(); 2];
+        let store_limit = if unit == "single" { 2 } else { 1 };
+        cache.store_classified_seams_with_limit(&key, &seams, None, store_limit)?;
+        assert_classified_cache_values(&cache, &key, &seams)?;
+
+        for after_decode in [false, true] {
+            CLASSIFIED_LOAD_WORK.with(|slot| slot.set(ClassifiedLoadWork::default()));
+            let decodes = prior_units + usize::from(after_decode);
+            let token = classified_load_deadline_when(move || {
+                let work = classified_load_work();
+                if after_decode {
+                    work.decodes_finished >= decodes
+                } else {
+                    work.reads_finished >= reads
                 }
-            } else {
-                cache.store_classified_seams_with_limit_and_fallback(
-                    &key,
-                    &seams,
-                    Some(&limit),
-                    &[PathBuf::from("src/foo.rs")],
-                    10,
-                )?;
-            }
-            if !matches!(cache.load_classified_seams_with_fallback(&key), CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 1)
+            });
+            let result = with_token(&token, || cache.load_classified_seams_with_fallback(&key));
+            let actual = classified_load_work();
+            let expected = ClassifiedLoadWork {
+                reads_finished: reads,
+                decodes_started: decodes,
+                decodes_finished: decodes,
+                validations_started: prior_units,
+            };
+            if result.as_ref().err().map(String::as_str)
+                != Some("analysis cancelled: DeadlineExceeded")
+                || token.observed_abort() != Some(AnalysisAbortKind::DeadlineExceeded)
+                || actual != expected
             {
-                return Err("actual seeded classified entry must warm hit".to_owned());
-            }
-            edit_integrity_payload(&cache.entry_path(&key), field)?;
-            if !matches!(
-                cache.load_classified_seams_with_fallback(&key),
-                CacheLoad::CorruptIgnored { .. }
-            ) {
-                return Err(format!(
-                    "{field} edit must reject matching-key entry (compact={compact})"
+                let phase = if after_decode { "decode" } else { "read" };
+                failures.push(format!(
+                    "{unit} after {phase}: result {result:?}, saw {actual:?}, expected {expected:?}"
                 ));
             }
         }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn classified_cache_cancellation_discards_verified_prefixes() -> Result<(), String> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+    use std::time::{Duration, Instant};
+
+    for sharded in [false, true] {
+        let scratch = integrity_scratch("classified-load-cancellation")?;
+        let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+        let key = empty_state().cache_key();
+        let limit_info = CachedSeamLimitInfo {
+            analyzed: 3,
+            total: 4,
+            source: SeamLimitSource::Configured,
+        };
+        let mut seams = vec![sample_classified(); 3];
+        seams[1].class = SeamGripClass::WeaklyGripped;
+        seams[2].class = SeamGripClass::StronglyGripped;
+        let fallback = vec![PathBuf::from("src/foo.rs")];
+        let store_limit = if sharded { 1 } else { seams.len() };
+        cache.store_classified_seams_with_limit_and_fallback(
+            &key,
+            &seams,
+            Some(&limit_info),
+            &fallback,
+            store_limit,
+        )?;
+        assert_eq!(cache.entry_path(&key).is_file(), !sharded);
+        assert_eq!(cache.sharded_manifest_path(&key).is_file(), sharded);
+        // Establish the hit and memoize the Git trust check before
+        // applying the synthetic clock to classified loading.
+        assert_classified_cache_values(&cache, &key, &seams)?;
+
+        // The real digest counter distinguishes stopping at a verified
+        // prefix from decoding every shard and refusing only at return.
+        let total_hashes = if sharded { 4 } else { 1 };
+        for stop_after in 0..=total_hashes {
+            INTEGRITY_WORK.with(|work| work.set((0, 0, 0)));
+            let now = Instant::now();
+            let budget = Duration::from_secs(1);
+            let token = AnalysisCancellationToken::with_budget(
+                now,
+                budget,
+                Arc::new(move || {
+                    if INTEGRITY_WORK.with(std::cell::Cell::get).0 >= stop_after {
+                        now + budget
+                    } else {
+                        now
+                    }
+                }),
+            );
+            let result = with_token(&token, || cache.load_classified_seams_with_fallback(&key));
+            assert_eq!(
+                result.as_ref().err().map(String::as_str),
+                Some("analysis cancelled: DeadlineExceeded"),
+                "sharded={sharded}, stop_after={stop_after}: {result:?}"
+            );
+            assert_eq!(
+                token.observed_abort(),
+                Some(AnalysisAbortKind::DeadlineExceeded),
+                "sharded={sharded}, stop_after={stop_after}: {result:?}"
+            );
+            assert_eq!(INTEGRITY_WORK.with(std::cell::Cell::get).0, stop_after);
+        }
+
+        let active = AnalysisCancellationToken::new();
+        let CacheLoad::Hit((loaded, cached_limit, cached_fallback)) =
+            with_token(&active, || cache.load_classified_seams_with_fallback(&key))?
+        else {
+            return Err(
+                "valid classified cache fixture must warm hit after cancellation".to_owned(),
+            );
+        };
+        let to_json = |value: &[ClassifiedSeam]| {
+            serde_json::to_value(value).map_err(|error| error.to_string())
+        };
+        assert_eq!(to_json(&loaded)?, to_json(&seams)?);
+        assert_eq!(
+            cached_limit.map(|limit| (limit.analyzed, limit.total, limit.source)),
+            Some((limit_info.analyzed, limit_info.total, limit_info.source))
+        );
+        assert_eq!(cached_fallback, fallback);
     }
     Ok(())
 }
@@ -2106,7 +2284,7 @@ fn classified_integrity_rejects_whole_shard_set_and_never_hides_corrupt_single()
     if cache.entry_path(&key).exists() {
         return Err("sharded seed must lack single entry".to_owned());
     }
-    if !matches!(cache.load_classified_seams_with_fallback(&key), CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 2)
+    if !matches!(cache.load_classified_seams_with_fallback(&key)?, CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 2)
     {
         return Err("missing single must use complete valid shards".to_owned());
     }
@@ -2114,7 +2292,7 @@ fn classified_integrity_rejects_whole_shard_set_and_never_hides_corrupt_single()
     let original_manifest = std::fs::read(&manifest).map_err(|err| err.to_string())?;
     edit_integrity_payload(&manifest, "lexical_fallback_files")?;
     if !matches!(
-        cache.load_classified_seams_with_fallback(&key),
+        cache.load_classified_seams_with_fallback(&key)?,
         CacheLoad::CorruptIgnored { .. }
     ) {
         return Err("edited manifest provenance must reject complete shard set".to_owned());
@@ -2124,14 +2302,14 @@ fn classified_integrity_rejects_whole_shard_set_and_never_hides_corrupt_single()
     let original = std::fs::read(&shard).map_err(|err| err.to_string())?;
     edit_integrity_payload(&shard, "classified_seams")?;
     if !matches!(
-        cache.load_classified_seams_with_fallback(&key),
+        cache.load_classified_seams_with_fallback(&key)?,
         CacheLoad::CorruptIgnored { .. }
     ) {
         return Err("one semantically edited shard must reject entire set".to_owned());
     }
     std::fs::write(&shard, original).map_err(|err| err.to_string())?;
     cache.store_classified_seams_with_limit(&key, &seams, None, 10)?;
-    if !matches!(cache.load_sharded_classified_seams(&key), CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 2)
+    if !matches!(cache.load_sharded_classified_seams(&key)?, CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 2)
     {
         return Err(
             "alternative shards must still be valid before corrupt-single control".to_owned(),
@@ -2139,7 +2317,7 @@ fn classified_integrity_rejects_whole_shard_set_and_never_hides_corrupt_single()
     }
     edit_integrity_payload(&cache.entry_path(&key), "classified_seams")?;
     if !matches!(
-        cache.load_classified_seams_with_fallback(&key),
+        cache.load_classified_seams_with_fallback(&key)?,
         CacheLoad::CorruptIgnored { .. }
     ) {
         return Err("corrupt single must not hide behind valid sharded fallback".to_owned());
@@ -2157,7 +2335,7 @@ fn digest_valid_manifest_declaring_total_beyond_shard_list_degrades_before_alloc
     for stimulus in ["declared_total", "per_shard_count"] {
         cache.store_classified_seams_with_limit(&key, &seams, None, 1)?;
         if !matches!(
-            cache.load_sharded_classified_seams(&key),
+            cache.load_sharded_classified_seams(&key)?,
             CacheLoad::Hit((ref loaded, _, _)) if loaded.len() == 2
         ) {
             return Err("actual seeded shard set must warm hit before minting".to_owned());
@@ -2185,7 +2363,7 @@ fn digest_valid_manifest_declaring_total_beyond_shard_list_degrades_before_alloc
         std::fs::write(&manifest_path, codec::encode_sharded_manifest(&manifest)?)
             .map_err(|err| err.to_string())?;
         if !matches!(
-            cache.load_sharded_classified_seams(&key),
+            cache.load_sharded_classified_seams(&key)?,
             CacheLoad::CorruptIgnored { .. }
         ) {
             return Err(format!(
@@ -2289,94 +2467,89 @@ fn write_invalid_integrity(path: &Path, digest: Option<&str>) -> Result<(), Stri
 #[test]
 fn integrity_missing_and_bad_digest_reject_all_classified_and_fingerprint_families()
 -> Result<(), String> {
-    for compact in [false, true] {
-        for sharded in [false, true] {
-            let scratch = integrity_scratch("digest-families")?;
-            let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
-            let mut key = empty_state().cache_key();
-            if compact {
-                key.schema_version = COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION.to_owned();
+    for sharded in [false, true] {
+        let scratch = integrity_scratch("digest-families")?;
+        let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+        let key = empty_state().cache_key();
+        let seams = vec![sample_classified(); 2];
+        for digest in [None, Some("sha256:bad")] {
+            let store_limit = if sharded { 1 } else { 10 };
+            cache.store_classified_seams_with_limit_and_fallback(
+                &key,
+                &seams,
+                None,
+                &[PathBuf::from("src/fallback.rs")],
+                store_limit,
+            )?;
+            let manifest_or_single = if sharded {
+                cache.sharded_manifest_path(&key)
+            } else {
+                cache.entry_path(&key)
+            };
+            write_invalid_integrity(&manifest_or_single, digest)?;
+            if !matches!(
+                cache.load_classified_seams_with_fallback(&key)?,
+                CacheLoad::CorruptIgnored { .. }
+            ) {
+                return Err(format!(
+                    "invalid digest served classified family sharded={sharded}"
+                ));
             }
-            let seams = vec![sample_classified(); 2];
-            for digest in [None, Some("sha256:bad")] {
-                let store_limit = if sharded { 1 } else { 10 };
-                cache.store_classified_seams_with_limit_and_fallback(
-                    &key,
-                    &seams,
-                    None,
-                    &[PathBuf::from("src/fallback.rs")],
-                    store_limit,
-                )?;
-                let manifest_or_single = if sharded {
-                    cache.sharded_manifest_path(&key)
-                } else {
-                    cache.entry_path(&key)
-                };
-                write_invalid_integrity(&manifest_or_single, digest)?;
+            // #4475 shipped unsigned nesting-budget generations. Even
+            // when copied into the new entry path, their decoded
+            // generation must miss before digest admission.
+            let invalid_bytes =
+                std::fs::read(&manifest_or_single).map_err(|err| err.to_string())?;
+            let previous_outer = "1.15";
+            let previous_generations = if sharded {
+                vec![
+                    ("schema_version", previous_outer),
+                    ("sharded_cache_schema_version", "0.21"),
+                    // #8479: even copied old field-selector entries must miss.
+                    ("schema_version", "1.81"),
+                    ("sharded_cache_schema_version", "0.87"),
+                    ("schema_version", "1.82"),
+                    ("sharded_cache_schema_version", "0.88"),
+                    ("schema_version", "1.83"),
+                    ("sharded_cache_schema_version", "0.89"),
+                ]
+            } else {
+                vec![
+                    ("schema_version", previous_outer),
+                    ("schema_version", "1.81"),
+                    ("schema_version", "1.82"),
+                    ("schema_version", "1.83"),
+                ]
+            };
+            for (field, previous) in previous_generations {
+                let mut value: serde_json::Value =
+                    serde_json::from_slice(&invalid_bytes).map_err(|err| err.to_string())?;
+                value
+                    .as_object_mut()
+                    .ok_or("envelope must be object")?
+                    .insert(field.to_owned(), serde_json::json!(previous));
+                std::fs::write(
+                    &manifest_or_single,
+                    serde_json::to_vec(&value).map_err(|err| err.to_string())?,
+                )
+                .map_err(|err| err.to_string())?;
                 if !matches!(
-                    cache.load_classified_seams_with_fallback(&key),
-                    CacheLoad::CorruptIgnored { .. }
+                    cache.load_classified_seams_with_fallback(&key)?,
+                    CacheLoad::Miss
                 ) {
                     return Err(format!(
-                        "invalid digest served classified family compact={compact} sharded={sharded}"
+                        "previous classified generation must miss: sharded={sharded} field={field}"
                     ));
                 }
-                // #4475 shipped unsigned nesting-budget generations. Even
-                // when copied into the new entry path, their decoded
-                // generation must miss before digest admission.
-                let invalid_bytes =
-                    std::fs::read(&manifest_or_single).map_err(|err| err.to_string())?;
-                let previous_outer = if compact { "0.22" } else { "1.15" };
-                let previous_generations = if sharded {
-                    vec![
-                        ("schema_version", previous_outer),
-                        ("sharded_cache_schema_version", "0.21"),
-                        // #8479: even copied old field-selector entries must miss.
-                        ("schema_version", if compact { "0.87" } else { "1.81" }),
-                        ("sharded_cache_schema_version", "0.87"),
-                        ("schema_version", if compact { "0.88" } else { "1.82" }),
-                        ("sharded_cache_schema_version", "0.88"),
-                        ("schema_version", if compact { "0.89" } else { "1.83" }),
-                        ("sharded_cache_schema_version", "0.89"),
-                    ]
-                } else {
-                    vec![
-                        ("schema_version", previous_outer),
-                        ("schema_version", if compact { "0.87" } else { "1.81" }),
-                        ("schema_version", if compact { "0.88" } else { "1.82" }),
-                        ("schema_version", if compact { "0.89" } else { "1.83" }),
-                    ]
-                };
-                for (field, previous) in previous_generations {
-                    let mut value: serde_json::Value =
-                        serde_json::from_slice(&invalid_bytes).map_err(|err| err.to_string())?;
-                    value
-                        .as_object_mut()
-                        .ok_or("envelope must be object")?
-                        .insert(field.to_owned(), serde_json::json!(previous));
-                    std::fs::write(
-                        &manifest_or_single,
-                        serde_json::to_vec(&value).map_err(|err| err.to_string())?,
-                    )
-                    .map_err(|err| err.to_string())?;
-                    if !matches!(
-                        cache.load_classified_seams_with_fallback(&key),
-                        CacheLoad::Miss
-                    ) {
-                        return Err(format!(
-                            "previous classified generation must miss: compact={compact} sharded={sharded} field={field}"
-                        ));
-                    }
-                }
-                if sharded {
-                    cache.store_classified_seams_with_limit(&key, &seams, None, 1)?;
-                    write_invalid_integrity(&cache.sharded_shard_path(&key, 1)?, digest)?;
-                    if !matches!(
-                        cache.load_classified_seams_with_fallback(&key),
-                        CacheLoad::CorruptIgnored { .. }
-                    ) {
-                        return Err("invalid later shard must reject whole set".to_owned());
-                    }
+            }
+            if sharded {
+                cache.store_classified_seams_with_limit(&key, &seams, None, 1)?;
+                write_invalid_integrity(&cache.sharded_shard_path(&key, 1)?, digest)?;
+                if !matches!(
+                    cache.load_classified_seams_with_fallback(&key)?,
+                    CacheLoad::CorruptIgnored { .. }
+                ) {
+                    return Err("invalid later shard must reject whole set".to_owned());
                 }
             }
         }
@@ -2423,7 +2596,7 @@ fn integrity_nonempty_cold_warm_work_counts_and_timings_are_bounded() -> Result<
     INTEGRITY_WORK.with(|work| work.set((0, 0, 0)));
     let start = std::time::Instant::now();
     for _ in 0..rounds {
-        match cache.load_classified_seams_with_fallback(&key) {
+        match cache.load_classified_seams_with_fallback(&key)? {
             CacheLoad::Hit((loaded, None, fallback))
                 if loaded.len() == seams.len() && fallback.is_empty() =>
             {
@@ -2451,61 +2624,46 @@ fn integrity_nonempty_cold_warm_work_counts_and_timings_are_bounded() -> Result<
 }
 
 #[test]
-fn integrity_large_full_and_compact_envelopes_preserve_complete_warm_evidence() -> Result<(), String>
-{
-    for (compact, count) in [
-        (false, CLASSIFIED_SEAM_CACHE_STORE_LIMIT),
-        (true, COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT),
-    ] {
-        let scratch = integrity_scratch(if compact {
-            "large-compact"
-        } else {
-            "large-full"
-        })?;
-        let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
-        let mut key = empty_state().cache_key();
-        if compact {
-            key.schema_version = COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION.to_owned();
-        }
-        let mut seams = vec![sample_classified(); count];
-        for (index, seam) in seams.iter_mut().enumerate() {
-            seam.evidence.reach.summary = format!("large envelope evidence {index}");
-        }
-        let fallback = vec![PathBuf::from("src/foo.rs")];
-        cache
-            .store_classified_seams_with_limit_and_fallback(&key, &seams, None, &fallback, count)?;
-        match cache.load_classified_seams_with_fallback(&key) {
-            CacheLoad::Hit((loaded, None, actual_fallback))
-                if loaded.len() == count && actual_fallback == fallback =>
-            {
-                // Compare every record while keeping the comparison buffer to one record.
-                for (actual, expected) in loaded.iter().zip(&seams) {
-                    if serde_json::to_vec(actual).map_err(|err| err.to_string())?
-                        != serde_json::to_vec(expected).map_err(|err| err.to_string())?
-                    {
-                        return Err(
-                            "large warm envelope lost or changed semantic evidence".to_owned()
-                        );
-                    }
+fn integrity_large_full_envelopes_preserve_complete_warm_evidence() -> Result<(), String> {
+    let count = CLASSIFIED_SEAM_CACHE_STORE_LIMIT;
+    let scratch = integrity_scratch("large-full")?;
+    let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
+    let key = empty_state().cache_key();
+    let mut seams = vec![sample_classified(); count];
+    for (index, seam) in seams.iter_mut().enumerate() {
+        seam.evidence.reach.summary = format!("large envelope evidence {index}");
+    }
+    let fallback = vec![PathBuf::from("src/foo.rs")];
+    cache.store_classified_seams_with_limit_and_fallback(&key, &seams, None, &fallback, count)?;
+    match cache.load_classified_seams_with_fallback(&key)? {
+        CacheLoad::Hit((loaded, None, actual_fallback))
+            if loaded.len() == count && actual_fallback == fallback =>
+        {
+            // Compare every record while keeping the comparison buffer to one record.
+            for (actual, expected) in loaded.iter().zip(&seams) {
+                if serde_json::to_vec(actual).map_err(|err| err.to_string())?
+                    != serde_json::to_vec(expected).map_err(|err| err.to_string())?
+                {
+                    return Err("large warm envelope lost or changed semantic evidence".to_owned());
                 }
-                eprintln!(
-                    "large integrity envelope: compact={compact} seams={} complete warm hit (no numeric peak-memory claim)",
-                    loaded.len()
-                );
             }
-            CacheLoad::Hit((loaded, limit, actual_fallback)) => {
-                return Err(format!(
-                    "large warm envelope mismatch: compact={compact} expected_count={count} actual_count={} limit={limit:?} expected_fallback_count={} actual_fallback_count={}",
-                    loaded.len(),
-                    fallback.len(),
-                    actual_fallback.len()
-                ));
-            }
-            CacheLoad::Miss => return Err("large warm envelope unexpectedly missed".to_owned()),
-            CacheLoad::CorruptIgnored { reason } => {
-                let bounded_reason: String = reason.chars().take(512).collect();
-                return Err(format!("large warm envelope was corrupt: {bounded_reason}"));
-            }
+            eprintln!(
+                "large integrity envelope: seams={} complete warm hit (no numeric peak-memory claim)",
+                loaded.len()
+            );
+        }
+        CacheLoad::Hit((loaded, limit, actual_fallback)) => {
+            return Err(format!(
+                "large warm envelope mismatch: expected_count={count} actual_count={} limit={limit:?} expected_fallback_count={} actual_fallback_count={}",
+                loaded.len(),
+                fallback.len(),
+                actual_fallback.len()
+            ));
+        }
+        CacheLoad::Miss => return Err("large warm envelope unexpectedly missed".to_owned()),
+        CacheLoad::CorruptIgnored { reason } => {
+            let bounded_reason: String = reason.chars().take(512).collect();
+            return Err(format!("large warm envelope was corrupt: {bounded_reason}"));
         }
     }
     Ok(())
@@ -2530,21 +2688,14 @@ fn earlier_cache_generation(current: &str) -> Result<String, String> {
 fn typed_reach_limit_survives_cold_then_warm_and_previous_generation_is_a_miss()
 -> Result<(), String> {
     // #5492: the producer-owned `unresolved_reach_limit` is replayed on a
-    // warm hit (full and compact envelopes), and an entry an older
-    // producer wrote without it, under the generation before the field,
-    // is never reused by the current generation's key. The earlier
-    // generation is derived from the current one so a later bump cannot
-    // leave this literal stale.
-    for (compact, current) in [
-        (false, CACHE_SCHEMA_VERSION),
-        (true, COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION),
-    ] {
+    // warm hit, and an entry an older producer wrote without it, under the
+    // generation before the field, is never reused by the current generation's
+    // key. The earlier generation is derived from the current one so a later
+    // bump cannot leave this literal stale.
+    {
+        let current = CACHE_SCHEMA_VERSION;
         let previous = earlier_cache_generation(current)?;
-        let scratch = integrity_scratch(if compact {
-            "typed-reach-compact"
-        } else {
-            "typed-reach-full"
-        })?;
+        let scratch = integrity_scratch("typed-reach-full")?;
         let cache = RepoSeamFactCache::at_dir(scratch.0.clone());
         let mut key = empty_state().cache_key();
         key.schema_version = current.to_owned();
@@ -2566,12 +2717,10 @@ fn typed_reach_limit_survives_cold_then_warm_and_previous_generation_is_a_miss()
             None,
             CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
         )?;
-        let warm = match cache.load_classified_seams_with_fallback(&key) {
+        let warm = match cache.load_classified_seams_with_fallback(&key)? {
             CacheLoad::Hit((loaded, None, _)) => loaded,
             other => {
-                return Err(format!(
-                    "compact={compact}: expected warm Hit, got {other:?}"
-                ));
+                return Err(format!("expected warm Hit, got {other:?}"));
             }
         };
         let limits: Vec<_> = warm
@@ -2584,17 +2733,13 @@ fn typed_reach_limit_survives_cold_then_warm_and_previous_generation_is_a_miss()
                 None,
             ]
         {
-            return Err(format!(
-                "compact={compact}: warm limits differ from cold: {limits:?}"
-            ));
+            return Err(format!("warm limits differ from cold: {limits:?}"));
         }
         if !warm[0]
             .evidence
             .names_static_limit(crate::domain::StaticLimitKind::RustTraitDispatchUnresolved)
         {
-            return Err(format!(
-                "compact={compact}: warm evidence lost the typed reach limit"
-            ));
+            return Err("warm evidence lost the typed reach limit".to_owned());
         }
 
         // An older producer's entry: same identity, no typed limit.
@@ -2608,20 +2753,16 @@ fn typed_reach_limit_survives_cold_then_warm_and_previous_generation_is_a_miss()
             None,
             CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
         )?;
-        match cache.load_classified_seams_with_fallback(&previous_key) {
+        match cache.load_classified_seams_with_fallback(&previous_key)? {
             CacheLoad::Hit((loaded, _, _))
                 if loaded[0].evidence.unresolved_reach_limit.is_none() => {}
             other => {
                 return Err(format!(
-                    "compact={compact}: seed sanity, previous key should read its own entry, got {other:?}"
+                    "seed sanity, previous key should read its own entry, got {other:?}"
                 ));
             }
         }
-        let fresh_dir = integrity_scratch(if compact {
-            "typed-reach-compact-fresh"
-        } else {
-            "typed-reach-full-fresh"
-        })?;
+        let fresh_dir = integrity_scratch("typed-reach-full-fresh")?;
         let fresh = RepoSeamFactCache::at_dir(fresh_dir.0.clone());
         fresh.store_classified_seams_with_limit(
             &previous_key,
@@ -2629,12 +2770,10 @@ fn typed_reach_limit_survives_cold_then_warm_and_previous_generation_is_a_miss()
             None,
             CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
         )?;
-        match fresh.load_classified_seams_with_fallback(&key) {
+        match fresh.load_classified_seams_with_fallback(&key)? {
             CacheLoad::Miss => {}
             other => {
-                return Err(format!(
-                    "compact={compact}: previous-generation entry was reused: {other:?}"
-                ));
+                return Err(format!("previous-generation entry was reused: {other:?}"));
             }
         }
     }
@@ -2679,6 +2818,69 @@ fn track_cache_dir(root: &Path, cache_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// #17514: the default containment guard judges `target/ripr` and its direct
+/// children only, so a link committed at a cache layer directory used to
+/// carry hash-named entries outside the workspace.
+#[cfg(unix)]
+#[test]
+fn given_a_cache_layer_linked_outside_when_stores_run_then_nothing_is_written_there()
+-> Result<(), String> {
+    use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+    let root = isolated_dir("layer-link-root");
+    let outside = isolated_dir("layer-link-outside");
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    let base = cache_base_dir(&root);
+    std::fs::create_dir_all(&base).map_err(|err| format!("mkdir cache: {err}"))?;
+    for layer in [CacheLayer::FileFacts, CacheLayer::CorpusFingerprint] {
+        let target = outside.join(layer.name());
+        std::fs::create_dir_all(&target).map_err(|err| format!("mkdir outside: {err}"))?;
+        std::os::unix::fs::symlink(&target, base.join(layer.name()))
+            .map_err(|err| format!("symlink: {err}"))?;
+    }
+    let source = "pub fn f(x: u32) -> u32 { x + 1 }\n";
+    let facts = RaRustSyntaxAdapter.summarize_file(Path::new("src/lib.rs"), source)?;
+    let key = RepoFileFactCacheKey::new(Path::new("src/lib.rs"), source.as_bytes());
+    let file_store = RepoFileFactCache::at(&root).store_file_facts(&key, &facts);
+    let corpus_store = RepoCorpusFingerprintCache::at(&root).store(&root, "fingerprint", "hash");
+    // A real layer directory below the base stays usable.
+    let real_root = isolated_dir("layer-real-root");
+    ignore_remove_dir_all(&real_root);
+    std::fs::create_dir_all(cache_base_dir(&real_root)).map_err(|err| format!("mkdir: {err}"))?;
+    let real_store = RepoCorpusFingerprintCache::at(&real_root).store(&real_root, "fp", "hash");
+    let mut escaped = Vec::new();
+    for layer in [CacheLayer::FileFacts, CacheLayer::CorpusFingerprint] {
+        if std::fs::read_dir(outside.join(layer.name()))
+            .map_err(|err| format!("list outside: {err}"))?
+            .next()
+            .is_some()
+        {
+            escaped.push(layer.name());
+        }
+    }
+    ignore_remove_dir_all(&root);
+    ignore_remove_dir_all(&outside);
+    ignore_remove_dir_all(&real_root);
+    assert!(
+        file_store
+            .as_ref()
+            .is_err_and(|e| e.message.contains("resolves outside")),
+        "file fact store must refuse the linked layer: {:?}",
+        file_store.err().map(|e| e.message)
+    );
+    assert!(
+        corpus_store
+            .as_ref()
+            .is_err_and(|e| e.contains("resolves outside")),
+        "corpus fingerprint store must refuse the linked layer: {corpus_store:?}"
+    );
+    assert!(
+        escaped.is_empty(),
+        "entries written through links: {escaped:?}"
+    );
+    real_store
+}
+
 #[test]
 fn given_cache_entries_tracked_by_git_when_classified_load_runs_then_none_is_admitted()
 -> Result<(), String> {
@@ -2694,12 +2896,12 @@ fn given_cache_entries_tracked_by_git_when_classified_load_runs_then_none_is_adm
     // Control: the same bytes in an untracked cache of the same work tree
     // are served, so the refusal below is caused by tracking alone.
     let untracked = RepoSeamFactCache::at_dir(cache_dir.clone());
-    if !matches!(untracked.load_classified_seams(&key), CacheLoad::Hit(_)) {
+    if !matches!(untracked.load_classified_seams(&key)?, CacheLoad::Hit(_)) {
         return Err("untracked control entry must be a hit".to_owned());
     }
     track_cache_dir(&root, &cache_dir)?;
     let tracked = RepoSeamFactCache::at_dir(cache_dir.clone());
-    let outcome = tracked.load_classified_seams_with_fallback(&key);
+    let outcome = tracked.load_classified_seams_with_fallback(&key)?;
     ignore_remove_dir_all(&root);
     match outcome {
         CacheLoad::CorruptIgnored { reason } if reason.contains("tracked by Git") => Ok(()),
@@ -2955,10 +3157,6 @@ fn production_constructors_probe_the_cache_base_they_resolve() {
     let expected = cache_base_dir(&root);
     assert_eq!(RepoFileFactCache::at(&root).base, expected);
     assert_eq!(RepoSeamFactCache::at(&root).base, expected);
-    assert_eq!(
-        RepoSeamFactCache::at_compact_classified(&root).base,
-        expected
-    );
 }
 
 #[test]
@@ -2977,7 +3175,7 @@ fn given_cache_outside_any_work_tree_when_load_runs_then_entries_are_still_serve
             CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
         )
         .map_err(|err| format!("store should succeed: {err}"))?;
-    let outcome = RepoSeamFactCache::at_dir(dir.clone()).load_classified_seams(&key);
+    let outcome = RepoSeamFactCache::at_dir(dir.clone()).load_classified_seams(&key)?;
     ignore_remove_dir_all(&dir);
     match outcome {
         CacheLoad::Hit(_) => Ok(()),
@@ -2991,7 +3189,7 @@ fn given_no_cache_when_load_runs_then_miss_is_returned() -> Result<(), String> {
     ignore_remove_dir_all(&dir);
     let cache = RepoSeamFactCache::at_dir(dir);
     let key = empty_state().cache_key();
-    match cache.load_classified_seams(&key) {
+    match cache.load_classified_seams(&key)? {
         CacheLoad::Miss => Ok(()),
         other => Err(format!("expected Miss on missing cache dir, got {other:?}")),
     }
@@ -3008,7 +3206,7 @@ fn given_unchanged_inputs_when_cache_is_warm_then_classified_seams_are_reused() 
     cache
         .store_classified_seams_with_limit(&key, &seams, None, CLASSIFIED_SEAM_CACHE_STORE_LIMIT)
         .map_err(|err| format!("store should succeed: {err}"))?;
-    let result = match cache.load_classified_seams(&key) {
+    let result = match cache.load_classified_seams(&key)? {
         CacheLoad::Hit((loaded, limit_info)) => {
             if loaded.len() != seams.len() {
                 Err(format!(
@@ -3059,7 +3257,7 @@ fn given_fallback_cache_entry_when_warm_load_runs_then_provenance_is_replayed() 
         )
         .map_err(|err| format!("store fallback provenance: {err}"))?;
 
-    let result = match cache.load_classified_seams_with_fallback(&key) {
+    let result = match cache.load_classified_seams_with_fallback(&key)? {
         CacheLoad::Hit((_, None, loaded_files)) => {
             if loaded_files != fallback_files {
                 Err(format!(
@@ -3113,7 +3311,7 @@ fn given_large_classified_entry_when_cache_store_runs_then_shards_are_written() 
         "sharded cache store should write the second shard"
     );
 
-    match cache.load_classified_seams(&key) {
+    match cache.load_classified_seams(&key)? {
         CacheLoad::Hit((loaded, _)) if loaded.len() == 2 => {}
         other => return Err(format!("expected sharded cache hit, got {other:?}")),
     }
@@ -3198,79 +3396,13 @@ fn classified_cache_store_limit_can_be_raised_for_large_entries() -> Result<(), 
         .store_classified_seams_with_limit(&key, &seams, None, 2)
         .map_err(|err| format!("raised classified cache limit should allow store: {err}"))?;
 
-    match cache.load_classified_seams(&key) {
+    match cache.load_classified_seams(&key)? {
         CacheLoad::Hit((loaded, _)) if loaded.len() == 2 => {}
         other => {
             return Err(format!(
                 "expected classified cache hit after raised limit: {other:?}"
             ));
         }
-    }
-
-    ignore_remove_dir_all(&dir);
-    Ok(())
-}
-
-#[test]
-fn compact_cache_store_limit_defaults_to_100k_when_env_missing() -> Result<(), String> {
-    let limit =
-        compact_classified_seam_cache_store_limit_from_env(Err(std::env::VarError::NotPresent))?;
-
-    assert_eq!(limit, COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT);
-    Ok(())
-}
-
-#[test]
-fn compact_cache_store_limit_accepts_positive_env_override() -> Result<(), String> {
-    let limit = compact_classified_seam_cache_store_limit_from_env(Ok("200000".to_string()))?;
-
-    assert_eq!(limit, 200_000);
-    Ok(())
-}
-
-#[test]
-fn compact_cache_store_limit_rejects_invalid_env_override() -> Result<(), String> {
-    for value in ["", "0", "not-a-number"] {
-        let err = match compact_classified_seam_cache_store_limit_from_env(Ok(value.to_string())) {
-            Ok(limit) => {
-                return Err(format!(
-                    "invalid compact cache env value {value:?} should fail, got limit {limit}"
-                ));
-            }
-            Err(err) => err,
-        };
-        assert!(
-            err.contains(COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV),
-            "diagnostic should name env var for {value:?}: {err}"
-        );
-        assert!(
-            err.contains("positive integer"),
-            "diagnostic should describe expected value for {value:?}: {err}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn compact_cache_store_limit_controls_shard_size() -> Result<(), String> {
-    let dir = isolated_dir("compact-large-shard");
-    ignore_remove_dir_all(&dir);
-    let cache = RepoSeamFactCache::at_dir(dir.clone());
-    let key = empty_state().cache_key();
-    let seams = vec![sample_classified(); 2];
-
-    let status = cache
-        .store_compact_classified_seams_with_limit(&key, &seams, 1)
-        .map_err(|err| format!("configured compact cache limit should shard: {err}"))?;
-
-    assert_eq!(status.label, "sharded_ok_seams_2_shards_2_limit_1");
-    assert!(
-        !cache.entry_path(&key).exists(),
-        "sharded compact cache store should not write a monolithic entry"
-    );
-    match cache.load_classified_seams(&key) {
-        CacheLoad::Hit((loaded, _)) if loaded.len() == 2 => {}
-        other => return Err(format!("expected compact sharded cache hit: {other:?}")),
     }
 
     ignore_remove_dir_all(&dir);
@@ -3292,7 +3424,7 @@ fn given_missing_sharded_cache_file_when_loading_then_corrupt_ignored_is_reporte
     std::fs::remove_file(cache.sharded_shard_path(&key, 1)?)
         .map_err(|err| format!("remove shard fixture: {err}"))?;
 
-    match cache.load_classified_seams(&key) {
+    match cache.load_classified_seams(&key)? {
         CacheLoad::CorruptIgnored { reason } => {
             assert!(
                 reason.contains("missing sharded cache file"),
@@ -3302,31 +3434,6 @@ fn given_missing_sharded_cache_file_when_loading_then_corrupt_ignored_is_reporte
         other => {
             return Err(format!(
                 "expected CorruptIgnored for missing sharded cache file, got {other:?}"
-            ));
-        }
-    }
-
-    ignore_remove_dir_all(&dir);
-    Ok(())
-}
-
-#[test]
-fn compact_cache_store_limit_can_be_raised_for_large_entries() -> Result<(), String> {
-    let dir = isolated_dir("compact-raised-limit");
-    ignore_remove_dir_all(&dir);
-    let cache = RepoSeamFactCache::at_dir(dir.clone());
-    let key = empty_state().cache_key();
-    let seams = vec![sample_classified(); 2];
-
-    cache
-        .store_compact_classified_seams_with_limit(&key, &seams, 2)
-        .map_err(|err| format!("raised compact cache limit should allow store: {err}"))?;
-
-    match cache.load_classified_seams(&key) {
-        CacheLoad::Hit((loaded, _)) if loaded.len() == 2 => {}
-        other => {
-            return Err(format!(
-                "expected compact cache hit after raised limit: {other:?}"
             ));
         }
     }
@@ -3373,7 +3480,7 @@ fn given_changed_file_content_hash_when_cache_is_loaded_then_old_entry_is_treate
     if original_key.files_content_hash == new_key.files_content_hash {
         return Err("different file content must produce different files_content_hash".into());
     }
-    let result = match cache.load_classified_seams(&new_key) {
+    let result = match cache.load_classified_seams(&new_key)? {
         CacheLoad::Miss => Ok(()),
         other => Err(format!(
             "expected Miss after file content change, got {other:?}"
@@ -3530,10 +3637,10 @@ fn package_led_javascript_root_changes_cache_identity() -> Result<(), String> {
     std::fs::write(&manifest, "{}").map_err(|err| format!("write package.json: {err}"))?;
     assert_eq!(identity(), cargo_only);
 
-    // #11419: each package-led source directory (`src/`, `test/`,
-    // `tests/`) participates in the identity, mirroring the detector's
+    // #11419/#17738: each package-led source directory (`src/`, `lib/`, `test/`,
+    // `tests/`, `__tests__/`) participates in the identity, mirroring the detector's
     // own per-directory coverage — not just the root source.
-    for dir in ["src", "test", "tests"] {
+    for dir in ["src", "lib", "test", "tests", "__tests__"] {
         let source = root.join(dir).join("present.js");
         std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("create {dir}: {err}"))?;
         std::fs::write(&source, "x").map_err(|err| format!("write {dir}: {err}"))?;
@@ -3971,7 +4078,7 @@ fn given_oversized_cache_entry_when_loading_then_corrupt_ignored_is_reported() -
     let path = cache.entry_path(&key);
     let oversized = vec![b'x'; CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES + 1];
     std::fs::write(&path, oversized).map_err(|err| format!("write oversized entry: {err}"))?;
-    let result = match cache.load_classified_seams(&key) {
+    let result = match cache.load_classified_seams(&key)? {
         CacheLoad::CorruptIgnored { reason } => {
             if reason.contains("exceeds") {
                 Ok(())
@@ -4000,7 +4107,7 @@ fn given_corrupt_cache_entry_when_loading_then_corrupt_ignored_is_reported_witho
     let path = cache.entry_path(&key);
     std::fs::write(&path, b"{not valid json")
         .map_err(|err| format!("write corrupt entry: {err}"))?;
-    let result = match cache.load_classified_seams(&key) {
+    let result = match cache.load_classified_seams(&key)? {
         CacheLoad::CorruptIgnored { reason } => {
             if !reason.contains("decode failed") {
                 Err(format!(
@@ -4049,7 +4156,7 @@ fn given_envelope_key_mismatch_when_loading_then_miss_is_returned_without_failin
     let bytes = codec::encode(&envelope)?;
     std::fs::write(cache.entry_path(&key_b), bytes)
         .map_err(|err| format!("write under wrong filename: {err}"))?;
-    let result = match cache.load_classified_seams(&key_b) {
+    let result = match cache.load_classified_seams(&key_b)? {
         CacheLoad::Miss => Ok(()),
         other => Err(format!(
             "expected Miss when envelope key mismatches request, got {other:?}"
@@ -4479,7 +4586,7 @@ fn cache_envelope_with_limit_info_round_trips() -> Result<(), String> {
         )
         .map_err(|err| format!("store with limit_info should succeed: {err}"))?;
 
-    let result = match cache.load_classified_seams(&key) {
+    let result = match cache.load_classified_seams(&key)? {
         CacheLoad::Hit((loaded, loaded_limit)) => {
             if loaded.len() != seams.len() {
                 Err(format!(
@@ -4547,7 +4654,7 @@ fn cache_envelope_missing_limit_info_field_deserializes_as_none() -> Result<(), 
     let rewritten = serde_json::to_vec(&json_val).map_err(|err| format!("re-encode: {err}"))?;
     std::fs::write(&entry_path, rewritten).map_err(|err| format!("rewrite: {err}"))?;
 
-    let result = match cache.load_classified_seams(&key) {
+    let result = match cache.load_classified_seams(&key)? {
         CacheLoad::Hit((_, limit_info)) => {
             if limit_info.is_some() {
                 Err(format!(
@@ -4575,7 +4682,7 @@ fn complete_run_stores_none_limit_info_in_envelope() -> Result<(), String> {
         .store_classified_seams_with_limit(&key, &seams, None, CLASSIFIED_SEAM_CACHE_STORE_LIMIT)
         .map_err(|err| format!("store complete: {err}"))?;
 
-    let result = match cache.load_classified_seams(&key) {
+    let result = match cache.load_classified_seams(&key)? {
         CacheLoad::Hit((_, None)) => Ok(()),
         CacheLoad::Hit((_, Some(info))) => Err(format!(
             "complete run should return None limit_info, got analyzed={} total={}",
@@ -5268,6 +5375,7 @@ fn fingerprint_rebuilt_key_is_byte_identical_to_freshly_computed_key() -> Result
         .lookup(&dir, fingerprint)
         .ok_or("stored mapping should load")?;
     let rebuilt_key = WorkspaceKeyContext {
+        rust_config: &Default::default(),
         workspace_root: &dir,
         cfg_features: None,
         config_text: None,
@@ -5284,4 +5392,19 @@ fn fingerprint_rebuilt_key_is_byte_identical_to_freshly_computed_key() -> Result
 
     ignore_remove_dir_all(&dir);
     Ok(())
+}
+
+/// An explicit seam limit equal to the built-in default must not share cache
+/// entries with it: a default cut within the repair ceiling is stored as
+/// complete by the scoped inventory, and an explicit cut of the same count
+/// never widens (#1887).
+#[test]
+fn seam_limit_key_binds_the_limit_source() {
+    let default_key = seam_limit_key_for(Ok(Some((10_000, SeamLimitSource::Default))));
+    let configured_key = seam_limit_key_for(Ok(Some((10_000, SeamLimitSource::Configured))));
+    assert_eq!(default_key, "limit_10000");
+    assert_eq!(configured_key, "limit_10000_configured");
+    assert_ne!(default_key, configured_key);
+    assert_eq!(seam_limit_key_for(Ok(None)), "unlimited");
+    assert_eq!(seam_limit_key_for(Err("bad".to_string())), "invalid");
 }

@@ -143,6 +143,37 @@ pub(crate) fn humanize_evidence(evidence: &str) -> String {
     }
 }
 
+/// The first entry of a route's missing evidence that [`humanize_evidence`]
+/// puts in plain words and that reads as a thing the route "still needs"
+/// (#19156). Internal codes it passes through unchanged (the safe test
+/// target, a blocked proposal) name where a test could go, not what it must
+/// check, and the opaque stage and the collection-contents check are whole
+/// sentences of their own, so none of those is returned. `None` means the
+/// readiness names no check a reader could act on.
+///
+/// A missing activation stage comes first wherever it sits: a test that calls
+/// the owner without reaching the change (every call misses a guard) needs a
+/// reaching input before any assertion about those calls can tell the change
+/// apart, and the grip-class ceiling appends the stage after the
+/// discriminator.
+pub(crate) fn first_plain_missing_check(missing_evidence: &[String]) -> Option<String> {
+    if let Some(activation) = missing_evidence
+        .iter()
+        .find(|evidence| evidence.as_str() == "incomplete evidence stage: activation")
+    {
+        return Some(humanize_evidence(activation));
+    }
+    missing_evidence.iter().find_map(|evidence| {
+        if evidence == COLLECTION_CONTENTS_CHECK_EVIDENCE
+            || evidence == "incomplete evidence stage: opaque"
+        {
+            return None;
+        }
+        let plain = humanize_evidence(evidence);
+        (plain != *evidence).then_some(plain)
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RepairRouteState {
@@ -268,6 +299,23 @@ pub(crate) enum RepairPacketIneligibility {
     NamedStaticLimitation,
 }
 
+impl RepairPacketIneligibility {
+    /// The stable machine token for this gate, for structured output that
+    /// states why a seam has no automatic repair start (#11977). Human
+    /// surfaces word the same gate in sentences of their own.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::ClassNotHeadlineEligible => "class_not_headline_eligible",
+            Self::CrossLanguageOracleVisibilityUnresolved => {
+                "cross_language_oracle_visibility_unresolved"
+            }
+            Self::CrossLanguageTestTargetUnresolved => "cross_language_test_target_unresolved",
+            Self::RouteNotReady => "route_not_ready",
+            Self::NamedStaticLimitation => "named_static_limitation",
+        }
+    }
+}
+
 /// Producer-owned repair-packet eligibility: the single authority for the
 /// safe-for-repair-packet flip. Computed once from analyzer facts so no
 /// output surface hand-conjoins readiness, class, and cross-language
@@ -320,6 +368,16 @@ pub(crate) fn repair_packet_eligibility(entry: &ClassifiedSeam) -> RepairPacketE
 
 pub(crate) fn is_safe_for_repair_packet(entry: &ClassifiedSeam) -> bool {
     repair_packet_eligibility(entry).eligible()
+}
+
+/// RIPR-SPEC-0370: a loop-header integer-range iterable probed as
+/// `return_value`. It names a `ripr check` gap but has no automatic repair
+/// route; repair scope must stay on #11111's "no code to start on" lead.
+pub(crate) fn loop_header_range_bound_probe(entry: &ClassifiedSeam) -> bool {
+    entry.seam.kind() == SeamKind::ReturnValue
+        && crate::analysis::syntax::loop_accumulator::is_loop_header_range_probe_expression(
+            entry.seam.expression(),
+        )
 }
 
 /// Whether the seam appears in the agent packet queue at all. This is the
@@ -482,6 +540,16 @@ pub(crate) fn boundary_observed_weak_oracle_test(
                 && test.oracle_strength == OracleStrength::Weak
         })
         .map(Arc::as_ref)
+}
+
+/// Whether the weak discriminate stage is the owner-value-masked reading
+/// (#15071): the assertion does not compare the owner call's own value.
+pub(crate) fn owner_value_masked_weak_oracle(entry: &ClassifiedSeam) -> bool {
+    entry
+        .evidence
+        .discriminate
+        .summary
+        .contains(super::test_grip_evidence::OWNER_VALUE_MASKED_SEAM_NOTE)
 }
 
 fn value_route_readiness(seam: &RepoSeam, evidence: &TestGripEvidence) -> RepairRouteReadiness {
@@ -844,6 +912,7 @@ fn direct_owner_related_test_with_target(evidence: &TestGripEvidence) -> Option<
         .find(|test| {
             test.relation_reason == crate::domain::RelationReason::DirectOwnerCall
                 && test.test_target.is_some()
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .map(Arc::as_ref)
 }
@@ -890,6 +959,7 @@ fn existing_test_target(
             (!require_direct_owner
                 || test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
                 && test.test_target.is_some()
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .and_then(|test| test.test_target.clone())
 }
@@ -906,6 +976,7 @@ fn current_oracle(
             (!require_direct_owner
                 || test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
                 && (!require_test_target || test.test_target.is_some())
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .map(|test| test.oracle_kind.clone())
 }

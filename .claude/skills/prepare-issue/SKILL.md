@@ -44,16 +44,17 @@ Partially delivered work stays open with landed and residual acceptance separate
 
 Search related work by claim identity and explicit dependency, not by touched-file proximity. Material facts needed by another lane belong in an ordinary issue or PR comment; no lane telemetry is required.
 
-## Issue claim comment
+## Candidate custody
 
-A claim comment may communicate the candidate and owner, but is not a lease or a
+A claim comment may communicate the candidate and owner; it is not a lease or a
 mandatory reservation. Read the actual issue, branch, PR and current activity
-before assuming ownership. A previously user-authorized three-hour untouched
-interval can make a PR eligible for takeover investigation, not prove inactivity
-or transfer ownership. Coordinate a real handoff, preserve an advanced head and
-unique work, and do not edit another person's claim as abandoned merely because a
-clock expired. Avoid duplicate candidates; if competing work exists, evaluate the
-actual acceptance and preserve any unique residual before disposition.
+before assuming ownership. A user-authorized untouched interval permits takeover
+investigation, not an inference of inactivity, abandonment or ownership transfer.
+Coordinate a real handoff, preserve an advanced head and unique work, and do not
+mark another candidate abandoned merely because a clock expired. When competing
+work exists, compare the actual acceptance and preserve unique residuals before
+disposition. Continue the all-state claim search and PR-native handoff; no literal
+claim-comment `State:` field is required.
 
 # Subagents
 

@@ -6,6 +6,11 @@ traceability without reconstructing intent from chat history.
 
 ## Local Setup
 
+The build/release compiler is Rust **1.100.0**; the source MSRV remains **1.95**.
+The [compiler upgrade guide](docs/ci/rust-1.100-upgrade.md) explains the separate
+compiler, LLVM, CI and source-compatibility checks. New APIs must still support
+the declared source minimum.
+
 ### Codex Cloud Install script
 
 For a Rust development task, choose a glibc Linux x64 or arm64 image with
@@ -31,7 +36,7 @@ check. The provisioner runs under the image's selected Node. It bootstraps
 Rustup if needed, refreshes Rust `stable` for general tooling, and installs
 the checkout's Rust pin, matching components, Nextest and locked Cargo dependencies.
 The pin comes from [rust-toolchain.toml](rust-toolchain.toml) (currently
-1.95.0). The workspace declares its MSRV in [Cargo.toml](Cargo.toml) (1.95).
+1.100.0). The workspace declares its MSRV in [Cargo.toml](Cargo.toml) (1.95).
 Editor checks use the workflow's Node major. Wheel qualification uses its own
 [`UV_VERSION`](.github/workflows/python-wheel-qualification.yml).
 
@@ -210,7 +215,7 @@ The report derives requirements from the existing owners:
 | Requirement | Authority and execution boundary |
 | --- | --- |
 | Rust pin/components | `rust-toolchain.toml`; activation selects an installed compiler. An already built `ripr doctor --profile source-build --json` owns effective-compiler product diagnosis. |
-| Node and locked editor tools | `.github/workflows/vscode-e2e.yml`, `editors/vscode/package.json` and `package-lock.json`; install with `npm ci` explicitly. |
+| Node and locked editor tools | `.github/workflows/vscode-e2e.yml`, `editors/vscode/package.json` and `package-lock.json`; use Node 24 or later and npm 11 or later, with `corepack enable npm` selecting the package manifest's pinned npm before an explicit `npm ci`. |
 | LLVM and Nextest | `.github/workflows/rust-gates.yml` and the selected compiler's sysroot. The current Nextest install input has no version pin; record the actual `cargo nextest --version` result during verification. |
 | Editor host/version and network | The locked `@vscode/test-electron` downloader owns VS Code version selection, cache and update/download redirects. A network permission or proxy/CA setting is not a successful download. |
 | Native editor dependencies/display | A real host smoke below establishes that the selected host starts with the current native libraries and display. Provision these in the environment before verification. |
@@ -239,6 +244,7 @@ before Rust/xtask compilation:
 
 ```bash
 cd editors/vscode
+# Once, on the selected Node 24 runtime: corepack enable npm
 npm ci
 # Headless Linux, with Xvfb and native host libraries already provisioned:
 xvfb-run -a npm run setup:verify-editor
@@ -262,6 +268,16 @@ compiler cannot leave an earlier pass after the explicit preflight starts.
 The preflight output identifies its evidence reset; ordinary `setup:check` and
 the standalone report remain read-only and preserve existing receipts. Failure
 to start Node or to invalidate the named files is not a completed setup attempt.
+
+If setup stops at `Resolving version` with `AggregateError`, check
+`editor_host_acquisition` in `npm run setup:check`. The report distinguishes
+general proxy settings (`proxy_configured`) from the npm variables the locked
+VS Code downloader reads (`npm_proxy_configured`). If your network requires
+a proxy, confirm that the npm script receives the approved `npm_config_https_proxy`
+or `npm_config_proxy` setting for the update and download hosts. Check your
+network's bypass rules and certificate requirements before changing settings.
+Keep proxy URLs and credentials out of logs. Rerun `setup:verify-editor`
+to check the connection and host. Setup does not change proxy settings.
 
 ### Explicit full-development validation
 
@@ -385,18 +401,28 @@ blockers when performing that explicit verification.
    `precommit`, or required merge qualification. Other edits still need their
    applicable checks, and hosted required CI remains authoritative for merge.
 
-4. For focused Rust product work, start with the
-   [package, target, and feature selection examples](docs/TESTING.md#focused-local-iteration).
-   For workspace-wide compilation feedback, run:
+4. For focused Rust product work, use the memory-safe route first: select the
+   package, target and features with the
+   [focused local iteration examples](docs/TESTING.md#focused-local-iteration),
+   for example `cargo test -p ripr --test <name> <filter>`. Integration targets
+   like this are the low-memory option. Run the local gate with
+   `cargo xtask check-fast` (see
+   [its scope](docs/TESTING.md#focused-local-iteration)). It is narrower than
+   the workspace commands, but on a `ripr` change its Clippy step still runs
+   `cargo clippy -p ripr --all-targets`, which type-checks `ripr`'s test
+   targets; its peak memory has not been measured.
+
+   Avoid `--lib`, `--all-targets` and `--workspace` builds unless you have
+   enough memory available at build time. The unit-test build of the `ripr`
+   library peaks around 13-14 GB RSS, so a 16 GB machine with other programs
+   open can still fail.
+
+   Run the workspace-wide compilation feedback and then the full test suite when you
+   have well over 14 GB of memory available or are reproducing what CI does. These are
+   slower and compile more of the workspace, including test-only code:
 
    ```bash
    cargo check --workspace --all-targets
-   ```
-
-   Once that passes, run the full test suite — it is slower and compiles
-   more of the workspace, including test-only code:
-
-   ```bash
    cargo test --workspace
    ```
 
@@ -491,7 +517,7 @@ toolchain to be installed, and compares the complete `rustc -vV` identities.
 If only the rolling alias is installed, run the printed command to install the
 exact release once and retry. Store the printed exact selector in the task's
 startup command, for example
-`source tools/activate-rust.sh 1.95.0-x86_64-unknown-linux-gnu` for that release
+`source tools/activate-rust.sh 1.100.0-x86_64-unknown-linux-gnu` for that release
 and host. Reuse the exact selector on restored tasks; using `stable` again
 deliberately resolves the alias again. This does not change the repository's
 toolchain pin or MSRV obligation.
@@ -779,6 +805,7 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
+# Full-suite builds need well over 14 GB of memory available (the ripr library unit-test build peaks ~13-14 GB RSS), or CI; see step 4.
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -789,7 +816,8 @@ cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-file-policy
 cargo xtask check-covered-by
-cargo xtask check-executable-files
+cargo policy check-executable-files # run from the workspace root
+cargo policy check-positioning-language # advisory copy check
 cargo xtask check-workflows
 cargo xtask check-spec-format
 cargo xtask check-fixture-contracts
@@ -808,6 +836,12 @@ cargo xtask check-process-policy
 cargo xtask check-network-policy
 ```
 
+On a host with about 15 GB of memory, the whole `ripr` lib test target needs an
+8 GB swap file. Without swap, you can build one area at a time with
+`RIPR_LIB_TEST_AREAS=<module path>`. Start each new `#[cfg(test)]` module file
+with its area gate. `cargo xtask check-architecture` prints the exact line. See
+[lib unit tests on a small host](docs/agent-context/validation.md#lib-unit-tests-on-a-small-host).
+
 When the worktree is intentionally dirty during local review, Cargo packaging
 commands may require `--allow-dirty`. A branch is not ready to merge until the
 plain commands pass on a committed tree.
@@ -818,6 +852,7 @@ For changes under `editors/vscode`:
 
 ```bash
 cd editors/vscode
+# Once, on the selected Node 24 runtime: corepack enable npm
 npm ci
 npm run compile
 npm run package

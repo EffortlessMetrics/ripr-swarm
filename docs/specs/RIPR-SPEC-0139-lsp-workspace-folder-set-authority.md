@@ -154,6 +154,13 @@ authority stays quarantined behind the typed `workspace_root_removed` block
 reason. Adding the first valid folder after a no-workspace state produces
 exactly one transition to `selected_single_root`.
 
+An interactive refresh that is waiting out its debounce reads the effective
+root again when it wakes, with the root epoch it submits. A root removed and a
+different folder added inside that window lands directly on
+`selected_single_root`, so the parked refresh still passes the
+analysis-allowed check; it then requests the new root, never the root it
+sampled before the debounce paired with the new root's epoch (#17025).
+
 ## Required Evidence
 
 - `WorkspaceFolderSet` with canonical entries, folder-set epoch, last

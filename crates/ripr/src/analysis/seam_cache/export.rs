@@ -140,7 +140,7 @@ fn copy_classified(
         relocated(&cache.sharded_dir, source, &report.cache_dir)?,
         report.cache_dir.clone(),
     );
-    match copied.load_classified_seams_with_fallback(key) {
+    match copied.load_classified_seams_with_fallback(key)? {
         CacheLoad::Hit(_) => {
             report.classified_entries += 1;
             Ok(true)
@@ -187,6 +187,7 @@ fn export_selected(
         dir: relocated(&facts.dir, source, output)?,
         base: output.to_path_buf(),
         unusable_base_reason: std::sync::OnceLock::new(),
+        store_dir_escape_reason: std::sync::OnceLock::new(),
     };
     for key in files {
         let path = facts.entry_path(key);
@@ -358,24 +359,18 @@ pub(crate) fn export_current(root: &Path, output: &Path) -> Result<CacheExportRe
     })?;
     let result = (|| {
         let raw_base = cache_base_dir(root);
-        let caches = [
-            RepoSeamFactCache::at(root),
-            RepoSeamFactCache::at_compact_classified(root),
-        ]
-        .into_iter()
-        .map(|cache| {
-            Ok(RepoSeamFactCache::rooted_at(
-                relocated(&cache.dir, &raw_base, &source)?,
-                relocated(&cache.sharded_dir, &raw_base, &source)?,
-                source.clone(),
-            ))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+        let cache = RepoSeamFactCache::at(root);
+        let caches = [RepoSeamFactCache::rooted_at(
+            relocated(&cache.dir, &raw_base, &source)?,
+            relocated(&cache.sharded_dir, &raw_base, &source)?,
+            source.clone(),
+        )];
         let facts = RepoFileFactCache::at(root);
         let facts = RepoFileFactCache {
             dir: relocated(&facts.dir, &raw_base, &source)?,
             base: source.clone(),
             unusable_base_reason: std::sync::OnceLock::new(),
+            store_dir_escape_reason: std::sync::OnceLock::new(),
         };
         let report = export_selected(&caches, &facts, &source, &output, &key, &files)?;
         let config = load_for_root(root)?;
