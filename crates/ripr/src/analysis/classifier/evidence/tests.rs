@@ -1028,7 +1028,7 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
     .map_err(|error| error.to_string())?;
     let owner_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(1) }\n";
     let beta_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(2) }\n";
-    let tests_source = "#[test]\nfn owner_only() {\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed_reversed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn all_owner() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n";
+    let tests_source = "#[test]\nfn owner_only() {\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed_reversed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn all_owner() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn typed_last() {\n    alpha::expect_response(); let _ = beta::expect_response::<u32>();\n}\n\n#[test]\nfn typed_first() {\n    beta::expect_response::<u32>(); let _ = alpha::expect_response();\n}\n";
     let files = vec![
         write("crates/alpha/src/lib.rs", owner_source)?,
         write("crates/beta/src/lib.rs", beta_source)?,
@@ -1056,6 +1056,8 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
     let mixed = by_name("mixed")?;
     let mixed_reversed = by_name("mixed_reversed")?;
     let all_owner = by_name("all_owner")?;
+    let typed_last = by_name("typed_last")?;
+    let typed_first = by_name("typed_first")?;
     assert_eq!(
         owner_only
             .calls
@@ -1076,16 +1078,28 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
             test.name
         );
     }
+    for typed in [&typed_last, &typed_first] {
+        assert_eq!(
+            typed
+                .calls
+                .iter()
+                .filter(|call| call.name == "expect_response")
+                .count(),
+            1,
+            "the facts keep one call for a line that holds two: {}",
+            typed.name
+        );
+    }
 
     let alpha = "scip rust-analyzer cargo alpha 0.1.0 alpha/expect_response().";
     let beta = "scip rust-analyzer cargo beta 0.1.0 beta/expect_response().";
-    let call_at = |line: usize, symbol: &str| -> Result<Occurrence, String> {
+    let call_through = |line: usize, path: &str, symbol: &str| -> Result<Occurrence, String> {
         let text = tests_source
             .lines()
             .nth(line)
             .ok_or("missing fixture line")?;
-        let col = text.find("expect_response(").ok_or("missing call column")?;
-        let col = i32::try_from(col).map_err(|error| error.to_string())?;
+        let col = text.find(path).ok_or("missing call column")? + path.len();
+        let col = i32::try_from(col - "expect_response".len()).map_err(|e| e.to_string())?;
         Ok(Occurrence {
             symbol: symbol.into(),
             range: vec![
@@ -1096,6 +1110,7 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
             ..Occurrence::default()
         })
     };
+    let call_at = |line, symbol| call_through(line, "expect_response", symbol);
     let scip = Index {
         documents: vec![
             Document {
@@ -1120,6 +1135,10 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
                     call_at(14, alpha)?,
                     call_at(19, alpha)?,
                     call_at(20, alpha)?,
+                    call_through(25, "alpha::expect_response", alpha)?,
+                    call_through(25, "beta::expect_response", beta)?,
+                    call_through(30, "beta::expect_response", beta)?,
+                    call_through(30, "alpha::expect_response", alpha)?,
                 ],
                 ..Document::default()
             },
@@ -1243,6 +1262,14 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
         [StageState::Weak, StageState::Weak, StageState::Weak],
         "without SCIP the cross-package defeat must decide all two-call cases"
     );
+    for typed in [&typed_last, &typed_first] {
+        assert_eq!(
+            discriminate(&[typed], true),
+            StageState::Weak,
+            "a second call with type arguments on the owner call's line keeps the defeat: {}",
+            typed.name
+        );
+    }
     assert_eq!(
         discriminate(&[&owner_only], false),
         StageState::Weak,

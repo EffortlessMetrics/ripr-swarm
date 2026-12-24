@@ -774,8 +774,9 @@ Optional admitted SCIP references (#8116) must bind the actual callee token,
 including its start and end columns in the document's declared position encoding.
 A pointer reference or another same-named occurrence on that line does not
 establish the invocation's identity. Conflicting bindings at the call, unknown
-position encodings and multiple same-named calls on one source line preserve the
-conservative fallback. Semantic identity alone does not establish oracle grip.
+position encodings and multiple same-named calls on one source line, including
+one written with type arguments (`score::<u32>(3)`), preserve the conservative
+fallback. Semantic identity alone does not establish oracle grip.
 
 Admitted SCIP relation consumers must retain the exact validated decoded index
 and companion project root in one owned snapshot. They must not reread either
@@ -818,4 +819,7 @@ Document keys use strict lexical UTF8 workspace/project-relative paths. Live
 owner-file canonicalization, symlink changes and lossy filename projection may
 not redirect a captured owner to another admitted document. Escaping or
 unrepresentable keys withhold enrichment within this adapter; general path
-behavior is unchanged.
+behavior is unchanged. Two admitted documents whose paths normalize to one key
+(`test.rs` and `./test.rs`) both lose reference and definition authority. An
+absolute file is compared with the workspace root as supplied and as
+canonicalized, because Windows canonicalization adds a verbatim prefix.

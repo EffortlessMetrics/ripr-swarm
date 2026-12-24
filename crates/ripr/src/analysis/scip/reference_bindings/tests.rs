@@ -1,8 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::scip"))]
 use super::*;
-use crate::analysis::scip::generated::scip::{
-    Document, Metadata, Occurrence, ProtocolVersion, TextEncoding, ToolInfo,
-};
+use crate::analysis::scip::generated::scip::{Metadata, ProtocolVersion, TextEncoding, ToolInfo};
 
 fn function_span(
     source: &str,
@@ -130,32 +128,37 @@ fn reference_binding_resolves_cross_package_call_to_owner_definition() -> Result
         0..0,
         2,
     ));
-    let duplicate_owner_index = Index {
+    let owner_definition = |line: i32, symbol: &str| Occurrence {
+        symbol: symbol.to_string(),
+        range: vec![line, 3, 8],
+        symbol_roles: SymbolRole::Definition as i32,
+        ..Occurrence::default()
+    };
+    // The call binds the first owner, so only a second same-named owner can
+    // withhold the result.
+    let score_index = |definitions: Vec<Occurrence>| Index {
         metadata: index.metadata.clone(),
-        documents: vec![Document {
-            relative_path: "crates/alpha/src/lib.rs".to_string(),
-            occurrences: vec![
-                Occurrence {
+        documents: vec![
+            Document {
+                relative_path: "crates/alpha/src/lib.rs".to_string(),
+                occurrences: definitions,
+                ..Document::default()
+            },
+            Document {
+                relative_path: "crates/beta/tests/protocol.rs".to_string(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![Occurrence {
                     symbol: "scip-test mod_a/score().".to_string(),
-                    range: vec![0, 3, 8],
-                    symbol_roles: SymbolRole::Definition as i32,
+                    range: vec![0, 9, 14],
                     ..Occurrence::default()
-                },
-                Occurrence {
-                    symbol: "scip-test mod_b/score().".to_string(),
-                    range: vec![1, 3, 8],
-                    symbol_roles: SymbolRole::Definition as i32,
-                    ..Occurrence::default()
-                },
-            ],
-            ..Document::default()
-        }],
+                }],
+                ..Document::default()
+            },
+        ],
         ..Index::default()
     };
-    let ambiguous =
-        ScipReferenceBindings::from_index_for_call_span_tests(".", &duplicate_owner_index);
-    assert!(
-        !ambiguous.call_resolves_to_owner(
+    let resolves_score = |index: &Index| {
+        ScipReferenceBindings::from_index_for_call_span_tests(".", index).call_resolves_to_owner(
             &project,
             &project.join("crates/beta/tests/protocol.rs"),
             1,
@@ -165,9 +168,21 @@ fn reference_binding_resolves_cross_package_call_to_owner_definition() -> Result
             "score",
             0..0,
             1,
-        ),
+        )
+    };
+    let first_owner = owner_definition(0, "scip-test mod_a/score().");
+    assert!(
+        resolves_score(&score_index(vec![first_owner.clone()])),
+        "the single owner resolves, so the refusal below comes from the second owner"
+    );
+    assert!(
+        !resolves_score(&score_index(vec![
+            first_owner,
+            owner_definition(1, "scip-test mod_b/score()."),
+        ])),
         "duplicate same-name owners in one file must fail closed"
     );
+    std::fs::remove_dir_all(temp).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -827,6 +842,22 @@ fn captured_relative_keys_do_not_follow_live_filesystem_aliases() -> Result<(), 
     #[cfg(unix)]
     {
         use std::os::unix::{ffi::OsStringExt, fs::symlink};
+        // A root whose canonical spelling differs from the caller's, as every
+        // Windows root does, still keys an absolute file joined to it.
+        let alias = project.with_extension("alias");
+        symlink(&project, &alias).map_err(|e| e.to_string())?;
+        for root in [&project, &alias] {
+            assert_eq!(
+                bindings.relative_path(&alias, &root.join("owner.rs")),
+                Some("owner.rs".into()),
+                "{root:?}"
+            );
+        }
+        assert_eq!(
+            bindings.relative_path(&alias, &alias.with_extension("other").join("owner.rs")),
+            None
+        );
+        std::fs::remove_file(&alias).map_err(|e| e.to_string())?;
         assert_eq!(
             bindings.relative_path(&project, Path::new(r"nested\owner.rs")),
             None
@@ -846,6 +877,130 @@ fn captured_relative_keys_do_not_follow_live_filesystem_aliases() -> Result<(), 
     Ok(())
 }
 
+/// Admission accepts `test.rs` and `./test.rs` as two documents of one file.
+/// The two spellings share a binding key, so neither may answer for it.
+#[test]
+fn documents_that_share_one_normalized_path_supply_no_authority() -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let project = tempfile_dir("shared-key")?;
+    let owner = "pub fn score() -> u32 { 1 }\n";
+    let test = "#[test] fn t() { let s = \"🚀\"; score(); }\n";
+    let owner_range = function_span(owner, "score", 0)?;
+    let call = test.find("score()").ok_or("missing call")?;
+    let utf16 = test[..call].encode_utf16().count();
+    assert_ne!(call, utf16, "the two encodings must disagree on the column");
+    let alpha = "scip rust-analyzer cargo alpha 0.1.0 alpha/score().";
+    let beta = "scip rust-analyzer cargo beta 0.1.0 beta/score().";
+    std::fs::write(project.join("owner.rs"), owner).map_err(|e| e.to_string())?;
+    std::fs::write(project.join("test.rs"), test).map_err(|e| e.to_string())?;
+    let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+    consumed.record(Path::new("owner.rs"), Some(owner.as_bytes()));
+    consumed.record(Path::new("test.rs"), Some(test.as_bytes()));
+    let definitions = |path: &str| Document {
+        relative_path: path.into(),
+        position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+        occurrences: vec![Occurrence {
+            symbol: alpha.into(),
+            range: vec![0, 7, 12],
+            symbol_roles: SymbolRole::Definition as i32,
+            ..Occurrence::default()
+        }],
+        ..Document::default()
+    };
+    let calls = |path: &str, symbol: &str, encoding: PositionEncoding, column: usize| Document {
+        relative_path: path.into(),
+        position_encoding: encoding as i32,
+        occurrences: vec![Occurrence {
+            symbol: symbol.into(),
+            range: vec![0, column as i32, (column + 5) as i32],
+            ..Occurrence::default()
+        }],
+        ..Document::default()
+    };
+    let resolves = |documents: Vec<Document>| -> Result<bool, String> {
+        let sources = documents
+            .iter()
+            .map(|document| {
+                let bytes = std::fs::read(project.join(&document.relative_path))
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({
+                    "relative_path": document.relative_path,
+                    "source_sha256": format!("{:x}", Sha256::digest(&bytes)),
+                }))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let bytes = Index {
+            documents,
+            ..Index::default()
+        }
+        .encode_to_vec();
+        let index_path = project.join("index.scip");
+        let manifest_path = project.join("manifest.json");
+        std::fs::write(&index_path, &bytes).map_err(|e| e.to_string())?;
+        let manifest = serde_json::json!({
+            "schema_version": "ripr-scip-admission-manifest-v1",
+            "index_sha256": format!("{:x}", Sha256::digest(&bytes)),
+            "producer": {"name": "shared-key-regression", "version": "1"},
+            "project_root_relative": ".",
+            "source_files": sources,
+        });
+        std::fs::write(&manifest_path, manifest.to_string()).map_err(|e| e.to_string())?;
+        let bindings = ScipReferenceBindings::from_admitted_index(
+            &project,
+            &index_path,
+            &manifest_path,
+            &consumed,
+            [(Path::new("owner.rs"), owner), (Path::new("test.rs"), test)],
+        )
+        .map_err(|error| error.reason())?;
+        Ok(bindings.call_resolves_to_owner(
+            &project,
+            Path::new("test.rs"),
+            1,
+            test.trim_end(),
+            "score",
+            Path::new("owner.rs"),
+            "score",
+            owner_range.clone(),
+            1,
+        ))
+    };
+    let utf8_units = PositionEncoding::Utf8CodeUnitOffsetFromLineStart;
+    let utf16_units = PositionEncoding::Utf16CodeUnitOffsetFromLineStart;
+    for path in ["test.rs", "./test.rs"] {
+        assert!(
+            resolves(vec![
+                definitions("owner.rs"),
+                calls(path, alpha, utf8_units, call),
+            ])?,
+            "one document resolves under either spelling: {path}"
+        );
+    }
+    let to_beta = calls("test.rs", beta, utf16_units, utf16);
+    let to_alpha = calls("./test.rs", alpha, utf8_units, call);
+    for pair in [
+        [to_beta.clone(), to_alpha.clone()],
+        [to_alpha.clone(), to_beta],
+    ] {
+        let mut documents = vec![definitions("owner.rs")];
+        documents.extend(pair);
+        assert!(
+            !resolves(documents)?,
+            "conflicting documents of one test file supply no call authority"
+        );
+    }
+    assert!(
+        !resolves(vec![
+            definitions("owner.rs"),
+            definitions("./owner.rs"),
+            to_alpha,
+        ])?,
+        "two documents of the owner file supply no definition authority"
+    );
+    std::fs::remove_dir_all(project).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[test]
 fn callee_spans_and_document_positions_preserve_unicode_and_refuse_ambiguity() {
     let source = "let prefix = \"🚀\"; score();";
@@ -857,6 +1012,22 @@ fn callee_spans_and_document_positions_preserve_unicode_and_refuse_ambiguity() {
     assert_eq!(
         unique_callee_span("alpha::score(); beta::score();", "score"),
         None
+    );
+    for ambiguous in [
+        "alpha::score(3); beta::score::<u32>(3);",
+        "beta::score::<u32>(3); alpha::score(3);",
+        "alpha::score(3); beta::score :: <u32>(3);",
+    ] {
+        assert_eq!(unique_callee_span(ambiguous, "score"), None, "{ambiguous}");
+    }
+    assert_eq!(
+        unique_callee_span("beta::score::<u32>(3);", "score"),
+        Some((6, 11))
+    );
+    assert_eq!(
+        unique_callee_span("alpha::score(score::MAX);", "score"),
+        Some((7, 12)),
+        "a module path of the same name is not a call"
     );
     assert_eq!(
         unique_callee_span("let keep = alpha::score;", "score"),
