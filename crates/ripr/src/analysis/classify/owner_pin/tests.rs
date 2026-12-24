@@ -16572,6 +16572,96 @@ fn a_tail_if_err_arm_is_pinned_when_the_other_arm_cannot_build_its_variant() {
     }
 }
 
+/// #15274: an exit that ends in `map_err`, `ok_or` or `ok_or_else` builds
+/// `Ok(..)` or the one variant its argument spells, so it leaves the changed
+/// early return the owner's only source of its own variant.
+#[test]
+fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned() {
+    let changed = "return Err(E::Invalid(0));";
+    let reads = |tail: &str| {
+        let body = format!(
+            "fn f(s: &str) -> Result<u32, E> {{\n    if s.starts_with('-') {{\n        {changed}\n    }}\n    {tail}\n}}"
+        );
+        matches!(
+            return_path_gate(&body, changed, 2),
+            Some(ReturnPathGate::ErrVariant { qualifier, variant, siblings, converters })
+                if qualifier == "E"
+                    && variant == "Invalid"
+                    && siblings == ["Other"]
+                    && converters.len() == 1
+        )
+    };
+    for tail in [
+        "s.parse().map_err(|_| E::Other)",
+        "s.parse::<u32>().map_err(move |_e: ParseIntError| E::Other)",
+        "s.trim()\n        .parse()\n        .map_err(|e| E::Other(format!(\"{e}\")))",
+        "read(s).map_err(E::Other)",
+        "s.chars().next().map(u32::from).ok_or(E::Other)",
+        "s.find('x').map(size).ok_or_else(|| E::Other { at: s.len() })",
+        "s.parse().map_err(|_| crate::E::Other)",
+    ] {
+        assert!(reads(tail), "{tail}");
+    }
+    for tail in [
+        // The conversion builds the changed variant.
+        "s.parse().map_err(|_| E::Invalid(0))",
+        "read(s).map_err(E::Invalid)",
+        "s.find('x').ok_or(E::Invalid(0))",
+        // The converted value is not one spelled variant.
+        "s.parse().map_err(convert)",
+        "s.parse().map_err(|_| convert())",
+        "s.parse().map_err(|_| other)",
+        "s.parse().map_err(|_| E::Other.or(E::Invalid(0)))",
+        "s.parse().map_err(|_| { E::Other })",
+        "s.parse().map_err(|_| if s.is_empty() { E::Other } else { E::Invalid(0) })",
+        "s.parse().map_err(|_| external::E::Other)",
+        "s.parse().map_err(|_| F::Other)",
+        // The conversion is not the whole exit.
+        "s.parse().map_err(|_| E::Other).or(retry(s))",
+        "s.parse().map_err(|_| E::Other) | retry(s)",
+        "retry(s.parse().map_err(|_| E::Other))",
+        "Digits { map_err: E::Other }.read()",
+        // Other shapes of the three calls.
+        "s.parse().or_else(|_| E::Other)",
+        "s.parse().map_err::<E, _>(|_| E::Other)",
+        "s.parse().map_err(|_, _| E::Other)",
+        "s.find('x').ok_or_else(|_| E::Other)",
+        "s.find('x').ok_or(|| E::Other)",
+        "s.parse().map_err(async |_| E::Other)",
+        "s.parse().map_err(#[cfg(a)] |_| E::Other)",
+        "map_err(|_| E::Other)",
+        // The receiver may leave with another error.
+        "read(s)?.map_err(|_| E::Other)",
+    ] {
+        assert!(!reads(tail), "{tail}");
+    }
+}
+
+/// #15274: a workspace definition of `map_err` may return any error; a call,
+/// a path, a comment or a string that only spells the name defines nothing.
+#[test]
+fn a_workspace_definition_of_the_converter_name_withdraws_the_conversion_reading() {
+    let redefined = |source: &str| {
+        let index = index(&[(LIB, source)]);
+        converting_exit::converter_may_be_redefined("map_err", &index)
+    };
+    for source in [
+        "impl D { pub fn map_err(self) -> u8 { 1 } }\n",
+        "impl D { pub fn r#map_err(self) -> u8 { 1 } }\n",
+        "define!(map_err);\n",
+    ] {
+        assert!(redefined(source), "{source}");
+    }
+    for source in [
+        "fn f(s: &str) { s.parse::<u8>().map_err(drop); }\n",
+        "fn f() { let g = Result::<u8, u8>::map_err; }\n",
+        "/// map_err converts.\nfn f() -> &'static str { \"fn map_err\" }\n",
+        "fn map_error() {}\n",
+    ] {
+        assert!(!redefined(source), "{source}");
+    }
+}
+
 /// #15274: the propagation witness reads a guard `return <lit>;` beside a
 /// parameter tail through the closed subset, which needs the diff's old line.
 #[test]

@@ -43,6 +43,7 @@
 
 mod beside_owner_type;
 mod call_term_fold;
+mod converting_exit;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
@@ -5796,6 +5797,9 @@ enum ReturnPathGate {
         qualifier: String,
         variant: String,
         siblings: Vec<String>,
+        /// #15274: the `map_err` / `ok_or` / `ok_or_else` methods the
+        /// remaining exits end in ([`converting_exit`]).
+        converters: BTreeSet<&'static str>,
     },
     /// #6692: a field of a hand-written `Clone::clone`'s returned struct
     /// literal. The pinned value must be the clone's own receiver
@@ -6689,6 +6693,7 @@ impl OwnerReturnPin {
                     qualifier,
                     variant,
                     siblings: Vec::new(),
+                    converters: BTreeSet::new(),
                 },
                 None => ReturnPathGate::Head("Err"),
             },
@@ -6698,8 +6703,12 @@ impl OwnerReturnPin {
             qualifier,
             variant,
             siblings,
+            converters,
         } = &path
-            && !error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
+            && (!error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
+                || converters
+                    .iter()
+                    .any(|method| converting_exit::converter_may_be_redefined(method, index)))
         {
             return None;
         }
@@ -7184,18 +7193,28 @@ impl OwnerReturnPin {
         if !names_field {
             return None;
         }
-        let siblings = match return_path_gate_from(&owner.body, statement, None, changed_line)? {
-            ReturnPathGate::Head("Err") => Vec::new(),
-            ReturnPathGate::ErrVariant { siblings, .. } => siblings,
-            _ => return None,
-        };
-        if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index) {
+        let (siblings, converters) =
+            match return_path_gate_from(&owner.body, statement, None, changed_line)? {
+                ReturnPathGate::Head("Err") => (Vec::new(), BTreeSet::new()),
+                ReturnPathGate::ErrVariant {
+                    siblings,
+                    converters,
+                    ..
+                } => (siblings, converters),
+                _ => return None,
+            };
+        if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index)
+            || converters
+                .iter()
+                .any(|method| converting_exit::converter_may_be_redefined(method, index))
+        {
             return None;
         }
         let path = ReturnPathGate::ErrVariant {
             qualifier,
             variant,
             siblings,
+            converters,
         };
         if path.prelude_names().iter().any(|name| {
             index
@@ -11968,13 +11987,24 @@ fn err_variant_gate(
     // `Some` when `value` is an exit that cannot build the changed variant,
     // `None` when it may.
     let siblings = std::cell::RefCell::new(BTreeSet::new());
+    let converters = std::cell::RefCell::new(BTreeSet::new());
     let other_exit = |value: &str| {
         if constructor_call_span(value, "Ok").is_some() {
             return true;
         }
-        match error_variant_key(value) {
+        // #15274: `x.map_err(|_| Type::Sibling)` builds `Ok(..)` or that one
+        // sibling, so it is read as the `Err(Type::Sibling)` it converts to.
+        let (converter, key) = match error_variant_key(value) {
+            Some(key) => (None, Some(key)),
+            None => match converting_exit::converted_variant(value) {
+                Some((method, key)) => (Some(method), Some(key)),
+                None => (None, None),
+            },
+        };
+        match key {
             Some((q, v)) if q == qualifier && v != variant => {
                 siblings.borrow_mut().insert(v);
+                converters.borrow_mut().extend(converter);
                 true
             }
             _ => false,
@@ -12026,6 +12056,7 @@ fn err_variant_gate(
         qualifier,
         variant,
         siblings: siblings.into_inner().into_iter().collect(),
+        converters: converters.into_inner(),
     })
 }
 

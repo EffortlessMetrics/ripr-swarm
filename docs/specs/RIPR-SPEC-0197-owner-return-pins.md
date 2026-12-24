@@ -2861,6 +2861,21 @@ idx + 1 });` got no pin and read as a gap although
    the pinned value (`fixtures/err_tail_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_opaque_sibling_control`).
+   An exit may also be one call `receiver.map_err(|..| Type::Sibling ..)`,
+   `receiver.map_err(Type::Sibling)`, `receiver.ok_or(Type::Sibling ..)` or
+   `receiver.ok_or_else(|| Type::Sibling ..)` (#15274). These methods return
+   `Ok(..)` or an `Err` holding exactly that value whatever the receiver
+   is, so the exit is read as `Err(Type::Sibling ..)`
+   (`fixtures/err_early_return_converted_tail_exact_pin`). The exit is parsed
+   whole: a converter that builds the changed variant, a block or conditional
+   closure body, a converter passed by function name, a method after the
+   conversion or an attribute inside it refuses
+   (`fixtures/err_early_return_converted_same_variant_control`). So does any
+   indexed file that spells the method's name in code other than after a `.`
+   or `::`, since it may define its own
+   (`fixtures/err_early_return_workspace_map_err_control`). Limit: a type from
+   a dependency or an unindexed file whose own method of that name returns
+   the changed variant is not detected.
    The gate reads only the new owner, so every error-variant pin (early
    return, tail arm or chain arm) also refuses when the diff removes lines
    of the owner other than the changed line's own old text: a removed arm or
