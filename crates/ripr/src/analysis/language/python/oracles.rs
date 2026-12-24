@@ -7,6 +7,7 @@ use super::{
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
+pub(super) mod compound_exit;
 mod handler_types;
 pub(super) mod stock_receivers;
 pub(super) mod taken_exit;
@@ -178,8 +179,12 @@ pub(super) fn iterates_nothing(iter: &Expr) -> bool {
 }
 
 /// Whether control cannot continue past `stmt` in its statement list:
-/// `return`, `raise`, or a bare call that skips, fails or exits the process.
+/// `return`, `raise`, a bare call that skips, fails or exits the process, or
+/// a compound statement that always leaves the test (#20209).
 fn statement_exits_test(stmt: &Stmt) -> bool {
+    if compound_exit::compound_statement_leaves(stmt) {
+        return true;
+    }
     match stmt {
         Stmt::Return(_) | Stmt::Raise(_) => true,
         Stmt::Expr(expr) => matches!(
