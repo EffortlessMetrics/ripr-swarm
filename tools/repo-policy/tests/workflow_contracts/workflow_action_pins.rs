@@ -293,8 +293,8 @@ const PINS: &[Pin] = &[
     (
         "rust-gates.yml",
         "taiki-e/install-action",
-        "v2.90.3",
-        "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+        "v2.91.3",
+        "501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c",
         Some("tool: ${{ inputs.use-scratch && 'sccache,nextest' || 'nextest' }}"),
         1,
     ),
@@ -309,8 +309,8 @@ const PINS: &[Pin] = &[
     (
         "security.yml",
         "taiki-e/install-action",
-        "v2.90.3",
-        "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+        "v2.91.3",
+        "501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c",
         Some("tool: cargo-deny@0.20.2"),
         1,
     ),
@@ -674,8 +674,8 @@ fn pin_contract_rejects_uses_headers_in_step_data() -> Result<(), String> {
     for (file, action, reference) in [
         ("ci.yml", "dtolnay/rust-toolchain", "1.95.0"),
         ("ci.yml", "Swatinem/rust-cache", "v2"),
-        ("rust-gates.yml", "taiki-e/install-action", "v2.90.3"),
-        ("security.yml", "taiki-e/install-action", "v2.90.3"),
+        ("rust-gates.yml", "taiki-e/install-action", "v2.91.3"),
+        ("security.yml", "taiki-e/install-action", "v2.91.3"),
     ] {
         let pin = PINS
             .iter()
