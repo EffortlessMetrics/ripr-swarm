@@ -1352,11 +1352,16 @@ impl OwnerPinSyntax {
                     | ProbeFamily::SideEffect
                     | ProbeFamily::CallDeletion
             ),
+            // #19988: a changed condition's bare `assert!` takes the same
+            // run-context gate as its `assert_eq!`, so an assertion an
+            // earlier conditional `return` can skip earns no weak credit
+            // whose next step asks for an `assert_eq!` the gate refuses too.
             Some("assert" | "debug_assert") => {
                 matches!(
                     family,
                     ProbeFamily::ReturnValue
                         | ProbeFamily::MatchArm
+                        | ProbeFamily::Predicate
                         | ProbeFamily::SideEffect
                         | ProbeFamily::CallDeletion
                 ) || matches_context
@@ -1374,8 +1379,35 @@ impl OwnerPinSyntax {
             index,
             matches_context,
         );
+        // Gated only since #19988: a bare `assert!` on a changed condition
+        // outside the return-value context.
+        let bare_predicate = family == ProbeFamily::Predicate
+            && !matches_context
+            && matches!(outer.as_deref(), Some("assert" | "debug_assert"));
         match refusal {
             None => true,
+            // #19988 review: the bare-`assert!` predicate gate targets an
+            // assertion that an earlier exit can skip (`GuardedReturn`,
+            // closures, opaque macros, attributes). An assertion inside an
+            // `if` branch or `match` arm (`if let Ok(_) = g(2) {
+            // assert!(false) }`) is the test's own check of the result that
+            // chose the branch, so it keeps the reading it had before this
+            // gate, but only in a body with no `return`, `?`, `break` or
+            // `continue` that could skip the branch first (the walk names
+            // the branch before it looks for an earlier exit). The
+            // return-value context (`matches_context`) keeps refusing.
+            Some(AssertionRefusal::Syntax(AssertionContextRefusal::ConditionalPath(
+                "an `if` branch" | "a `match` arm",
+            ))) if bare_predicate && body_has_no_early_exit(test.body.as_str()) => true,
+            // #19988 review: the bare-`assert!` predicate gate is about
+            // whether the assertion runs. A macro name some file may rebind
+            // (`#[macro_use] extern crate`) keeps the reading it had before
+            // this gate; the `assert_eq!` beside it keeps its own refusal.
+            Some(AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(_)))
+                if bare_predicate =>
+            {
+                true
+            }
             // Identical spellings on one line, one of which provably runs
             // (`A; return; A;`): the effect oracle is that same check, so it
             // keeps its credit. The return family keeps refusing (#8927).
@@ -1791,7 +1823,8 @@ impl OwnerPinSyntax {
         assertion: &OracleFact,
         index: &RustIndex,
     ) -> bool {
-        self.context_ambiguities(test, assertion.line, index, None)
+        let facts = index.files().get(&test.file);
+        self.context_ambiguities(test, facts.as_ref(), assertion.line, index, None)
             .is_ok_and(|ambiguous| {
                 !["assert", "assert_ne", "matches"]
                     .iter()
@@ -1809,7 +1842,8 @@ impl OwnerPinSyntax {
         assertion: &OracleFact,
         index: &RustIndex,
     ) -> bool {
-        self.context_ambiguities(test, assertion.line, index, None)
+        let facts = index.files().get(&test.file);
+        self.context_ambiguities(test, facts.as_ref(), assertion.line, index, None)
             .is_ok_and(|ambiguous| {
                 !["assert_eq", "debug_assert_eq"]
                     .iter()
@@ -1933,15 +1967,13 @@ impl OwnerPinSyntax {
         index: &RustIndex,
         skip_module_child: Option<&Path>,
     ) -> bool {
+        let facts = index.files().get(&test.file);
         if self
-            .source_provenance_refusal(test, index, skip_module_child)
+            .source_provenance_refusal(test, facts.as_ref(), index, skip_module_child)
             .is_some()
         {
             return false;
         }
-        let Some(_facts) = index.files().get(&test.file) else {
-            return false;
-        };
         let context = self.execution_context(&test.file, index);
         let Some(context) = context.as_ref() else {
             return false;
@@ -2538,17 +2570,17 @@ impl OwnerPinSyntax {
     /// File composition authority shared by assertion admission and targeted
     /// assertion operands. Syntax in an included or unadmitted module cannot
     /// borrow a standard macro binding from an incomplete scope view.
+    /// `test_facts` is the index's entry for the test file, read once by the
+    /// caller: every assertion pays this gate, so a read here is a read per
+    /// assertion.
     fn source_provenance_refusal(
         &self,
         test: &TestSummary,
+        test_facts: Option<&crate::analysis::rust_index::FileFactsView<'_>>,
         index: &RustIndex,
         skip_module_child: Option<&Path>,
     ) -> Option<AssertionRefusal> {
-        let Some(facts) = index
-            .files()
-            .get(&test.file)
-            .filter(|facts| !facts.used_lexical_fallback)
-        else {
+        let Some(facts) = test_facts.filter(|facts| !facts.used_lexical_fallback) else {
             return Some(AssertionRefusal::LexicalFallback);
         };
         if let Some(reason) = &facts.role_provenance.earliest_unresolved_reason {
@@ -2625,15 +2657,19 @@ impl OwnerPinSyntax {
     /// The gates every assertion of `test` shares, whatever its macro: a
     /// parser-backed file, resolved module composition, and each module
     /// declaration on the chain admitted. `Ok` holds the macro names some
-    /// visible binding may rebind for an assertion on `line`.
+    /// visible binding may rebind for an assertion on `line`. `test_facts` is
+    /// as in [`Self::source_provenance_refusal`].
     fn context_ambiguities(
         &self,
         test: &TestSummary,
+        test_facts: Option<&crate::analysis::rust_index::FileFactsView<'_>>,
         line: usize,
         index: &RustIndex,
         skip_module_child: Option<&Path>,
     ) -> Result<BTreeSet<String>, Box<AssertionRefusal>> {
-        if let Some(refusal) = self.source_provenance_refusal(test, index, skip_module_child) {
+        if let Some(refusal) =
+            self.source_provenance_refusal(test, test_facts, index, skip_module_child)
+        {
             return Err(Box::new(refusal));
         }
         if index.proptest_source(test).is_some() {
@@ -2646,11 +2682,7 @@ impl OwnerPinSyntax {
             module_declaration_resolved(resolved_modules, index, file, line, declaration)
         };
         let ambiguous = self.trusted_macro_ambiguities(index);
-        let Some(facts) = index
-            .files()
-            .get(&test.file)
-            .filter(|facts| !facts.used_lexical_fallback)
-        else {
+        let Some(facts) = test_facts.filter(|facts| !facts.used_lexical_fallback) else {
             return Err(Box::new(AssertionRefusal::LexicalFallback));
         };
         let empty_ambiguities = self.empty_macro_ambiguities.get_or_build(&test.file, || {
@@ -2728,7 +2760,7 @@ impl OwnerPinSyntax {
             .clone()
         };
         let ambiguous = self
-            .context_ambiguities(test, assertion.line, index, None)
+            .context_ambiguities(test, Some(&facts), assertion.line, index, None)
             .ok()?;
         pin.macros.is_disjoint(&ambiguous).then_some(pin.value)
     }
@@ -2805,7 +2837,9 @@ impl OwnerPinSyntax {
         let Some(facts) = index.files().get(&test.file) else {
             return Some(AssertionContextRefusal::UnidentifiedTest);
         };
-        let Ok(ambiguous) = self.context_ambiguities(test, assertion.line, index, None) else {
+        let Ok(ambiguous) =
+            self.context_ambiguities(test, Some(&facts), assertion.line, index, None)
+        else {
             return Some(AssertionContextRefusal::UnidentifiedTest);
         };
         self.by_file
@@ -2994,8 +3028,11 @@ impl OwnerPinSyntax {
         matches_context: bool,
         skip_module_child: Option<&Path>,
     ) -> Option<AssertionRefusal> {
+        let facts = index.files().get(&test.file);
         if let Some((source, offset)) = index.proptest_source(test) {
-            if let Some(refusal) = self.source_provenance_refusal(test, index, skip_module_child) {
+            if let Some(refusal) =
+                self.source_provenance_refusal(test, facts.as_ref(), index, skip_module_child)
+            {
                 return Some(refusal);
             }
             let (Some(start), Some(end), Some(line)) = (
@@ -3020,12 +3057,17 @@ impl OwnerPinSyntax {
                 )
                 .map(AssertionRefusal::Syntax);
         }
-        let mut ambiguous =
-            match self.context_ambiguities(test, assertion.line, index, skip_module_child) {
-                Ok(ambiguous) => ambiguous,
-                Err(refusal) => return Some(*refusal),
-            };
-        let Some(facts) = index.files().get(&test.file) else {
+        let mut ambiguous = match self.context_ambiguities(
+            test,
+            facts.as_ref(),
+            assertion.line,
+            index,
+            skip_module_child,
+        ) {
+            Ok(ambiguous) => ambiguous,
+            Err(refusal) => return Some(*refusal),
+        };
+        let Some(facts) = facts else {
             return Some(AssertionRefusal::LexicalFallback);
         };
         // #6648 (RIPR-SPEC-0279): a doc example is its own crate, so its
@@ -23245,3 +23287,14 @@ fn mask_string_bodies(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod stored_constant_syntax_tests;
+
+/// Whether a test body holds no `return`, `?`, `break` or `continue` outside
+/// comments and strings (#19988 review): nothing in it can leave the body or
+/// a loop before a branch that holds an assertion runs.
+fn body_has_no_early_exit(body: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    !masked.contains('?')
+        && ["return", "break", "continue"]
+            .iter()
+            .all(|word| whole_word_offsets(&masked, word).is_empty())
+}
