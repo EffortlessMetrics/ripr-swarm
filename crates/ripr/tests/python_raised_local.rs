@@ -152,6 +152,19 @@ fn the_finding_asks_for_an_assertion_on_the_exception() -> Result<(), String> {
     Ok(())
 }
 
+/// `self.inner.pop(key)` in `pop` is a call on another object, not recursion.
+#[test]
+fn a_wrapper_that_translates_an_exception_is_not_taken_for_recursion() -> Result<(), String> {
+    let source = "class Pool:\n    def __init__(self):\n        self.inner = {1: 1}\n\n    def pop(self, key):\n        try:\n            return self.inner.pop(key)\n        except KeyError:\n            msg = \"OLD\"\n            raise LookupError(msg)\n";
+    let test = "from limits import Pool\n\n\ndef test_pop():\n    assert Pool().pop(1) == 1\n";
+    assert_eq!(class_of(source, test)?, "weakly_exposed");
+    let recursive = source
+        .replace("self.inner.pop(key)", "self.pop(key - 1)")
+        .replace("KeyError", "KeyError as error");
+    assert_eq!(class_of(&recursive, test)?, "exposed");
+    Ok(())
+}
+
 /// The line's own shape must not add advice that contradicts the exception.
 #[test]
 fn no_other_kind_of_assertion_is_suggested_beside_the_exception() -> Result<(), String> {

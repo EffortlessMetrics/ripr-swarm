@@ -13,18 +13,19 @@
 //!   the value, directly or through other plain locals ([`carry`]). The value
 //!   may be any expression [`inert_names`] accepts;
 //! - the value is a constant, the function assigns the name once, and every
-//!   other place that names it is a `raise`, so a call that returns never
-//!   reads it.
+//!   other place that names it is a `raise`, so a call that returns does not
+//!   read it by name.
 //!
 //! The answer only withholds, and any unread form gives `false`, which keeps
 //! the existing reading: a `try` body, `finally` or `with` around the
 //! assignment or the raise (the function itself may catch it and return the
-//! text), a function with a `try` that also names itself (its caller may be
-//! itself), a function inside another one (the outer one may catch it), a
-//! function that declares a `global` or `nonlocal` name or holds a `lambda` or
-//! nested `def`, a value or raised expression outside [`inert_names`], a raised
-//! call that is not a class by its spelling (`self.error(msg)` may store the
-//! text), or an old line that was something else.
+//! text), a function with a `try` that also names itself, alone or on `self` or
+//! `cls` (it may catch its own raise), a function inside another one (the outer
+//! one may catch it), a function that declares a `global` or `nonlocal` name or
+//! holds a `lambda` or nested `def`, a value or raised expression outside
+//! [`inert_names`], a raised call that is not a class by its spelling
+//! (`self.error(msg)` may store the text), or an old line that was something
+//! else.
 
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
@@ -101,15 +102,25 @@ impl Words {
         let mut own_name = None;
         let mut own_mentions = 0;
         let mut catches = false;
+        // The last two tokens: whether an attribute is one of `self` or `cls`.
+        let (mut before, mut last) = (Read::Other, Read::Other);
         for token in lex(function, Mode::Module) {
-            match token.ok()?.0 {
+            let token = token.ok()?.0;
+            let read = match &token {
+                Tok::Dot => Read::Dot,
+                Tok::Name { name } if matches!(name.as_str(), "self" | "cls") => Read::Instance,
+                _ => Read::Other,
+            };
+            match token {
                 Tok::Name { name: word } => {
                     words.read(&word, name);
                     // The first name after the first `def` is the function's.
                     if defs > 0 && own_name.is_none() {
                         own_name = Some(word.clone());
                     }
-                    own_mentions += usize::from(own_name.as_ref() == Some(&word));
+                    // `self.inner.pop(key)` in `pop` calls another object.
+                    let elsewhere = last == Read::Dot && before != Read::Instance;
+                    own_mentions += usize::from(!elsewhere && own_name.as_ref() == Some(&word));
                 }
                 Tok::String {
                     value,
@@ -117,7 +128,7 @@ impl Words {
                     ..
                 } => {
                     for word in replacement_fields(&value)
-                        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .split(|ch: char| ch.is_ascii() && !(ch.is_alphanumeric() || ch == '_'))
                     {
                         words.read(word, name);
                         own_mentions += usize::from(own_name.as_deref() == Some(word));
@@ -128,6 +139,7 @@ impl Words {
                 Tok::Def => defs += 1,
                 _ => {}
             }
+            (before, last) = (last, read);
         }
         words.escapes |= defs > 1 || (catches && own_mentions > 1);
         Some(words)
@@ -137,6 +149,14 @@ impl Words {
         self.mentions += usize::from(word == name);
         self.dynamic |= matches!(word, "locals" | "vars" | "eval" | "exec");
     }
+}
+
+/// What a token says about the attribute that follows it.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    Instance,
+    Dot,
+    Other,
 }
 
 /// The text of an f-string inside its `{...}` fields, without the literal
