@@ -9769,6 +9769,116 @@ fn diff_mode_emits_no_probe_for_structural_def_header_lines() -> Result<(), Stri
     Ok(())
 }
 
+/// #20545: an annotation-only edit of one line of a multi-line header is
+/// read as the one-line header is (#1289), on the text alone; where the line
+/// sits is a separate question.
+#[test]
+fn multi_line_header_annotation_only_line_change_is_read_from_the_skeleton() {
+    use super::no_behavior::is_annotation_only_header_line_change as annotation_only;
+    for (old, new) in [
+        ("    value: float | str,", "    value: float + str,"),
+        ("    value: float | str,", "    value: float | int,"),
+        ("    value: float | str", "    value: Sequence[float]"),
+        (
+            "    floor: float | None = None,",
+            "    floor: float + None = None,",
+        ),
+        (
+            "    value: Any, *, now: dt.datetime | None = None, precise: bool = False",
+            "    value: Any, *, now: dt.datetime + None = None, precise: bool = False",
+        ),
+        ("    *args: int,", "    *args: str,"),
+        (") -> str | None:", ") -> str + None:"),
+        ("):", ") -> str:"),
+    ] {
+        assert!(annotation_only(old, new), "{old:?} -> {new:?}");
+    }
+    for (old, new) in [
+        // The same line is no change.
+        ("    value: float | str,", "    value: float | str,"),
+        // A default value is runtime behavior.
+        (
+            "    floor: float | None = None,",
+            "    floor: float | None = 0,",
+        ),
+        (
+            "    floor: float | None = None,",
+            "    floor: float | None,",
+        ),
+        // A renamed, added or reordered parameter changes how calls bind.
+        ("    value: float,", "    amount: float,"),
+        ("    value: float,", "    value: float, extra: int,"),
+        ("    a: int, b: int,", "    b: int, a: int,"),
+        // A marker move changes which arguments are keyword-only.
+        ("    a: int, *, b: int,", "    a: int, b: int, *,"),
+        ("    *args: int,", "    **args: int,"),
+        // A comment may hide the rest of the line.
+        ("    value: float,", "    value: int,  # noqa"),
+        // A closing line is not a parameter line.
+        (") -> str:", "    value: str,"),
+        // A body or default-expression line does not parse as parameters.
+        ("    return value + 1", "    return value - 1"),
+        ("        1 + 2,", "        1 - 2,"),
+    ] {
+        assert!(!annotation_only(old, new), "{old:?} -> {new:?}");
+    }
+}
+
+/// #20545: only a line directly in the parameter list counts. A dict default
+/// spanning lines holds `key: value,` lines that parse like an annotated
+/// parameter, and their edit is a changed default.
+#[test]
+fn multi_line_header_direct_parameter_lines_exclude_nested_default_lines() {
+    use super::no_behavior::line_is_direct_header_parameter as direct;
+    let source = "def build(\n    value: float | str,\n    table={\n        key: low,\n    },\n    kind: Sequence[\n        int\n    ] = (),\n) -> str:\n    return str(value)\n";
+    // `value: ...,`, `table={`, `kind: Sequence[` and the closing line.
+    for line in [2, 3, 6, 9] {
+        assert!(direct(source, 1, line), "line {line}");
+    }
+    // The `def` line itself, the dict entry and its close, the subscript
+    // lines and the body.
+    for line in [1, 4, 7] {
+        assert!(!direct(source, 1, line), "line {line}");
+    }
+    assert!(!direct(source, 0, 2));
+    let quoted = "def build(\n    text=\"\"\"\n    value: int,\n    \"\"\",\n    value: int = 0,\n):\n    return text\n";
+    assert!(!direct(quoted, 1, 3), "a line of a triple-quoted default");
+}
+
+#[test]
+fn diff_mode_emits_no_probe_for_annotation_only_header_lines() -> Result<(), String> {
+    let file = Path::new("src/sz.py");
+    let source = "def naturalsize(\n    value: float + str,\n    binary: bool = False,\n) -> str:\n    return str(value)\n";
+    let owners = extract_owners(file, source);
+    let classify = |line: usize, text: &str, old: &str, annotation_only: bool| {
+        let context = PythonNoBehaviorContext {
+            annotation_only_def_header_line: annotation_only,
+            ..PythonNoBehaviorContext::default()
+        };
+        classify_change_with_context(file, line, text, Some(old), &owners, &[], context, None)
+    };
+    assert!(
+        classify(
+            2,
+            "    value: float + str,",
+            "    value: float | str,",
+            true
+        )
+        .is_none()
+    );
+    // Without the established reading the line keeps its probe.
+    assert!(
+        classify(
+            2,
+            "    value: float + str,",
+            "    value: float | str,",
+            false
+        )
+        .is_some()
+    );
+    Ok(())
+}
+
 #[test]
 fn a_def_or_class_header_is_not_a_call_of_that_name() -> Result<(), String> {
     let owners = extract_owners(
