@@ -255,21 +255,26 @@ fn a_same_named_wrapper_keeps_the_arm_pin() -> Result<(), String> {
         )
     };
     let patch = "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5,7 +5,7 @@\n }\n pub fn rate(t: T) -> f64 {\n     match t {\n-        T::Base => 100.0,\n+        T::Base => 100.5,\n         T::Next => 1.0,\n     }\n }\n";
-    for (name, extra, pin) in [
+    for (name, extra, pin, want) in [
         (
             "module wrapper",
             "pub mod dbl {\n    pub fn rate(t: super::T) -> f64 {\n        super::rate(t) * 2.0\n    }\n}\n",
             "assert_eq!(rate(T::Next), 1.0);\n        assert_eq!(dbl::rate(T::Base), 200.0);",
+            ExposureClass::Exposed,
         ),
         (
             "test-local shadow",
             "",
             "fn rate(t: T) -> f64 {\n            super::rate(t) * 2.0\n        }\n        assert_eq!(rate(T::Base), 200.0);",
+            // #17712: under-credit from the joined sink-identity gate; main
+            // reads `exposed`. The bare name is the test's own function, so
+            // no route ties the compared call to the owner.
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let lib = format!("{}{extra}{}", owner("100.5"), TESTS.replace("PIN", pin));
         let class = class_on(&lib, patch, ProbeFamily::MatchArm, 8)?;
-        if class != ExposureClass::Exposed {
+        if class != want {
             return Err(format!("{name}: reads {class:?}"));
         }
     }

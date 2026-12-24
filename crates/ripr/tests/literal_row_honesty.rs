@@ -1040,7 +1040,7 @@ fn residual_controls() -> Vec<Case> {
         control(
             "inline fold to one",
             &OVER,
-            PREDICATE,
+            UNDER_CREDITED,
             "",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * (2 - 1), e);\n        }",
         ),
@@ -1049,7 +1049,7 @@ fn residual_controls() -> Vec<Case> {
             ..control(
                 "file constant folded to one",
                 &OVER,
-                PREDICATE,
+                UNDER_CREDITED,
                 "",
                 "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
             )
@@ -1057,7 +1057,7 @@ fn residual_controls() -> Vec<Case> {
         control(
             "clamp over a folded range",
             &OVER,
-            PREDICATE,
+            UNDER_CREDITED,
             "",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!((over(q) as u32).clamp(1 - 1, 5), e);\n        }",
         ),

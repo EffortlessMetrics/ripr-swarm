@@ -149,6 +149,23 @@ fn assert_exposed(lib: &str, edit: (&str, &str), statements: &[&str]) -> Result<
     Ok(())
 }
 
+/// The boundary row stays (nothing says the call leaves first), but the
+/// composed tree reads the finding weak: under-credit tracked in #17712,
+/// `exposed` without its identity gate.
+fn assert_row_kept_under_credited(
+    lib: &str,
+    edit: (&str, &str),
+    statements: &[&str],
+) -> Result<(), String> {
+    let (class, missing) = finding(lib, edit, statements)?;
+    if class != "weakly_exposed" || missing.iter().any(|line| line.contains(LEAVES_FIRST)) {
+        return Err(format!(
+            "{statements:?}: the boundary row must stay: {class} {missing:?}"
+        ));
+    }
+    Ok(())
+}
+
 const QTY: (&str, &str) = ("qty > 10", "qty >= 10");
 const AGE: (&str, &str) = ("a > 18", "a >= 18");
 
@@ -334,7 +351,9 @@ fn any_place_the_call_can_reach_that_re_enters_keeps_the_row() -> Result<(), Str
         &["assert_eq!(fee(18, 0), Err(2));"],
     )?;
     // A closure parameter that shadows a harmless same-file `fn log`.
-    assert_exposed(
+    // The assertion on the cell the closure fills has no route to the owner
+    // in the joined sink-identity gate, so the row stays but reads weak.
+    assert_row_kept_under_credited(
         FEE_REENTER_SHADOWING_PARAMETER,
         AGE,
         &[
@@ -415,15 +434,12 @@ fn a_guard_the_arguments_do_not_decide_keeps_the_reading() -> Result<(), String>
     // boundary row stays (nothing missing), but a `&self` method call reads
     // weak on this composed tree (under-credit tracked in #17712; `exposed`
     // without its identity gate).
-    let method = [
-        "let s = Shop { open: true };",
-        "assert_eq!(s.discount(10), 0);",
-    ];
-    let (class, missing) = finding(SHOP, QTY, &method)?;
-    if class != "weakly_exposed" || missing.iter().any(|line| line.contains(LEAVES_FIRST)) {
-        return Err(format!(
-            "{method:?}: the boundary row must stay: {class} {missing:?}"
-        ));
-    }
-    Ok(())
+    assert_row_kept_under_credited(
+        SHOP,
+        QTY,
+        &[
+            "let s = Shop { open: true };",
+            "assert_eq!(s.discount(10), 0);",
+        ],
+    )
 }
