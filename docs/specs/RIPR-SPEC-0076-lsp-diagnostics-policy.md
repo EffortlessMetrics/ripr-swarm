@@ -96,7 +96,8 @@ lack a complete repair packet by definition.
 
 A configured `warning` on base-side evidence, or on a `weakly_exposed` or
 `reachable_unrevealed` finding whose reach is not established (reach not
-`yes`, or callee-only), is INFORMATION. This is the effective severity the
+`yes`, or callee-only), or on an `infection_unknown` finding whose reach is not
+`yes` (#18971), is INFORMATION. This is the effective severity the
 human report, GitHub annotations and SARIF use (`output::finding_severity`,
 RIPR-SPEC-0008), so the editor does not show a Warning for a finding CI
 reports as a `notice` (#17756). Established reach keeps the configured level.

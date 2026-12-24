@@ -3683,11 +3683,11 @@ tests = [
   "crates/ripr/src/atomic_file/tests.rs::default_output_guard_refuses_a_target_ci_link",
   "crates/ripr/src/cli/commands/gate_tests.rs::gate_evaluate_refuses_a_target_ripr_review_link",
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_refuses_a_target_ripr_review_link",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::existing_refuses_a_target_ripr_review_link_before_writing",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::requests_refuse_a_target_ripr_review_link",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::summary_refuses_a_target_ripr_review_link",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::raw_copy_refuses_a_planted_leaf_link_and_writes_a_normal_leaf",
-  "crates/ripr/src/cli/commands/pr_comments_github_tests.rs::manifest_writer_refuses_a_planted_link",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::existing_refuses_a_target_ripr_review_link_before_writing",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::requests_refuse_a_target_ripr_review_link",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::summary_refuses_a_target_ripr_review_link",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::raw_copy_refuses_a_planted_leaf_link_and_writes_a_normal_leaf",
+  "crates/ripr/src/cli/commands/pr/comments_github_tests.rs::manifest_writer_refuses_a_planted_link",
   "crates/ripr/src/cli/commands/ci_packet_tests.rs::ripr_to_refuses_a_planted_leaf_link_and_truncates_a_regular_file",
   "crates/ripr/src/cli/commands/ci_packet_tests.rs::copy_refuses_a_planted_destination_link",
   "crates/ripr/src/cli/commands/ci_packet_tests.rs::labels_write_refuses_a_planted_leaf_link",
@@ -8136,7 +8136,11 @@ tests = [
   "crates/ripr/src/output/review_comments/tests.rs::working_set_card_projects_first_related_test_oracle_when_no_strong",
   "crates/ripr/src/output/review_comments/tests.rs::review_comments_gap_ledger_renders_only_eligible_repair_cards",
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_gap_ledger_writes_repair_cards_without_loading_diff",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token"
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token",
+  "crates/ripr/src/output/review_comments/digest/classification_tests.rs::exact_anchor_requires_positive_line_and_nonempty_path",
+  "crates/ripr/src/output/review_comments/digest/classification_tests.rs::outside_changed_lines_includes_unsafe_and_nearby_modes",
+  "crates/ripr/src/output/review_comments/digest/classification_tests.rs::limitation_on_changed_line_rejects_placed_without_anchor",
+  "crates/ripr/src/output/review_comments/digest/classification_tests.rs::bounded_report_respects_cap_may_include_changed_lines_flag"
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -8146,6 +8150,8 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/output/review_comments/mod.rs",
+  "crates/ripr/src/output/review_comments/digest/mod.rs",
+  "crates/ripr/src/output/review_comments/digest/classification.rs",
   "crates/ripr/src/output/evidence_record.rs",
   "crates/ripr/src/output/pr_inline_comment_publish_plan.rs",
   "crates/ripr/src/cli/commands.rs",
@@ -8266,6 +8272,9 @@ name = "Downstream review consumer use case"
 spec = "docs/specs/RIPR-SPEC-0070-downstream-review-consumer-use-case.md"
 tests = [
   "crates/ripr/tests/cli_smoke.rs::review_guidance_windows_preserve_output_and_bound_retained_payloads",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::producer_evaluated_status_round_trips_without_test_side_literals",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::supplementary_status_under_review_evidence_window_is_tolerated",
+  "crates/ripr/src/analysis/latency_phase_status/tests.rs::evaluated_shape_missing_retained_names_phase_status_and_producer",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_selection_matches_complete_ranking_and_omissions_across_windows",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_selection_rejects_duplicate_identity_across_windows",
   "crates/ripr/src/app/agent_brief/tests.rs::streamed_first_stage_threshold_matches_full_selection_with_hidden_ties",
@@ -8276,6 +8285,7 @@ fixtures = []
 code = [
   "crates/ripr/src/app/agent_brief/bounded.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
+  "crates/ripr/src/analysis/latency_phase_status.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0070-downstream-review-consumer-use-case.md",
@@ -15193,7 +15203,8 @@ code = [
   "crates/ripr/src/analysis/witness/parity.rs",
   "crates/ripr/src/analysis/test_grip_evidence/summary.rs",
   "crates/ripr-contract/src/domain/finding_test_evidence.rs",
-  "crates/ripr-contract/src/domain/test_evidence_summary.rs",
+  "crates/ripr-contract/src/domain/test_evidence_summary/mod.rs",
+  "crates/ripr-contract/src/domain/test_evidence_summary/adapter.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
 ]

@@ -1239,11 +1239,19 @@ text report for coding agents. It is not JSON and carries no `schema_version`;
 its stability contract is the line grammar below. It is a pure projection of
 the same triage selector, candidate-actionable filter and scope-bound drill-in
 commands `--format human` uses, so it adds no verdict, class or ranking. It is
-diff-scoped, refuses `--suppression-policy` like the badge formats,
-and has no legend or repeated disclaimers.
+diff-scoped, and accepts an explicit `--suppression-policy` like the other
+findings-based formats. It has no legend or repeated disclaimers. A no-policy
+run is byte-for-byte unchanged; when a policy is supplied the additive lines
+below follow the header and reconcile original, considered and suppressed
+counts before the body.
 
 ```text
 #ripr agent static-advisory base=BASE findings=N gaps=G [folded_gaps=F] [unconfirmed_gaps=U] [repairable=1] CLASS=COUNT ...
+policy=PATH|original=O|considered=C|suppressed=S [|opt_out=W]
+suppressed=FINDING_ID|selector=SELECTOR
+policy_warning=TEXT
++K more suppressed findings; `--format json` lists all
++K more policy warnings; `--format json` lists all
 CLASS|FILE:LINE|CHANGED EXPRESSION|missing=VALUE|test=tK|id=FINDING_ID
 stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 owner=OWNER_NAME
@@ -1255,6 +1263,15 @@ next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
 ```
 
+- `policy=` appears only when the caller passed `--suppression-policy`.
+  `original` is the full `findings[]` count; `considered` is how many
+  findings remain visible to triage after policy suppression and owner
+  opt-out withholding; `suppressed` is how many findings the explicit
+  policy matched. `opt_out=W` names owner opt-out withholding that is not
+  also a policy suppression. Up to five `suppressed=` preview lines and
+  three `policy_warning=` lines print; further entries keep exact
+  `+K more …` counts. When every finding is suppressed, the terminal is
+  `stop=all findings are suppressed by policy`, never `done=`.
 - `place=` follows a record's `stages=` row (and its `owner=` line,
   when printed) when the finding has a Python repair route (#17795). A
   card-less routed finding prints a record without `missing=` (#18397), so its
@@ -4071,7 +4088,8 @@ JSON fields:
   `activation_boundary_input_unresolved`, or
   `rust_gated_doctest_unread`, or
   `rust_unowned_literal_reader_unresolved`, or
-  `test_activation_unresolved`.
+  `test_activation_unresolved`, or
+  `rust_computed_arm_input`.
 - `rust_field_match_selector_unresolved`: a plain owner-parameter field selects a changed statement-free tail match. A strong oracle in a directly calling test exists, but the field value at that invocation and whether an assertion observes that invocation's return are unresolved. The match header and unique direct-arm lines may carry this metadata; computed selectors, local bindings, nested matches, guarded arms and ambiguous same-line subjects are excluded. This does not establish an `Option` type, same-invocation proof, coverage, or absence of a test gap. Finding/probe IDs, classes, RIPR stages, missing discriminators and raw class counts are unchanged. The existing typed-limitation contract withholds canonical repair-gap projection and can change repair readiness and derived gate routing; this names uncertainty, not resolved test debt. Inspect the existing call/assertion before adding a test. The optional kind uses the existing wire shape/version; consumers still require their own producer compatibility qualification.
 - `static_limitation` is an additive optional per-finding object emitted only
   when a finding with `static_limit_kind` also carries a complete structured
@@ -4129,6 +4147,12 @@ Enabled example carries `"enabled": true`, `"analyzed": true`, and a
   an enabled adapter, a nonzero count and no non-success `language_runs` entry
 - `category` — always `"preview_language_advisory"` for machine filtering
 - `why` — advisory rationale string (case-specific)
+- `nested_packages` — optional; root-relative Python package directories at a
+  monorepo root when the not-enabled Python advisory names them (#13761)
+- `nested_packages_with_changes` — optional; subset of `nested_packages` that
+  contain a changed sample path
+- `suggested_check_root` — optional; absolute path for `ripr check --root` when
+  exactly one nested package contains the changed files
 
 An empty or absent `preview_languages` array can also mean every enabled
 preview path was withheld. Consult `analysis_scope` for selected partitions and
@@ -4989,6 +5013,7 @@ written by earlier versions, retain the summary-based classification.
 - `rust_gated_doctest_unread` -- (RIPR-SPEC-0240, additive, #14935) A Rust `reachable_unrevealed` finding with reach `weak` (no indexed test is seen calling the owner) whose owner's cfg gate requires a custom cfg name on (not a `feature`/target pair or a built-in name such as `unix`), where a runnable fenced doc example in the same doctested library was refused by a gate on that name (a doc-text `cfg_attr` inside the fence that runs the example only with the name on, or an item `cfg` that requires it on) and documents a public production function. The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `rust_unowned_literal_reader_unresolved` -- (RIPR-SPEC-0240, additive, #13843) A Rust `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` whose probe has no owner, whose line no indexed function spans, whose base and head text differ only inside string literals, and whose related tests are all proximity relations (`same_test_file`, a name token). The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `test_activation_unresolved` -- (additive, #19342) Every related Python test that could supply an oracle carries an activation or collection control (a skip or xfail mark, a `conftest.py` `collect_ignore` entry or collection hook, an `addopts` selection), so static evidence does not establish that the test runs. The finding is `static_unknown` with no repair card. These controls were reported as `decorator_indirection` before; owner decorators and route registration edits keep `decorator_indirection`.
+- `rust_computed_arm_input` -- (RIPR-SPEC-0229, additive, #15320) A Rust `weakly_exposed` finding on a changed, unguarded `match` arm whose scrutinee is computed inside the owner from at least one parameter, `self` or local derived from one (a call or method call such as `(a.parse::<u64>(), b.parse::<u64>())` or `(a.next(), b.next())`), whose value reaches the owner's returned result (the owner's tail expression, a `return` operand, a `let` binding later returned, or an arm body that is itself `return ..`), where a contributing related test calls the owner directly with a `strong` oracle whose `assert_eq!`/`assert_ne!` operand is the owner call itself, the arm produces a value (its body holds no `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `exit`/`abort` call, `continue` or `break`), the `match` is not inside a closure, and the diff changes no owner line from the owner's start through the `match` head. Class, stages and missing discriminators are unchanged; the canonical repair gap is withheld and `check` verification keeps refusing. Agent output prints one record and a `stop=` line instead of a gap row. This names the unknown arm selection, not a coverage claim.
 
 Reserved `flow_sink` values:
 
@@ -5607,8 +5632,9 @@ Configured severity maps into SARIF as:
 A finding result uses the same effective severity as human output: a
 configured `warning` on base-side evidence, or on a `weakly_exposed` or
 `reachable_unrevealed` finding whose reach is not established (reach not
-`yes`, or callee-only), emits `level: "note"` and `properties.severity:
-"note"` (#17756). Seam results are unchanged.
+`yes`, or callee-only), or on an `infection_unknown` finding whose reach is not
+`yes` (#18971), emits `level: "note"` and `properties.severity: "note"`
+(#17756). Seam results are unchanged.
 
 SARIF v1 does not emit `level: "error"`. CI blocking is a separate opt-in
 policy decision, not a property of the static SARIF renderer.

@@ -1607,6 +1607,24 @@ was applied, these drill-ins retain the existing human command: the projection
 does not distinguish live from artifact navigation, and artifact replay cannot
 apply that policy. Context and other commands do not inherit the option (#13157).
 
+### Explicit `--suppression-policy` on `check --format agent` (#13185)
+
+The compact agent format admits explicit policy through the same check
+application path as human, JSON and GitHub. Without a policy the bytes are
+unchanged. When `CheckOutput.suppression` is present, one `policy=PATH|original=O|considered=C|suppressed=S` line follows the header and
+reconciles counts: `original` is `findings.len()`, `suppressed` is the policy
+match count, and `considered` is the unsuppressed/unwithheld finding count.
+Optional `opt_out=W` names owner opt-out withholding that is not also
+policy-suppressed. Up to five `suppressed=FINDING_ID|selector=SELECTOR`
+preview lines and three `policy_warning=TEXT` lines may follow; additional
+entries keep exact `+K more …` lines pointing at `--format json`. All-suppressed
+output is always `stop=all findings are suppressed by policy` (or the mixed
+opt-out wording), never `done=` or a clean no-analysis result. Incomplete,
+empty and partial analysis outcomes keep their independent `analysis=` and
+`stop=` semantics; a policy cannot upgrade them. Malformed or missing policy
+files keep the existing native refusal envelope; saved-artifact replay with
+`--from` and `--suppression-policy` stays refused for explain agent.
+
 `--format json` is refused toward `ripr context`, which remains the JSON packet.
 The format adds no verdict and claims no runtime outcome.
 
@@ -1699,6 +1717,17 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
 - `crates/ripr/src/output/human/agent_tests.rs::agent_explain_navigation_preserves_scope_format_and_policy_compatibility` — three branches, source scopes, quoting and explicit-policy fallback.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::no_explicit_policy_leaves_bytes_unchanged` — default agent bytes omit `policy=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::empty_policy_match_still_discloses_policy_presence` — zero matches still print `policy=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::mixed_suppression_keeps_unsuppressed_gap_and_discloses_policy` — one suppressed, one gap retained.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::all_suppressed_is_a_policy_stop_not_done_or_clean` — explicit policy stop, not `done=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::policy_warnings_are_bounded_with_exact_omitted_count` — bounded `policy_warning=` plus `+K more`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::incomplete_analysis_survives_explicit_policy` — `analysis=incomplete` independent of policy.
+- `crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::suppression_policy_is_not_refused_on_agent` — CLI admission for `agent`.
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_empty_policy_discloses_exact_counts_from_foreign_cwd` — foreign-cwd CLI count reconciliation (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_all_suppressed_is_policy_stop_from_foreign_cwd` — all-suppressed policy stop (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_malformed_policy_fails_closed_from_foreign_cwd` — malformed policy refusal (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_live_explain_from_next_preserves_scope_and_policy` — live explain preserves scope and policy (#13185).
 - `crates/ripr/tests/agent_compact_navigation.rs::compact_check_explain_context_journey_preserves_the_selected_subject` — literal built-binary check, explain and context journeys.
 - `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594: the limited finding is named by a row with neither `missing=` nor `limit=`; `limits=` and drill-in kept.
 - `crates/ripr/src/output/human/agent_tests.rs::preview_limited_records_with_discriminators_cap_and_count_the_rest` — #13594 positive: discriminator records capped and counted.

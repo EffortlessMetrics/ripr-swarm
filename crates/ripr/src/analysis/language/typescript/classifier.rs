@@ -3174,6 +3174,7 @@ pub(crate) fn ts_returned_expression_unexercised(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
     other_credit_present: bool,
+    single_line_replacement: bool,
 ) -> bool {
     if other_credit_present {
         return false;
@@ -3211,6 +3212,31 @@ pub(crate) fn ts_returned_expression_unexercised(
     else {
         return false;
     };
+    // #11034: the synthetic input grid need never separate an identity
+    // edit. For an isolated plain return, compare the actual numeric
+    // results instead. Keep the ordinary rule for state updates. A dropped
+    // literal zero term stays outside, as RIPR-SPEC-0248 leaves it.
+    let numeric_identity = single_line_replacement
+        && state_operands.is_none()
+        && super::infection_shape::edits_identity_operand(&old_expression, &new_expression)
+        && !super::infection_shape::drops_zero_term(&old_expression, &new_expression)
+        && old_line_text.and_then(returned_line_expression).is_some()
+        && returned_line_expression(line_text).is_some()
+        && changed_return_runs_unconditionally(line, owner, workspace_root)
+        && super::returned_value_witness::changed_return_is_first_statement(
+            line,
+            owner,
+            workspace_root,
+        )
+        && owner.source_text.as_deref().is_some_and(|source| {
+            super::guard_entry_guard::parameter_defaults(source, &owner.params)
+                .is_some_and(|defaults| !defaults.contains(&true))
+        });
+    // A global function such as Math.abs may be shadowed by the module.
+    // Admit only flat arithmetic here, without calls or grouping.
+    if numeric_identity && (old_expression.contains('(') || new_expression.contains('(')) {
+        return false;
+    }
     // #12296: `String(...)` / `JSON.stringify(...)` fold as the built-in
     // globals only; a rebinding anywhere in the owner's file refuses.
     let mentions_conversion = |text: &str| {
@@ -3253,6 +3279,12 @@ pub(crate) fn ts_returned_expression_unexercised(
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 return false;
             };
+            // A partial read may hide another call that returns -0.
+            if numeric_identity
+                && !observed_is_one_owner_call_spelling(observed, &owner.name, &receivers)
+            {
+                return false;
+            }
             if state_operands.is_some() {
                 // A state update is read through an instance (`cart.add(0)`),
                 // not a namespace import. The whole-body call count below
@@ -3311,16 +3343,34 @@ pub(crate) fn ts_returned_expression_unexercised(
                 if !nullish_param_guard::arguments_skip_guards(&arguments, &guarded_params) {
                     return false;
                 }
-                match literal_eval::return_expressions_agree_over_arrays(
-                    &owner.file,
-                    &old_expression,
-                    &new_expression,
-                    &owner.params,
-                    &arguments,
-                ) {
-                    Some(true) => evaluated = true,
-                    _ => return false,
+                let agree = if numeric_identity {
+                    if arguments
+                        .iter()
+                        .any(|arg| signed_numeric_expected_value(arg).is_none())
+                    {
+                        return false;
+                    }
+                    literal_eval::return_expression_numbers(
+                        &owner.file,
+                        &old_expression,
+                        &new_expression,
+                        &owner.params,
+                        &arguments,
+                    )
+                    .is_some_and(|(old, new)| old.to_bits() == new.to_bits())
+                } else {
+                    literal_eval::return_expressions_agree_over_arrays(
+                        &owner.file,
+                        &old_expression,
+                        &new_expression,
+                        &owner.params,
+                        &arguments,
+                    ) == Some(true)
+                };
+                if !agree {
+                    return false;
                 }
+                evaluated = true;
             }
         }
     }
@@ -10842,6 +10892,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
+    /// One aligned replacement in the owner. Other owners can have their
+    /// own aligned edits. Only a proof confined to this owner can use it.
+    pub(crate) single_owner_replacement: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -10852,6 +10905,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    /// #18940: the owner read once as a lookup collection, for the rows that
+    /// name a member no source spells.
+    pub(crate) collection_member_scan: CollectionMemberScan,
     /// A test loads modules by a computed path and a module it may load
     /// imports the owner (#18359): the `missing` line a `no_static_path`
     /// finding reads as unknown instead.
@@ -10902,8 +10958,10 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
+        single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
         named_object_sites: Vec::new(),
     }
@@ -11457,6 +11515,39 @@ fn classify_resolved_owner_once(
     } else {
         probe_shape
     };
+    // A write to the flag captured by a returned closure changes the
+    // callback count. Limit this line's view to that effect so an unrelated
+    // result assertion cannot stand in for a count on the wrapped callback.
+    let closure_count = (context.single_line_replacement
+        && probe_shape.family == ProbeFamily::FieldConstruction)
+        .then(|| super::returned_closure_count::before_count(owner, line, old_line_text, line_text))
+        .flatten();
+    let closure_tests;
+    let closure_candidates;
+    let (probe_shape, related_candidates) = if let Some(expected) = closure_count {
+        closure_tests = super::returned_closure_count::observer_tests(
+            related_candidates,
+            owner,
+            expected,
+            sources,
+            workspace_root,
+        );
+        closure_candidates = related_candidates
+            .iter()
+            .copied()
+            .zip(&closure_tests)
+            .map(|(mut candidate, test)| {
+                candidate.test = test;
+                candidate
+            })
+            .collect::<Vec<_>>();
+        (
+            TypeScriptProbeShape::new(ProbeFamily::SideEffect, DeltaKind::Effect),
+            &closure_candidates,
+        )
+    } else {
+        (probe_shape, related_candidates)
+    };
     let mut row_evidence: Vec<_> = related_candidates
         .iter()
         .map(|&candidate| row_evidence::RowEvidence::new(candidate, Some(&probe_shape.family)))
@@ -11531,8 +11622,24 @@ fn classify_resolved_owner_once(
     // Oracle-based limitations fire from oracle-eligible candidates even when
     // there is no static_limit. We always compute them; they are empty when there
     // are no oracle-eligible candidates or no qualifying assertions.
-    let named_limitations_from_oracle =
-        named_limitations_for_oracle_candidates(owner, related_candidates, &probe_shape.family);
+    let argument_witnesses = super::argument_boundary::witnesses(
+        &probe_shape.family,
+        (
+            line,
+            line_text,
+            old_line_text.filter(|_| context.single_owner_replacement),
+        ),
+        owner,
+        related_candidates,
+        alias_map,
+        workspace_root,
+    );
+    let named_limitations_from_oracle = named_limitations_for_oracle_candidates(
+        owner,
+        related_candidates,
+        &probe_shape.family,
+        &argument_witnesses,
+    );
     // Oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
     // Emitted from the strongest owner-call-observing assertion across
     // candidates. ADDITIVE: does not change oracle_kind, oracle_strength,
@@ -11936,8 +12043,14 @@ fn classify_resolved_owner_once(
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
-    for row in &mut row_evidence {
-        row.activation = row_activation(&row.candidate, None);
+    for (index, row) in row_evidence.iter_mut().enumerate() {
+        row.activation = if matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
+            && argument_witnesses.get(index) == Some(&true)
+        {
+            TypeScriptPredicateActivation::Witnessed
+        } else {
+            row_activation(&row.candidate, None)
+        };
     }
     let mut boundary_fact: Option<Option<TypeScriptBoundaryFact>> = None;
     // Only an unresolved row on a plain owner call path can change with the
@@ -12048,6 +12161,7 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
+            context.single_line_replacement,
         );
     // #18978: past the boundary readers above, a changed constant's label
     // and missing-discriminator readers name the discriminating comparison
@@ -12353,6 +12467,20 @@ fn classify_resolved_owner_once(
                 alias_map,
                 workspace_root,
                 entry_oracle_is_strong,
+                // #18940: a member of a lookup collection that no other
+                // indexed source spells is the input to add.
+                &sources
+                    .map(|sources| {
+                        ts_unmentioned_collection_members(
+                            owner,
+                            line,
+                            line_text,
+                            old_line_text,
+                            sources,
+                            &context.collection_member_scan,
+                        )
+                    })
+                    .unwrap_or_default(),
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank() && observation_confirmed {
@@ -12480,7 +12608,13 @@ fn classify_resolved_owner_once(
             StageState::Yes,
             StageState::Weak,
             StageState::Weak,
-            vec![if push_raw_eligible {
+            vec![if let Some(expected) = closure_count {
+                let times = if expected == 1 { "once" } else { "twice" };
+                format!(
+                    "Call the same function returned by `{}` twice and check that its callback ran {times}.",
+                    owner.name
+                )
+            } else if push_raw_eligible {
                 "The available evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element.".to_string()
             } else {
                 weak_oracle_missing_summary(
@@ -12843,9 +12977,14 @@ fn classify_resolved_owner_once(
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
             verdict.discriminate_state = StageState::Unknown;
+            let reason = if returned_expression_unexercised && shape.shape == "arithmetic_noop" {
+                "the old and new return expressions give the same number for every literal call observed by a strong assertion"
+            } else {
+                shape.reason
+            };
             verdict.missing = vec![format!(
-                "The change to `{}` is a `{}` edit: {}. No assertion is requested until a test input is shown to change the behavior.",
-                owner.name, shape.shape, shape.reason
+                "The change to `{}` is a `{}` edit: {reason}. No assertion is requested until a test input is shown to change the behavior.",
+                owner.name, shape.shape
             )];
             // #15306: the unpinned arm stays named under the unknown reading.
             if let Some((change, expected)) = &literal_arm_unpinned {
@@ -12858,7 +12997,7 @@ fn classify_resolved_owner_once(
                 shape: shape.shape,
                 summary: format!(
                     "TypeScript preview adapter does not model infection for this `{}` edit: {}.",
-                    shape.shape, shape.reason
+                    shape.shape, reason
                 ),
             });
         }
@@ -13006,6 +13145,13 @@ fn classify_resolved_owner_once(
             boundary_text,
             flow_sink.as_ref(),
         );
+        if let Some(expected) = closure_count {
+            facts = vec![MissingDiscriminatorFact::equality_spelled(
+                format!("callback count after two calls to the same wrapper == {expected}"),
+                "The changed closure controls whether the callback runs again.".to_string(),
+                flow_sink.clone(),
+            )];
+        }
         // #17566: on a one-line object literal the line-text reader names the
         // first field (`tag == 'div'`); when the old and new lines tell which
         // single field changed, name that field instead.
@@ -18205,6 +18351,7 @@ fn module_entry_reach_summary(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
     discriminator_unknown: bool,
+    unmentioned_members: &[String],
 ) -> String {
     // Each candidate's reached entries were recorded when it was related
     // (#13592), so naming them costs no further relation scan.
@@ -18255,6 +18402,8 @@ fn module_entry_reach_summary(
     } else {
         "same-module"
     };
+    let member_hint = ts_unmentioned_member_sentence(unmentioned_members, &owner.name, &entries)
+        .unwrap_or_default();
     // #17562: a call chain longer than the plain-call bound is disclosed.
     let deep_called = called_entries
         .iter()
@@ -18273,12 +18422,12 @@ fn module_entry_reach_summary(
     };
     if discriminator_unknown {
         return format!(
-            "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.",
+            "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.{member_hint}",
             owner.name, entries
         );
     }
     format!(
-        "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.",
+        "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.{member_hint}",
         owner.name, entries, owner.name
     )
 }

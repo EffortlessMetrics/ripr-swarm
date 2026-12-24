@@ -126,7 +126,10 @@ Comment and string text is masked before this reading.
   `opens_new_function_with_added_body`, `continues_changed_signature`,
   `is_signature_type_bound`.
 - `crates/ripr/src/analysis/probes/function_header.rs`: whether a function
-  exists at base (#17366, #17431).
+  exists at base, and whether a removed `fn` line is a moved header (#17366,
+  #17431, #17432).
+- `crates/ripr/src/analysis/probes/diff.rs`: removed-side suppression when an
+  extracted tail expression's literals appear in a new-helper call (#17432).
 
 ## Metrics
 

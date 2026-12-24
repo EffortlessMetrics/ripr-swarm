@@ -314,7 +314,9 @@ when all of the following conditions hold:
 - no parameter is spelled inside a string, template or comment of the body,
   and the body has no bare `/` (a regex or division), so the renaming never
   changes an expected value or a title;
-- the file contains no `\u` escape, and at most eight calls expand per file.
+- the file contains no `\u` escape outside a string, template or regex
+  literal (inside one it spells no name; a comment is not told apart and
+  still stops expansion), and at most eight calls expand per file.
 
 A top-level call with an inline arrow callback also expands when its same-file
 wrapper invokes that callback exactly once with a named runner import
@@ -325,9 +327,33 @@ title through unchanged. The supplied callback must contain only direct
 registrations through its parameter, with literal titles and inline bodies.
 An adapter that instead calls the supplied body with a plain object of
 functions from inside the runner callback supplies reach only: no assertion in
-that body is credited, and its assertion admission is unresolved. Guards,
-substituted or dropped bodies, rebinding, unresolved forwarding and cross-file
-wrappers do not expand. Unindexed runner calls keep their existing disclosure;
+that body is credited, and its assertion admission is unresolved.
+
+One guard is decided instead of refused (#10439, unjs/pathe
+`test/glob.spec.ts`). A helper declared inside the wrapper's suite callback may
+open with `if (/a|b/.test(label)) { RUNNER.skip(label, () => {}); return; }`
+when the regex has no flag, every alternative is made of letters, digits,
+`_`, `-` and spaces only, `label` is the helper's title parameter and `RUNNER`
+is the import the helper forwards to. A title then matches exactly when it
+contains one of the alternatives, so each registration is decided from its
+literal title: a matching one expands to `RUNNER.skip(title, () => {})`, any
+other as without the guard. Between that helper and the call that hands it
+over, the suite callback may hold
+`helper.skip = (label, body) => RUNNER.skip(label, () => {});`; a registration
+written `it.skip(title, body)` through the callback parameter then expands to
+a skipped registration as well. A skipped registration reaches nothing.
+
+The guard trusts the regex built-in, so it is decided only when loading the
+file runs nothing else before the registrations: every top-level statement is
+an import, a type alias or interface, a function declaration, a `const`,
+`let` or `var` of plain names each left without an initializer or bound to a
+function or a string, number, boolean or `null` literal, or a call of the
+wrapper, and every one of those calls expands. Any
+other statement (an assignment, another call, a class, a block, an export)
+stops the expansion as any other guard does.
+
+Any other guard, substituted or dropped bodies, rebinding, unresolved
+forwarding and cross-file wrappers do not expand. Unindexed runner calls keep their existing disclosure;
 a relative wrapper called with a titled inline callback that uses an `it` or
 `test` parameter in registration position is disclosed without resolving the
 other file. These calls share the same eight-expansion budget.
@@ -1784,6 +1810,36 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Unmentioned collection member (#18940).** When the owner reached only
+   through callers is a module-level `const` array or `Set` literal opened
+   on its first row (`const reserved = new Set([`) and only closed on its
+   last (`]`, `])`, an optional `as const`), every row between is one
+   quoted string member, the code of its file tests membership on it
+   (`reserved.has(` or `reserved.includes(`, comments and strings masked),
+   and the changed row is one quoted member (as is its old text, when there
+   is one), the missing line also names each added or removed member that
+   no indexed source spells as a string literal outside the collection's
+   own rows: "No indexed source spells the changed member `throw` as a
+   string literal outside this collection, so no test appears to pass it;
+   unless one builds it another way, add a case that passes it to a caller
+   of `reserved` (`safeName`)." This is a text fact about the indexed
+   TypeScript and JavaScript sources, and the sentence carries its own
+   limit: a test that builds the member another way (an object key, a table
+   in a file the adapter does not index) is not seen. It never moves the
+   class, and a member a test does spell is not thereby observed. Nothing is
+   named when a source was refused by a read limit or could not be read,
+   when workspace discovery stopped at its limit, passed over a symlink
+   or junction, or could not list a directory or read one of its entries,
+   when the removed row was the collection's last (its line
+   is then the closing row), when the member is spelled elsewhere in the collection's own file (an
+   in-source test), when a row holds an escape, a second token, a comment,
+   a nested literal or a spread, when the literal's tail transforms it
+   (`].map(...)`), for an unchanged member, a class member, or a collection
+   built by a call. The collection is read once per owner and run; a removed
+   member is no longer in it, so at most 16 removed members per owner are
+   read by their own pass and later ones are not named. On knitwork's
+   `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
+   all of which the tests let through, and on no mutant the tests caught.
    **Exported namespace functions (#18443).** A directly exported concrete
    function in a top-level runtime TypeScript namespace owns its body as
    `Namespace.member`. An ordinary named import, including a renamed import
@@ -2897,6 +2953,19 @@ production-path positives and negatives; the honesty-corpus fixtures
 `typescript_and_to_or_split_row` and `typescript_case_call_dropped_changed_input`
 must stay `exposed`.
 
+A numeric identity operand is a separate case (#11034). When the only edit
+to a first-statement return adds or removes a trailing `+ 0`, `- 0`, `* 1`
+or `/ 1`, the adapter compares the two finite numeric results on each
+strongly asserted call. Each assertion must read a complete call with
+numeric literal arguments. The return expression must have no calls or
+grouping. Equal results across these calls leave infection
+unknown, even if the probe grid never finds a difference. A call returning
+`-0` before the edit and `0` afterwards still separates the versions.
+A string, BigInt, unsupported input or parameter default supplies no such
+numeric evidence. This rule makes no claim of equivalence on other inputs.
+Dropping a literal `+ 0` or `- 0` term stays outside this comparison:
+RIPR-SPEC-0248 excludes literal terms, and their credit stands.
+
 Rule 18 also reads a changed compound assignment to state the owner returns
 (rule 15's `this.total += amount` then `return this.total`; #10850). When the
 old and new statement write the same target with the same operator, the new
@@ -3450,12 +3519,14 @@ a test, as a whole-export sibling does. Before, the relation matched the
 imported name against the declaration name and read `exposed` while the test
 called the other function. Spreads, computed keys, `Object.assign` /
 `defineProperty` writes and writes inside functions or branches are not read
-for this rule. Three writes never rebind: a type-only export (erased), a bare
+for this rule. Two writes never rebind: a type-only export (erased), and a bare
 `exports.N` write once `module.exports` is reassigned and `exports` is not
-re-pointed (it reaches an orphaned object), and, in an ES module, a slot whose
-declaration is also exported under another name (`export { price as raw,
-flat as price }`), because the owner marker would also cut the alias's barrel
-and wrapper paths (that residual over-credit is tracked in #19408).
+re-pointed (it reaches an orphaned object). In an ES module, a declaration also
+exported under another name (`export { price as raw, flat as price }`) is not
+marked `commonjs_whole_function`, but the rebound public names are still
+recorded on the owner so a test that imports `price`, reads it as a namespace
+member or takes it from a dynamic import does not credit `function price`,
+while `import { raw }` keeps the alias paths, through a barrel too (#19408).
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
