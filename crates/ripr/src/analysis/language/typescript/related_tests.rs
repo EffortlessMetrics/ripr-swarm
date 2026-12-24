@@ -3509,6 +3509,13 @@ pub(crate) fn related_test_candidates<'a>(
     if candidates.is_empty() && !heuristic_tried {
         candidates = heuristic_candidates();
     }
+    if !relation_index.local_mock_counts.is_empty() {
+        for candidate in &mut candidates {
+            if let Some(count) = relation_index.local_mock_counts.get(&candidate.test.file) {
+                candidate.local_mock_count = *count;
+            }
+        }
+    }
     sort_related_candidates(&mut candidates, &owner.file);
     candidates
 }
@@ -6396,21 +6403,33 @@ fn test_mocks_module(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
+    test.mocks_in_file.iter().any(|mock| {
+        specifier_mocks_module(
+            mock.specifier(),
+            &test.file,
+            module,
+            alias_map,
+            workspace_root,
+        )
+    })
+}
+
+/// [`test_mocks_module`] for one mock specifier written in `test_file`.
+pub(super) fn specifier_mocks_module(
+    mock: &str,
+    test_file: &Path,
+    module: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
     // A mock of a directory (`../src/cart`) replaces its `index` module.
     let owner_modules = [Some(module), module.strip_suffix("/index")];
-    test.mocks_in_file.iter().any(|mock| {
-        mock.specifier() == UNRESOLVED_MOCK_SPECIFIER
-            || owner_modules.iter().flatten().any(|module| {
-                root_relative_mock_names_module(mock.specifier(), module)
-                    || normalized_relative_import_module(
-                        &test.file,
-                        mock.specifier(),
-                        alias_map,
-                        workspace_root,
-                    )
+    mock == UNRESOLVED_MOCK_SPECIFIER
+        || owner_modules.iter().flatten().any(|module| {
+            root_relative_mock_names_module(mock, module)
+                || normalized_relative_import_module(test_file, mock, alias_map, workspace_root)
                     .is_some_and(|mocked| mocked == *module)
-            })
-    })
+        })
 }
 
 /// `true` when a root-relative mock specifier (`/src/cart`) may name
