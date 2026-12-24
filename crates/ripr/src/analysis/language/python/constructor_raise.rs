@@ -123,13 +123,17 @@ fn body_only_builds_the_class(body: &[Stmt], local: &str) -> bool {
     let [statement] = body else {
         return false;
     };
-    single_build_call(statement, local).is_some_and(|call| {
-        call.args.iter().all(inert_argument)
-            && call
-                .keywords
-                .iter()
-                .all(|keyword| keyword.arg.is_some() && inert_argument(&keyword.value))
-    })
+    single_build_call(statement, local).is_some_and(build_arguments_are_inert)
+}
+
+/// Whether no argument of the class build can raise before the
+/// constructor runs (`**kwargs` unpacking can).
+fn build_arguments_are_inert(call: &ast::ExprCall) -> bool {
+    call.args.iter().all(inert_argument)
+        && call
+            .keywords
+            .iter()
+            .all(|keyword| keyword.arg.is_some() && inert_argument(&keyword.value))
 }
 
 /// The class build through `local` that `statement` is: the bare call, or
@@ -299,8 +303,7 @@ pub(super) fn constructor_raise_runs_first(
     builds
         .iter()
         .any(|local| {
-            single_build_call(statement, local).is_some()
-                && !body_only_builds_the_class(&body, local)
+            single_build_call(statement, local).is_some_and(|call| !build_arguments_are_inert(call))
         })
         .then_some(RunsFirst::Argument)
 }

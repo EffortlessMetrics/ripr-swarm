@@ -306,7 +306,7 @@ fn body_statements(assertion: &PythonAssertion, reindent_first: bool) -> Option<
         .lines()
         .nth(1)
         .filter(|_| reindent_first)
-        .map(|line| &line[..line.len() - line.trim_start().len()])
+        .and_then(|line| line.get(..line.len() - line.trim_start().len()))
         .unwrap_or("");
     let suite: String = rest
         .lines()
