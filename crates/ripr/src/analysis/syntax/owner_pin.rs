@@ -24,6 +24,7 @@ use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
     is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
+    use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -11931,6 +11932,9 @@ fn table_column(
         return None;
     }
     let range = body.syntax().text_range();
+    if reads_only_block_imports(&function, name, pattern.syntax(), range) {
+        return None;
+    }
     let body_range = usize::from(range.start())..usize::from(range.end());
     if let RowTable::Called(closure) = &table {
         let column = column_of_call_rows(closure, &function, pattern.syntax())?;
@@ -11974,6 +11978,54 @@ fn table_column(
         body: body_range,
         guarded: guard.is_some(),
     })
+}
+
+/// #20274: whether the test reads `name` only as something a block imports:
+/// every use of it besides the row `pattern` lies outside the row body
+/// `body`, inside a block holding an explicit `use` that binds it
+/// (`{ use k::x; assert_eq!(cut(x), 3); } for x in [0, 1] {}`). The rows
+/// then supply none of those reads. A glob, a conditional import, a macro
+/// handed the name (it may bind it) or any other read answers no.
+fn reads_only_block_imports(
+    function: &ast::Fn,
+    name: &str,
+    pattern: &SyntaxNode,
+    body: ra_ap_syntax::TextRange,
+) -> bool {
+    let name = name.trim_start_matches("r#");
+    if function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| macro_takes_binding(&call, name))
+    {
+        return false;
+    }
+    let imported = |token: &SyntaxToken| {
+        token.parent_ancestors().any(|node| {
+            ast::StmtList::can_cast(node.kind())
+                && node.children().filter_map(ast::Use::cast).any(|item| {
+                    !use_may_be_compiled_out(&item)
+                        && item
+                            .use_tree()
+                            .is_some_and(|tree| use_tree_binds_name(&tree, name))
+                })
+        })
+    };
+    let mut reads = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text().trim_start_matches("r#") == name)
+        .filter(|token| !pattern.text_range().contains_range(token.text_range()))
+        .filter(|token| {
+            !token
+                .parent_ancestors()
+                .any(|node| ast::Use::can_cast(node.kind()))
+        })
+        .peekable();
+    reads.peek().is_some()
+        && reads.all(|token| !body.contains_range(token.text_range()) && imported(&token))
 }
 
 /// The literal cells the call statements of a [`closure_call_rows`] closure

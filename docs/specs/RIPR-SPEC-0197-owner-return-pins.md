@@ -4983,6 +4983,15 @@ assertions. This repair shares the existing callback without that larger migrati
   #19606 rows (a string argument that says `as`, and the casts that keep
   their refusal) sit in the same file.
 
+- Imported name beside a row table (#20274): a constant-row table supplies
+  no value of a name that the test reads only under an explicit block `use`
+  of it outside the loop body, so
+  `{ use k::x; assert_eq!(dbl(x), 12); } for x in [2] {}` is not judged by
+  folding `dbl(x)` at the rows. A read inside the loop body, outside the
+  importing block, under a glob or `cfg`-gated import, or a non-assert macro
+  handed the name keeps the column. The imported value itself is not read.
+  Rows in `crates/ripr/tests/literal_row_honesty.rs`; guards in
+  `crates/ripr/src/analysis/syntax/owner_pin/skipping_table_tests.rs`.
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
   (agreeing operands withheld, distinguishing and unreadable operands kept,
