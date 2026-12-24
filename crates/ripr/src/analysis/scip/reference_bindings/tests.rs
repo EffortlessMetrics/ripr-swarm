@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::scip"))]
 use super::*;
 use crate::analysis::scip::generated::scip::{
     Document, Metadata, Occurrence, ProtocolVersion, TextEncoding, ToolInfo,
