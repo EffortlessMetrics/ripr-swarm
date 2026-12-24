@@ -125,6 +125,8 @@ fn owner_finding(
 }
 
 const LIMITATION: &str = "with `true`, so behavior can differ only for an input on which";
+const AGREEING_LITERAL_INPUTS: &str =
+    "literal inputs give the old and the changed code the same value";
 
 #[test]
 fn the_issue_shape_reads_weak_and_names_the_condition() -> Result<(), String> {
@@ -199,7 +201,12 @@ fn a_collapsed_condition_keeps_credit_only_with_a_deciding_literal_input() -> Re
         "bonus",
         &test("bonus(true, 5)", "6"),
     )?;
-    if undecided.class != "weakly_exposed" || !undecided.text.contains(LIMITATION) {
+    // The #17985 literal-input rule (#18233) reads the same agreeing call
+    // and may give the reason first; either limitation is honest here.
+    if undecided.class != "weakly_exposed"
+        || !(undecided.text.contains(LIMITATION)
+            || undecided.text.contains(AGREEING_LITERAL_INPUTS))
+    {
         return Err(format!(
             "undecided input kept its credit: {}",
             undecided.text

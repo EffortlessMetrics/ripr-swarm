@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 
 fn require_same<T: std::fmt::Debug + PartialEq>(
@@ -1139,6 +1140,114 @@ fn receipt_status_receipts_present_derived_from_ledger() {
     );
 }
 
+#[test]
+fn receipt_status_receipts_present_requires_real_counter_evidence() {
+    for summary in [
+        serde_json::json!({"repairable_total": 2}),
+        serde_json::json!({"receipt_improved_total": 3}),
+        serde_json::json!({"receipt_unchanged_after_attempt_total": 1}),
+        serde_json::json!({"receipt_improved_total": "2", "receipt_unchanged_after_attempt_total": 1}),
+        serde_json::json!({"receipt_improved_total": 3, "receipt_unchanged_after_attempt_total": null}),
+        serde_json::json!({"receipt_improved_total": u64::MAX, "receipt_unchanged_after_attempt_total": 1}),
+    ] {
+        let ledger = serde_json::json!({"summary": summary});
+        let s = build_pr_evidence_summary(None, Some(&ledger), None, None, None, None);
+        assert!(
+            matches!(
+                s.receipt_status.receipts_present,
+                U64OrNotAvailable::NotAvailable
+            ),
+            "invalid receipt counters: {summary}"
+        );
+    }
+
+    let explicit_zeroes = serde_json::json!({
+        "summary": {
+            "receipt_improved_total": 0,
+            "receipt_unchanged_after_attempt_total": 0
+        }
+    });
+    let s = build_pr_evidence_summary(None, Some(&explicit_zeroes), None, None, None, None);
+    assert!(
+        matches!(
+            s.receipt_status.receipts_present,
+            U64OrNotAvailable::Value(0)
+        ),
+        "explicit numeric zero counters are real zero evidence"
+    );
+}
+
+#[test]
+fn saved_receipt_movement_flows_from_ledger_writer_to_receipts_present() -> Result<(), String> {
+    use crate::output::gap_decision_ledger::{
+        GapDecisionLedgerInput, GapDecisionLedgerSourceKind, build_gap_decision_ledger_report,
+        render_gap_decision_ledger_json,
+    };
+
+    for (movement, rendered_movement, receipts, warns) in [
+        ("unchanged", "unchanged", 1, false),
+        ("unchanged_after_attempt", "unchanged", 1, false),
+        ("unknown", "unknown", 0, false),
+        ("worsened", "worsened", 0, false),
+        ("unrecognized_movement", "unrecognized_movement", 0, true),
+    ] {
+        let records = serde_json::json!({"schema_version": "0.1", "kind": "gap_decision_ledger", "records": [{
+            "gap_id": "gap:unchanged-receipt",
+            "canonical_gap_id": "gap:unchanged-receipt",
+            "kind": "MissingValueAssertion",
+            "language": "rust",
+            "language_status": "stable",
+            "scope": "pr_local",
+            "evidence_class": "return_value",
+            "gap_state": "unchanged_after_attempt",
+            "policy_state": "blocked",
+            "repairability": "repairable",
+            "repair_route": {"route_kind": "AddValueAssertion"},
+            "verification_commands": ["cargo test invoice"],
+            "source_currentness": "candidate_current",
+            "receipt": {"state": "complete", "movement": movement}
+        }]});
+        let report = build_gap_decision_ledger_report(GapDecisionLedgerInput {
+            root: ".".to_string(),
+            generated_at: "test".to_string(),
+            source_kind: GapDecisionLedgerSourceKind::Records,
+            records_path: "records.json".to_string(),
+            records_json: Ok(records.to_string()),
+        });
+        let rendered = render_gap_decision_ledger_json(&report)
+            .map_err(|error| format!("ledger writer must render: {error}"))?;
+        let ledger: serde_json::Value = serde_json::from_str(&rendered)
+            .map_err(|error| format!("ledger writer JSON must parse: {error}"))?;
+
+        assert_eq!(
+            ledger["records"][0]["receipt"]["movement"],
+            rendered_movement
+        );
+        assert_eq!(ledger["records"][0]["gap_state"], "unchanged_after_attempt");
+        assert_eq!(
+            ledger["summary"]["receipt_unchanged_after_attempt_total"],
+            receipts
+        );
+        let warnings = ledger["warnings"]
+            .as_array()
+            .ok_or("ledger warnings must be an array")?;
+        let movement_warning =
+            warnings
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|warning| {
+                    warning.contains("unknown receipt movement") && warning.contains(movement)
+                });
+        assert_eq!(movement_warning, warns, "{movement}");
+        let s = build_pr_evidence_summary(None, Some(&ledger), None, None, None, None);
+        assert!(
+            matches!(s.receipt_status.receipts_present, U64OrNotAvailable::Value(n) if n == receipts),
+            "{movement}"
+        );
+    }
+    Ok(())
+}
+
 /// A repairable gap with no receipt evidence shows up as missing_receipts >= 1.
 #[test]
 fn claimed_repair_with_no_receipt_shows_in_missing_receipts() -> Result<(), String> {
@@ -1394,4 +1503,135 @@ fn is_verify_failure_result_matches_expected_tokens() {
     assert!(!is_verify_failure_result("not_applicable"));
     assert!(!is_verify_failure_result(""));
     assert!(!is_verify_failure_result("unknown"));
+}
+
+/// #16512: the public library builder applies the same schema-version check
+/// as `ripr pr-summary`, so an unsupported stamped ledger projects no counts.
+#[test]
+fn library_builder_projects_nothing_from_an_unsupported_ledger_version() {
+    let ledger = |version: &str| {
+        serde_json::json!({
+            "schema_version": version,
+            "kind": "gap_decision_ledger",
+            "summary": {
+                "repairable_total": 7,
+                "static_limitation_total": 2,
+                "receipt_improved_total": 1,
+                "receipt_unchanged_after_attempt_total": 1
+            },
+            "records": []
+        })
+    };
+    let supported = build_pr_evidence_summary(None, Some(&ledger("0.1")), None, None, None, None);
+    assert!(
+        matches!(supported.gaps.total_actionable, U64OrNotAvailable::Value(7)),
+        "a supported 0.1 ledger projects its repairable count"
+    );
+    let future = build_pr_evidence_summary(None, Some(&ledger("0.2")), None, None, None, None);
+    assert!(
+        matches!(
+            future.gaps.total_actionable,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no actionable count"
+    );
+    assert!(
+        matches!(
+            future.gaps.total_static_limitation,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no static-limitation count"
+    );
+    assert!(
+        matches!(
+            future.receipt_status.receipts_present,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no receipt count"
+    );
+    // A baseline does not turn the refused count into zero: no gap is
+    // reported resolved or new against a count that was never read.
+    let baseline = serde_json::json!({"gaps": {"total_actionable": 7}});
+    let with_baseline = build_pr_evidence_summary(
+        None,
+        Some(&ledger("0.2")),
+        None,
+        None,
+        Some(&baseline),
+        None,
+    );
+    assert!(
+        matches!(with_baseline.gaps.resolved, NullableU64::Null),
+        "no resolved count against an unread current ledger"
+    );
+    assert!(
+        matches!(with_baseline.gaps.new_actionable, NullableU64::Null),
+        "no new count against an unread current ledger"
+    );
+    assert!(
+        with_baseline.gaps.gap_delta_note.is_some(),
+        "the missing comparison input is named"
+    );
+    let compared = build_pr_evidence_summary(
+        None,
+        Some(&ledger("0.1")),
+        None,
+        None,
+        Some(&baseline),
+        None,
+    );
+    assert!(
+        matches!(compared.gaps.resolved, NullableU64::Value(0)),
+        "a readable ledger still compares against the baseline"
+    );
+}
+
+#[test]
+fn baseline_without_a_numeric_actionable_count_projects_no_deltas() {
+    // #19723: an unreadable baseline count is not zero; it would report every
+    // current gap as new.
+    let ledger = serde_json::json!({
+        "schema_version": "0.1",
+        "kind": "gap_decision_ledger",
+        "summary": {"repairable_total": 7, "static_limitation_total": 0},
+        "records": []
+    });
+    for baseline in [
+        serde_json::json!({"gaps": {"total_actionable": "not_available"}}),
+        serde_json::json!({"gaps": {}}),
+        serde_json::json!({}),
+    ] {
+        let summary =
+            build_pr_evidence_summary(None, Some(&ledger), None, None, Some(&baseline), None);
+        assert!(
+            matches!(summary.gaps.total_actionable, U64OrNotAvailable::Value(7)),
+            "the current count is still projected for {baseline}"
+        );
+        assert!(
+            matches!(summary.gaps.new_actionable, NullableU64::Null),
+            "no new count against {baseline}"
+        );
+        assert!(
+            matches!(summary.gaps.resolved, NullableU64::Null),
+            "no resolved count against {baseline}"
+        );
+        assert!(
+            matches!(summary.gaps.regressed, NullableU64::Null),
+            "no regressed count against {baseline}"
+        );
+        assert!(
+            summary
+                .gaps
+                .gap_delta_note
+                .as_deref()
+                .is_some_and(|note| note.contains("baseline has no actionable count")),
+            "the missing baseline count is named for {baseline}"
+        );
+    }
+    let numeric = serde_json::json!({"gaps": {"total_actionable": 5}});
+    let compared = build_pr_evidence_summary(None, Some(&ledger), None, None, Some(&numeric), None);
+    assert!(
+        matches!(compared.gaps.new_actionable, NullableU64::Value(2)),
+        "a numeric baseline still yields deltas"
+    );
 }

@@ -1,0 +1,11 @@
+# RIPR-SPEC-0238 rule 9: the owner name counts as a reference only in code, not inside a string literal (#19178).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/owner_name_reference/tests.rs::a_name_spelled_only_in_a_string_is_not_a_reference",
+  "crates/ripr/src/analysis/language/python/sink_alignment/owner_name_reference/tests.rs::a_name_in_code_or_in_an_f_string_field_is_a_reference",
+  "crates/ripr/src/analysis/language/python/sink_alignment/owner_name_reference/tests.rs::a_method_name_counts_only_as_an_attribute_or_a_call",
+]
+fixtures = [
+  "fixtures/python_owner_name_in_string_key",
+]

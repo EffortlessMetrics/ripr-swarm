@@ -23,6 +23,8 @@ mod tests;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(in crate::analysis) use adapters::preview_parity_tests::project_split_boundary;
 pub(crate) use adapters::{
     AdapterInput, repo_adapter_input, retain_classified_seams, retain_finding_projection,
 };
@@ -57,7 +59,7 @@ pub(crate) enum SubjectSet {
 }
 
 impl SubjectSet {
-    pub(in crate::analysis::witness) fn as_str(self) -> &'static str {
+    pub(in crate::analysis) fn as_str(self) -> &'static str {
         match self {
             Self::DiffOnly => "diff_only_subject_set",
             Self::WorkspaceComplete => "workspace_complete",
