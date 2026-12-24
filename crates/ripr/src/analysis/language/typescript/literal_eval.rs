@@ -9,8 +9,15 @@
 //! `Math.floor` / `Math.ceil` / `Math.trunc`, both sides can be evaluated
 //! exactly. Anything else (a free identifier, a call, a non-literal
 //! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
-//! the caller keeps the existing verdict: this evaluator can only withdraw
-//! credit by showing two expressions agree, never grant any.
+//! the caller keeps the existing verdict. Rule 18 uses it only to withdraw
+//! credit by showing two expressions agree. Two rules grant on `Some(false)`
+//! only, when the two sides are shown to differ on the asserted literal
+//! inputs: `returned_value_witness` (#16325) credits a strict exact
+//! assertion, and the #16969 dropped boolean operand rule keeps an `exposed`
+//! verdict; an unsupported expression fails closed for both.
+//!
+//! The case and trim methods of a literal-bound plain ASCII string are folded
+//! too (#17985, `string_methods`).
 //!
 //! `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 //! string are also folded (#12296), but only for the built-in globals: a
@@ -29,6 +36,14 @@ enum Val {
     Num(f64),
     Str(String),
     Bool(bool),
+    /// #19680: a literal array; only rule 18's withdrawal reads one
+    /// (`array_methods`).
+    Arr(Vec<Val>),
+}
+
+/// Whether `value` is an array: the readers that grant credit refuse one.
+fn is_array(value: &Val) -> bool {
+    matches!(value, Val::Arr(_))
 }
 
 type Env = Vec<(String, Val)>;
@@ -48,6 +63,45 @@ pub(crate) fn return_expressions_agree(
     params: &[String],
     arguments: &[String],
 ) -> Option<bool> {
+    expressions_agree(
+        file,
+        old_expression,
+        new_expression,
+        params,
+        arguments,
+        false,
+    )
+}
+
+/// [`return_expressions_agree`] that also reads literal arrays and their
+/// `sort` / `toSorted` calls (#19680). Only rule 18's withdrawal uses it:
+/// there `Some(true)` withholds credit, while the readers that keep credit on
+/// `Some(false)` refuse arrays.
+pub(crate) fn return_expressions_agree_over_arrays(
+    file: &Path,
+    old_expression: &str,
+    new_expression: &str,
+    params: &[String],
+    arguments: &[String],
+) -> Option<bool> {
+    expressions_agree(
+        file,
+        old_expression,
+        new_expression,
+        params,
+        arguments,
+        true,
+    )
+}
+
+fn expressions_agree(
+    file: &Path,
+    old_expression: &str,
+    new_expression: &str,
+    params: &[String],
+    arguments: &[String],
+    arrays: bool,
+) -> Option<bool> {
     if params.is_empty() || params.len() != arguments.len() {
         return None;
     }
@@ -63,12 +117,24 @@ pub(crate) fn return_expressions_agree(
         for argument in &arguments {
             let parsed = parse_expression(file, allocator, argument)?;
             values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values.iter().any(is_array) {
+                return None;
+            }
         }
         let env: Env = params.iter().cloned().zip(values.iter().cloned()).collect();
-        if !same_value(
-            &evaluate(&old.expression, &env, 0)?,
-            &evaluate(&new.expression, &env, 0)?,
-        ) {
+        let (old_value, new_value) = (
+            evaluate(&old.expression, &env, 0)?,
+            evaluate(&new.expression, &env, 0)?,
+        );
+        if !arrays
+            && [&old_value, &new_value]
+                .into_iter()
+                .chain(&values)
+                .any(is_array)
+        {
+            return None;
+        }
+        if !same_value(&old_value, &new_value) {
             return Some(false);
         }
         // The asserted input and its neighbours may sit far from the changed
@@ -109,6 +175,59 @@ pub(crate) fn return_expressions_agree(
     .flatten()
 }
 
+/// #17759: `Some(true)` when, for the literal `arguments` bound to `params`,
+/// the `condition` selects the `removed` arm of a collapsed conditional
+/// (`selects_when_truthy` names the condition value that does) AND the removed
+/// and the `kept` arm evaluate to different values. `Some(false)` when the
+/// call never enters the removed arm or both arms agree there; `None` when
+/// any part is outside the supported subset. Only an argument that selects
+/// the removed arm can be a witness, so a condition read as a truthy string
+/// or number (`proto ? ..`) is judged on the argument's literal truthiness.
+pub(crate) fn collapsed_arm_differs(
+    file: &Path,
+    arms: (&str, &str, &str),
+    selects_when_truthy: bool,
+    params: &[String],
+    arguments: &[String],
+) -> Option<bool> {
+    if params.is_empty() || params.len() != arguments.len() {
+        return None;
+    }
+    let (condition, removed, kept) = (arms.0.to_string(), arms.1.to_string(), arms.2.to_string());
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
+        let condition = parse_expression(file, allocator, &condition)?;
+        let removed = parse_expression(file, allocator, &removed)?;
+        let kept = parse_expression(file, allocator, &kept)?;
+        let mut values = Vec::new();
+        for argument in &arguments {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values.iter().any(is_array) {
+                return None;
+            }
+        }
+        let env: Env = params.iter().cloned().zip(values.iter().cloned()).collect();
+        let truthy = match evaluate(&condition.expression, &env, 0)? {
+            Val::Bool(flag) => flag,
+            Val::Num(number) => number != 0.0 && !number.is_nan(),
+            Val::Str(text) => !text.is_empty(),
+            Val::Arr(_) => return None,
+        };
+        if truthy != selects_when_truthy {
+            return Some(false);
+        }
+        Some(!same_value(
+            &evaluate(&removed.expression, &env, 0)?,
+            &evaluate(&kept.expression, &env, 0)?,
+        ))
+    })
+    .ok()
+    .flatten()
+}
+
 /// The numbers the old and the new `return` expression evaluate to for the
 /// literal `arguments` bound to `params`, or `None` when either side or any
 /// argument is outside the supported subset or does not evaluate to a number.
@@ -127,12 +246,16 @@ pub(crate) fn return_expression_numbers(
     let params = params.to_vec();
     let arguments = arguments.to_vec();
     parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
         let old = parse_expression(file, allocator, &old)?;
         let new = parse_expression(file, allocator, &new)?;
         let mut values = Vec::new();
         for argument in &arguments {
             let parsed = parse_expression(file, allocator, argument)?;
             values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values.iter().any(is_array) {
+                return None;
+            }
         }
         let env: Env = params.iter().cloned().zip(values).collect();
         match (
@@ -147,9 +270,171 @@ pub(crate) fn return_expression_numbers(
     .flatten()
 }
 
+fn materialize_arguments(
+    params: &[String],
+    call_arguments: &[String],
+    defaults: &[Option<String>],
+) -> Option<Vec<String>> {
+    if params.len() != defaults.len() {
+        return None;
+    }
+    let mut materialized = Vec::with_capacity(params.len());
+    for (index, _param) in params.iter().enumerate() {
+        if index < call_arguments.len() {
+            if call_arguments[index].trim() == "undefined" {
+                materialized.push(defaults.get(index)?.clone()?);
+            } else {
+                materialized.push(call_arguments[index].clone());
+            }
+        } else {
+            materialized.push(defaults.get(index)?.clone()?);
+        }
+    }
+    Some(materialized)
+}
+
+/// `Some(true)` when materializing omitted parameters with the old vs new
+/// default initializers makes the unchanged `return_expression` evaluate to
+/// different values and exactly one equals `expected` (#17065). `None` when
+/// any position lacks a known default or evaluation is unsupported.
+pub(crate) fn expected_literal_splits_default_versions(
+    file: &Path,
+    return_expression: &str,
+    params: &[String],
+    call_arguments: &[String],
+    old_defaults: &[Option<String>],
+    new_defaults: &[Option<String>],
+    expected: &str,
+) -> Option<bool> {
+    let arguments_old = materialize_arguments(params, call_arguments, old_defaults)?;
+    let arguments_new = materialize_arguments(params, call_arguments, new_defaults)?;
+    literal_argument_lists_split_expected(
+        file,
+        return_expression,
+        params,
+        &arguments_old,
+        &arguments_new,
+        expected,
+    )
+}
+
+/// Whether `expression` evaluates to different values on two literal argument
+/// lists and exactly one result equals `expected`.
+fn literal_argument_lists_split_expected(
+    file: &Path,
+    expression: &str,
+    params: &[String],
+    arguments_old: &[String],
+    arguments_new: &[String],
+    expected: &str,
+) -> Option<bool> {
+    if params.is_empty()
+        || params.len() != arguments_old.len()
+        || params.len() != arguments_new.len()
+    {
+        return None;
+    }
+    let expression = expression.to_string();
+    let expected = expected.to_string();
+    let params = params.to_vec();
+    let arguments_old = arguments_old.to_vec();
+    let arguments_new = arguments_new.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
+        let expression = parse_expression(file, allocator, &expression)?;
+        let expected = parse_expression(file, allocator, &expected)?;
+        let expected = evaluate(&expected.expression, &Vec::new(), 0)?;
+        let mut values_old = Vec::new();
+        let mut values_new = Vec::new();
+        for argument in &arguments_old {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values_old.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values_old.iter().any(is_array) {
+                return None;
+            }
+        }
+        for argument in &arguments_new {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values_new.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values_new.iter().any(is_array) {
+                return None;
+            }
+        }
+        let env_old: Env = params.iter().cloned().zip(values_old).collect();
+        let env_new: Env = params.iter().cloned().zip(values_new).collect();
+        let old = evaluate(&expression.expression, &env_old, 0)?;
+        let new = evaluate(&expression.expression, &env_new, 0)?;
+        if let (Val::Num(a), Val::Num(b)) = (&old, &new)
+            && a.abs().to_bits() == 0
+            && b.abs().to_bits() == 0
+        {
+            return Some(false);
+        }
+        Some(
+            !same_value(&old, &new) && (same_value(&old, &expected) != same_value(&new, &expected)),
+        )
+    })
+    .ok()
+    .flatten()
+}
+
+/// `Some(true)` when, for the literal `arguments` bound to `params`, the old
+/// and new `return` expressions evaluate to different values and exactly one
+/// of them is the `expected` literal, so a strict equality assertion against
+/// `expected` passes on one version and fails on the other (#16325). Two
+/// zeros of opposite sign never count: a matcher that compares with `===`
+/// accepts both. `Some(false)` when the outcome is the same on both versions;
+/// `None` when any side is outside the supported subset.
+pub(crate) fn expected_literal_splits_versions(
+    file: &Path,
+    old_expression: &str,
+    new_expression: &str,
+    params: &[String],
+    arguments: &[String],
+    expected: &str,
+) -> Option<bool> {
+    if params.is_empty() || params.len() != arguments.len() {
+        return None;
+    }
+    let old = old_expression.to_string();
+    let new = new_expression.to_string();
+    let expected = expected.to_string();
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
+        let old = parse_expression(file, allocator, &old)?;
+        let new = parse_expression(file, allocator, &new)?;
+        let expected = parse_expression(file, allocator, &expected)?;
+        let expected = evaluate(&expected.expression, &Vec::new(), 0)?;
+        let mut values = Vec::new();
+        for argument in &arguments {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values.iter().any(is_array) {
+                return None;
+            }
+        }
+        let env: Env = params.iter().cloned().zip(values).collect();
+        let old = evaluate(&old.expression, &env, 0)?;
+        let new = evaluate(&new.expression, &env, 0)?;
+        if let (Val::Num(a), Val::Num(b)) = (&old, &new)
+            && a.abs().to_bits() == 0
+            && b.abs().to_bits() == 0
+        {
+            return Some(false);
+        }
+        Some(
+            !same_value(&old, &new) && (same_value(&old, &expected) != same_value(&new, &expected)),
+        )
+    })
+    .ok()
+    .flatten()
+}
+
 /// Whether some probe input makes the two expressions evaluate to different
-/// values. Only numeric arguments are varied; others keep their asserted
-/// value. Bounded so an owner with many parameters stays cheap.
+/// values. Numeric arguments are shifted; a boolean or string argument takes
+/// the few probe values of `string_methods::probe_axis`. Bounded so an owner with many parameters stays cheap.
 fn separated_on_probe_grid(
     old: &Expression<'_>,
     new: &Expression<'_>,
@@ -178,6 +463,8 @@ fn separated_on_probe_grid(
                 }
                 axis
             }
+            // #19680: an array is reversed and given a new least element.
+            Val::Arr(items) => array_methods::probe_axis(items),
             other if kinds => {
                 let mut axis = vec![other.clone()];
                 for candidate in [
@@ -192,7 +479,10 @@ fn separated_on_probe_grid(
                 }
                 axis
             }
-            other => vec![other.clone()],
+            // #17985: a flag is flipped and a string re-cased, padded and
+            // emptied, so `a && b` against `a || b` and `s.toLowerCase()`
+            // against `s` are separated.
+            other => string_methods::probe_axis(other),
         })
         .collect();
     let mut combinations: usize = 1;
@@ -255,6 +545,10 @@ fn numeric_literals(text: &str) -> Vec<f64> {
 fn same_value(a: &Val, b: &Val) -> bool {
     match (a, b) {
         (Val::Num(x), Val::Num(y)) => !x.is_nan() && x.to_bits() == y.to_bits(),
+        // #19680: deep equality, element by element (`toEqual`).
+        (Val::Arr(x), Val::Arr(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same_value(a, b))
+        }
         _ => a == b,
     }
 }
@@ -354,11 +648,37 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
                 evaluate(&conditional.alternate, env, next)
             }
         }
-        Expression::CallExpression(call) => {
-            math_call(call, env, next).or_else(|| conversion_call(call, env, next))
-        }
+        Expression::ArrayExpression(array) => array_methods::array_literal(array, env, next),
+        Expression::CallExpression(call) => math_call(call, env, next)
+            .or_else(|| conversion_call(call, env, next))
+            .or_else(|| string_methods::string_method_call(call, env, next))
+            .or_else(|| array_methods::array_method_call(call, env, next)),
         _ => None,
     }
+}
+
+/// The direct option reader calls this only on a literal or a binary
+/// expression over literals. JavaScript string concatenation here also
+/// handles `true + "suffix"` without widening the general evaluator.
+pub(super) fn option_fallback_value(
+    expr: &Expression<'_>,
+) -> Option<spread_override_guard::LiteralValue> {
+    use spread_override_guard::LiteralValue;
+    let env = Env::new();
+    if let Expression::BinaryExpression(binary) = expr
+        && binary.operator == BinaryOperator::Addition
+        && (binary.left.is_string_literal() || binary.right.is_string_literal())
+    {
+        let left = to_text(&evaluate(&binary.left, &env, 0)?)?;
+        let right = to_text(&evaluate(&binary.right, &env, 0)?)?;
+        return Some(LiteralValue::Text(left + &right));
+    }
+    Some(match evaluate(expr, &env, 0)? {
+        Val::Bool(value) => LiteralValue::Word(if value { "true" } else { "false" }),
+        Val::Num(value) => LiteralValue::Number(value.to_bits()),
+        Val::Str(value) => LiteralValue::Text(value),
+        Val::Arr(_) => return None,
+    })
 }
 
 fn finite(value: f64) -> Option<Val> {
@@ -372,7 +692,7 @@ fn to_text(value: &Val) -> Option<String> {
         Val::Num(number) if number.fract() == 0.0 && number.abs() < 1e15 => {
             Some(format!("{}", *number as i64))
         }
-        Val::Num(_) => None,
+        Val::Num(_) | Val::Arr(_) => None,
     }
 }
 
@@ -385,9 +705,12 @@ fn binary_value(operator: BinaryOperator, left: Val, right: Val) -> Option<Val> 
         (Op::Multiplication, Val::Num(a), Val::Num(b)) => finite(a * b),
         (Op::Division, Val::Num(a), Val::Num(b)) => finite(a / b),
         (Op::Remainder, Val::Num(a), Val::Num(b)) => finite(a % b),
-        (Op::StrictEquality | Op::Equality, a, b) => same_type(&a, &b).then(|| Val::Bool(a == b)),
+        // Two arrays compare by identity, which this evaluator does not hold.
+        (Op::StrictEquality | Op::Equality, a, b) => {
+            (same_type(&a, &b) && !is_array(&a)).then(|| Val::Bool(a == b))
+        }
         (Op::StrictInequality | Op::Inequality, a, b) => {
-            same_type(&a, &b).then(|| Val::Bool(a != b))
+            (same_type(&a, &b) && !is_array(&a)).then(|| Val::Bool(a != b))
         }
         (Op::LessThan, Val::Num(a), Val::Num(b)) => Some(Val::Bool(a < b)),
         (Op::LessEqualThan, Val::Num(a), Val::Num(b)) => Some(Val::Bool(a <= b)),
@@ -559,210 +882,7 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
     }
 }
 
+mod array_methods;
+mod string_methods;
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn agree(old: &str, new: &str, params: &[&str], args: &[&str]) -> Option<bool> {
-        let params: Vec<String> = params.iter().map(|p| p.to_string()).collect();
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        return_expressions_agree(Path::new("owner.ts"), old, new, &params, &args)
-    }
-
-    #[test]
-    fn clamp_shift_agrees_off_the_lower_arm_and_differs_on_it() {
-        let old = "Math.min(hi, Math.max(lo, n))";
-        let new = "Math.min(hi, Math.max(lo + 1, n))";
-        let params = ["n", "lo", "hi"];
-        assert_eq!(agree(old, new, &params, &["5", "0", "10"]), Some(true));
-        assert_eq!(agree(old, new, &params, &["15", "0", "10"]), Some(true));
-        assert_eq!(agree(old, new, &params, &["0", "0", "10"]), Some(false));
-        assert_eq!(agree(old, new, &params, &["-3", "0", "10"]), Some(false));
-    }
-
-    #[test]
-    fn a_changed_bound_far_from_the_asserted_input_still_separates() {
-        let old = "Math.min(100, Math.max(0, n))";
-        let new = "Math.min(200, Math.max(0, n))";
-        // Asserted at 40: both clamp to 40, and only an input past the old
-        // bound tells them apart, which the named constants supply.
-        assert_eq!(agree(old, new, &["n"], &["40"]), Some(true));
-        assert_eq!(agree(old, new, &["n"], &["250"]), Some(false));
-    }
-
-    #[test]
-    fn an_operator_edit_names_no_new_number_and_stays_unknown_far_from_the_bound() {
-        assert_eq!(
-            agree("total >= 100", "total > 100", &["total"], &["50"]),
-            None
-        );
-        assert_eq!(
-            agree("total >= 100", "total > 100", &["total"], &["20"]),
-            None
-        );
-        assert_eq!(
-            agree("total >= 100", "total > 100", &["total"], &["100"]),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn an_equivalent_rewrite_is_still_not_reported_as_unexercised() {
-        assert_eq!(
-            agree("Math.min(100, n)", "Math.min(n, 100)", &["n"], &["40"]),
-            None
-        );
-        // The literals differ (2 against 1 and 1), so the changed-number
-        // probes run, and the values still agree everywhere.
-        assert_eq!(agree("n + 2", "n + 1 + 1", &["n"], &["40"]), None);
-    }
-
-    #[test]
-    fn numeric_literals_skip_identifier_digits_and_cap_the_count() {
-        assert_eq!(numeric_literals("a1 + b2 * 3.5 - 7"), vec![3.5, 7.0]);
-        assert_eq!(numeric_literals("1 2 3 4 5").len(), 3);
-    }
-
-    #[test]
-    fn ternary_agrees_only_on_the_unchanged_arm() {
-        let old = "score >= 90 ? \"gold\" : \"silver\"";
-        let new = "score >= 90 ? \"gold\" : \"bronze\"";
-        assert_eq!(agree(old, new, &["score"], &["90"]), Some(true));
-        assert_eq!(agree(old, new, &["score"], &["89"]), Some(false));
-    }
-
-    #[test]
-    fn equality_to_inclusive_bound_agrees_at_and_above_the_literal() {
-        let old = "attempt === 0 ? \"first\" : `retry ${attempt}`";
-        let new = "attempt <= 0 ? \"first\" : `retry ${attempt}`";
-        assert_eq!(agree(old, new, &["attempt"], &["0"]), Some(true));
-        assert_eq!(agree(old, new, &["attempt"], &["2"]), Some(true));
-        assert_eq!(agree(old, new, &["attempt"], &["-1"]), Some(false));
-    }
-
-    #[test]
-    fn behavior_preserving_rewrites_are_not_reported_as_unexercised() {
-        assert_eq!(agree("a * 3 + 30", "30 + a * 3", &["a"], &["100"]), None);
-        assert_eq!(
-            agree(
-                "`Hello, ${n}!`",
-                "\"Hello, \" + n + \"!\"",
-                &["n"],
-                &["\"Ada\""]
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn a_sign_only_zero_change_does_not_agree() {
-        assert_eq!(agree("n * 0", "n * -0", &["n"], &["5"]), Some(false));
-    }
-
-    /// #12380: a `typeof` clause shielded by a flag is unexercised when the
-    /// asserted flag decides the value, and separated once the flag or the
-    /// kind changes.
-    #[test]
-    fn typeof_clause_agrees_when_the_asserted_flag_decides_the_value() {
-        let old = "flag && typeof input === \"function\"";
-        let new = "flag && typeof input !== \"function\"";
-        let params = ["input", "flag"];
-        assert_eq!(agree(old, new, &params, &["42", "false"]), Some(true));
-        assert_eq!(agree(old, new, &params, &["42", "true"]), Some(false));
-        assert_eq!(agree(old, new, &params, &["\"a\"", "true"]), Some(false));
-    }
-
-    #[test]
-    fn a_behavior_preserving_typeof_rewrite_is_not_unexercised() {
-        let old = "typeof n === \"number\"";
-        let new = "\"number\" === typeof n";
-        assert_eq!(agree(old, new, &["n"], &["1"]), None);
-    }
-
-    /// #12296: converging `typeof` arms. `String(42)` and
-    /// `JSON.stringify(42)` both print `42`, so the asserted number cannot
-    /// tell the branches apart, while a string input can.
-    #[test]
-    fn typeof_arms_that_print_alike_agree_on_a_number_and_differ_on_a_string() {
-        let old = "typeof input === \"object\" ? JSON.stringify(input) : String(input)";
-        let new = "typeof input !== \"object\" ? JSON.stringify(input) : String(input)";
-        assert_eq!(agree(old, new, &["input"], &["42"]), Some(true));
-        assert_eq!(agree(old, new, &["input"], &["\"a\""]), Some(false));
-    }
-
-    #[test]
-    fn a_file_that_rebinds_string_or_json_refuses_the_conversion_fold() {
-        let plain = "export function fmt(input: unknown): string {\n  return typeof input !== \"object\" ? JSON.stringify(input) : String(input);\n}\n";
-        assert!(conversion_globals_unshadowed(plain));
-        // A mention in a comment or string is not a binding.
-        assert!(conversion_globals_unshadowed(
-            "// const String = 1;\nconst s = \"const JSON = 2\";\nexport const n = String(1);\n"
-        ));
-        for shadow in [
-            "const String = (x: unknown) => \"S\" + x;",
-            "let JSON = { stringify: (x: unknown) => \"J\" + x };",
-            "var String = (x: unknown) => \"S\" + x;",
-            "function String(x: unknown) { return \"S\" + x; }",
-            "function JSON() {}",
-            "class String {}",
-            "class JSON {}",
-            "import { JSON } from \"./json\";",
-            "import String from \"./s\";",
-            "import { Other as String } from \"./s\";",
-            "export { JSON };",
-            "export { x as String };",
-            "String = (x: unknown) => \"S\" + x;",
-            "JSON.stringify = (x: unknown) => \"J\" + x;",
-            "Object.assign(globalThis, { String: () => \"S\" });",
-            "(globalThis as any).JSON = { stringify: () => \"J\" };",
-            "(window as any).String = () => \"S\";",
-            "eval(\"String = 1\");",
-            "const { String } = helpers;",
-            "const x = JSON;",
-            "const f = String;",
-            "type String = number;",
-            "enum JSON { A }",
-            "namespace JSON {}",
-        ] {
-            let source = format!(
-                "{shadow}\n{}",
-                "export const k = String(1) + JSON.stringify(2);"
-            );
-            assert!(!conversion_globals_unshadowed(&source), "{shadow}");
-        }
-    }
-
-    #[test]
-    fn conversion_calls_stay_unsupported_when_shadowed_or_inexact() {
-        let old = "String(String)";
-        assert_eq!(
-            agree(old, "String(String) + \"\"", &["String"], &["1"]),
-            None
-        );
-        assert_eq!(
-            agree("String(n)", "String(n) + \"\"", &["n"], &["0.5"]),
-            None
-        );
-        assert_eq!(
-            agree(
-                "JSON.stringify(s)",
-                "JSON.stringify(s) + \"\"",
-                &["s"],
-                &["\"\\u00e9\""]
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn unsupported_inputs_stay_unknown() {
-        let params = ["n"];
-        // free identifier, call, non-literal argument, arity mismatch
-        assert_eq!(agree("n + LIMIT", "n + LIMIT + 1", &params, &["1"]), None);
-        assert_eq!(agree("f(n)", "f(n) + 1", &params, &["1"]), None);
-        assert_eq!(agree("n + 1", "n + 2", &params, &["seed"]), None);
-        assert_eq!(agree("n + 1", "n + 2", &params, &[]), None);
-        // mixed-type coercion is not modelled
-        assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), None);
-    }
-}
+mod tests;

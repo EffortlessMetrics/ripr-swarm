@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Patches around the changed owner (`callee_patch.rs`, #13632): a literal
 //! stand-in for a callee the edit neither names nor feeds, and a patched owner
 //! that no test runs. Also (`callee_patch.rs`, #13633): a non-mock related test
@@ -427,5 +428,136 @@ fn receiver_literal_and_target_shapes_keep_the_limit() -> Result<(), String> {
             "{source}\n{finding:?}"
         );
     }
+    Ok(())
+}
+
+/// The static limit the boundary edit in `total` at `owner_file` earns under
+/// the `pricing.rate` callee patch in `test_file`, with `workspace_files`
+/// given to the src-ambiguity and test-local shadow passes as the workspace
+/// analysis does.
+fn callee_patch_limit(
+    owner_file: &str,
+    test_file: &str,
+    workspace_files: &[&str],
+) -> Option<crate::domain::StaticLimitKind> {
+    let source = "def rate():\n    return 2\n\n\ndef total(x):\n    if x > 10:\n        return x * rate()\n    return x\n";
+    let old = "    if x >= 10:";
+    let new = "    if x > 10:";
+    let test_source = "from unittest.mock import patch\n\nfrom svc.a.src.pricing import total\n\n\ndef test_total_at_the_boundary():\n    with patch(\"pricing.rate\", return_value=3):\n        assert total(10) == 30\n";
+    let mut owners = extract_owners(Path::new(owner_file), source);
+    let files = workspace_files
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect::<Vec<_>>();
+    super::related_tests::apply_src_module_ambiguity(
+        &mut owners,
+        files
+            .iter()
+            .filter(|file| !super::source_utils::is_test_file(file)),
+    );
+    super::related_tests::apply_test_local_shadows(&mut owners, files.iter());
+    let owner = owners.iter().find(|owner| owner.name == "total");
+    assert!(owner.is_some(), "owner total in {source}");
+    let owner = owner?;
+    let tests = extract_tests(Path::new(test_file), test_source);
+    assert_eq!(tests.len(), 1, "{test_source}");
+    let candidates = super::related_tests::related_test_candidates(owner, &tests);
+    assert!(!candidates.is_empty(), "test must relate: {test_source}");
+    let focus = super::assertion_selection::PythonAssertionFocus::for_change(
+        super::probe_shape::classify_probe_shape(new).0,
+        new,
+        Some(old),
+    );
+    super::static_limits::static_limit_for_focused_change(
+        new,
+        Some(old),
+        None,
+        &focus,
+        owner,
+        super::approx_band::PythonBandSource {
+            text: source,
+            sole_line_replacement: false,
+        },
+        &candidates,
+    )
+    .map(|limit| limit.kind)
+}
+
+/// #14035: a callee-only patch target's prefix must identify the owner's
+/// module for the test before the stand-in lifts `mocked_module`. A test-local
+/// `pricing.py` ahead on `sys.path` (#13706) or a rival project's
+/// `src/pricing.py` (#4566) is the module `patch("pricing.rate")` would
+/// replace instead, so the owner's `rate` still runs and the limit stays.
+#[test]
+fn a_shadowed_callee_patch_target_module_keeps_the_limit() {
+    use crate::domain::StaticLimitKind;
+    let owner = "svc/a/src/pricing.py";
+    let local = "svc/a/tests/test_pricing.py";
+    // Unshadowed control: the src-layout short name lifts the limit.
+    assert_eq!(callee_patch_limit(owner, local, &[owner, local]), None);
+    assert_eq!(
+        callee_patch_limit(owner, local, &[owner, "svc/a/tests/pricing.py", local]),
+        Some(StaticLimitKind::MockedModule)
+    );
+    let rival = "svc/b/tests/test_pricing.py";
+    assert_eq!(callee_patch_limit(owner, rival, &[owner, rival]), None);
+    assert_eq!(
+        callee_patch_limit(owner, rival, &[owner, "svc/b/src/pricing.py", rival]),
+        Some(StaticLimitKind::MockedModule)
+    );
+}
+
+const CANONICALIZE: &str = "def canonicalize(name):\n    value = name.lower().replace(\".\", \"_\").replace(\".\", \"-\")\n    return value\n";
+const CANONICALIZE_OLD: &str =
+    "    value = name.lower().replace(\"_\", \"-\").replace(\".\", \"-\")";
+const CANONICALIZE_NEW: &str =
+    "    value = name.lower().replace(\".\", \"_\").replace(\".\", \"-\")";
+const TABLE_TEST: &str = "@pytest.mark.parametrize(\n    (\"name\", \"expected\"),\n    [(\"Foo\", \"foo\"), (\"foo.bar\", \"foo-bar\"), (\"foo_bar\", \"foo-bar\")],\n)\ndef test_canonicalize(name, expected):\n    assert canonicalize(name) == expected\n";
+const PROPERTY_TEST: &str = "@given(name=st.text())\ndef test_canonicalize_idempotent(name):\n    once = canonicalize(name)\n    assert canonicalize(once) == once\n";
+
+fn property_sibling_finding(tests: &[&str]) -> Result<Finding, String> {
+    let joined = format!(
+        "import pytest\nfrom hypothesis import given\nfrom hypothesis import strategies as st\n\nfrom src.subject import canonicalize\n\n\n{}",
+        tests.join("\n\n")
+    );
+    classify(CANONICALIZE, &joined, 2, CANONICALIZE_OLD, CANONICALIZE_NEW)
+}
+
+/// Issue #17646: a readable exact-value table is credited independently of a
+/// property-based sibling whose generated inputs earn `property_based_test`;
+/// the sibling's limit cannot make the table's reading weaker.
+#[test]
+fn an_exact_table_is_credited_beside_a_property_based_sibling() -> Result<(), String> {
+    for tests in [[TABLE_TEST, PROPERTY_TEST], [PROPERTY_TEST, TABLE_TEST]] {
+        let finding = property_sibling_finding(&tests)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    Ok(())
+}
+
+/// Negative controls (#17646): the property test alone, and a property test
+/// beside a plain test that pins nothing about the edit, keep the limit.
+#[test]
+fn property_siblings_keep_their_limit_without_an_independent_discriminator() -> Result<(), String> {
+    use crate::domain::StaticLimitKind;
+    let alone = property_sibling_finding(&[PROPERTY_TEST])?;
+    assert_eq!(alone.class, ExposureClass::StaticUnknown, "{alone:?}");
+    assert_eq!(
+        alone.static_limit_kind,
+        Some(StaticLimitKind::PropertyBasedTest),
+        "{alone:?}"
+    );
+    let runs = "def test_canonicalize_runs():\n    canonicalize(\"Foo\")\n";
+    let beside_weak = property_sibling_finding(&[PROPERTY_TEST, runs])?;
+    assert_ne!(beside_weak.class, ExposureClass::Exposed, "{beside_weak:?}");
+    assert_eq!(
+        beside_weak.static_limit_kind,
+        Some(StaticLimitKind::PropertyBasedTest),
+        "{beside_weak:?}"
+    );
+    // Two property-based tests: neither is independent of the limit.
+    let second = "@given(name=st.text())\ndef test_canonicalize_lower(name):\n    assert canonicalize(name) == canonicalize(name).lower()\n";
+    let pair = property_sibling_finding(&[PROPERTY_TEST, second])?;
+    assert_eq!(pair.class, ExposureClass::StaticUnknown, "{pair:?}");
     Ok(())
 }

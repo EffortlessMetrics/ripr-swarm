@@ -272,7 +272,9 @@ pub(super) fn validate_crate_manifest(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let expected_features = product.features.iter().cloned().collect::<BTreeSet<_>>();
+    // Keep the public language set separate from its required dependency forwarding.
+    let mut expected_features = product.features.iter().cloned().collect::<BTreeSet<_>>();
+    expected_features.insert("ripr-contract/default".to_string());
     check_string_set(
         path,
         "features.default",

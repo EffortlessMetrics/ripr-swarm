@@ -1,0 +1,24 @@
+{
+  "id": "rust_unwrap_tail_exact_return_exposed_stays_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_unwrap_tail_exact_return_exposed",
+  "vector": "unwrap_tail_exact_return_at_discriminating_input",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -82,6 +82,8 @@ fn assert_not_entry_related(
     Ok(())
 }
 
+/// Call-graph entries only; closure entries (#13592), which read unknown
+/// whatever the oracle, are covered by `closure_entry_tests`.
 fn entry_names(owner_source: &str, owner: &str) -> Vec<String> {
     extract_owners(Path::new("src/merge.ts"), owner_source)
         .into_iter()
@@ -90,6 +92,7 @@ fn entry_names(owner_source: &str, owner: &str) -> Vec<String> {
             candidate
                 .module_entries
                 .into_iter()
+                .filter(|entry| !entry.closure && !entry.beyond_call_bound())
                 .map(|entry| entry.name)
                 .collect()
         })
@@ -306,6 +309,40 @@ fn factory_product_reaches_only_what_the_returned_function_calls() {
 }
 
 #[test]
+fn a_factory_returning_a_generator_gives_its_product_no_call_edge() {
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\nfunction build() {\n  return function* (x: number) {\n    yield helper(x);\n  };\n}\nexport const stream = build();\n";
+    let plain = generator
+        .replace("function* (x", "function (x")
+        .replace("yield helper(x)", "return helper(x)");
+    assert!(entry_names(generator, "helper").is_empty());
+    assert_eq!(entry_names(&plain, "helper"), ["stream"]);
+}
+
+#[test]
+fn an_exported_factory_returning_a_generator_does_not_run_its_body() {
+    // The generator's body runs for neither `build()` nor its product, so
+    // `helper` stays unreached; a returned plain function still keeps its
+    // body out of the factory's own calls.
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\nexport function build() {\n  return function* (x: number) {\n    yield helper(x);\n  };\n}\nexport const arrow = () => function* (x: number) {\n  yield helper(x);\n};\n";
+    assert!(entry_names(generator, "helper").is_empty());
+    let plain = generator
+        .replace("function* (x", "function (x")
+        .replace("yield helper(x)", "return helper(x)");
+    assert!(
+        !entry_names(&plain, "helper")
+            .iter()
+            .any(|name| name == "build")
+    );
+    assert!(
+        !entry_names(&plain, "helper")
+            .iter()
+            .any(|name| name == "arrow")
+    );
+    let inline = "function helper(x: number): number {\n  return x * 2;\n}\nexport function build() {\n  helper(1);\n  return function* (x: number) {\n    yield x;\n  };\n}\n";
+    assert_eq!(entry_names(inline, "helper"), ["build"]);
+}
+
+#[test]
 fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
     let three_hops = "function _merge(a: any): any {\n  return a;\n}\nfunction one(a: any) {\n  return _merge(a);\n}\nfunction two(a: any) {\n  return one(a);\n}\nexport function three(a: any) {\n  return two(a);\n}\n";
     assert_eq!(entry_names(three_hops, "_merge"), ["three"]);
@@ -314,6 +351,140 @@ fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
     assert!(entry_names(&four_hops, "_merge").is_empty());
     let foreign = "function _merge(a: any): any {\n  return a;\n}\nexport type { Merge } from './types';\nexport { merge } from './other';\n";
     assert!(entry_names(foreign, "_merge").is_empty());
+}
+
+/// #17562: a plain call chain longer than `MODULE_ENTRY_MAX_HOPS` still names
+/// its export, marked past the bound so the reach reads unknown, up to
+/// `MODULE_CLOSURE_MAX_HOPS` edges.
+#[test]
+fn a_call_chain_past_the_hop_bound_is_a_marked_entry_up_to_the_outer_bound() {
+    fn chain(depth: usize) -> String {
+        let mut source = "function _merge(a: any): any {\n  return a;\n}\n".to_string();
+        let mut previous = "_merge".to_string();
+        for step in 1..=depth {
+            let name = format!("step{step}");
+            let export = if step == depth { "export " } else { "" };
+            source.push_str(&format!(
+                "{export}function {name}(a: any) {{\n  return {previous}(a);\n}}\n"
+            ));
+            previous = name;
+        }
+        source
+    }
+    // `None` when the owner itself is missing, so an empty entry list below
+    // is a present owner with no entries.
+    let deep = |depth: usize| -> Option<Vec<(String, u8, bool)>> {
+        extract_owners(Path::new("src/merge.ts"), &chain(depth))
+            .into_iter()
+            .find(|candidate| candidate.name == "_merge")
+            .map(|candidate| {
+                candidate
+                    .module_entries
+                    .into_iter()
+                    .map(|entry| (entry.name.clone(), entry.hops, entry.beyond_call_bound()))
+                    .collect()
+            })
+    };
+    assert_eq!(deep(3), Some(vec![("step3".to_string(), 3, false)]));
+    assert_eq!(deep(4), Some(vec![("step4".to_string(), 4, true)]));
+    assert_eq!(deep(8), Some(vec![("step8".to_string(), 8, true)]));
+    assert_eq!(deep(9), Some(Vec::new()), "past the outer bound");
+}
+
+/// #17562 review: entries past the call bound share the closure-entry budget
+/// but are dropped first, so an owner keeps the closure entries it had
+/// before them.
+#[test]
+fn past_bound_entries_never_cost_an_owner_its_closure_entries() {
+    let source = |closures: usize, chain: bool| {
+        let mut source =
+            "function _merge(key: string, value: any): any {\n  return value;\n}\n".to_string();
+        for index in 0..closures {
+            source.push_str(&format!(
+                "export function parse{index}(text: string): any {{\n  return JSON.parse(text, _merge);\n}}\n"
+            ));
+        }
+        if chain {
+            source.push_str(
+                "function step1(a: any) {\n  return _merge(\"k\", a);\n}\nfunction step2(a: any) {\n  return step1(a);\n}\nfunction step3(a: any) {\n  return step2(a);\n}\nexport function step4(a: any) {\n  return step3(a);\n}\n",
+            );
+        }
+        source
+    };
+    let counts = |source: &str| -> Option<(usize, usize)> {
+        extract_owners(Path::new("src/merge.ts"), source)
+            .into_iter()
+            .find(|candidate| candidate.name == "_merge")
+            .map(|candidate| {
+                let entries = candidate.module_entries;
+                (
+                    entries.iter().filter(|entry| entry.closure).count(),
+                    entries
+                        .iter()
+                        .filter(|entry| entry.beyond_call_bound())
+                        .count(),
+                )
+            })
+    };
+    // Under the budget both kinds stay.
+    assert_eq!(counts(&source(2, true)), Some((2, 1)));
+    // At the closure cap, the past-bound entry is dropped and every closure
+    // entry stays.
+    assert_eq!(
+        counts(&source(MAX_CLOSURE_ENTRIES_PER_OWNER, true)),
+        Some((MAX_CLOSURE_ENTRIES_PER_OWNER, 0))
+    );
+    // Past the closure cap the owner keeps neither, as before #17562.
+    assert_eq!(
+        counts(&source(MAX_CLOSURE_ENTRIES_PER_OWNER + 1, true)),
+        Some((0, 0))
+    );
+}
+
+#[test]
+fn a_generator_entry_gives_no_call_edge_from_its_dormant_body() -> Result<(), String> {
+    let generator = "function helper(x: number): number {\n  return x * 2;\n}\n\nexport function* entry(x: number): Generator<number> {\n  yield helper(x);\n}\n";
+    let plain = "function helper(x: number): number {\n  return x * 2;\n}\n\nexport function entry(x: number): number {\n  return helper(x);\n}\n";
+    assert!(entry_names(generator, "helper").is_empty());
+    assert_eq!(entry_names(plain, "helper"), ["entry"]);
+
+    let test = "import { it, expect } from 'vitest';\nimport { entry } from '../src/gen';\n\nit('calls the entry without iterating it', () => {\n  entry(1);\n  expect(true).toBe(true);\n});\n";
+    let finding = |label: &str, owner_source: &str| -> Result<Finding, String> {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join("src/gen.ts"), owner_source)?;
+        ts_write_file(&root.join("tests/gen.test.ts"), test)?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines("src/gen.ts", &[(2, "  return x * 2;")])],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        result
+            .findings
+            .into_iter()
+            .find(|finding| {
+                finding
+                    .probe
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.0.ends_with("::helper"))
+            })
+            .ok_or_else(|| format!("{label}: expected a finding for `helper`"))
+    };
+
+    let dormant = finding("generator-entry-dormant", generator)?;
+    assert!(
+        !relates_through_entry(&dormant),
+        "calling a generator without advancing it runs none of its body: {:?}",
+        dormant.related_tests
+    );
+    let active = finding("plain-entry-active", plain)?;
+    assert!(
+        relates_through_entry(&active),
+        "the plain-function twin keeps its entry reach: {:?}",
+        active.related_tests
+    );
+    Ok(())
 }
 
 #[test]
@@ -340,5 +511,536 @@ fn entry_tests_are_not_admitted_beside_a_direct_owner_test() -> Result<(), Strin
         finding.related_tests
     );
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn template_substitution_calls_are_entry_edges() -> Result<(), String> {
+    // A call inside `${...}` runs; only the template's own text is not code
+    // (knitwork `genObjectFromRawEntries`, #13592 follow-up).
+    let template = "function _merge(base: any, defaults: any): any {\n  const out = { ...defaults };\n  for (const key of Object.keys(base)) {\n    out[key] = base[key];\n  }\n  return out;\n}\n\nexport function merge(base: any, defaults: any): string {\n  return `merged: ${JSON.stringify(_merge(base, defaults))}`;\n}\n";
+    assert_eq!(entry_names(template, "_merge"), ["merge"]);
+    assert_entry_related(
+        "template-substitution",
+        template,
+        "import { it, expect } from 'vitest';\nimport { merge } from '../src/merge';\n\nit('merges', () => {\n  expect(merge({ a: 1 }, { b: 2 })).toBe('merged: {\"b\":2,\"a\":1}');\n});\n",
+    )?;
+    // The same call spelled inside the template's text is not a call.
+    let text_only = "function _merge(a: any): any {\n  return a;\n}\nexport function merge(a: any): string {\n  return `call _merge(a) by hand: ${a}`;\n}\n";
+    assert!(entry_names(text_only, "_merge").is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_block_comment_opener_inside_a_line_comment_hides_no_entry_edge() -> Result<(), String> {
+    // `// ... /* ...` opens no block comment, so the call after it is code
+    // (rou3 `regExpToRoute` -> `parseSegments`, #13592 follow-up).
+    let commented = "function _merge(base: any, defaults: any): any {\n  const out = { ...defaults };\n  for (const key of Object.keys(base)) {\n    out[key] = base[key];\n  }\n  return out;\n}\n\nexport function merge(base: any, defaults: any): any {\n  // A trailing `*` after a segment (`/:x/*`) is a wildcard.\n  const separator = \"/*\";\n  return _merge(base, defaults);\n}\n";
+    assert_eq!(entry_names(commented, "_merge"), ["merge"]);
+    assert_entry_related("line-comment-opener", commented, MERGE_TEST)?;
+    // A real, still-open block comment keeps hiding the call.
+    let open = "function _merge(a: any): any {\n  return a;\n}\nexport function merge(a: any): any {\n  /* disabled:\n  return _merge(a);\n  */\n  return a;\n}\n";
+    assert!(entry_names(open, "_merge").is_empty());
+    Ok(())
+}
+
+// #6655 (zustand `create`, mined 2026-10): a module-private impl behind an
+// exported dispatcher that returns either the impl's result or the impl
+// itself. Tests call the export with explicit type arguments
+// (`create<State>()(...)`), which the call scan did not see as a call.
+const DISPATCH: &str = "const createImpl = <T>(init: () => T) => {\n  const state = { value: init() };\n  return state;\n};\n\nexport const create = <T>(init?: () => T) =>\n  init ? createImpl(init) : createImpl;\n";
+const DISPATCH_LINE: (usize, &str) = (2, "  const state = { value: init() };");
+
+fn dispatch_finding(label: &str, test_file: &str, test_source: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/store.ts"), DISPATCH)?;
+    ts_write_file(&root.join(test_file), test_source)?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/store.ts", &[DISPATCH_LINE])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::createImpl"))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `createImpl`"))
+}
+
+fn dispatch_test(call: &str) -> String {
+    format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ create }} from '../src/store';\n\nit('creates', () => {{\n  const store = {call};\n  expect(store.value).toBe(3);\n}});\n"
+    )
+}
+
+#[test]
+fn generic_call_of_an_exported_dispatcher_relates_to_private_impl() -> Result<(), String> {
+    for (label, call) in [
+        ("ts-6655-curried", "create<number>()(() => 3)"),
+        ("ts-6655-direct", "create<number>(() => 3)"),
+        (
+            "ts-6655-object-type",
+            "create<{ a: number; b: string }>()(() => ({ a: 3, b: '' }))",
+        ),
+        ("ts-6655-fn-type", "create<() => number>(() => () => 3)"),
+        ("ts-6655-spaced", "create < number > (() => 3)"),
+    ] {
+        let finding = dispatch_finding(label, "tests/store.test.ts", &dispatch_test(call))?;
+        assert!(
+            relates_through_entry(&finding),
+            "{label}: `{call}` calls the export that reaches `createImpl`, related: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.ripr.reach.state, StageState::Yes, "{label}");
+        // Reach through an entry stays unknown, never `exposed` (#9290).
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn generic_call_text_that_is_no_call_does_not_relate() -> Result<(), String> {
+    for (label, file, call) in [
+        // In a JavaScript file the same text is two comparisons.
+        (
+            "ts-6655-js",
+            "tests/store.test.js",
+            "create < number > (() => 3)",
+        ),
+        // A comment or a string mentions the call; nothing runs it.
+        (
+            "ts-6655-comment",
+            "tests/store.test.ts",
+            "/* create<number>()(() => 3) */ { value: 3 }",
+        ),
+        (
+            "ts-6655-string",
+            "tests/store.test.ts",
+            "{ value: 3, note: 'create<number>(() => 3)' }",
+        ),
+        // A member of another receiver with the same name.
+        (
+            "ts-6655-member",
+            "tests/store.test.ts",
+            "other.create<number>(() => 3)",
+        ),
+    ] {
+        let finding = dispatch_finding(label, file, &dispatch_test(call))?;
+        assert!(
+            finding.related_tests.is_empty(),
+            "{label}: `{call}` runs no export of the owner's module, related: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        // The next step never asks for a call of the private impl alone: it
+        // names the export a test can call.
+        let step = finding.recommended_next_step.clone().unwrap_or_default();
+        assert!(
+            step.contains("or the exports that reach it (`create`)")
+                && step.contains("add a test that calls one of those exports"),
+            "{label}: next step: {step}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn no_static_path_step_names_at_most_three_reaching_exports() -> Result<(), String> {
+    let source = "function _h(x: number): number {\n  return x + 1;\n}\n\nexport function e(x: number) { return _h(x); }\nexport function d(x: number) { return _h(x); }\nexport function c(x: number) { return _h(x); }\nexport function b(x: number) { return _h(x); }\nexport function a(x: number) { return _h(x); }\n";
+    let owner = extract_owners(Path::new("src/h.ts"), source)
+        .into_iter()
+        .find(|candidate| candidate.name == "_h")
+        .ok_or("expected owner `_h`")?;
+    let step = no_static_path_recommendation(&owner);
+    assert!(
+        step.contains("or the exports that reach it (`a`, `b`, `c`, 2 more)"),
+        "next step: {step}"
+    );
+    Ok(())
+}
+
+// #18650 review: once a generic owner call relates, every reader of its
+// arguments must see it too, or a test that pins the boundary reads as a
+// ready repair for the discriminator it already has. A generic call bound to
+// a local (`const r = pick<number>(2)`) reads like the plain spelling.
+const PICK: &str = "export function pick<T>(x: number): number {\n  return x > 2 ? 1 : 0;\n}\n";
+const PICK_LINE: (usize, &str) = (2, "  return x >= 2 ? 1 : 0;");
+
+fn pick_finding(label: &str, body: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/pick.ts"), PICK)?;
+    ts_write_file(
+        &root.join("tests/pick.test.ts"),
+        &format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ pick }} from '../src/pick';\n\nit('picks', () => {{\n  {body}\n}});\n"
+        ),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/pick.ts", &[PICK_LINE])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::pick"))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `pick`"))
+}
+
+#[test]
+fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(), String> {
+    for (label, body, class) in [
+        // The test pins the boundary input 2: both spellings are exposed.
+        (
+            "ts-18650-local-generic",
+            "const r = pick<number>(2);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-local-plain",
+            "const r = pick(2);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-observed-generic",
+            "expect(pick<number>(2)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        // A const-bound argument reaches the same boundary in every
+        // spelling (#18650 round 2): the local reader resolves `b`, and the
+        // inline form, wrong on main for the generic spelling, agrees too.
+        (
+            "ts-18650-const-arg-local-generic",
+            "const b = 2;\n  const r = pick<number>(b);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-local-plain",
+            "const b = 2;\n  const r = pick(b);\n  expect(r).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-generic",
+            "const b = 2;\n  expect(pick<number>(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-nested-generic",
+            "const b = 2;\n  expect(pick<Array<Map<string, number>>>(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "ts-18650-const-arg-inline-plain",
+            "const b = 2;\n  expect(pick(b)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        // Off the boundary both spellings keep the same weak reading.
+        (
+            "ts-18650-off-boundary-generic",
+            "const r = pick<number>(3);\n  expect(r).toBe(1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "ts-18650-off-boundary-plain",
+            "const r = pick(3);\n  expect(r).toBe(1);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.evidence);
+        if class == ExposureClass::Exposed {
+            assert!(
+                !finding
+                    .evidence
+                    .iter()
+                    .any(|line| line.contains("repair_packet_ready: true")),
+                "{label}: a pinned boundary is no repair: {:?}",
+                finding.evidence
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Type arguments spread over several lines are no call for the relation
+/// arm (#18650 round 2). The finding keeps main's reading, with no
+/// owner-call relation and no ready packet. The local-binding reader now
+/// reads a wrapped initializer whole (#19354), but the generic relation arm
+/// still requires the call on one line.
+#[test]
+fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "ts-18650-multi-line-type-arguments",
+            "const r = pick<\n    number\n  >(2);\n  expect(r).toBe(0);",
+        ),
+        // A break between the type arguments and `(`, or inside the
+        // argument list, leaves the argument off the initializer line too.
+        (
+            "ts-18650-break-before-paren",
+            "const r = pick<number>\n  (2);\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-18650-break-inside-arguments",
+            "const r = pick<number>(\n    2\n  );\n  expect(r).toBe(0);",
+        ),
+    ] {
+        assert_multi_line_starts_no_repair(label, body)?;
+    }
+    Ok(())
+}
+
+fn assert_multi_line_starts_no_repair(label: &str, body: &str) -> Result<(), String> {
+    let finding = pick_finding(label, body)?;
+    assert!(
+        !finding.related_tests.iter().any(|test| {
+            test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+        }),
+        "{label}: related: {:?}",
+        finding.related_tests
+    );
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("repair_packet_ready: true")),
+        "{label}: a pinned boundary is no repair: {:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// A boundary argument the runtime reads as `2` is read as `2` when the call
+/// wraps over several lines or the argument carries redundant parentheses.
+/// On main every row below read `weakly_exposed` with a ready repair packet
+/// asking for the `x == 2` check the test already makes.
+#[test]
+fn split_or_parenthesized_boundary_argument_reads_like_the_plain_call() -> Result<(), String> {
+    for (label, body) in [
+        ("ts-paren-inline", "expect(pick((2))).toBe(0);"),
+        (
+            "ts-paren-local",
+            "const r = pick((2));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-twice-local",
+            "const r = pick(((2)));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-split-arguments-local",
+            "const r = pick(\n    2,\n  );\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-split-callback-local",
+            "const r = pick(2, () => {\n    return 1;\n  });\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-const-local",
+            "const b = 2;\n  const r = pick((b));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-const-inline",
+            "const b = 2;\n  expect(pick((b))).toBe(0);",
+        ),
+        (
+            "ts-split-const-local",
+            "const b = 2;\n  const r = pick(\n    b,\n  );\n  expect(r).toBe(0);",
+        ),
+        // A `;` inside a string no longer cuts the initializer short.
+        (
+            "ts-string-semicolon-local",
+            "const r = pick(2, \";\" as any);\n  expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("repair_packet_ready: true")),
+            "{label}: a pinned boundary is no repair: {:?}",
+            finding.evidence
+        );
+    }
+    // Off the boundary, and through a comma expression no reader evaluates,
+    // the same spellings keep the weak reading.
+    for (label, body) in [
+        (
+            "ts-paren-far-local",
+            "const r = pick((9));\n  expect(r).toBe(1);",
+        ),
+        (
+            "ts-split-far-local",
+            "const r = pick(\n    9,\n  );\n  expect(r).toBe(1);",
+        ),
+        ("ts-paren-comma-inline", "expect(pick((9, 2))).toBe(0);"),
+        (
+            "ts-paren-shadowed-const",
+            "const b = 2;\n  {\n    const b = 9;\n    expect(pick((b))).toBe(0);\n  }",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+/// The local's value continues on the next line, so the assertion does not
+/// observe the bare owner call. Main cut the initializer at the newline and
+/// read `const r = pick(2)\n  * 0` as `exposed`, though no edit of `pick` can
+/// change `r`.
+#[test]
+fn initializer_continued_on_the_next_line_is_not_the_owner_call() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "ts-continued-times-zero",
+            "const r = pick(2)\n    * 0;\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-continued-after-block-comment",
+            "const r = pick(2)\n    /* c */ * 0;\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-continued-after-line-comment",
+            "const r = pick(2)\n    // c\n    * 0;\n  expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    // Statements without semicolons still end at the newline.
+    let finding = pick_finding(
+        "ts-no-semicolon-local",
+        "const r = pick(2)\n  expect(r).toBe(0)",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// A matching call in the initializer cannot witness a boundary after
+/// the test has replaced the binding, even when the same value is asserted.
+#[test]
+fn a_replaced_local_result_never_pins_the_owner_boundary() -> Result<(), String> {
+    let mut credited = Vec::new();
+    for (label, rewrite) in [
+        ("object", "({r} = {r: 0});"),
+        ("renamed", "({x: r} = {x: 0});"),
+        ("array", "[r] = [0];"),
+        ("loop", "for (r of [0]) {}"),
+        ("typed", "(r as number) = 0;"),
+        ("nested", "[r!] = [0];"),
+        ("eval", "eval('r=0');"),
+        ("grouped-eval", "(eval)('r=0');"),
+        ("simple", "r = 0;"),
+        ("compound", "r %= 1;"),
+        ("closed-over", "const clear = () => { r = 0; }; clear();"),
+    ] {
+        for call in ["pick(2)", "pick((2))", "pick(\n    2,\n  )"] {
+            let body = format!("let r = {call}; {rewrite} expect(r).toBe(0);");
+            let finding = pick_finding(label, &body)?;
+            if finding.class == ExposureClass::Exposed {
+                credited.push((label, call));
+            }
+        }
+    }
+    for (label, body) in [
+        (
+            "shadow",
+            "let r = pick(2); { const {r} = {r: 0}; expect(r).toBe(0); }",
+        ),
+        ("var", "var r = pick(2); [r] = [0]; expect(r).toBe(0);"),
+        (
+            "comment",
+            "let r = pick(2) /* keep */\n * 0; expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    assert!(credited.is_empty(), "{credited:?}");
+    Ok(())
+}
+
+#[test]
+fn a_property_write_does_not_replace_the_asserted_local() -> Result<(), String> {
+    for (label, body) in [
+        ("unchanged", "let r = pick((2)); expect(r).toBe(0);"),
+        (
+            "comment",
+            "let r = pick(\n /*;*/ 2,\n ); expect(r).toBe(0);",
+        ),
+        ("var", "var r = pick(2); expect(r).toBe(0);"),
+        (
+            "property",
+            "const o = {r: 0}; let r = pick((2)); o.r = 1; expect(r).toBe(0);",
+        ),
+        (
+            "index",
+            "const a = [0, 0]; let r = pick((2)); a[r] = 1; expect(r).toBe(0);",
+        ),
+        (
+            "method",
+            "const o = {eval() {}}; let r = pick((2)); o.eval(); expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inner_binding_cannot_borrow_an_outer_result() -> Result<(), String> {
+    for (label, inner) in [
+        ("object", "{ const {r} = {r: 0}; expect(r).toBe(0); }"),
+        ("alias", "{ const {x: r} = {x: 0}; expect(r).toBe(0); }"),
+        ("catch", "try { throw 0; } catch (r) { expect(r).toBe(0); }"),
+        ("callback", "[0].forEach((r) => { expect(r).toBe(0); });"),
+        ("loop", "for (const [r] of [[0]]) { expect(r).toBe(0); }"),
+        ("escaped", r"{ const \u0072 = 0; expect(r).toBe(0); }"),
+    ] {
+        for call in ["pick(2)", "pick(\n  2,\n)"] {
+            let body = format!("const r = {call};\n  {inner}");
+            let finding = pick_finding(label, &body)?;
+            assert_ne!(finding.class, ExposureClass::Exposed, "{label}: {call}");
+        }
+    }
+    let body = "const r = pick(2); { const {k} = {k: 0}; expect(r).toBe(0); }";
+    assert_eq!(pick_finding("other", body)?.class, ExposureClass::Exposed);
     Ok(())
 }

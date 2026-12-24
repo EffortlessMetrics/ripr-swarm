@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "crates/ripr/src/analysis/classify/related_tests/trait_receiver/tests.rs::a_string_literal_receiver_reaches_the_str_impl",
+  "crates/ripr/src/analysis/classify/related_tests/trait_receiver/tests.rs::a_rebound_primitive_name_withholds_the_literal_receiver",
+  "crates/ripr/src/analysis/classify/related_tests/trait_receiver/tests.rs::a_suffixed_numeric_literal_picks_its_own_integer_impl",
+  "crates/ripr/src/analysis/classify/related_tests/trait_receiver/tests.rs::a_primitive_inherent_method_of_the_name_withholds_the_literal_receiver",
+]

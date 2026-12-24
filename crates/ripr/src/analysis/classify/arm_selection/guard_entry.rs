@@ -21,6 +21,13 @@
 //! the guard with a value no test passes), and the changed line must hold
 //! no brace of its own. Any other shape is unknown, and unknown never names
 //! the guard.
+//!
+//! The repo seam view reads the same guard for a seam inside an `if` block
+//! (#18636) through [`GuardEntry::establish_enclosing_branch`]: there the
+//! block may also be the plain `else` of a one-comparison `if`, and the
+//! parameter may be an `f32`/`f64` compared with a float literal. Both
+//! widenings stay out of the changed-side-effect reading above, which names a
+//! missing discriminator; the seam view only moves activation to unknown.
 
 use super::{
     function_parameters, integer_value, is_identifier, line_starts_of, owner_calls_in,
@@ -52,7 +59,21 @@ impl Comparison {
         }
     }
 
-    fn holds(self, value: i128, bound: i128) -> bool {
+    /// The comparison that holds exactly when this one does not, for a
+    /// value that is not NaN (no literal is): the `else` of `if x > 10` runs
+    /// when `x <= 10`.
+    fn negated(self) -> Self {
+        match self {
+            Comparison::Less => Comparison::GreaterEqual,
+            Comparison::LessEqual => Comparison::Greater,
+            Comparison::Greater => Comparison::LessEqual,
+            Comparison::GreaterEqual => Comparison::Less,
+            Comparison::Equal => Comparison::NotEqual,
+            Comparison::NotEqual => Comparison::Equal,
+        }
+    }
+
+    fn holds<T: PartialOrd>(self, value: T, bound: T) -> bool {
         match self {
             Comparison::Less => value < bound,
             Comparison::LessEqual => value <= bound,
@@ -74,9 +95,60 @@ pub(in crate::analysis) struct GuardEntry {
     parameter: String,
     index: usize,
     comparison: Comparison,
-    bound: i128,
-    range: (i128, i128),
+    domain: Domain,
     condition: String,
+    branch: Branch,
+}
+
+/// Which block of the `if` holds the guarded line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Branch {
+    /// The block right after the condition: it runs when the condition holds.
+    Then,
+    /// The plain `else` block of an `if` that is not itself an `else if`: it
+    /// runs when the condition does not hold. Only the seam view reads it.
+    Else,
+    /// The code after an `if` whose block always returns, in the same block
+    /// as that `if` (#18657): it runs only when the condition does not hold.
+    /// Only the seam view reads it.
+    AfterReturn,
+}
+
+/// The guarded parameter's value type and the bound in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Domain {
+    /// A primitive integer type: the values it holds and the bound.
+    Integer { bound: i128, range: (i128, i128) },
+    /// `f64`, or `f32` when `single`: the bound as the compiler rounds the
+    /// literal. Only the seam view reads it.
+    Float { bound: f64, single: bool },
+}
+
+impl Domain {
+    /// Whether the literal `text` enters a guard of `comparison` in this
+    /// domain, or `None` when it is not a literal of this type or (for an
+    /// integer) falls outside the type: a value that wraps at runtime makes
+    /// the comparison unread, not provably false.
+    fn enters(self, comparison: Comparison, text: &str) -> Option<bool> {
+        match self {
+            Domain::Integer { bound, range } => {
+                let value = integer_value(text)?;
+                fits(value, range).then(|| comparison.holds(value, bound))
+            }
+            Domain::Float { bound, single } => {
+                Some(comparison.holds(float_value(text, single)?, bound))
+            }
+        }
+    }
+}
+
+/// How [`GuardEntry::read`] reads its guard: where the rebinding prelude
+/// starts, which block the changed line sits in, and whether a float bound
+/// is read.
+struct GuardForm {
+    from_body_brace: bool,
+    branch: Branch,
+    floats: bool,
 }
 
 impl GuardEntry {
@@ -89,6 +161,19 @@ impl GuardEntry {
         owner: &FunctionSummary,
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
     ) -> Option<Self> {
+        Self::establish_from(probe, owner, resolve_bound, false)
+    }
+
+    /// [`GuardEntry::establish`], with the rebinding prelude starting after
+    /// the body's opening `{` (`from_body_brace`) instead of after the
+    /// signature's first line, so a multi-line signature is not scanned as
+    /// body statements. Only the exit reading (#18663) asks for it.
+    fn establish_from(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+        from_body_brace: bool,
+    ) -> Option<Self> {
         let (condition, guard_line_offset) = Self::enclosing_condition(probe, owner)?;
         Self::read(
             probe,
@@ -96,6 +181,74 @@ impl GuardEntry {
             condition.as_str(),
             guard_line_offset,
             resolve_bound,
+            GuardForm {
+                from_body_brace,
+                branch: Branch::Then,
+                floats: false,
+            },
+        )
+    }
+
+    /// The repo seam view's guard (#18636): the `if` whose block is the
+    /// innermost block around the probe's line, read as
+    /// [`GuardEntry::establish`] reads it, where the block may also be the
+    /// plain `else` of that `if` (the comparison is then read negated) and
+    /// the parameter may be an `f32`/`f64` compared with a float literal.
+    /// An `else` whose `if` is itself an `else if`, or an `else if` chain's
+    /// final `else`, is unread: earlier conditions decide it too.
+    pub(in crate::analysis) fn establish_enclosing_branch(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+    ) -> Option<Self> {
+        let (condition, guard_line_offset, branch) = Self::enclosing_branch(probe, owner)?;
+        Self::read(
+            probe,
+            owner,
+            condition.as_str(),
+            guard_line_offset,
+            resolve_bound,
+            GuardForm {
+                from_body_brace: false,
+                branch,
+                floats: true,
+            },
+        )
+    }
+
+    /// The repo seam view's early-return guard (#18657): the closest `if`
+    /// before the probe's line, at the top level of the innermost block
+    /// around that line, whose block holds no nested block and ends in a
+    /// `return` statement. The line runs only when that condition does not
+    /// hold, so the comparison is read negated, as for a plain `else`. The
+    /// `if` must start a statement (not an `else if`, not a `let` value).
+    /// Every other reading of [`GuardEntry::establish_enclosing_branch`]
+    /// still holds.
+    pub(in crate::analysis) fn establish_after_early_return(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+    ) -> Option<Self> {
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        let relative = probe.location.line.checked_sub(owner.start_line)?;
+        let line_offset = masked
+            .split_inclusive('\n')
+            .take(relative)
+            .map(str::len)
+            .sum::<usize>();
+        let segment = masked.get(brace + 1..line_offset)?;
+        let (condition, keyword) = closest_early_return(segment)?;
+        Self::read(
+            probe,
+            owner,
+            condition.as_str(),
+            brace + 1 + keyword,
+            resolve_bound,
+            GuardForm {
+                from_body_brace: false,
+                branch: Branch::AfterReturn,
+                floats: true,
+            },
         )
     }
 
@@ -141,12 +294,20 @@ impl GuardEntry {
             probe.expression.trim(),
             line_offset,
             resolve_bound,
+            GuardForm {
+                from_body_brace: false,
+                branch: Branch::Then,
+                floats: false,
+            },
         )
     }
 
-    /// The condition of the innermost `if` enclosing the probe's line, when
-    /// that block is one this module reads.
-    fn enclosing_condition(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
+    /// The masked owner body and the offset of the innermost `{` still open
+    /// at the start of the probe's line: the eligibility rule both enclosing
+    /// readings share. `None` when the line is outside the body or holds a
+    /// brace of its own (`} else { small(v); }`, `if y { v.push(x) }`): the
+    /// line then opens or closes a block the scan does not see.
+    fn innermost_block(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
         let relative = probe.location.line.checked_sub(owner.start_line)?;
         let masked = mask_comments_and_strings(&owner.body);
         let line_offset = masked
@@ -157,9 +318,6 @@ impl GuardEntry {
         if line_offset == 0 || line_offset > masked.len() {
             return None;
         }
-        // A brace on the changed line itself (`} else { small(v); }`,
-        // `if y { v.push(x) }`) means the line opens or closes a block the
-        // scan below does not see, so the enclosing `if` is not read.
         let probe_line = masked
             .get(line_offset..)?
             .lines()
@@ -168,23 +326,45 @@ impl GuardEntry {
         if probe_line.contains(['{', '}']) {
             return None;
         }
-        let before = masked.get(..line_offset)?;
-        let brace = innermost_open_brace(before)?;
-        let head = before.get(..brace)?;
-        let keyword = *whole_word_offsets(head, "if").last()?;
-        // The rebinding prelude ends at the guard's own line: the condition
-        // mentions the parameter by design, so it is never read as a
-        // rebinding (#12414 regression guard).
-        let guard_line_offset = masked[..keyword]
-            .rfind("\n")
-            .map_or(0, |newline| newline + 1);
-        let condition = head.get(keyword + "if".len()..)?.trim();
-        // The `if` must open this very block: text with a statement end,
-        // a block, or an arm arrow between them belongs to something else.
-        if condition.is_empty() || condition.contains(['{', '}', ';']) || condition.contains("=>") {
+        let brace = innermost_open_brace(masked.get(..line_offset)?)?;
+        Some((masked, brace))
+    }
+
+    /// The condition of the innermost `if` enclosing the probe's line, when
+    /// that block is one this module reads.
+    fn enclosing_condition(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        if_condition_opening(masked.get(..brace)?)
+    }
+
+    /// [`GuardEntry::enclosing_condition`] for the seam view: the innermost
+    /// block may also be the plain `else` of a one-condition `if`.
+    fn enclosing_branch(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize, Branch)> {
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        let head = masked.get(..brace)?.trim_end();
+        let Some(rest) = head.strip_suffix("else") else {
+            let (condition, offset) = if_condition_opening(head)?;
+            return Some((condition, offset, Branch::Then));
+        };
+        // `} else {`: the block before the `else` must be the `if`'s own
+        // block, and that `if` must not be an `else if` (an earlier
+        // condition also decides whether this `else` runs).
+        if rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
             return None;
         }
-        Some((condition.to_string(), guard_line_offset))
+        let rest = rest.trim_end();
+        let close = rest.len().checked_sub(1)?;
+        if !rest.ends_with('}') {
+            return None;
+        }
+        let open = matching_open_brace(rest, close)?;
+        let then_head = rest.get(..open)?;
+        let (condition, offset) = if_condition_opening(then_head)?;
+        let keyword = *whole_word_offsets(then_head, "if").last()?;
+        if then_head[..keyword].trim_end().ends_with("else") {
+            return None;
+        }
+        Some((condition, offset, Branch::Else))
     }
 
     /// The guard whose condition is `condition`, for the changed line of
@@ -196,7 +376,13 @@ impl GuardEntry {
         condition: &str,
         guard_line_offset: usize,
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
+        form: GuardForm,
     ) -> Option<Self> {
+        let GuardForm {
+            from_body_brace,
+            branch,
+            floats,
+        } = form;
         if owner.name.is_empty() {
             return None;
         }
@@ -216,7 +402,11 @@ impl GuardEntry {
             .iter()
             .position(|declared| parameter_name(declared) == parameter)?;
         let declared = parameter_declaration(owner, &parameter)?;
-        let body_start = masked.find('\n')? + 1;
+        let body_start = if from_body_brace {
+            masked.find('{')? + 1
+        } else {
+            masked.find('\n')? + 1
+        };
         let relative = probe.location.line.checked_sub(owner.start_line)?;
         let line_offset = masked
             .split_inclusive('\n')
@@ -226,10 +416,10 @@ impl GuardEntry {
         if line_offset == 0 || line_offset > masked.len() {
             return None;
         }
-        // Nothing before the guard's own line may rebind the parameter: the
-        // prelude ends at the guard's line start, so the condition itself
-        // (which mentions the parameter by design) is never scanned as a
-        // rebinding.
+        // Nothing before the guard may rebind the parameter: the prelude
+        // ends at the guard's `if` keyword (or, for an inserted predicate,
+        // its line start), so the condition itself (which mentions the
+        // parameter by design) is never scanned as a rebinding.
         let prelude = masked.get(body_start..guard_line_offset)?;
         if declared.mutable || may_rebind_before(prelude, &parameter) {
             return None;
@@ -240,9 +430,31 @@ impl GuardEntry {
         if declared.qualified {
             return None;
         }
-        let range = integer_range(declared.type_name.as_deref()?)?;
+        let type_name = declared.type_name.as_deref()?;
+        let float_type = match type_name {
+            "f64" if floats => Some(false),
+            "f32" if floats => Some(true),
+            _ => None,
+        };
+        if let Some(single) = float_type {
+            // A float guard reads only a float literal bound: a named bound
+            // or an integer literal (which does not type-check against a
+            // float) is unread.
+            let Bound::Float(text) = bound else {
+                return None;
+            };
+            let domain = Domain::Float {
+                bound: float_value(&text, single)?,
+                single,
+            };
+            return Some(Self::built(
+                owner, parameter, index, comparison, domain, condition, branch,
+            ));
+        }
+        let range = integer_range(type_name)?;
         let bound = match bound {
             Bound::Literal(value) => value,
+            Bound::Float(_) => return None,
             Bound::Named(name) => {
                 // The guard must be the owner's only mention of the name: a
                 // parameter, local `let` or nested `const` of that name
@@ -260,6 +472,26 @@ impl GuardEntry {
         if !fits(bound, range) {
             return None;
         }
+        Some(Self::built(
+            owner,
+            parameter,
+            index,
+            comparison,
+            Domain::Integer { bound, range },
+            condition,
+            branch,
+        ))
+    }
+
+    fn built(
+        owner: &FunctionSummary,
+        parameter: String,
+        index: usize,
+        comparison: Comparison,
+        domain: Domain,
+        condition: &str,
+        branch: Branch,
+    ) -> Self {
         let method = owner.item.has_self_param || super::owner_has_self_parameter(owner);
         let mut local_roots = ["crate", "self", "super", "Self"]
             .map(str::to_string)
@@ -274,22 +506,162 @@ impl GuardEntry {
         {
             local_roots.push(type_name.to_string());
         }
-        Some(Self {
+        // The `else` block runs exactly when the condition does not hold.
+        let comparison = match branch {
+            Branch::Then => comparison,
+            Branch::Else | Branch::AfterReturn => comparison.negated(),
+        };
+        Self {
             owner: owner.name.clone(),
             method,
             local_roots,
             parameter,
             index,
             comparison,
-            bound,
-            range,
+            domain,
             condition: condition.split_whitespace().collect::<Vec<_>>().join(" "),
-        })
+            branch,
+        }
+    }
+
+    /// The guard of a changed unconditional exit (#18663): `return Err(..);`
+    /// as the first and only statement of an `if <parameter> <op> <integer>`
+    /// block that is itself the first statement of the owner's body (nothing
+    /// but whitespace and comments precedes it). An input that makes the
+    /// condition true then
+    /// provably runs this exact line and returns its value, so a pin that
+    /// passes on the old line observed the old line's value. Any other shape
+    /// is unread. `old_line` is the whole removed line.
+    pub(in crate::analysis) fn establish_exit(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        old_line: &str,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+    ) -> Option<Self> {
+        let masked = mask_comments_and_strings(&owner.body);
+        // The owner's body opens at the first `{` of its masked text (a brace
+        // in the signature only makes the later checks refuse).
+        let open = masked.find('{')?;
+        let signature = masked.get(..open)?;
+        if !whole_word_offsets(signature, "async").is_empty()
+            || !whole_word_offsets(signature, "unsafe").is_empty()
+        {
+            return None;
+        }
+        let relative = probe.location.line.checked_sub(owner.start_line)?;
+        let line_offset = masked
+            .split_inclusive('\n')
+            .take(relative)
+            .map(str::len)
+            .sum::<usize>();
+        let line_end = masked
+            .get(line_offset..)?
+            .find('\n')
+            .map_or(masked.len(), |newline| line_offset + newline);
+        if !is_plain_err_return(masked.get(line_offset..line_end)?)
+            || !is_plain_err_return(&mask_comments_and_strings(old_line))
+        {
+            return None;
+        }
+        let before = masked.get(..line_offset)?;
+        let brace = innermost_open_brace(before)?;
+        // The exit is the first statement of its block.
+        if !before.get(brace + 1..)?.trim().is_empty() {
+            return None;
+        }
+        let head = before.get(..brace)?;
+        let keyword = *whole_word_offsets(head, "if").last()?;
+        // The `if` is the first statement of the owner's body: between the
+        // body's opening `{` and the `if` there is only whitespace and
+        // (masked) comments, however the lines break. Any earlier statement,
+        // even a harmless one, could rebind the parameter or leave the owner
+        // (panic, abort, `?`, `return`) before the guard, so none is read.
+        if !masked.get(open + 1..keyword)?.trim().is_empty() {
+            return None;
+        }
+        Self::establish_from(probe, owner, resolve_bound, true)
+    }
+
+    /// Whether every owner call in `test` is a readable direct call whose
+    /// integer literal (or once-bound `let`) input makes the guard true. One
+    /// call that misses, wraps or cannot be read refuses.
+    pub(in crate::analysis) fn enters_on_every_call(&self, test: &TestSummary) -> bool {
+        // #18636 added the `else` block and float guards for the seam view;
+        // this reading stays on the integer `if` block it was reviewed for.
+        if self.branch != Branch::Then || !matches!(self.domain, Domain::Integer { .. }) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(&test.body);
+        let mentions = whole_word_offsets(&masked, &self.owner);
+        if mentions.is_empty() {
+            return false;
+        }
+        let mut named_arguments = std::collections::BTreeMap::<&str, usize>::new();
+        let mut calls_read = 0usize;
+        for line_start in line_starts_of(&test.body, &mentions) {
+            let line_end = test.body[line_start..]
+                .find('\n')
+                .map_or(test.body.len(), |offset| line_start + offset);
+            let line = &test.body[line_start..line_end];
+            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots, None);
+            let line_mentions = mentions
+                .iter()
+                .filter(|offset| (line_start..line_end).contains(*offset))
+                .count();
+            if calls.len() != line_mentions {
+                return false;
+            }
+            for call in calls {
+                let Some(input) = call
+                    .arguments
+                    .get(self.index)
+                    .map(|argument| argument.trim())
+                else {
+                    return false;
+                };
+                let enters = match self.domain.enters(self.comparison, input) {
+                    Some(enters) => enters,
+                    None => match let_bound_literal(test, &masked, input)
+                        .and_then(|literal| self.domain.enters(self.comparison, literal))
+                    {
+                        Some(enters) => {
+                            *named_arguments.entry(input).or_default() += 1;
+                            enters
+                        }
+                        None => return false,
+                    },
+                };
+                if !enters {
+                    return false;
+                }
+                calls_read += 1;
+            }
+        }
+        calls_read > 0
+            && named_arguments
+                .into_iter()
+                .all(|(name, arguments)| whole_word_offsets(&masked, name).len() == arguments + 1)
     }
 
     /// The guard's condition as written, whitespace collapsed.
     pub(in crate::analysis) fn condition(&self) -> &str {
         &self.condition
+    }
+
+    /// The guarded block as a reader names it: `if <condition>`, or `else`
+    /// of `if <condition>`.
+    pub(in crate::analysis) fn block(&self) -> String {
+        match self.branch {
+            Branch::Then => format!("if {}", self.condition),
+            Branch::Else => format!("else of if {}", self.condition),
+            Branch::AfterReturn => format!("if {}", self.condition),
+        }
+    }
+
+    /// Whether the guarded line follows an early-returning `if` rather than
+    /// sitting inside one of its blocks (#18657).
+    pub(in crate::analysis) fn follows_early_return(&self) -> bool {
+        self.branch == Branch::AfterReturn
     }
 
     /// The guarded parameter's name.
@@ -326,7 +698,7 @@ impl GuardEntry {
                 .find('\n')
                 .map_or(test.body.len(), |offset| line_start + offset);
             let line = &test.body[line_start..line_end];
-            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots, None);
             let line_mentions = mentions
                 .iter()
                 .filter(|offset| (line_start..line_end).contains(*offset))
@@ -339,22 +711,22 @@ impl GuardEntry {
                     Some(argument) => argument.trim(),
                     None => return GuardEntryEvidence::Unreadable,
                 };
-                let (value, shown) = match integer_value(input) {
-                    Some(value) => (value, input.to_string()),
-                    None => match let_bound_integer(test, &masked, input) {
-                        Some(value) => {
+                let (enters, shown) = match self.domain.enters(self.comparison, input) {
+                    Some(enters) => (enters, input.to_string()),
+                    None => match let_bound_literal(test, &masked, input).and_then(|literal| {
+                        Some((self.domain.enters(self.comparison, literal)?, literal))
+                    }) {
+                        Some((enters, literal)) => {
                             *named_arguments.entry(input).or_default() += 1;
-                            (value, format!("{input} = {value}"))
+                            (enters, format!("{input} = {literal}"))
                         }
+                        // Not a literal of the parameter's type, or a value
+                        // outside an integer type (it wraps at runtime): the
+                        // comparison is unread, not provably false.
                         None => return GuardEntryEvidence::Unreadable,
                     },
                 };
-                if !fits(value, self.range) {
-                    // A value outside the parameter's type wraps at runtime:
-                    // the comparison is unread, not provably false.
-                    return GuardEntryEvidence::Unreadable;
-                }
-                if self.comparison.holds(value, self.bound) {
+                if enters {
                     return GuardEntryEvidence::Enters;
                 }
                 inputs.push(shown);
@@ -372,6 +744,15 @@ impl GuardEntry {
     }
 }
 
+/// Whether `line` is exactly one `return Err(..);` statement: it opens no
+/// block and holds no other statement, so running the line returns.
+fn is_plain_err_return(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_prefix("return Err(")
+        .and_then(|rest| rest.strip_suffix(");"))
+        .is_some_and(|inner| !inner.contains([';', '{', '}', '?']))
+}
+
 /// What one related test's owner calls prove about entering the guard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::analysis) enum GuardEntryEvidence {
@@ -385,13 +766,13 @@ pub(in crate::analysis) enum GuardEntryEvidence {
     Unreadable,
 }
 
-/// The value of `name` when the test binds it exactly once, before any
+/// The literal text `name` holds when the test binds it exactly once, before any
 /// other mention, with an immutable `let name = <integer literal>;` (an
 /// optional plain type annotation allowed) as a statement of the test's own
 /// body block. A test with a nested `fn` refuses: an item there resolves
 /// `name` without the local. The caller checks the binding's other
 /// mentions are all read owner-call arguments.
-fn let_bound_integer(test: &TestSummary, masked: &str, name: &str) -> Option<i128> {
+fn let_bound_literal<'m>(test: &TestSummary, masked: &'m str, name: &str) -> Option<&'m str> {
     if !is_identifier(name) || !test.nested_fn_names.is_empty() {
         return None;
     }
@@ -423,7 +804,133 @@ fn let_bound_integer(test: &TestSummary, masked: &str, name: &str) -> Option<i12
     if value.starts_with('=') {
         return None;
     }
-    integer_value(value.trim())
+    Some(value.trim())
+}
+
+/// The value of a float literal (`0.5`, `-2.5e3`, `1_000.0`, `0.2_f64`) as
+/// the compiler rounds it for an `f64`, or for an `f32` when `single`. A
+/// suffix of the other float type, any other spelling, or a value that is
+/// not finite is `None`.
+fn float_value(text: &str, single: bool) -> Option<f64> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, text),
+    };
+    let digits = match (digits.strip_suffix("f32"), digits.strip_suffix("f64")) {
+        (Some(rest), _) if single => rest,
+        (_, Some(rest)) if !single => rest,
+        (Some(_), _) | (_, Some(_)) => return None,
+        (None, None) => digits,
+    };
+    let cleaned = digits.replace('_', "");
+    if !cleaned.starts_with(|ch: char| ch.is_ascii_digit())
+        || !cleaned
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '.' | 'e' | 'E' | '+' | '-'))
+    {
+        return None;
+    }
+    let value = if single {
+        f64::from(cleaned.parse::<f32>().ok()?)
+    } else {
+        cleaned.parse::<f64>().ok()?
+    };
+    value
+        .is_finite()
+        .then_some(if negative { -value } else { value })
+}
+
+/// Whether `text` is a float literal of either float type.
+fn is_float_literal(text: &str) -> bool {
+    float_value(text, false).is_some() || float_value(text, true).is_some()
+}
+
+/// The condition of the `if` that opens the block whose `{` ends `head`,
+/// and the offset of its `if` keyword: the rebinding prelude ends there, so
+/// the condition, which mentions the parameter by design, is never scanned
+/// as a rebinding (#12414 regression guard), while a statement before the
+/// `if` on its own line (`let x = 9; if x > 5 {`) still is (#18656 review).
+/// A `let x = if x > 5 {` therefore reads as a rebinding and is refused,
+/// which keeps the previous reading. `None` when the text between the last
+/// `if` and the brace holds a statement end, a block or an arm arrow: it
+/// belongs to something else.
+fn if_condition_opening(head: &str) -> Option<(String, usize)> {
+    let keyword = *whole_word_offsets(head, "if").last()?;
+    let condition = head.get(keyword + "if".len()..)?.trim();
+    if condition.is_empty() || condition.contains(['{', '}', ';']) || condition.contains("=>") {
+        return None;
+    }
+    Some((condition.to_string(), keyword))
+}
+
+/// The condition and `if` keyword offset of the closest top-level statement
+/// `if <condition> { ...; return ...; }` in `segment` (the masked text of a
+/// block from its `{` to the probe's line), #18657. Only a top-level `}`
+/// (outside any parenthesis, bracket or nested block) closes a candidate;
+/// its block must hold no brace and its last statement must be a `return`,
+/// and its `if` must start a statement. A closer candidate that does not
+/// qualify is skipped: an earlier early return the calls all take still
+/// leaves the line unrun.
+fn closest_early_return(segment: &str) -> Option<(String, usize)> {
+    let bytes = segment.as_bytes();
+    let mut depth = 0usize;
+    let mut position = bytes.len();
+    while position > 0 {
+        position -= 1;
+        match bytes[position] {
+            b')' | b']' => depth += 1,
+            b'(' | b'[' | b'{' => depth = depth.checked_sub(1)?,
+            b'}' if depth > 0 => depth += 1,
+            b'}' => {
+                let open = matching_open_brace(segment, position)?;
+                if let Some(found) = early_return_guard(segment, open, position) {
+                    return Some(found);
+                }
+                position = open;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The condition and `if` offset when `segment[open..=close]` is the block
+/// of a statement-starting `if` that holds no nested block and ends in a
+/// `return` statement.
+fn early_return_guard(segment: &str, open: usize, close: usize) -> Option<(String, usize)> {
+    let block = segment.get(open + 1..close)?;
+    if block.contains(['{', '}']) {
+        return None;
+    }
+    let last = block
+        .split(';')
+        .map(str::trim)
+        .rfind(|statement| !statement.is_empty())?;
+    if whole_word_offsets(last, "return").first() != Some(&0) {
+        return None;
+    }
+    let head = segment.get(..open)?;
+    let (condition, keyword) = if_condition_opening(head)?;
+    let before = head.get(..keyword)?.trim_end();
+    if !(before.is_empty() || before.ends_with([';', '{', '}'])) {
+        return None;
+    }
+    Some((condition, keyword))
+}
+
+/// The offset of the `{` that the `}` at `close` closes, counting only
+/// braces (comments and strings are already masked).
+fn matching_open_brace(text: &str, close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, byte) in text.as_bytes().get(..close)?.iter().enumerate().rev() {
+        match byte {
+            b'}' => depth += 1,
+            b'{' if depth == 0 => return Some(index),
+            b'{' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The values a primitive integer type holds, or `None` for any other type
@@ -477,6 +984,8 @@ fn innermost_open_brace(before: &str) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Bound {
     Literal(i128),
+    /// A float literal, as written; read only against a float parameter.
+    Float(String),
     Named(String),
 }
 
@@ -521,6 +1030,16 @@ fn parameter_comparison(condition: &str) -> Option<(String, Comparison, Bound)> 
             right.to_string(),
             comparison.flipped(),
             Bound::Literal(bound),
+        )),
+        (None, None) if is_identifier(left) && is_float_literal(right) => Some((
+            left.to_string(),
+            comparison,
+            Bound::Float(right.to_string()),
+        )),
+        (None, None) if is_identifier(right) && is_float_literal(left) => Some((
+            right.to_string(),
+            comparison.flipped(),
+            Bound::Float(left.to_string()),
         )),
         (None, None) if named(right, left) => Some((
             left.to_string(),
@@ -696,414 +1215,4 @@ fn may_rebind_before(prelude: &str, parameter: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parameter_comparison_reads_one_literal_bound_either_way_round() {
-        assert_eq!(
-            parameter_comparison("x > 10"),
-            Some(("x".to_string(), Comparison::Greater, Bound::Literal(10)))
-        );
-        assert_eq!(
-            parameter_comparison("(10 <= x)"),
-            Some((
-                "x".to_string(),
-                Comparison::GreaterEqual,
-                Bound::Literal(10)
-            ))
-        );
-        assert_eq!(
-            parameter_comparison("x != 0"),
-            Some(("x".to_string(), Comparison::NotEqual, Bound::Literal(0)))
-        );
-        assert_eq!(
-            parameter_comparison("X > 10"),
-            Some(("X".to_string(), Comparison::Greater, Bound::Literal(10)))
-        );
-        assert_eq!(
-            parameter_comparison("LIMIT_2 <= x"),
-            Some((
-                "x".to_string(),
-                Comparison::GreaterEqual,
-                Bound::Named("LIMIT_2".to_string())
-            ))
-        );
-        for unread in [
-            "x > y",
-            "x > 10 && y",
-            "x + 1 > 10",
-            "!x",
-            "x.len() > 10",
-            "x >> 2 > 1",
-            "let Some(v) = x",
-            "LIMIT > MAX",
-            "x > Limit",
-        ] {
-            assert_eq!(parameter_comparison(unread), None, "{unread}");
-        }
-    }
-
-    #[test]
-    fn comparison_holds_like_rust() {
-        assert!(!Comparison::Greater.holds(4, 10));
-        assert!(Comparison::Greater.holds(11, 10));
-        assert!(!Comparison::Greater.holds(10, 10));
-        assert!(Comparison::GreaterEqual.holds(10, 10));
-        assert!(Comparison::Less.flipped() == Comparison::Greater);
-    }
-
-    #[test]
-    fn a_loop_or_rebinding_before_the_guard_refuses() {
-        assert!(!may_rebind_before("    let y = x + 1;\n    ", "x"));
-        assert!(may_rebind_before("    let x = x + 1;\n    ", "x"));
-        assert!(may_rebind_before("    x = 3;\n    ", "x"));
-        assert!(may_rebind_before("    x += 3;\n    ", "x"));
-        assert!(may_rebind_before("    for i in 0..3 {\n    ", "x"));
-        assert!(may_rebind_before(
-            "    let Some(x) = other else { return };\n",
-            "x"
-        ));
-    }
-
-    use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation, SymbolId};
-    use std::path::{Path, PathBuf};
-
-    fn facts_for(source: &str) -> crate::analysis::facts::FileFacts {
-        crate::analysis::rust_index::summarize_file(PathBuf::from("src/lib.rs"), source.to_string())
-    }
-
-    fn probe_at(line: usize) -> Probe {
-        Probe {
-            id: ProbeId("guard".into()),
-            location: SourceLocation {
-                file: "src/lib.rs".into(),
-                line,
-                column: 1,
-            },
-            owner: Some(SymbolId("src/lib.rs::add".into())),
-            family: ProbeFamily::SideEffect,
-            delta: DeltaKind::Effect,
-            before: None,
-            after: None,
-            expression: "v.push(x);".into(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        }
-    }
-
-    /// The guard of line `line` of the `add` owner in `source`.
-    fn guard_of(source: &str, line: usize) -> Option<GuardEntry> {
-        let facts = facts_for(source);
-        let owner = facts.functions.iter().find(|f| f.name == "add")?;
-        GuardEntry::establish(&probe_at(line), owner, |_| None)
-    }
-
-    const PUSH_IF_GT_10: &str =
-        "pub fn add(v: &mut Vec<u32>, x: u32) {\n    if x > 10 {\n        v.push(x);\n    }\n}\n";
-
-    /// The inputs `guard` reads from one test body calling `add`.
-    fn inputs_of(guard: &GuardEntry, body: &str) -> Option<Vec<String>> {
-        let facts = facts_for(&format!("#[test]\nfn t() {{\n{body}\n}}\n"));
-        guard.unentered_inputs(facts.tests.first()?)
-    }
-
-    fn established(source: &str, line: usize) -> Result<GuardEntry, String> {
-        guard_of(source, line).ok_or_else(|| format!("no guard established for:\n{source}"))
-    }
-
-    #[test]
-    fn establish_refuses_every_unreadable_enclosing_shape() {
-        // The changed line is outside any `if` block.
-        assert!(
-            guard_of(
-                "pub fn add(v: &mut Vec<u32>, x: u32) {\n    v.push(x);\n}\n",
-                2
-            )
-            .is_none()
-        );
-        // The signature line has no preceding block.
-        assert!(guard_of(PUSH_IF_GT_10, 1).is_none());
-        // A line before the owner's own start.
-        let facts = facts_for(&format!("\n\n{PUSH_IF_GT_10}"));
-        let owner = facts.functions.iter().find(|f| f.name == "add");
-        assert!(
-            owner
-                .is_some_and(|owner| GuardEntry::establish(&probe_at(1), owner, |_| None).is_none())
-        );
-        // An `else` block is not the `if` it follows.
-        assert!(
-            guard_of(
-                "pub fn add(v: &mut Vec<u32>, x: u32) {\n    if x > 10 {\n        v.clear();\n    } else {\n        v.push(x);\n    }\n}\n",
-                5
-            )
-            .is_none()
-        );
-        // A `loop` block around the line is not an `if`.
-        assert!(
-            guard_of(
-                "pub fn add(v: &mut Vec<u32>, x: u32) {\n    loop {\n        v.push(x);\n    }\n}\n",
-                3
-            )
-            .is_none()
-        );
-        // A brace on the changed line itself.
-        assert!(
-            guard_of(
-                "pub fn add(v: &mut Vec<u32>, x: u32) {\n    if x > 10 {\n        if true { v.push(x); }\n    }\n}\n",
-                3
-            )
-            .is_none()
-        );
-        // A compound or non-parameter condition.
-        for condition in [
-            "x > 10 && x < 20",
-            "y > 10",
-            "x.is_positive()",
-            "x + 1 > 10",
-        ] {
-            let source = format!(
-                "pub fn add(v: &mut Vec<u32>, x: u32) {{\n    let y = 1u32;\n    if {condition} {{\n        v.push(x);\n    }}\n}}\n"
-            );
-            assert!(guard_of(&source, 4).is_none(), "{condition}");
-        }
-    }
-
-    #[test]
-    fn establish_refuses_a_parameter_that_may_change_before_the_guard() {
-        for (parameter, prelude) in [
-            ("mut x: u32", ""),
-            ("x: u32", "    let x = x + 1;\n"),
-            ("x: u32", "    for _ in 0..3 {}\n"),
-            (
-                "x: u32",
-                "    let mut y = x;\n    y += 1;\n    while y < 3 { y += 1; }\n",
-            ),
-        ] {
-            let source = format!(
-                "pub fn add(v: &mut Vec<u32>, {parameter}) {{\n{prelude}    if x > 10 {{\n        v.push(x);\n    }}\n}}\n"
-            );
-            let line = source.lines().count() - 2;
-            assert!(guard_of(&source, line).is_none(), "{parameter} / {prelude}");
-        }
-        // A plain read before the guard is fine.
-        let source = "pub fn add(v: &mut Vec<u32>, x: u32) {\n    let y = x + 1;\n    if x > 10 {\n        v.push(y);\n    }\n}\n";
-        assert!(guard_of(source, 4).is_some());
-    }
-
-    #[test]
-    fn establish_judges_the_bound_in_the_parameters_own_integer_type() {
-        let source = |ty: &str, bound: &str| {
-            format!(
-                "pub fn add(v: &mut Vec<u32>, x: {ty}) {{\n    if x > {bound} {{\n        v.push(1);\n    }}\n}}\n"
-            )
-        };
-        assert!(guard_of(&source("u8", "255"), 3).is_some());
-        // 256 wraps in a `u8`, so the comparison is unread.
-        assert!(guard_of(&source("u8", "256"), 3).is_none());
-        assert!(guard_of(&source("u8", "-1"), 3).is_none());
-        assert!(guard_of(&source("i8", "-128"), 3).is_some());
-        assert!(guard_of(&source("i8", "-129"), 3).is_none());
-        // Aliases and non-integer parameter types are unread.
-        assert!(guard_of(&source("Small", "1"), 3).is_none());
-        assert!(guard_of(&source("std::primitive::u32", "1"), 3).is_none());
-    }
-
-    #[test]
-    fn unentered_inputs_requires_every_call_to_miss_the_guard_exactly() -> Result<(), String> {
-        let guard = established(PUSH_IF_GT_10, 3)?;
-        let call =
-            |argument: &str| format!("    let mut v = Vec::new();\n    add(&mut v, {argument});");
-        // `x > 10`: 10 misses, 11 enters.
-        assert_eq!(inputs_of(&guard, &call("10")), Some(vec!["10".to_string()]));
-        assert_eq!(inputs_of(&guard, &call("0")), Some(vec!["0".to_string()]));
-        assert_eq!(inputs_of(&guard, &call("11")), None);
-        // A value outside the `u32` range wraps at runtime: unread.
-        assert_eq!(inputs_of(&guard, &call("-1")), None);
-        assert_eq!(inputs_of(&guard, &call("4294967296")), None);
-        // Not an integer literal, and no argument at the parameter's index.
-        assert_eq!(inputs_of(&guard, &call("n")), None);
-        assert_eq!(
-            inputs_of(&guard, "    let mut v = Vec::new();\n    add(&mut v);"),
-            None
-        );
-        // The owner is not named at all, or is named without a call.
-        assert_eq!(inputs_of(&guard, "    let v: Vec<u32> = Vec::new();"), None);
-        assert_eq!(
-            inputs_of(&guard, "    let f = add;\n    f(&mut Vec::new(), 1);"),
-            None
-        );
-        // One entering call among missing ones spoils the test.
-        assert_eq!(
-            inputs_of(
-                &guard,
-                "    let mut v = Vec::new();\n    add(&mut v, 1);\n    add(&mut v, 20);"
-            ),
-            None
-        );
-        assert_eq!(
-            inputs_of(
-                &guard,
-                "    let mut v = Vec::new();\n    add(&mut v, 1);\n    add(&mut v, 2);"
-            ),
-            Some(vec!["1".to_string(), "2".to_string()])
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn unentered_inputs_reads_a_let_bound_name_only_when_it_is_used_as_nothing_else()
-    -> Result<(), String> {
-        let guard = established(PUSH_IF_GT_10, 3)?;
-        let with_let = |binding: &str, extra: &str| {
-            format!("    {binding}\n    let mut v = Vec::new();\n    add(&mut v, n);\n{extra}")
-        };
-        assert_eq!(
-            inputs_of(&guard, &with_let("let n = 3;", "")),
-            Some(vec!["n = 3".to_string()])
-        );
-        assert_eq!(
-            inputs_of(&guard, &with_let("let n: u32 = 4;", "")),
-            Some(vec!["n = 4".to_string()])
-        );
-        // A binding that enters the guard is refused like a literal.
-        assert_eq!(inputs_of(&guard, &with_let("let n = 11;", "")), None);
-        // Mutable, non-literal and call bindings are unread.
-        assert_eq!(inputs_of(&guard, &with_let("let mut n = 3;", "")), None);
-        assert_eq!(inputs_of(&guard, &with_let("let n = 1 + 2;", "")), None);
-        assert_eq!(inputs_of(&guard, &with_let("let n = other();", "")), None);
-        // Any further mention of the name may rebind or shadow it.
-        assert_eq!(
-            inputs_of(&guard, &with_let("let n = 3;", "    drop(n);")),
-            None
-        );
-        assert_eq!(
-            inputs_of(
-                &guard,
-                &with_let("let n = 3;", "    { let n = 20; add(&mut v, n); }")
-            ),
-            None
-        );
-        // A `let` inside a nested block is not a statement of the test's own block.
-        assert_eq!(
-            inputs_of(&guard, "    { let n = 3; add(&mut Vec::new(), n); }"),
-            None
-        );
-        // The name is bound after its first use.
-        assert_eq!(
-            inputs_of(&guard, "    add(&mut Vec::new(), n);\n    let n = 3;"),
-            None
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn let_bound_integer_refuses_a_test_with_a_nested_fn() -> Result<(), String> {
-        let facts =
-            facts_for("#[test]\nfn t() {\n    let n = 3;\n    fn n() {}\n    drop(n);\n}\n");
-        let test = facts.tests.first().ok_or("test missing")?;
-        let masked = mask_comments_and_strings(&test.body);
-        assert_eq!(let_bound_integer(test, &masked, "n"), None);
-        let facts = facts_for("#[test]\nfn t() {\n    let n = 3;\n    drop(n);\n}\n");
-        let test = facts.tests.first().ok_or("test missing")?;
-        let masked = mask_comments_and_strings(&test.body);
-        assert_eq!(let_bound_integer(test, &masked, "n"), Some(3));
-        assert_eq!(let_bound_integer(test, &masked, "not an identifier"), None);
-        assert_eq!(let_bound_integer(test, &masked, "absent"), None);
-        Ok(())
-    }
-
-    static NEXT_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-    /// `Err` is a fixture/setup failure; `Ok(None)` is the production refusal.
-    /// Keeping them apart stops a failed setup from satisfying a refusal assertion.
-    fn named_bound(
-        files: &[(&str, &str)],
-        owner_file: &str,
-        name: &str,
-    ) -> Result<Option<i128>, String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-guard-entry-{}-{}",
-            std::process::id(),
-            NEXT_ROOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        if let Some(parent) = root.parent() {
-            // Cargo points TMPDIR under target/, which a fresh worktree lacks.
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("create temp parent {}: {error}", parent.display()))?;
-        }
-        std::fs::create_dir(&root)
-            .map_err(|error| format!("create fixture root {}: {error}", root.display()))?;
-        struct CleanupGuard(PathBuf);
-        impl Drop for CleanupGuard {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _guard = CleanupGuard(root.clone());
-        let mut paths = Vec::new();
-        for (relative, source) in files {
-            let path = root.join(relative);
-            let parent = path
-                .parent()
-                .ok_or_else(|| format!("fixture path {relative} has no parent"))?;
-            std::fs::create_dir_all(parent)
-                .map_err(|error| format!("create {}: {error}", parent.display()))?;
-            std::fs::write(&path, source)
-                .map_err(|error| format!("write {}: {error}", path.display()))?;
-            paths.push(PathBuf::from(*relative));
-        }
-        let index = crate::analysis::rust_index::build_index(&root, &paths)
-            .map_err(|error| format!("build index: {error:?}"))?;
-        let owner = index
-            .functions()
-            .iter()
-            .find(|f| f.name == "add" && f.file == Path::new(owner_file))
-            .ok_or_else(|| format!("fixture has no `add` owner in {owner_file}"))?;
-        Ok(named_integer_bound(&index, owner, name))
-    }
-
-    #[test]
-    fn named_integer_bound_reads_one_file_level_integer_const_and_refuses_the_rest()
-    -> Result<(), String> {
-        let owner = "pub fn add(v: &mut Vec<u32>, x: u32) {\n    if x > LIMIT {\n        v.push(x);\n    }\n}\n";
-        let with = |declaration: &str| format!("{declaration}\n{owner}");
-        let read = |declaration: &str| {
-            named_bound(&[("src/lib.rs", &with(declaration))], "src/lib.rs", "LIMIT")
-        };
-        assert_eq!(read("const LIMIT: u32 = 10;")?, Some(10));
-        assert_eq!(read("const LIMIT: i64 = 0x10;")?, Some(16));
-        assert_eq!(read("const LIMIT: u8 = 1_0;")?, Some(10));
-        // Not an integer type, not a literal, or attributed: unread.
-        assert_eq!(read("type Small = u32;\nconst LIMIT: Small = 10;")?, None);
-        assert_eq!(read("const LIMIT: u32 = 5 + 5;")?, None);
-        assert_eq!(read("const LIMIT: f32 = 10.0;")?, None);
-        assert_eq!(read("#[cfg(unix)]\nconst LIMIT: u32 = 10;")?, None);
-        // A renaming or same-name import may bind the name instead.
-        assert_eq!(
-            read("use other::MAX as LIMIT;\nconst LIMIT: u32 = 10;")?,
-            None
-        );
-        // No declaration at all.
-        assert_eq!(read("const OTHER: u32 = 10;")?, None);
-        // A second declaration of the name anywhere in the index is ambiguous.
-        assert_eq!(
-            named_bound(
-                &[
-                    ("src/lib.rs", &with("const LIMIT: u32 = 10;")),
-                    ("src/other.rs", "pub const LIMIT: u32 = 99;\n"),
-                ],
-                "src/lib.rs",
-                "LIMIT"
-            )?,
-            None
-        );
-        // An owner inside an inline module is outside the file-level scope.
-        let nested = format!("const LIMIT: u32 = 10;\nmod inner {{\n{owner}}}\n");
-        assert_eq!(
-            named_bound(&[("src/lib.rs", &nested)], "src/lib.rs", "LIMIT")?,
-            None
-        );
-        Ok(())
-    }
-}
+mod tests;

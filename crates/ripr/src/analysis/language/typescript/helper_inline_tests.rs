@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! A top-level test's call to a same-file assertion helper reads as the
 //! helper's assertions, credit-or-unknown only (#9636).
 
@@ -358,4 +359,125 @@ fn ts_a_rewrite_that_fails_to_parse_keeps_the_files_other_tests() {
     let other = tests.iter().find(|test| test.local_name == "other");
     assert_eq!(other.map(|test| test.assertions.len()), Some(1));
     assert_eq!(inline_rewrites(&text), 1);
+}
+
+// #17569: a same-file value helper, `function scoreOf(n) { return passes(n); }`.
+const VALUE_HELPER: &str =
+    "function passFor(score: number): boolean {\n  return passes(score);\n}\n\n";
+
+#[test]
+fn ts_value_helper_call_reads_as_its_returned_expression() -> Result<(), String> {
+    let text = source(
+        VALUE_HELPER,
+        "  assert.equal(passFor(50), true);\n  assert.equal(passFor(-1), false);\n",
+    );
+    assert_eq!(inline_rewrites(&text), 1);
+    let tests = extract_tests(Path::new("tests/lib.test.ts"), &text);
+    let test = tests
+        .iter()
+        .find(|test| test.local_name == "pass mark")
+        .ok_or_else(|| "the test is extracted".to_string())?;
+    assert!(
+        test.body_text
+            .contains("  assert.equal(passes(50), true);\n  assert.equal(passes((-1)), false);"),
+        "{}",
+        test.body_text
+    );
+    let finding = finding_for(&text)?;
+    assert!(
+        !finding.related_tests.is_empty(),
+        "the test relates to the owner through the helper: {:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn ts_value_helpers_that_cannot_be_read_through_are_kept() {
+    for helper in [
+        // Not a single return.
+        "function passFor(score: number): boolean {\n  const p = passes(score);\n  return p;\n}\n\n",
+        // A multi-line returned expression.
+        "function passFor(score: number): boolean {\n  return passes(\n    score,\n  );\n}\n\n",
+        // `this` binds to the helper call.
+        "function passFor(score: number): boolean {\n  return this.passes(score);\n}\n\n",
+        // A closure in the returned expression could rebind the parameter.
+        "function passFor(score: number): boolean {\n  return [score].map((score) => passes(score))[0];\n}\n\n",
+        // An async helper returns a promise.
+        "async function passFor(score: number): Promise<boolean> {\n  return passes(score);\n}\n\n",
+    ] {
+        let text = source(helper, "  assert.equal(passFor(50), true);\n");
+        assert_eq!(inline_rewrites(&text), 0, "{helper}");
+    }
+    // A non-literal argument, or the helper passed as a value.
+    for body in [
+        "  assert.equal(passFor(Number(\"50\")), true);\n",
+        "  assert.deepEqual([50].map(passFor), [true]);\n",
+    ] {
+        let text = source(VALUE_HELPER, body);
+        assert_eq!(inline_rewrites(&text), 0, "{body}");
+    }
+}
+
+#[test]
+fn ts_value_helper_with_an_operator_result_is_parenthesised() -> Result<(), String> {
+    let helper =
+        "function passFor(score: number): boolean {\n  return passes(score) || false;\n}\n\n";
+    let text = source(helper, "  assert.equal(!passFor(50), false);\n");
+    let tests = extract_tests(Path::new("tests/lib.test.ts"), &text);
+    let test = tests
+        .iter()
+        .find(|test| test.local_name == "pass mark")
+        .ok_or_else(|| "the test is extracted".to_string())?;
+    assert!(
+        test.body_text
+            .contains("  assert.equal(!(passes(50) || false), false);"),
+        "{}",
+        test.body_text
+    );
+    Ok(())
+}
+
+/// #17978: the rewrite with every helper declaration dropped, or `None`.
+fn without_helpers(source: &str) -> Option<String> {
+    let allocator = oxc_allocator::Allocator::default();
+    let file = Path::new("tests/lib.test.ts");
+    let ret = oxc_parser::Parser::new(&allocator, source, source_type_for(file)).parse();
+    super::helper_inline::inlined_source_without_helpers(&ret.program.body, source)
+}
+
+#[test]
+fn ts_helper_declarations_are_dropped_only_when_no_call_of_them_remains() {
+    let inlined = without_helpers(&source(HELPER, "  checkPass(50, true);\n"));
+    let Some(inlined) = inlined else {
+        assert!(inlined.is_some(), "one literal call is inlined");
+        return;
+    };
+    assert!(!inlined.contains("checkPass"), "{inlined}");
+    assert!(
+        inlined.contains("assert.equal(passes(50), true);"),
+        "{inlined}"
+    );
+    assert_eq!(
+        inlined.lines().count(),
+        source(HELPER, "  checkPass(50, true);\n").lines().count(),
+        "lines are kept"
+    );
+    for (name, body) in [
+        (
+            "a call with a non-literal argument remains",
+            "  checkPass(50, true);\n  checkPass(Number(\"49\"), false);\n",
+        ),
+        (
+            "a call under a condition remains",
+            "  checkPass(50, true);\n  if (passes(1)) checkPass(49, false);\n",
+        ),
+    ] {
+        assert_eq!(without_helpers(&source(HELPER, body)), None, "{name}");
+    }
+    // Nothing to inline is not a rewrite.
+    assert_eq!(
+        without_helpers(&source(HELPER, "  assert.equal(passes(50), true);\n")),
+        None
+    );
 }

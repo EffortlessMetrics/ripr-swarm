@@ -39,7 +39,11 @@ Safe next action: you are on `main`, which is the comparison base; edit a tracke
 ```
 
 `ripr` compares your work against a base branch. On the base branch itself
-with a clean tree there is nothing to compare.
+with a clean tree there is nothing to compare. A plain `ripr check` in the
+default human format analyzes the last commit instead (`--base HEAD~1`) and
+says so on stderr; this message appears when that does not apply, for example
+with an explicit `--base`, another output format, or a first commit with no
+parent.
 
 - Edit a tracked file, or switch to your feature branch.
 - To look at work that is already committed on the base branch, pass the
@@ -48,12 +52,16 @@ with a clean tree there is nothing to compare.
 ### A new file is not picked up
 
 ```text
-run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`
+untracked: 1 file not analyzed (src/new.rs)
+Safe next action: run `git add -N <paths>` for the new files, then `ripr check --worktree` to include them and any staged or unstaged tracked edits, or pass `--diff PATH`
 ```
 
 Untracked files are not part of any Git diff, so `ripr` cannot see them. The
 `untracked:` line names the files. Run `git add -N <path>` (intent to add) or
-`git add <path>`, then run `ripr check` again.
+`git add <path>`, then run `ripr check --worktree`. A new Rust file must also be
+declared (for example `mod new_module;`) from a module its crate compiles;
+until then `ripr` reports it as not analyzed because no `mod`, `#[path]` or
+`include!` reaches it.
 
 ### Only comments or tests changed
 
@@ -84,13 +92,15 @@ action is needed.
 
 ```text
 The Python adapter is preview and not enabled, so these files were not analyzed
-To enable, add to ripr.toml:
-enabled = ["rust", "python"]
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
 ```
 
-Python and TypeScript support is a preview that a repository opts into. The
-note prints the exact `ripr.toml` block for your repository. Add it and run
-`ripr check` again. Results from a preview language are advisory. See
+Python and TypeScript are previews. Without a `[languages] enabled` list in
+`ripr.toml` (or with no `ripr.toml` at all), ripr enables them from project
+markers or source under `src/` or `tests/`; once that list is set, it decides. The
+note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
+`[languages]` block to add when it does not. Apply it and run `ripr check`
+again. Results from a preview language are advisory. See
 [language configuration](CONFIGURATION.md#languages).
 
 ### Rust is switched off in `ripr.toml`
@@ -115,10 +125,11 @@ about them, so the analysis is reported as incomplete.
 ### Findings exist but are withheld
 
 ```text
-Withheld by owner opt-out (owner_mutants_skip): 1 finding(s); the changed owner carries `#[mutants::skip]`, so ripr does not list it as a gap. Remove the attribute to see these findings.
+Withheld by owner opt-out (owner_mutants_skip): 1 finding(s); the changed owner or a scope enclosing it carries `#[mutants::skip]`, so ripr does not list it as a gap. Remove the attribute to see these findings.
 ```
 
-`ripr` honors `#[mutants::skip]` on a changed function. The summary line also
+`ripr` honors `#[mutants::skip]` on a changed function and on an enclosing
+`impl`, `trait`, inline module or file. The summary line also
 counts findings hidden by a suppression file as `suppressed by your settings`.
 Remove the attribute or the suppression entry to see them again. See
 [Coming from cargo-mutants](FROM_CARGO_MUTANTS.md).
@@ -145,11 +156,51 @@ Exit code `2`. The message names the ref. Check its spelling with
 `git branch --list`, fetch it, or pass `--base <ref>` for a ref the
 repository has.
 
-In CI the usual cause is a shallow clone:
+With a resolved default base, doctor reports `git_base` and names the ref.
+A shared ancestor with HEAD passes. If none is available, a shallow clone gets
+the `git fetch --unshallow` and Actions `fetch-depth: 0` repairs. For unrelated
+histories in a full clone, choose a `--base` on HEAD's history. These advisories
+keep exit 0 when other checks pass. For an origin without a default-branch
+pointer, doctor suggests `git remote set-head origin --auto`. Doctor leaves
+fetching and ref changes to the user.
+
+In CI the usual cause is a shallow clone. A `--depth` clone also tracks only
+the branch it cloned, so ripr asks you to widen `origin` before fetching:
 
 ```text
-This is a shallow clone: fetch the missing history with `git fetch --unshallow` (in GitHub Actions, set `fetch-depth: 0` on actions/checkout)
+This is a shallow clone that tracks a single branch: widen it with `git remote set-branches origin "*"`, then fetch the missing history with `git fetch --unshallow origin`
 ```
+
+In GitHub Actions, set `fetch-depth: 0` on actions/checkout instead.
+
+In a shallow clone, a plain `--base` name that matches no ref here (for
+example a typo such as `--base mian`) leads with `No ref named ... exists here`
+and a did-you-mean when a branch or tag name is close. In a full clone there is
+no did-you-mean yet (#17730): the message asks you to check the spelling and,
+with a remote, suggests fetching `origin/<name>`. Check the name against
+`git branch --all` before fetching. The widening follows only as the repair for a
+branch that does live on origin, printed as `git -C <root> ...` when `--root`
+selects another directory. The fetch creates the remote-tracking ref, not a
+local branch, so rerun with `--base origin/<name>` as the advice says.
+
+### A partial clone has no network
+
+```text
+This is a partial clone (for example `--filter=blob:none`): the file contents for this range were never downloaded
+```
+
+Exit code `2`. ripr makes no network requests and runs fully offline, but a
+blob-filtered clone stores only the files it checked out. To diff against an
+older base, Git downloads the missing contents from the clone's remote on
+demand, and here it could not: the remote was unreachable, refused access, or
+no longer has them. Re-run where Git can reach that remote, or
+analyze a full clone (in GitHub Actions, remove `filter:` from
+actions/checkout). ripr's Git calls never prompt on the terminal or open a
+Git Credential Manager window, so an unreachable or unauthenticated remote
+fails at once (a `GIT_ASKPASS` helper you configured still runs). Only the
+`https`, `http` and `ssh` transports may fetch during ripr's Git calls, so a
+clone whose promisor remote is a local `file://` path gets this message too:
+analyze a full clone instead.
 
 ### The directory is not a Git repository
 
@@ -228,6 +279,16 @@ the usual causes. If such a test
 exists, the finding is a limit of the analysis, not a gap in your tests. If
 none exists, add a test next to the code.
 
+When `ripr` did find a test entry that may lead to the change but could not
+trace the calls in between, it says so instead:
+
+```text
+Why no path: a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it
+```
+
+The Summary then counts it as `1 no test path (1 through a call path ripr
+could not trace)`, and the `Next step` names the test and entry to inspect.
+
 ### "weak" although the test has assertions
 
 ```text
@@ -236,9 +297,12 @@ Why weak: a related test reaches this change, but no assertion tells the old and
 
 The related test runs the changed code, and its assertions would pass with
 both the old and the new behavior. The `Missing check:` line names the input
-or value that would tell them apart. `ripr explain <file:line>` shows the
-evidence for one finding and `ripr context --at <file:line>` shows the code
-and test around it.
+or value that would tell them apart. `ripr explain` shows the evidence for one
+finding and `ripr context --at` shows the code and test around it. Pass the
+finding id (`probe:...`) that `ripr check` prints, or the `file:line` when
+only one finding is on that line: a changed comparison that is also the
+function's return value has two findings on one line, and the error then lists
+both ids to choose from.
 
 ### `explain` says no finding matched
 
@@ -255,12 +319,43 @@ exists, but this run has no finding anywhere in it
 - The first names the lines in that file that do have a finding. Retry with
   one of them.
 - The second means the text is not a file path from the analyzed root. Give
-  the path from that root (`src/lib.rs:12`, not `lib.rs:12`), check the
-  spelling, or pass `--root`.
-- The third means the file exists and this run reported nothing in it.
-  Findings attach only to changed lines whose behavior `ripr` checks, so an
-  unchanged file has none. When the analysis was incomplete, the message says
-  so, because the file may not have been analyzed at all.
+  the path from that root (`src/lib.rs:12`; a unique trailing part such as
+  `lib.rs:12` also works), check the spelling, or pass `--root`.
+- The third means the file exists and this run reported nothing in it. The
+  next sentence says which reason applies to the line you named: a pattern in
+  `ripr.toml` (`generated_file_patterns` or `excluded_file_patterns`) left
+  the file out, so it was not analyzed (removing or narrowing the pattern
+  lifts that exclusion, though a built-in generated-file rule can still
+  apply); the
+  diff changes no text line of the file; the line is not one the diff changed
+  (the changed lines are listed); or the line changed and has no finding, as
+  a comment or test code does. When the analysis was incomplete, the message
+  says so instead, because the file may not have been analyzed at all.
+
+## A printed command does not run
+
+### `python: command not found` from a Python verify command
+
+A verify command that uses Python on PATH starts with `python -m pytest`
+or `python -m unittest`. On a host that has `python3` but
+no `python` on `PATH` (a plain Debian, Ubuntu or macOS shell outside a virtual
+environment), the shell stops with `python: command not found`.
+
+- If the project has a virtual environment, activate it and run the command
+  again: an active environment provides `python`. When the environment is a
+  `.venv` or `venv` directory at the project root, `ripr check` on Linux and
+  macOS can print the pytest command with `.venv/bin/python` or
+  `venv/bin/python`, which needs no activation.
+- Otherwise run the same command once with `python3` in place of `python`.
+- Run `ripr doctor --root <project-dir>` to check the pytest runtime. Use the
+  verify command's working directory here, including for a nested project.
+  The pytest line reports the project environment or the PATH `python -m pytest`
+  probe for that directory.
+
+RIPR spells the PATH interpreter `python` on every host, including Windows.
+Your shell resolves that name when you run the suggested command. The confidence
+printed beside the command says how sure `ripr` is that it names the right
+test from the right directory; it does not say the interpreter is installed.
 
 ## The editor shows nothing
 
@@ -274,4 +369,59 @@ the causes on this page apply there too. See
 
 Open a [first run report](https://github.com/EffortlessMetrics/ripr-swarm/issues/new?template=first_run_report.yml)
 or a [wrong finding report](https://github.com/EffortlessMetrics/ripr-swarm/issues/new?template=wrong_verdict.yml)
-and include the output of `ripr --version` and `ripr doctor`.
+and include the output of `ripr --version`, `ripr doctor` and a verbose log.
+
+### Attach a verbose log
+
+Add `-v` (or `--verbose`) anywhere on the command line that surprised you and
+save stderr:
+
+```bash
+ripr -v check 2> ripr-debug.log
+```
+
+When you cannot edit the command (the editor extension, an MCP host, a Git
+hook or CI), set `RIPR_VERBOSE=1` in its environment instead. The variable
+adds stderr lines only: stdout, JSON, SARIF and the exit code stay as they
+are. The `-v` flag itself also widens a few screens on stdout (`ripr doctor`,
+`ripr agent card`, `ripr agent status`, the file-cache fields of
+`ripr check --format json`) and writes the `ripr pilot` timings file,
+so use the variable when another tool reads stdout.
+
+```text
+ripr: verbose mode enabled
+ripr: analyzing 1 language(s): rust (default)
+ripr: mode = draft; scope = worktree
+```
+
+The first line is printed for `-v` only; `RIPR_VERBOSE=1` starts at the
+second.
+
+For a one-line boundary change the diagnostic lines look like this (the
+`ripr progress:` lines in between are left out; the timings and paths are
+your own):
+
+```console
+ripr: verbose mode enabled
+ripr: analyzing 1 language(s): rust (default)
+ripr: mode = draft; scope = worktree
+ripr: timing [worktree] loading_input took 0 ms
+ripr: analysis complete — 1 probe, 1 finding
+ripr: timing [worktree] analyzing took 74 ms
+ripr: verdict ./src/lib.rs:2 weakly_exposed [reach=yes infect=weak propagate=yes observe=yes discriminate=yes]; first stage short of yes: infect: Related tests contain input values, but the equality-boundary check is missing
+ripr: timing [worktree] building_output took 0 ms
+ripr: timing [worktree] completed after 74 ms total
+```
+
+When the run reads or stores Rust file facts, a
+`ripr: rust file facts: <N> reused, <N> recomputed, <N> stored` line follows
+the `analysis complete` line. The log names the analyzed languages, each with why it is in the run
+(`default` for Rust without a `[languages] enabled` list, `detected` for
+Python or TypeScript found by project markers, `set in ripr.toml` for an
+explicit list, `Perl facts` for a supplied Perl packet or producer), the mode and diff scope, how long each phase
+took, and one `ripr: verdict` line per reported finding (at most 50) with its
+class, the five stage states and the first stage that is not `yes`, with the
+reason ripr recorded for it. The log carries file paths and short source excerpts
+from your repository; read it before attaching it to a public issue.
+These diagnostics cost nothing when they are off: a default run neither
+formats nor prints these lines.

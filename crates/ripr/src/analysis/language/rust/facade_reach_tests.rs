@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! #9982: a workspace facade crate that re-exports the owner's crate and
 //! carries the tests names the unresolved re-export path instead of reading
 //! as a definite `no_static_path`. Production path: `analyze_diff` over real
@@ -10,7 +11,6 @@ use crate::config::OraclePolicy;
 use crate::domain::{ExposureClass, Finding, StaticLimitKind, StopReason};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A test that spells the owner by name becomes a related test of it (a
 /// weakly exposed finding, not `no_static_path`), so the facade route's tests
@@ -138,10 +138,7 @@ impl Setup {
 }
 
 fn finding_for(setup: &Setup) -> Result<Finding, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let root: PathBuf =
         std::env::temp_dir().join(format!("ripr-facade-reach-{}-{stamp}", setup.label));
     let dir = setup.facade_dir;
@@ -582,10 +579,7 @@ fn doctest_related_tests_for(
     start: usize,
 ) -> Result<Vec<(String, String)>, String> {
     let _ = reader_doc;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let root: PathBuf = std::env::temp_dir().join(format!("ripr-doctest-token-{label}-{stamp}"));
     write(
         &root.join("Cargo.toml"),

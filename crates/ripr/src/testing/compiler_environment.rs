@@ -216,24 +216,59 @@ struct Scratch {
     retain: bool,
 }
 
+/// How many occupied names a claim skips before it stops. A retained
+/// directory from an earlier process with the same id occupies one name per
+/// retained run, so a handful covers a long-lived temp root.
+const SCRATCH_CLAIM_ATTEMPTS: usize = 64;
+
 impl Scratch {
     fn new() -> Result<Self, String> {
         let parent = std::env::temp_dir();
         std::fs::create_dir_all(&parent)
             .map_err(|error| format!("create compiler fixture parent: {error}"))?;
-        let path = parent.join(format!(
-            "ripr-compiler-fixture-{}-{}",
-            std::process::id(),
-            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
-        ));
-        // Do not adopt or remove an occupied path owned by another execution.
-        std::fs::create_dir(&path)
-            .map_err(|error| format!("claim compiler fixture {}: {error}", path.display()))?;
+        let process = std::process::id();
+        let path = claim_free_directory(SCRATCH_CLAIM_ATTEMPTS, || {
+            parent.join(format!(
+                "ripr-compiler-fixture-{process}-{}",
+                NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+            ))
+        })?;
         Ok(Self {
             path,
             retain: false,
         })
     }
+}
+
+/// Create the first candidate directory that does not exist yet (#17042).
+/// An occupied path is never adopted or removed: it may be a retained
+/// diagnostic directory from an earlier process whose id was reused, so the
+/// claim moves on to the next candidate and leaves it as it is. Any error
+/// other than `AlreadyExists` stops the claim.
+fn claim_free_directory(
+    attempts: usize,
+    mut next_candidate: impl FnMut() -> PathBuf,
+) -> Result<PathBuf, String> {
+    let mut last_occupied = None;
+    for _ in 0..attempts {
+        let path = next_candidate();
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_occupied = Some(path);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "claim compiler fixture {}: {error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "claim compiler fixture: {attempts} candidate directories were occupied (last {})",
+        last_occupied.map_or_else(String::new, |path| path.display().to_string())
+    ))
 }
 
 impl Drop for Scratch {
@@ -266,6 +301,43 @@ fn zero_selected_tests_cannot_acknowledge_fixture_assertions() -> Result<(), Str
         .err()
         .ok_or("a zero-test child must not acknowledge fixture assertions")?;
     assert!(error.contains("acknowledgement"), "{error}");
+    Ok(())
+}
+
+/// #17042: a directory left by an earlier process with the same id does not
+/// stop a later claim, and the occupied directory and its contents are left
+/// as they are. Control: when every candidate is occupied the claim refuses
+/// instead of adopting one.
+#[test]
+fn scratch_claim_skips_a_retained_directory_without_adopting_it() -> Result<(), String> {
+    let scratch = Scratch::new()?;
+    let occupied = scratch.path.join("fixture-7-0");
+    std::fs::create_dir(&occupied).map_err(|error| format!("occupy: {error}"))?;
+    let retained_log = occupied.join("child-stdout.log");
+    std::fs::write(&retained_log, "earlier run")
+        .map_err(|error| format!("write retained log: {error}"))?;
+
+    let mut index = 0;
+    let claimed = claim_free_directory(4, || {
+        let path = scratch.path.join(format!("fixture-7-{index}"));
+        index += 1;
+        path
+    })?;
+    assert_eq!(claimed, scratch.path.join("fixture-7-1"));
+    assert!(claimed.is_dir());
+    assert_eq!(
+        std::fs::read_to_string(&retained_log).map_err(|error| format!("read: {error}"))?,
+        "earlier run",
+        "the occupied directory must not be adopted or cleared"
+    );
+
+    let refused = claim_free_directory(3, || occupied.clone())
+        .err()
+        .ok_or("an all-occupied claim must refuse")?;
+    assert!(
+        refused.contains("3 candidate directories were occupied"),
+        "{refused}"
+    );
     Ok(())
 }
 

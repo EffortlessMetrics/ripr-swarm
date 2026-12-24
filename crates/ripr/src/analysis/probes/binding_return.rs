@@ -24,6 +24,13 @@ pub(crate) enum ReturnFlowKind {
     /// The tail slices a value with the binding as a range bound
     /// (`&text[..end]`, `text.get_unchecked(..end)`).
     RangeBound,
+    /// The tail is a tuple literal and the binding is exactly one of its
+    /// elements, which no other element mentions (#17430): `(high, low)`.
+    TupleElement,
+    /// The tail is a struct literal and the binding is exactly one field's
+    /// value, which no other field mentions (#17825): `Pair { high, low }`,
+    /// `Point { x, y: low }`.
+    StructField,
 }
 
 impl ReturnFlowKind {
@@ -31,6 +38,8 @@ impl ReturnFlowKind {
         match self {
             Self::Whole => "whole binding",
             Self::RangeBound => "range bound",
+            Self::TupleElement => "tuple element",
+            Self::StructField => "struct field",
         }
     }
 }
@@ -88,7 +97,8 @@ pub(crate) fn resolve_changed_binding_return(
         return None;
     }
     let mut running = 1isize;
-    let mut statements: Vec<(usize, &str)> = Vec::new();
+    // (line offset, whether the line starts directly in the function block, text)
+    let mut statements: Vec<(usize, bool, &str)> = Vec::new();
     for (offset, line) in lines.iter().enumerate().skip(changed_offset + 1) {
         let trimmed = line.trim();
         let before = running;
@@ -102,9 +112,25 @@ pub(crate) fn resolve_changed_binding_return(
         if mentions_early_exit(trimmed) {
             return None;
         }
-        statements.push((offset, trimmed));
+        statements.push((offset, before == 1, trimmed));
     }
-    let (tail_offset, tail_text) = statements.last().copied()?;
+    // A struct literal written over several lines (#17825) is the one tail
+    // that may span lines: it starts on the last line directly in the
+    // function block, which opens `Name {`.
+    let tail_at = struct_tail_start(&statements).unwrap_or(statements.len().checked_sub(1)?);
+    let (tail_offset, _, _) = statements.get(tail_at).copied()?;
+    let tail_text = statements
+        .get(tail_at..)?
+        .iter()
+        .map(|(_, _, line)| *line)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tail_text = tail_text.as_str();
+    let statements: Vec<(usize, &str)> = statements
+        .iter()
+        .take(tail_at + 1)
+        .map(|(offset, _, line)| (*offset, *line))
+        .collect();
     // A tail that continues an unterminated line is a different expression.
     let previous = statements
         .len()
@@ -166,6 +192,26 @@ fn tail_flow(tail: &str, binding: &str) -> Option<ReturnFlowKind> {
     {
         return Some(ReturnFlowKind::RangeBound);
     }
+    if let Some((_, fields)) = struct_literal_fields(tail)
+        && fields.iter().filter(|(_, value)| *value == binding).count() == 1
+        && fields
+            .iter()
+            .all(|(_, value)| *value == binding || !contains_token(value, binding))
+    {
+        return Some(ReturnFlowKind::StructField);
+    }
+    if let Some(elements) = tuple_literal_elements(tail)
+        && elements
+            .iter()
+            .filter(|element| **element == binding)
+            .count()
+            == 1
+        && elements
+            .iter()
+            .all(|element| *element == binding || !contains_token(element, binding))
+    {
+        return Some(ReturnFlowKind::TupleElement);
+    }
     for method in ["get_unchecked", "get"] {
         let marker = format!(".{method}(");
         if let Some((base, rest)) = tail.split_once(marker.as_str())
@@ -177,6 +223,105 @@ fn tail_flow(tail: &str, binding: &str) -> Option<ReturnFlowKind> {
         }
     }
     None
+}
+
+/// The trimmed top-level elements of a tuple literal `(a, b, ..)` with two or
+/// more elements, read from masked text. A parenthesized single expression,
+/// a call `f(a, b)` and an unbalanced group are not tuple literals.
+pub(crate) fn tuple_literal_elements(text: &str) -> Option<Vec<&str>> {
+    let inner = text.trim().strip_prefix('(')?.strip_suffix(')')?;
+    let mut elements = Vec::new();
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (at, ch) in inner.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => {
+                elements.push(inner.get(start..at)?.trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let last = inner.get(start..)?.trim();
+    if !last.is_empty() {
+        elements.push(last);
+    }
+    (elements.len() >= 2 && elements.iter().all(|element| !element.is_empty())).then_some(elements)
+}
+
+/// The index of the statement line that opens a struct literal spanning the
+/// rest of the function block: the last line directly in the block, when it
+/// is not the last line and reads `Name {`.
+fn struct_tail_start(statements: &[(usize, bool, &str)]) -> Option<usize> {
+    let at = statements.iter().rposition(|(_, direct, _)| *direct)?;
+    let (_, _, line) = statements.get(at)?;
+    let name = line.strip_suffix('{')?.trim_end();
+    (at + 1 < statements.len() && is_type_name(name)).then_some(at)
+}
+
+/// The type name and `(field, value)` texts of a struct literal
+/// `Name { a: x, b }` read from masked text, a shorthand field's value being
+/// its own name. A path-qualified name, a functional update (`..base`), an
+/// empty literal and an unbalanced group are not read.
+pub(crate) fn struct_literal_fields(text: &str) -> Option<(&str, Vec<(&str, &str)>)> {
+    let (name, rest) = text.trim().split_once('{')?;
+    let name = name.trim_end();
+    if !is_type_name(name) {
+        return None;
+    }
+    let inner = rest.strip_suffix('}')?;
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (at, ch) in inner.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => {
+                parts.push(inner.get(start..at)?.trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let last = inner.get(start..)?.trim();
+    if !last.is_empty() {
+        parts.push(last);
+    }
+    let mut fields = Vec::with_capacity(parts.len());
+    for part in parts {
+        let (field, value) = match part.split_once(':') {
+            Some((field, value)) => (field.trim_end(), value.trim_start()),
+            None => (part, part),
+        };
+        if !is_field_name(field) || value.is_empty() || value.starts_with(':') {
+            return None;
+        }
+        fields.push((field, value));
+    }
+    (!fields.is_empty()).then_some((name, fields))
+}
+
+/// An unqualified type name as Rust code writes it: `Pair`, not `loop`,
+/// `unsafe` or `crate::Pair`.
+fn is_type_name(text: &str) -> bool {
+    text.starts_with(|ch: char| ch.is_ascii_uppercase())
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn is_field_name(text: &str) -> bool {
+    text.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn strip_unsafe_wrapper(tail: &str) -> &str {
@@ -202,120 +347,4 @@ fn contains_token(text: &str, token: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn resolve(body: &str, binding: &str, line_offset: usize) -> Option<ChangedBindingReturnFlow> {
-        resolve_changed_binding_return(binding, "INIT", body, 10, 10 + line_offset)
-    }
-
-    const FAMILY: &str = "pub fn family(sku: &str) -> &str {\n    let end = sku.find('-').unwrap_or(sku.len());\n    &sku[..end]\n}\n";
-
-    #[test]
-    fn a_range_bounded_slice_tail_is_a_return_flow() -> Result<(), String> {
-        let flow = resolve(FAMILY, "end", 1).ok_or("expected a return flow")?;
-        assert_eq!(flow.kind, ReturnFlowKind::RangeBound);
-        assert_eq!(flow.return_expression, "&sku[..end]");
-        assert_eq!(flow.return_line, 12);
-        Ok(())
-    }
-
-    #[test]
-    fn an_unsafe_get_unchecked_tail_is_a_return_flow() -> Result<(), String> {
-        let body = "pub fn family(sku: &str) -> &str {\n    let end = sku.find('-').unwrap_or(sku.len());\n    // SAFETY: in bounds.\n    unsafe { sku.get_unchecked(..end) }\n}\n";
-        let flow = resolve(body, "end", 1).ok_or("expected a return flow")?;
-        assert_eq!(flow.kind, ReturnFlowKind::RangeBound);
-        assert_eq!(flow.return_line, 13);
-        Ok(())
-    }
-
-    #[test]
-    fn the_bare_binding_tail_is_a_whole_flow() -> Result<(), String> {
-        let body = "fn f(x: Option<u32>) -> u32 {\n    let v = x.unwrap_or(7);\n    v\n}\n";
-        let flow = resolve(body, "v", 1).ok_or("expected a return flow")?;
-        assert_eq!(flow.kind, ReturnFlowKind::Whole);
-        Ok(())
-    }
-
-    #[test]
-    fn a_rebound_binding_is_not_a_return_flow() {
-        let body = "fn f(s: &str) -> &str {\n    let mut end = s.find('-').unwrap_or(s.len());\n    end = end.min(4);\n    &s[..end]\n}\n";
-        assert_eq!(resolve(body, "end", 1), None);
-    }
-
-    #[test]
-    fn a_shadowed_binding_is_not_a_return_flow() {
-        let body = "fn f(s: &str) -> &str {\n    let end = s.len();\n    let end = end.min(4);\n    &s[..end]\n}\n";
-        assert_eq!(resolve(body, "end", 1), None);
-    }
-
-    #[test]
-    fn a_computed_tail_is_not_a_return_flow() {
-        let body = "fn f(s: &str) -> usize {\n    let end = s.len();\n    end + 1\n}\n";
-        assert_eq!(resolve(body, "end", 1), None);
-    }
-
-    #[test]
-    fn an_intervening_use_or_early_exit_is_not_a_return_flow() {
-        let used =
-            "fn f(s: &str) -> &str {\n    let end = s.len();\n    log(end);\n    &s[..end]\n}\n";
-        assert_eq!(resolve(used, "end", 1), None);
-        let early = "fn f(s: &str) -> Option<&str> {\n    let end = s.len();\n    let t = s.get(..2)?;\n    Some(&s[..end])\n}\n";
-        assert_eq!(resolve(early, "end", 1), None);
-    }
-
-    #[test]
-    fn a_let_inside_a_nested_block_is_not_a_return_flow() {
-        let body = "fn f(s: &str, b: bool) -> &str {\n    if b {\n        let end = s.len();\n        return &s[..end];\n    }\n    s\n}\n";
-        assert_eq!(resolve(body, "end", 2), None);
-    }
-
-    #[test]
-    fn an_unterminated_previous_line_makes_the_tail_a_different_expression() {
-        let body = "fn f(s: &str, base: usize) -> usize {\n    let end = s.len();\n    base +\n    end\n}\n";
-        assert_eq!(resolve(body, "end", 1), None);
-        let slice = "fn f(s: &str, p: &str) -> String {\n    let end = s.len();\n    p.to_string() +\n    &s[..end]\n}\n";
-        assert_eq!(resolve(slice, "end", 1), None);
-    }
-
-    #[test]
-    fn each_early_exit_form_blocks_the_flow() {
-        for exit in ["return;", "let _t = s.get(..1)?;", "loop { break; }"] {
-            let body = format!(
-                "fn f(s: &str) -> &str {{\n    let end = s.len();\n    {exit}\n    &s[..end]\n}}\n"
-            );
-            assert_eq!(resolve(&body, "end", 1), None, "{exit}");
-        }
-    }
-
-    #[test]
-    fn a_start_bound_and_get_tail_are_range_bound_flows() -> Result<(), String> {
-        let start = "fn f(s: &str) -> &str {\n    let n = s.len();\n    &s[n..]\n}\n";
-        assert_eq!(
-            resolve(start, "n", 1).ok_or("start")?.kind,
-            ReturnFlowKind::RangeBound
-        );
-        let get = "fn f(s: &str) -> Option<&str> {\n    let n = s.len();\n    s.get(..n)\n}\n";
-        assert_eq!(
-            resolve(get, "n", 1).ok_or("get")?.kind,
-            ReturnFlowKind::RangeBound
-        );
-        for bad in ["&s[..=n]", "&s[a..n]", "&other(s)[..n]", "&s[..n2]"] {
-            let body = format!("fn f(s: &str) -> &str {{\n    let n = s.len();\n    {bad}\n}}\n");
-            assert_eq!(resolve(&body, "n", 1), None, "{bad}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn the_changed_line_must_be_the_let() {
-        assert_eq!(resolve(FAMILY, "end", 2), None);
-    }
-
-    #[test]
-    fn a_semicolon_inside_a_literal_is_not_a_second_statement() {
-        assert!(is_single_statement("choice.unwrap_or(';')"));
-        assert!(is_single_statement("choice.unwrap_or(\";\") // a; b"));
-        assert!(!is_single_statement("s.len(); let end = end.min(4)"));
-    }
-}
+mod tests;

@@ -43,13 +43,19 @@
 //! often a call whose arguments the expectation observes (and a `Medium`
 //! mock never credits `exposed` alone). `Predicate` is also
 //! `classify_probe_shape`'s fallback for unrecognized lines, guards raises
-//! and calls as often as values, and so admits every observer.
+//! and calls as often as values, and so admits every observer. One reading
+//! narrows that: when the classifier has the owner source and nothing from
+//! the changed statement to the end of its function can raise
+//! (`later_raise.rs`, #17974), an exception observer pins a raise that ended
+//! the call earlier and is not applicable.
 //!
 //! An `UnknownCustomHelper` is applicable to every family but carries
 //! `Unknown` strength, so it is selected only when nothing graded applies; it
 //! is never credited as evidence, and the test's #5571 admission state stays
 //! the authority on whether the test asserts at all.
 
+use super::caplog_text::is_message_only_log_call_edit;
+use super::later_raise::no_raise_can_follow;
 use super::sink_alignment::{
     dict_changed_keys_and_values, oracle_is_pure_len_aggregate,
     oracle_observes_changed_dict_element, oracle_text_observes_token,
@@ -67,6 +73,14 @@ pub(super) struct PythonAssertionFocus {
     /// `ErrorPath` change there alters what the handler does — often the value
     /// it returns — so normal-value, mock and output observers apply too.
     error_handler_line: bool,
+    /// The edit only rewrites a logging call's message or level
+    /// (`caplog_text::is_message_only_log_call_edit`, #15250). A value
+    /// assertion on the owner's result cannot notice it, however exact.
+    message_only_log_call: bool,
+    /// Nothing from the changed statement to the end of its function can
+    /// raise (`later_raise::no_raise_can_follow`, #17974), so an exception
+    /// observer pins a raise that ends the call before the changed line.
+    no_raise_follows: bool,
 }
 
 /// The field a `FieldConstruction` change writes, when the changed line names
@@ -97,11 +111,24 @@ impl PythonAssertionFocus {
             .flatten();
         let error_handler_line =
             matches!(family, ProbeFamily::ErrorPath) && is_error_handler_line(line_text);
+        let message_only_log_call = is_message_only_log_call_edit(old_line_text, line_text);
         Self {
             family,
             changed_field,
             error_handler_line,
+            message_only_log_call,
+            no_raise_follows: false,
         }
+    }
+
+    /// Reads the owner source around the changed `line`: when no raise can
+    /// follow the changed statement inside its function, an exception
+    /// observer is not applicable to this change (#17974). Without a source
+    /// the focus is unchanged.
+    pub(super) fn with_owner_source(mut self, owner_source: Option<&str>, line: usize) -> Self {
+        self.no_raise_follows = !self.error_handler_line
+            && owner_source.is_some_and(|source| no_raise_can_follow(source, line));
+        self
     }
 
     #[cfg(test)]
@@ -110,6 +137,8 @@ impl PythonAssertionFocus {
             family,
             changed_field: None,
             error_handler_line: false,
+            message_only_log_call: false,
+            no_raise_follows: false,
         }
     }
 
@@ -121,7 +150,32 @@ impl PythonAssertionFocus {
     /// filter). Static-limit suppression reads the selection built on this
     /// filter, so a wrong-family strong assertion never hides a limit.
     pub(super) fn admits(&self, assertion: &PythonAssertion) -> bool {
+        // A result pin passes on both versions of a logging-only edit, direct
+        // (`f(5) is False`) or bound (`r = f(5)`, `assert r is False`), and so
+        // does an exact compare of a captured-log alias (`msgs == [...]`), which
+        // the caplog evaluation does not read. An assertion whose text also
+        // reads `caplog` stays applicable so the caplog evaluation and its
+        // limits see it; a result-pin gate beside that read abstains
+        // (`static_limits`, #15250).
+        if self.message_only_log_call
+            && !assertion.text.contains("caplog")
+            && is_result_pin_shape(assertion.oracle_shape)
+        {
+            return false;
+        }
+        // An exception pin on a raise that ends the call before the changed
+        // statement runs cannot observe it (#17974).
+        if self.no_raise_follows && assertion.oracle_shape == PythonOracleShape::ExceptionAssertion
+        {
+            return false;
+        }
         self.error_handler_line || shape_matches_family(assertion.oracle_shape, &self.family)
+    }
+
+    /// Whether this change only adds or rewrites a logging call, so a pin on
+    /// the owner's result cannot observe it (#15250).
+    pub(super) fn withholds_result_pins(&self) -> bool {
+        self.message_only_log_call
     }
 
     /// Sink relevance: 0 for a sibling-field observer, 1 otherwise.
@@ -182,19 +236,24 @@ fn changed_field(line_text: &str, old_line_text: Option<&str>) -> Option<PythonC
     Some(PythonChangedField::DictElements { keys, values })
 }
 
+/// The shapes that pin a value or a raise rather than read emitted output.
+pub(super) fn is_result_pin_shape(shape: PythonOracleShape) -> bool {
+    matches!(
+        shape,
+        PythonOracleShape::ExactAssertion
+            | PythonOracleShape::FieldAssertion
+            | PythonOracleShape::StatusCodeAssertion
+            | PythonOracleShape::ExceptionAssertion
+    )
+}
+
 /// Whether an assertion of `shape` can observe a change of `family`.
 fn shape_matches_family(shape: PythonOracleShape, family: &ProbeFamily) -> bool {
     use PythonOracleShape as Shape;
     match family {
-        // An error path is observed by the raised exception or its visible
-        // effect (status code, captured output); a normal-value observer
-        // never triggers the changed raise. (Handler lines are admitted
-        // wholesale in `admits`.) A field assertion on a captured exception
-        // (`with pytest.raises(E) as excinfo:` then `assert
-        // excinfo.value.code == 3`) is not recognized here: telling it from a
-        // normal-value field assertion needs the `as` binding, which the
-        // assertion inventory does not carry, so it stays a value observer
-        // and fails closed for a changed raise.
+        // ErrorPath admits exception observers including a field read on a
+        // captured exception (`with pytest.raises(E) as excinfo:` then
+        // `assert excinfo.value.code == 3`, #6910 item 4).
         ProbeFamily::ErrorPath => matches!(
             shape,
             Shape::ExceptionAssertion

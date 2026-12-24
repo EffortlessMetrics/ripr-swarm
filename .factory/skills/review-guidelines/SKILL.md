@@ -193,7 +193,7 @@ For user-visible human output, JSON output, GitHub annotations, context packets,
 
 ### Architecture
 
-The public package shape should remain:
+The user-facing product package shape remains:
 
 ```text
 Package: ripr
@@ -202,14 +202,20 @@ Library: ripr
 Automation: xtask, unpublished
 ```
 
-Do not recommend splitting into `ripr-core`, `ripr-cli`, `ripr-lsp`, `ripr-engine`, or similar unless the PR explicitly establishes a real external contract.
+ADR 0027 permits internal support crates such as `ripr-contract` to publish in
+lockstep for measured compiler-unit needs, with their established `ripr::`
+re-exports and no separate product API. Unpublished `repo-policy` is the bounded
+automation exception described in the provider roots. Do not recommend
+`ripr-core`, `ripr-cli`, `ripr-lsp`, `ripr-engine`, or similar product splits
+without a real external contract; the support exception is not a general split
+licence.
 
 Check internal seam ownership:
 
 * `domain`: exposure concepts, probes, RIPR evidence, oracle strength, classifications.
 * `app`: orchestration and public library API.
 * `analysis`: diff loading, syntax indexing, facts, probes, classification.
-* `output`: human, JSON, GitHub, future SARIF rendering.
+* `output`: human, JSON, GitHub, SARIF rendering.
 * `cli`: command adapter.
 * `lsp`: editor protocol adapter.
 * `agent`: bounded repair-loop command production and provenance.
@@ -280,12 +286,20 @@ For crate, binary, extension, server binary, badge, or marketplace changes:
 * check server binary/version consistency;
 * check docs and badge policy where relevant.
 
-Expected validation may include:
+From the source root, inspect the package file inventory and run the existing
+release rehearsal as appropriate:
 
 ```bash
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 ```
+
+The first command lists source-package contents; it is not release qualification.
+The rehearsal builds the publish stage and packages from it. Release evidence and
+any separately authorized publication use that retained stage under
+[RELEASE.md](../../../docs/RELEASE.md) and
+[RELEASE_TRANSACTION.md](../../../docs/RELEASE_TRANSACTION.md). A plain checkout
+`cargo publish --dry-run` does not establish the staged release claim.
 
 ## Validation commands
 
@@ -310,10 +324,13 @@ cargo xtask receipts
 cargo xtask receipts check
 ```
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 Direct Rust checks:
 
 ```bash
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -517,11 +534,15 @@ Before merging a PR:
 3. Inspect available current-head checks and review evidence. A forbidden settings
    read is not a blanket block or reason to seek broader access. A failure to read
    ordinary PR/check evidence is a separate unknown; do not declare it passed.
-   The normal merge endpoint enforces applicable requirements.
-4. Only after substantive exact-head `REVIEW_READY`, addressed threads and
-   required proof, use normal protected squash merge:
-   ```bash
-   gh pr merge <PR> --squash --match-head-commit <reviewed-head-sha>
-   ```
-   Do not use an admin bypass. Special history-preserving source-integration
-   transactions follow their own governing issue, not this ordinary PR route.
+   Preserve the existing required checks and native enforcement.
+4. After current-head required qualification is green, substantive exact-head
+   `REVIEW_READY` admits, and all findings/threads are addressed, enqueue that
+   exact head through the installed [native queue interface](../../../docs/MERGE_FLOW.md#enqueue-interface).
+   The permitted auto-merge call is an immediate enqueue of an already-green,
+   reviewed head, never an armed wait. Direct expected-head squash and the
+   historical guarded-merge helper are refused routes.
+5. Inspect the actual merge-group subject and its required qualification, then
+   verify the protected queue-driven landing and resulting repository object.
+   PR success does not establish future group proof or landing. Do not use an
+   admin bypass. Special history-preserving source-integration transactions
+   follow their own governing issue, not this ordinary PR route.

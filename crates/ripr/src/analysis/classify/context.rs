@@ -6,6 +6,7 @@ use crate::domain::{Probe, RelationReason};
 
 pub(in crate::analysis) struct ProbeContext<'a> {
     pub propagation_origin: Option<&'a crate::analysis::diff::ChangedLine>,
+    pub whole_function_arm: Option<crate::analysis::probes::WholeFunctionArm>,
     pub probe: &'a Probe,
     pub owner_fn: Option<&'a FunctionSummary>,
     /// Related tests paired with their relation reason so `reveal_evidence`
@@ -32,6 +33,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Run-scoped per-(test, owner) value facts, attached by the
     /// classifier; `None` (unit-test contexts) computes them per probe.
     pub test_value_facts: Option<&'a TestValueFacts>,
+    /// Run-scoped per-(test, owner) refusal and cfg-gate computations.
+    pub refusal_memo: super::RefusalMemo,
     /// Workspace expansion facts shared across probes against this immutable index.
     pub implicit_expansion: Option<&'a super::ImplicitExpansionMemo>,
     /// Run-scoped private assertion context, shared across all probes.
@@ -57,13 +60,93 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// RIPR-SPEC-0096: what evaluating a changed `let` returned unmodified
     /// showed; `None` when any part was unreadable.
     pub binding_return_flow: Option<super::BindingReturnFlow>,
+    /// #14852: the owner's whole-body constant tail replaced a different
+    /// whole-body constant tail on the base side; `None` when any part of
+    /// that reading failed.
+    pub constant_tail_change: Option<super::ConstantTailChange>,
+    /// #14936: the removed-only probe is a deleted early-return guard whose
+    /// constant equals the candidate owner's whole-body constant tail, so no
+    /// pin on the owner's return discriminates it. Only withholds credit.
+    pub deleted_guard_agreement: Option<super::DeletedGuardAgreement>,
+    /// #15104: a test may run some other function in place of the owner (a
+    /// `cfg` gate on it, its enclosing items, file or module chain, or a
+    /// same-path `cfg` twin), read by the shared base-owner gate decision
+    /// ([`crate::analysis::diff::owner_may_be_swapped`]). The legacy
+    /// whole-body constant-tail edge then claims no direct return, and no
+    /// sink (including the #13037 bare-name tail sink) credits propagation.
+    pub owner_may_be_swapped: bool,
+    /// #16041: the only reach-establishing relations are tests that run the
+    /// owner through a generic entry's trait dispatch. No hop is shown to
+    /// hand the owner's result to the asserted value, so propagation abstains.
+    pub generic_dispatch_only_reach: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
     /// stop reason and withholds a ruled-out reach (`no_static_path`) as
     /// `static_unknown`; never promotes.
     pub compile_time_guarded: bool,
+    /// #15933: the changed line, with no owner function, is an added line
+    /// inside a `compile_error!` invocation of the new file (its message
+    /// line when split). Selects the `compile_time_invariant` stop reason
+    /// only; no stage or class changes.
+    pub in_compile_error: bool,
+    /// #14815: the owner's whole one-line tail gained or lost one prefix
+    /// `-`/`!` on a returned parameter, with the base-side owner the diff
+    /// establishes. Gives the change a return-value sink and decides its
+    /// infection; `None` keeps the ordinary reading.
+    pub unary_tail: Option<super::UnaryTailChange>,
+    /// #14816: one `if` condition replaced by a literal `true`/`false`,
+    /// with the base-side owner the diff establishes. Decides the
+    /// predicate's infection by folding both versions; `None` keeps the
+    /// ordinary reading.
+    pub literal_condition: Option<super::LiteralConditionChange>,
+    /// The verified one-line baseline when all asserted inputs agree (#15272)
+    /// or the two literal count ranges themselves are equal (#18534).
+    pub owner_baseline: Option<super::OwnerBaseline>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
+    /// #14387: the diff's old text of the probe's line when that line is the
+    /// owner's only changed line (one replaced line, nothing else added or
+    /// removed inside the owner). `None` when the diff is not at hand or
+    /// changes the owner elsewhere.
+    pub owner_sole_change: Option<String>,
+    /// #19067: the probe the activation stage reads a moved comparison
+    /// threshold's boundary from, when [`Self::owner_sole_change`] differs
+    /// from the new line in the threshold alone. `None` keeps
+    /// [`Self::probe`].
+    pub moved_threshold_probe: Option<Probe>,
+    /// #17347: the new-side lines the diff adds or removes in the probe's
+    /// file. `None` when the diff is not at hand.
+    pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// #19190: the owner's text before the diff up to the probe's line, rebuilt
+    /// by putting each added line there back to the removed line it replaces;
+    /// later lines keep their new text. `None` when the diff is not at hand,
+    /// the probe's line is the owner's only change, or that prefix has an
+    /// added line with no positional replacement or a removed line that
+    /// replaces nothing, so its old text is not shown.
+    pub owner_old_body: Option<String>,
+    /// #19572: no diff line after the probe's field line changed inside the
+    /// owner, so the rebuilt old owner's suffix matches the new one.
+    pub owner_suffix_unchanged: bool,
+    pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
+    /// #13037: the probe's return sink comes from the bare-name tail rule
+    /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
+    /// the owner without the tail line being the owner's only change
+    /// ([`Self::owner_sole_change`]). That rule reads only the new-side
+    /// owner, so an old owner that held more (a deleted early return) may
+    /// have returned the pinned value too; no direct return completes. A new
+    /// owner (nothing removed inside it) has no old return to agree with.
+    pub bare_name_tail_unpaired: bool,
+    /// #15274 (#17301 review 7491260436): the diff removes lines inside the
+    /// owner and the probe's line is not the owner's only change
+    /// ([`Self::owner_sole_change`]). An error-variant pin reads only the
+    /// new owner, so a removed arm or early return may have built the pinned
+    /// error at the test's input too.
+    pub owner_removes_unpaired: bool,
+    /// #20124 review: the owner file's source and every line the diff
+    /// removes from it hold only attributes that rewrite no function body
+    /// ([`super::attributes_inert`]), so a float literal the owner returns
+    /// is the value a call returns in both versions.
+    pub owner_file_attributes_inert: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -77,6 +160,7 @@ impl<'a> ProbeContext<'a> {
     ) -> Self {
         Self {
             propagation_origin: None,
+            whole_function_arm: None,
             probe,
             owner_fn,
             related_tests,
@@ -86,6 +170,7 @@ impl<'a> ProbeContext<'a> {
             workspace_complete,
             file_use_statements: None,
             test_value_facts: None,
+            refusal_memo: super::RefusalMemo::default(),
             owner_pin_syntax: None,
             implicit_expansion: None,
             unseen_reach_names: None,
@@ -95,10 +180,34 @@ impl<'a> ProbeContext<'a> {
             const_readers: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
+            constant_tail_change: None,
+            deleted_guard_agreement: None,
+            owner_may_be_swapped: false,
+            generic_dispatch_only_reach: false,
             compile_time_guarded: false,
+            in_compile_error: false,
+            unary_tail: None,
+            literal_condition: None,
+            owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
+            owner_sole_change: None,
+            moved_threshold_probe: None,
+            owner_file_changed_lines: None,
+            owner_old_body: None,
+            owner_suffix_unchanged: false,
+            byte_peek_change: None,
+            bare_name_tail_unpaired: false,
+            owner_removes_unpaired: false,
+            owner_file_attributes_inert: false,
         }
+    }
+
+    /// The probe the activation stage reads the changed boundary from:
+    /// [`Self::moved_threshold_probe`] when the edit moved a threshold,
+    /// otherwise [`Self::probe`].
+    pub(in crate::analysis) fn boundary_probe(&self) -> &Probe {
+        self.moved_threshold_probe.as_ref().unwrap_or(self.probe)
     }
 
     /// Share one classification run's per-file `use` scan across probes.
@@ -138,6 +247,16 @@ impl<'a> ProbeContext<'a> {
         match self.unseen_reach_names {
             Some(names) => names.may_reach_unseen(owner),
             None => super::owner_may_be_reached_unseen(owner, self.index),
+        }
+    }
+
+    pub(in crate::analysis) fn owner_runs_through_language_dispatch(
+        &self,
+        owner: &FunctionSummary,
+    ) -> bool {
+        match self.unseen_reach_names {
+            Some(names) => names.runs_through_language_dispatch(owner),
+            None => super::owner_runs_through_language_dispatch(owner, self.index),
         }
     }
 
@@ -182,7 +301,8 @@ impl<'a> ProbeContext<'a> {
     /// Whether the related test file `file` (indexed source `source`)
     /// imports `callee` from a foreign path; see
     /// `use_statements_import_foreign_callee_name`. Uses the run-scoped scan when
-    /// the classifier attached one.
+    /// the classifier attached one, else the index's own, so a context built
+    /// per seam still scans each test file once (#8664).
     pub(in crate::analysis) fn test_file_imports_foreign_callee_name(
         &self,
         file: &std::path::Path,
@@ -190,53 +310,45 @@ impl<'a> ProbeContext<'a> {
         callee: &str,
     ) -> bool {
         let names = self.own_crate_names(file, callee);
-        let local = FileUseStatements::default();
-        let memo = self.file_use_statements.unwrap_or(&local);
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
         // #7985: a macro in the test file that may define an item of the
         // name rebinds it just as a foreign import does.
         memo.imports_foreign_callee_name(file, source, callee, &names)
-            || memo.macro_may_define_callee_name(file, source, callee)
+            || memo.macro_may_define_callee_name(
+                file,
+                source,
+                callee,
+                self.generated_owner_invocation(file, source, callee),
+            )
     }
 
-    /// Crate names whose imports bind the owner for a test in `file`: the
-    /// root manifest's `package_names`, plus the names under which the
-    /// test's crate imports the owner's workspace-member library, read from
-    /// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+    /// The start of the owner-macro invocation in `file` that generates the
+    /// owner named `callee` (RIPR-SPEC-0197, #9478), so the #7985 gate does
+    /// not read the owner's own definition site as a rival definer. Only a
+    /// one-line owner in the same file can be generated; anything else, or
+    /// an invocation that is not the bounded owner-macro shape, reads `None`
+    /// and every macro still counts.
+    fn generated_owner_invocation(
+        &self,
+        file: &std::path::Path,
+        source: &str,
+        callee: &str,
+    ) -> Option<u32> {
+        let owner = self.owner_fn?;
+        if owner.name != callee || owner.file != file || owner.start_line != owner.end_line {
+            return None;
+        }
+        crate::analysis::syntax::generated_owner_invocation_start(source, owner.start_line, callee)
+    }
+
     fn own_crate_names(
         &self,
         file: &std::path::Path,
         callee: &str,
     ) -> std::borrow::Cow<'_, std::collections::BTreeSet<String>> {
-        // The owner's crate root from module composition, so a `src/` module
-        // of a binary target is never taken for the library.
-        let owner_root = self.owner_fn.and_then(|owner| {
-            super::owner_pin::target_root(&owner.file, self.index, &Default::default())
-        });
-        let Some(owner_root) = owner_root else {
-            return if self.owner_fn.is_some() {
-                std::borrow::Cow::Owned(Default::default())
-            } else {
-                std::borrow::Cow::Borrowed(&self.index.package_names)
-            };
-        };
-        let member = self.index.member_crates.import_names(file, &owner_root);
-        // A `pub use` of a foreign item under the callee's name means the
-        // import may bind that item instead of the owner.
-        if member
-            .iter()
-            .all(|name| self.index.package_names.contains(name))
-            || self
-                .index
-                .member_crates
-                .may_export_foreign(&owner_root, callee, || {
-                    super::owner_pin::library_may_export_other(self.index, &owner_root, callee)
-                })
-        {
-            return std::borrow::Cow::Borrowed(&self.index.package_names);
-        }
-        let mut names = self.index.package_names.clone();
-        names.extend(member);
-        std::borrow::Cow::Owned(names)
+        owner_import_crate_names(self.index, self.owner_fn, file, callee)
     }
 
     /// Borrow just the `TestSummary` references for callers that don't need
@@ -246,32 +358,43 @@ impl<'a> ProbeContext<'a> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation};
-    use std::path::PathBuf;
-
-    #[test]
-    fn probe_context_carries_probe_owner_and_related_tests() {
-        let probe = Probe {
-            id: ProbeId("probe:test".to_string()),
-            location: SourceLocation::new(PathBuf::from("src/lib.rs"), 1, 1),
-            owner: None,
-            family: ProbeFamily::StaticUnknown,
-            delta: DeltaKind::Unknown,
-            before: None,
-            after: Some("let value = total;".to_string()),
-            expression: "let value = total;".to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
+/// Crate names whose imports bind the owner for a test in `file`: the
+/// root manifest's `package_names`, plus the names under which the
+/// test's crate imports the owner's workspace-member library, read from
+/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+pub(in crate::analysis) fn owner_import_crate_names<'i>(
+    index: &'i RustIndex,
+    owner_fn: Option<&FunctionSummary>,
+    file: &std::path::Path,
+    callee: &str,
+) -> std::borrow::Cow<'i, std::collections::BTreeSet<String>> {
+    // The owner's crate root from module composition, so a `src/` module
+    // of a binary target is never taken for the library.
+    let owner_root = owner_fn
+        .and_then(|owner| super::owner_pin::target_root(&owner.file, index, &Default::default()));
+    let Some(owner_root) = owner_root else {
+        return if owner_fn.is_some() {
+            std::borrow::Cow::Owned(Default::default())
+        } else {
+            std::borrow::Cow::Borrowed(&index.package_names)
         };
-
-        let index = RustIndex::default();
-        let context = ProbeContext::new(&probe, None, Vec::new(), false, &index, false);
-
-        assert_eq!(context.probe.id.0, "probe:test");
-        assert!(context.owner_fn.is_none());
-        assert!(context.related_tests.is_empty());
+    };
+    let member = index.member_crates.import_names(file, &owner_root);
+    // A `pub use` of a foreign item under the callee's name means the
+    // import may bind that item instead of the owner.
+    if member.iter().all(|name| index.package_names.contains(name))
+        || index
+            .member_crates
+            .may_export_foreign(&owner_root, callee, || {
+                super::owner_pin::library_may_export_other(index, &owner_root, callee)
+            })
+    {
+        return std::borrow::Cow::Borrowed(&index.package_names);
     }
+    let mut names = index.package_names.clone();
+    names.extend(member);
+    std::borrow::Cow::Owned(names)
 }
+
+#[cfg(test)]
+mod tests;

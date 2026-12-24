@@ -10,10 +10,14 @@
 
 use super::*;
 
+mod digest_delta;
 mod partial_analysis;
+mod pre_label;
+pub(crate) use pre_label::{check_preflight_composition, preflight_base};
 #[cfg(test)]
 mod python_coarse_tests;
 mod repo_seam_reports;
+pub(crate) use repo_seam_reports::recapture_report as recapture_honesty_report;
 mod report_cache_schema;
 
 pub(crate) const EVIDENCE_PROMOTION_HONESTY_CORPUS: &str =
@@ -282,6 +286,9 @@ pub(crate) enum EvidencePromotionSemanticAssertion {
         detail: ExpectedRepairPacketDetail,
     },
     MustNotHaveContradictoryPacketMessaging,
+    UnobservedReviewCard {
+        seam_id: String,
+    },
     ExpectedOracle {
         kind: String,
         strength: String,
@@ -800,6 +807,11 @@ fn evidence_promotion_parse_assertion(
             kind: evidence_promotion_required_assertion_string(case_id, index, assertion, "kind")?,
             strength: evidence_promotion_required_assertion_string(
                 case_id, index, assertion, "strength",
+            )?,
+        }),
+        "unobserved_review_card" => Ok(EvidencePromotionSemanticAssertion::UnobservedReviewCard {
+            seam_id: evidence_promotion_required_assertion_string(
+                case_id, index, assertion, "seam_id",
             )?,
         }),
         "expected_related_test" => {
@@ -1694,6 +1706,22 @@ pub(crate) fn evidence_promotion_semantic_violations_scoped(
                     }
                 }
             }
+            EvidencePromotionSemanticAssertion::UnobservedReviewCard { seam_id } => {
+                let mut cards = ["comments", "summary_only"]
+                    .into_iter()
+                    .filter_map(|lane| check_json.get(lane).and_then(Value::as_array))
+                    .flatten()
+                    .filter(|card| card.get("seam_id").and_then(Value::as_str) == Some(seam_id));
+                let honest = cards.next().is_some_and(|card| {
+                    card.get("oracle_kind").and_then(Value::as_str) == Some("unknown")
+                        && card.get("oracle_strength").and_then(Value::as_str) == Some("none")
+                        && card.pointer("/suggested_test/near_test") == Some(&Value::Null)
+                        && card.pointer("/suggested_test/related_test") == Some(&Value::Null)
+                });
+                if !honest || cards.next().is_some() {
+                    violations.push(format!("{case_label}: expected exactly one unobserved review card for {seam_id} with unknown/none and null test suggestions"));
+                }
+            }
             EvidencePromotionSemanticAssertion::ExpectedRepoSeamLimitation {
                 owner,
                 expression,
@@ -1720,16 +1748,7 @@ pub(crate) fn evidence_promotion_semantic_violations_scoped(
                     ));
                     continue;
                 };
-                let matched: Vec<&Value> = seams
-                    .iter()
-                    .filter(|seam| {
-                        seam.get("owner").and_then(Value::as_str) == Some(owner.as_str())
-                            && seam
-                                .get("expression")
-                                .and_then(Value::as_str)
-                                .is_some_and(|text| text.contains(expression.as_str()))
-                    })
-                    .collect();
+                let matched = repo_seam_reports::seams_selected_by(seams, owner, expression);
                 if matched.is_empty() {
                     violations.push(format!(
                         "{case_label}: `expected_repo_seam_grip` matched no seam with owner \
@@ -1779,16 +1798,7 @@ pub(crate) fn evidence_promotion_semantic_violations_scoped(
                     ));
                     continue;
                 };
-                let matched: Vec<&Value> = seams
-                    .iter()
-                    .filter(|seam| {
-                        seam.get("owner").and_then(Value::as_str) == Some(owner.as_str())
-                            && seam
-                                .get("expression")
-                                .and_then(Value::as_str)
-                                .is_some_and(|text| text.contains(expression.as_str()))
-                    })
-                    .collect();
+                let matched = repo_seam_reports::seams_selected_by(seams, owner, expression);
                 if matched.is_empty() {
                     violations.push(format!(
                         "{case_label}: `expected_repo_seam_related_test` matched no seam with \
@@ -3348,6 +3358,26 @@ fn evidence_promotion_missing_human_oracle_projection_paths(
     expected_kind: &str,
     expected_strength: &str,
 ) -> Vec<String> {
+    // A name-only test may have an exact assertion on a different owner.
+    // The full report keeps that row's grade in Evidence and names the
+    // finding's absent oracle separately in Weakness.
+    if expected_kind == "unknown"
+        && expected_strength == "none"
+        && human_text.split("\n\n").any(|section| {
+            let mut lines = section.lines();
+            lines.next() == Some("Weakness")
+                && lines.any(|line| {
+                    line == "  - No relevant oracle was detected"
+                        || line
+                            .strip_prefix("  - Only heuristic TypeScript test links were found for `")
+                            .and_then(|rest| rest.strip_suffix("`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion"))
+                            .is_some_and(|owner| !owner.is_empty() && !owner.contains('`'))
+                })
+        })
+    {
+        return Vec::new();
+    }
+
     if human_text.lines().any(|line| {
         evidence_promotion_human_oracle_line_matches(line, expected_kind, expected_strength)
     }) {
@@ -3381,18 +3411,21 @@ pub(crate) fn evidence_promotion_human_oracle_line_matches(
             format!("{expected_strength} {kind_label} oracle:")
         };
         for (separator, _) in related_test.match_indices(" uses ") {
-            let Some((location, test_name)) = related_test[..separator].rsplit_once(' ') else {
-                continue;
-            };
-            let Some((path, line)) = location.rsplit_once(':') else {
-                continue;
-            };
-            if path.is_empty()
-                || line.is_empty()
-                || !line.bytes().all(|byte| byte.is_ascii_digit())
-                || test_name.is_empty()
-                || test_name.chars().any(char::is_whitespace)
-            {
+            // JavaScript and TypeScript test names can hold spaces
+            // (`escaped receiver`), and paths can too, so the location is the
+            // first prefix that ends in `<path>:<line>` and the name is the rest.
+            let head = &related_test[..separator];
+            let parsed = head.match_indices(' ').find_map(|(space, _)| {
+                let (location, test_name) = (&head[..space], &head[space + 1..]);
+                let (path, line) = location.rsplit_once(':')?;
+                (!path.is_empty()
+                    && !line.is_empty()
+                    && line.bytes().all(|byte| byte.is_ascii_digit())
+                    && !test_name.trim().is_empty()
+                    && test_name.trim() == test_name)
+                    .then_some(())
+            });
+            if parsed.is_none() {
                 continue;
             }
             let phrase = &related_test[separator + " uses ".len()..];
@@ -3696,6 +3729,15 @@ fn evidence_promotion_report_reads_clean(check_json: &Value, findings: &[Value])
         return false;
     }
     if evidence_promotion_discloses_no_scope(check_json) {
+        return false;
+    }
+    // A partial outcome names its own limitations (#15877: a changed file no
+    // Cargo target compiles), so it is not a clean result either.
+    if check_json
+        .pointer("/analysis_outcome/outcome/limitations")
+        .and_then(Value::as_array)
+        .is_some_and(|limitations| !limitations.is_empty())
+    {
         return false;
     }
     if check_json
@@ -4295,6 +4337,21 @@ fn write_evidence_promotion_corpus_summary_report(
 }
 
 pub(crate) fn check_evidence_promotion_honesty(args: &[String]) -> Result<(), String> {
+    if args == ["--producer-schemas"] {
+        let mut violations = Vec::new();
+        repo_seam_reports::check_report_digests(&mut violations)?;
+        report_cache_schema::check_report_cache_schemas(&mut violations, true)?;
+        if !violations.is_empty() {
+            return Err(violations.join("\n"));
+        }
+        println!("pass: report digests, cache generation pins, and producer schemas agree");
+        return Ok(());
+    }
+    if let Some((flag, rest)) = args.split_first()
+        && flag == "--pre-label"
+    {
+        return pre_label::check(Path::new("."), rest);
+    }
     let options = parse_evidence_promotion_honesty_args(args)?;
     let corpus_path = Path::new(EVIDENCE_PROMOTION_HONESTY_CORPUS);
     let mut pure_violations = Vec::new();
@@ -4306,7 +4363,7 @@ pub(crate) fn check_evidence_promotion_honesty(args: &[String]) -> Result<(), St
     repo_seam_reports::check_report_digests(&mut pure_violations)?;
     // A capture must also record the analyzer's current cache generation,
     // or be pinned older with a reason (#12293).
-    report_cache_schema::check_report_cache_schemas(&mut pure_violations)?;
+    report_cache_schema::check_report_cache_schemas(&mut pure_violations, false)?;
     let mut external_runs = Vec::new();
     if options.run_pinned_external {
         external_runs = run_evidence_promotion_pinned_external_cases(corpus_path, &options)?;
@@ -4329,7 +4386,7 @@ pub(crate) fn check_evidence_promotion_honesty(args: &[String]) -> Result<(), St
     };
     ensure_reports_dir()?;
     let mut body = format!(
-        "# check-evidence-promotion-honesty\n\nStatus: {}\n\n",
+        "# check-evidence-promotion-honesty\n\nStatus: {}\n\nProducer schema verification: opt in with `--producer-schemas`.\n\n",
         if violations.is_empty() {
             "pass"
         } else {
@@ -4562,6 +4619,57 @@ fn evidence_promotion_non_empty_string_field<'a>(case: &'a Value, field: &str) -
     case.get(field)
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
+}
+
+/// Languages a finding can carry, via its probe owner prefix, its probe
+/// file extension, or the report's changed-files-by-language summary. A
+/// corpus `language` label that is none of these is a mislabel: the case
+/// would be counted and parity-checked under the wrong language.
+fn evidence_promotion_finding_languages(check_json: &Value) -> std::collections::BTreeSet<String> {
+    const KNOWN: [&str; 5] = ["rust", "python", "typescript", "javascript", "perl"];
+    let mut languages = std::collections::BTreeSet::new();
+    if let Some(entries) = check_json
+        .get("summary")
+        .and_then(|s| s.get("changed_files_by_language"))
+        .and_then(Value::as_array)
+    {
+        for entry in entries {
+            if entry.get("files").and_then(Value::as_u64).unwrap_or(0) > 0
+                && let Some(language) = entry.get("language").and_then(Value::as_str)
+            {
+                languages.insert(language.to_string());
+            }
+        }
+    }
+    if let Some(findings) = check_json.get("findings").and_then(Value::as_array) {
+        for finding in findings {
+            let Some(probe) = finding.get("probe") else {
+                continue;
+            };
+            if let Some(owner) = probe.get("owner").and_then(Value::as_str)
+                && let Some(prefix) = owner.split(':').next()
+                && KNOWN.contains(&prefix)
+            {
+                languages.insert(prefix.to_string());
+            }
+            if let Some(file) = probe.get("file").and_then(Value::as_str)
+                && let Some(ext) = Path::new(file).extension().and_then(|e| e.to_str())
+            {
+                let language = match ext.to_ascii_lowercase().as_str() {
+                    "rs" => Some("rust"),
+                    "py" => Some("python"),
+                    "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
+                    "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
+                    "pl" | "pm" | "t" | "psgi" => Some("perl"),
+                    _ => None,
+                };
+                if let Some(language) = language {
+                    languages.insert(language.to_string());
+                }
+            }
+        }
+    }
+    languages
 }
 
 fn evidence_promotion_positive_u64_field(case: &Value, field: &str) -> bool {
@@ -4898,6 +5006,22 @@ pub(crate) fn validate_evidence_promotion_honesty_corpus_at(
                 normalize_path(&check_json_path)
             )
         })?;
+        // Fail closed on a corpus language label that matches no finding
+        // language in its own report/golden. No finding language (empty
+        // findings, repo-seam reports) leaves the label unconstrained.
+        let finding_languages = evidence_promotion_finding_languages(&check_json);
+        if !finding_languages.is_empty() && !finding_languages.contains(language) {
+            violations.push(format!(
+                "evidence promotion honesty case `{id}`: corpus language `{language}` \
+                 does not match finding language(s) `{}` in `{source_artifact}`; \
+                 relabel the case to the finding language",
+                finding_languages
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         let source_human_text = if source_fixture.is_empty() {
             None
         } else {
@@ -5839,6 +5963,67 @@ mod case_file_tests {
             "a split case with an invalid tier went unflagged: {violations:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_corpus_language_that_matches_no_finding_language_is_a_violation() -> Result<(), String> {
+        let dir = temp_dir("promotion-language-label");
+        let fixture = dir.join("fixture");
+        write(
+            &fixture.join("expected/check.json"),
+            r#"{"summary":{"findings":1,"changed_files_by_language":[{"language":"javascript","files":1}]},"findings":[{"id":"f1","classification":"weakly_exposed","probe":{"file":"src/index.js","owner":"javascript:src/index.js::nanoid"}}]}"#,
+        );
+        let corpus = dir.join("corpus.json");
+        let write_corpus = |language: &str| -> Result<(), String> {
+            write(
+                &corpus,
+                &format!(
+                    r#"{{"cases":[{{"id":"js_mislabeled","language":"{language}","tier":"pure","source_fixture":{},"assertions":[{{"type":"must_not_report_clean"}},{{"type":"must_not_promote"}}]}}]}}"#,
+                    serde_json::to_string(&fixture.to_string_lossy()).map_err(|e| e.to_string())?
+                ),
+            );
+            Ok(())
+        };
+        write_corpus("typescript")?;
+        let mut violations = Vec::new();
+        validate_evidence_promotion_honesty_corpus_at(&corpus, &mut violations)?;
+        assert!(
+            violations.iter().any(|v| v.contains("js_mislabeled")
+                && v.contains("does not match finding language")
+                && v.contains("javascript")),
+            "a typescript label on a javascript finding went unflagged: {violations:?}"
+        );
+        write_corpus("javascript")?;
+        let mut relabeled = Vec::new();
+        validate_evidence_promotion_honesty_corpus_at(&corpus, &mut relabeled)?;
+        assert!(
+            !relabeled
+                .iter()
+                .any(|v| v.contains("js_mislabeled")
+                    && v.contains("does not match finding language")),
+            "the corrected javascript label was still flagged: {relabeled:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn finding_languages_cover_every_router_extension_without_owner_or_summary() {
+        // Extension only derivation: no owner prefix and no summary entry,
+        // so each suffix the source router recognizes must map on its own.
+        for (file, expected) in [
+            ("src/app.mts", "typescript"),
+            ("src/app.cts", "typescript"),
+            ("src/app.t", "perl"),
+            ("src/app.psgi", "perl"),
+        ] {
+            let check_json = serde_json::json!({
+                "findings": [{"probe": {"file": file}}]
+            });
+            assert!(
+                evidence_promotion_finding_languages(&check_json).contains(expected),
+                "{file} did not derive {expected} from its extension alone"
+            );
+        }
     }
 
     #[test]

@@ -11,3 +11,13 @@ metrics = [
   "spec_format_pass_rate",
   "traceability_registration_completeness",
 ]
+semantic_intent = [
+  "intent-negative-activation-before-oracle planned_fixture",
+  "intent-negative-cross-language-name-collision planned_fixture",
+  "intent-negative-send-vs-receive planned_fixture",
+  "intent-negative-typed-macro-limit planned_fixture",
+  "intent-non-claim-shared-facts-do-not-strengthen-semantics not_proven",
+  "intent-positive-distinct-supervision-facts planned_fixture",
+  "intent-positive-independent-cells planned_fixture",
+  "intent-positive-shared-witness planned_fixture",
+]

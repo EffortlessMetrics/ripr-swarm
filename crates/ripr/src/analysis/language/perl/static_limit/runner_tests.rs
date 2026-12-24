@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::perl"))]
 //! Projection-only controls derived from the pinned real-producer packet.
 //!
 //! The in-memory variants below are synthetic, not new producer receipts. They
@@ -134,6 +135,7 @@ fn perl_static_limit_missing_runner_keeps_observation() -> Result<(), String> {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,

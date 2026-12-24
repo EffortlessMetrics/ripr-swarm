@@ -1,6 +1,8 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::const_flow"))]
 use super::expr::{
-    Machine, Ty, Value, evaluate_initializer, parse_assertion, parse_const_decl, parse_expression,
-    parse_reader,
+    Expr, Machine, Reader, Ty, Value, evaluate_initializer, parse_assertion,
+    parse_assertion_extended, parse_const_decl, parse_expression, parse_expression_extended,
+    parse_fn_header, parse_fn_header_extended, parse_reader,
 };
 use super::{ChangedConsts, mentions_call};
 use crate::analysis::diff::{ChangedFile, ChangedLine};
@@ -696,4 +698,290 @@ fn only_a_differently_evaluated_value_of_one_type_is_a_changed_value() {
         "pub const N: u32 = f(1);",
         "pub const N: u32 = f(2);"
     ));
+}
+
+/// #17430: evaluate `expr` (extended grammar) as the body of
+/// `fn f(byte: u8)` at `byte`.
+fn extended_value(expr: &str, byte: i64) -> Option<Value> {
+    let body = parse_expression_extended(expr)?;
+    let readers = [Reader::from_parts(
+        "f".to_string(),
+        vec![("byte".to_string(), Ty::Int { min: 0, max: 255 })],
+        body,
+    )?];
+    let unused = Value::Int(0);
+    let machine = Machine {
+        readers: &readers,
+        constant: "",
+        constant_ty: Ty::Int {
+            min: i64::MIN,
+            max: i64::MAX,
+        },
+        constant_value: &unused,
+    };
+    machine.call_result(&parse_assertion_extended(&format!("assert!(f({byte}))"))?)
+}
+
+#[test]
+fn the_extended_grammar_reads_bit_operations_bytes_casts_indexes_and_tuples() {
+    for (expr, byte, expected) in [
+        ("(byte & 0x0f) as usize", 0x6b, Value::Int(0xb)),
+        ("(byte & 0xf0) >> 4", 0x6b, Value::Int(6)),
+        ("byte | 0b1000_0000", 1, Value::Int(0x81)),
+        ("byte ^ 0o17", 0, Value::Int(15)),
+        // `&` binds tighter than `==`, as in Rust.
+        ("byte & 1 == 1", 3, Value::Bool(true)),
+        // `>>` binds looser than `+`.
+        ("byte >> 1 + 1", 8, Value::Int(2)),
+        (
+            "b\"0123\"[(byte & 3) as usize]",
+            6,
+            Value::Int(i64::from(b'2')),
+        ),
+        ("b'\\x41'", 0, Value::Int(0x41)),
+        (
+            "(byte, b'a')",
+            7,
+            Value::Tuple(vec![Value::Int(7), Value::Int(i64::from(b'a'))]),
+        ),
+    ] {
+        assert_eq!(extended_value(expr, byte), Some(expected), "{expr}");
+    }
+}
+
+#[test]
+fn the_extended_grammar_refuses_what_it_cannot_model() {
+    for (expr, byte) in [
+        // A left shift can drop bits at the operand's width.
+        ("byte << 4", 1),
+        // Out of bounds panics in Rust.
+        ("b\"01\"[byte as usize]", 2),
+        // A truncating cast, and a cast narrower than the parameter's type.
+        ("(byte as i64 - 300) as u8", 0),
+        ("byte as i8", 1),
+        // A suffixed literal and a one-element tuple are unread.
+        ("byte & 0x0fu8", 1),
+        ("(byte,)", 1),
+        ("byte >> 64", 1),
+    ] {
+        assert_eq!(extended_value(expr, byte), None, "{expr}");
+    }
+    // Comparing a tuple to a value of another shape is unreadable.
+    let tuple = parse_expression_extended("(byte, byte)")
+        .and_then(|body| {
+            Reader::from_parts(
+                "f".to_string(),
+                vec![("byte".to_string(), Ty::Int { min: 0, max: 255 })],
+                body,
+            )
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    let unused = Value::Int(0);
+    let machine = Machine {
+        readers: &tuple,
+        constant: "",
+        constant_ty: U32,
+        constant_value: &unused,
+    };
+    assert_eq!(tuple.len(), 1);
+    for assertion in [
+        "assert_eq!(f(1), 1)",
+        "assert_eq!(f(1), (1, true))",
+        "assert_eq!(f(1), (1, 1, 1))",
+    ] {
+        let parsed = parse_assertion_extended(assertion);
+        assert!(parsed.is_some(), "{assertion}");
+        assert_eq!(
+            parsed.and_then(|parsed| machine.holds(&parsed)),
+            None,
+            "{assertion}"
+        );
+    }
+    let pinned = parse_assertion_extended("assert_eq!(f(1), (1, 1))");
+    assert_eq!(pinned.and_then(|parsed| machine.holds(&parsed)), Some(true));
+}
+
+#[test]
+fn the_base_grammar_is_unchanged_by_the_extension() {
+    for expr in [
+        "0x0f",
+        "b'a'",
+        "a & b",
+        "a >> 1",
+        "x as usize",
+        "t[0]",
+        "(a, b)",
+        "b\"ab\"",
+    ] {
+        assert!(parse_expression(expr).is_none(), "{expr}");
+        assert!(parse_expression_extended(expr).is_some(), "{expr}");
+    }
+    assert!(parse_assertion("assert_eq!(f(0x6b), (b'6', b'b'))").is_none());
+    assert!(parse_assertion_extended("assert_eq!(f(0x6b), (b'6', b'b'))").is_some());
+    // A body using the extended grammar has no base-grammar header.
+    let owner = "pub fn f(byte: u8) -> (u8, u8) {\n    let low = byte & 0x0f;\n    (byte, low)\n}";
+    assert!(parse_fn_header(owner).is_none());
+    assert_eq!(
+        parse_fn_header_extended(owner).map(|(name, params)| (name, params.len())),
+        Some(("f".to_string(), 1))
+    );
+}
+
+/// #17825: `expr` as the body of `fn f(byte: u8, table: &[u8; 4])`.
+fn table_reader(expr: &str) -> Option<Vec<Reader>> {
+    let (name, params) = parse_fn_header_extended("fn f(byte: u8, table: &[u8; 4]) -> u8 {")?;
+    Some(vec![Reader::from_parts(
+        name,
+        params,
+        parse_expression_extended(expr)?,
+    )?])
+}
+
+fn holds_extended(readers: &[Reader], assertion: &str) -> Option<bool> {
+    let unused = Value::Int(0);
+    let machine = Machine {
+        readers,
+        constant: "",
+        constant_ty: Ty::Int {
+            min: i64::MIN,
+            max: i64::MAX,
+        },
+        constant_value: &unused,
+    };
+    machine.holds(&parse_assertion_extended(assertion)?)
+}
+
+#[test]
+fn the_extended_grammar_reads_struct_literals_whatever_their_field_order() -> Result<(), String> {
+    assert_eq!(
+        extended_value("Pair { low: 1, high: byte }", 7),
+        Some(Value::Struct(
+            "Pair".to_string(),
+            vec![
+                ("high".to_string(), Value::Int(7)),
+                ("low".to_string(), Value::Int(1)),
+            ]
+        ))
+    );
+    let readers =
+        table_reader("Pair { high: table[byte as usize], low: byte }").ok_or("no reader")?;
+    for (assertion, expected) in [
+        (
+            "assert_eq!(f(1, b\"abcd\"), Pair { high: b'b', low: 1 })",
+            Some(true),
+        ),
+        (
+            "assert_eq!(f(1, b\"abcd\"), Pair { low: 1, high: b'b' })",
+            Some(true),
+        ),
+        (
+            "assert_eq!(f(1, b\"abcd\"), Pair { low: 1, high: b'c', })",
+            Some(false),
+        ),
+        (
+            "assert_ne!(f(1, b\"abcd\"), Pair { low: 2, high: b'b' })",
+            Some(true),
+        ),
+        // Another type name, a missing or extra field, and a field of
+        // another type are comparisons Rust would not compile.
+        (
+            "assert_eq!(f(1, b\"abcd\"), Other { high: b'b', low: 1 })",
+            None,
+        ),
+        ("assert_eq!(f(1, b\"abcd\"), Pair { high: b'b' })", None),
+        (
+            "assert_eq!(f(1, b\"abcd\"), Pair { high: b'b', low: 1, more: 0 })",
+            None,
+        ),
+        (
+            "assert_eq!(f(1, b\"abcd\"), Pair { high: b'b', low: true })",
+            None,
+        ),
+        ("assert_eq!(f(1, b\"abcd\"), (b'b', 1))", None),
+        // A table of another length is not the parameter's type, and an
+        // index past it panics.
+        (
+            "assert_eq!(f(1, b\"abc\"), Pair { high: b'b', low: 1 })",
+            None,
+        ),
+        (
+            "assert_eq!(f(4, b\"abcd\"), Pair { high: b'b', low: 4 })",
+            None,
+        ),
+        // A name the caller did not resolve is unread.
+        ("assert_eq!(f(1, TABLE), Pair { high: b'b', low: 1 })", None),
+    ] {
+        assert_eq!(holds_extended(&readers, assertion), expected, "{assertion}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_extended_grammar_refuses_struct_shapes_it_cannot_model() {
+    for expr in [
+        "Pair { low: 1, ..base }",
+        "Pair { low: 1, low: 2 }",
+        "Pair {}",
+        "Pair { low }.low",
+        "crate::Pair { low: 1 }",
+        "pair { low: 1 }",
+        // A nested aggregate is not a field value this grammar compares.
+        "Pair { low: (byte, byte) }",
+        "Pair { low: Inner { a: 1 } }",
+    ] {
+        assert_eq!(extended_value(expr, 1), None, "{expr}");
+    }
+}
+
+#[test]
+fn a_declared_field_type_must_hold_the_field_value() -> Result<(), String> {
+    let wide = Ty::Int {
+        min: 0,
+        max: 100_000,
+    };
+    let u8_ty = Ty::Int { min: 0, max: 255 };
+    let body = Expr::structure(
+        "Pair".to_string(),
+        vec![("low".to_string(), Expr::Var("n".to_string()), Some(u8_ty))],
+    )
+    .ok_or("no struct")?;
+    let readers = [
+        Reader::from_parts("f".to_string(), vec![("n".to_string(), wide)], body)
+            .ok_or("no reader")?,
+    ];
+    assert_eq!(
+        holds_extended(&readers, "assert_eq!(f(255), Pair { low: 255 })"),
+        Some(true)
+    );
+    assert_eq!(
+        holds_extended(&readers, "assert_eq!(f(256), Pair { low: 256 })"),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn the_base_grammar_reads_no_struct_literal_and_no_byte_table_parameter() {
+    assert!(parse_expression("Pair { low: 1 }").is_none());
+    assert!(parse_assertion("assert_eq!(f(1), Pair { low: 1 })").is_none());
+    assert!(parse_fn_header("fn f(byte: u8, table: &[u8; 4]) -> u8 {").is_none());
+    assert!(parse_reader("fn f(table: &[u8; 4]) -> u8 { 1 }").is_none());
+    assert_eq!(
+        parse_fn_header_extended("fn f(byte: u8, table: &[u8; 4]) -> u8 {")
+            .map(|(_, params)| params),
+        Some(vec![
+            ("byte".to_string(), Ty::Int { min: 0, max: 255 }),
+            ("table".to_string(), Ty::Bytes(4)),
+        ])
+    );
+    // Only `&[u8; N]` is a table: no slice, no owned array, no other element.
+    for header in [
+        "fn f(table: &[u8]) -> u8 {",
+        "fn f(table: [u8; 4]) -> u8 {",
+        "fn f(table: &[u16; 4]) -> u8 {",
+        "fn f(table: &mut [u8; 4]) -> u8 {",
+    ] {
+        assert!(parse_fn_header_extended(header).is_none(), "{header}");
+    }
 }

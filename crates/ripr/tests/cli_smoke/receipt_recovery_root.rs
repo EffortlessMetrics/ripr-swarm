@@ -109,7 +109,7 @@ fn missing_hint(cwd: &Path, root: &Path, verify: &str) -> TestResult<String> {
     );
     assert!(!root.join(RECEIPT).exists());
     let error = String::from_utf8(output.stderr)?;
-    assert!(error.contains("canonicalize agent receipt --verify-json"));
+    assert!(error.contains("agent receipt --verify-json") && error.contains("does not exist; "));
     Ok(error
         .split_once("; produce it with: ")
         .ok_or("actual CLI refusal must name the workflow producer")?
@@ -283,6 +283,13 @@ fn recovery_case(absolute: bool) -> TestResult {
         assert_eq!(value["inputs"]["agent_verify_json"], verify_input);
         assert_eq!(value["provenance"]["verify_artifact"]["path"], verify_input);
         std::fs::remove_file(selected.join(RECEIPT))?;
+        // #18301: an explicit `--root ./` must record `.`, never "".
+        let dotslash = receipt(&selected, Path::new("./"), verify_input, true)?;
+        assert_success(&dotslash);
+        let dotslash_value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(selected.join(RECEIPT))?)?;
+        assert_eq!(dotslash_value["provenance"]["repo_root"], ".");
+        std::fs::remove_file(selected.join(RECEIPT))?;
         std::fs::remove_file(&selected_verify)?;
     }
 
@@ -292,7 +299,7 @@ fn recovery_case(absolute: bool) -> TestResult {
     assert_eq!(custom.status.code(), Some(2));
     assert!(custom.stdout.is_empty());
     let error = String::from_utf8(custom.stderr)?;
-    assert!(error.contains("canonicalize agent receipt --verify-json comparisons/verify.json"));
+    assert!(error.contains("agent receipt --verify-json comparisons/verify.json does not exist"));
     assert!(!error.contains("produce it with:") && !error.contains(BEFORE));
     assert!(!selected.join(RECEIPT).exists());
     assert!(!selected_verify.exists());

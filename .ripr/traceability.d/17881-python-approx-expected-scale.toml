@@ -1,0 +1,13 @@
+# Scales the bare `pytest.approx(expected)` abstention by the expected value's default band (#17881 item 2) under RIPR-SPEC-0238 rule 21.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/approx_band_tests.rs::an_unread_bare_approx_abstains_on_a_literal_move_inside_the_expected_values_band",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/approx_band.rs",
+]
+fixtures = [
+  "fixtures/python_approx_expected_scale_absorbs",
+  "fixtures/python_approx_expected_scale_rejects",
+]

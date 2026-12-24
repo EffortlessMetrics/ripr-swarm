@@ -1,7 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0311"
 tests = [
-  "crates/ripr/src/app/repair_attempt/mod.rs::recorded_workflow_path_tests::producer_root_spellings_and_escape_decoys_are_distinct",
+  "crates/ripr/src/app/repair_attempt/recorded_workflow_path_tests.rs::producer_root_spellings_and_escape_decoys_are_distinct",
   "crates/ripr/tests/installed_python_typescript_journeys.rs::gap_cleanup_does_not_hide_unrelated_bound_neighbor",
   "crates/ripr/tests/installed_python_typescript_journeys.rs::gap_retention_accepts_default_and_relative_root_spellings",
   "crates/ripr/tests/installed_python_typescript_journeys.rs::gap_projection_custody_uses_the_explicit_attempt_store",

@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -93,25 +94,32 @@ one-line stderr hint (it is a language server started by an editor; Ctrl-D
 exits) before serving. The hint never touches stdout, so the LSP stream is
 unchanged, and an unwritable stderr is ignored.
 
-The exposed command vocabulary is closed (`crates/ripr/src/lsp.rs`):
+[RIPR-SPEC-0009](RIPR-SPEC-0009-defaults-first-adoption.md) defines bounded, saved-workspace feedback as the editor default.
+This contract specifies how diagnostics and commands expose that evidence.
 
-- `ripr.copyContext`
-- `ripr.copyAgentPacketCommand`
-- `ripr.copyAgentBriefCommand`
-- `ripr.copyAfterSnapshotCommand`
-- `ripr.copyAgentVerifyCommand`
-- `ripr.copyAgentReceiptCommand`
-- `ripr.copySuggestedAssertion`
-- `ripr.copyTargetedTestBrief`
+The server advertises these eight commands in the LSP initialize response
+(`executeCommandProvider.commands` in `crates/ripr/src/lsp/capabilities.rs`):
+
+- `ripr.refresh`
 - `ripr.collectContext`
 - `ripr.collectEvidenceContext`
 - `ripr.collectWorkspaceStatus`
-- `ripr.openRelatedTest`
-- `ripr.refresh`
+- `ripr.collectRepairPacket` (RIPR-SPEC-0077)
+- `ripr.collectTopLimitation`
+- `ripr.collectReceiptStatus` (RIPR-SPEC-0081)
+- `ripr.showRelatedTest`
 
-No command outside this vocabulary may ship without amending this
-spec. Every command is read-only or copy-to-clipboard; none edits
-source.
+Client commands are negotiated separately (RIPR-SPEC-0129 and
+RIPR-SPEC-0143). For example, the VS Code client registers
+`ripr.copyContext`, `ripr.copyAgentPacketCommand`,
+`ripr.copyAgentBriefCommand`, `ripr.copyAfterSnapshotCommand`,
+`ripr.copyAgentVerifyCommand`, `ripr.copyAgentReceiptCommand`,
+`ripr.copySuggestedAssertion`, `ripr.copyTargetedTestBrief` and
+`ripr.openRelatedTest`. The client advertises its supported set through
+`RIPR_CLIENT_COMMANDS` in `editors/vscode/src/client.ts`. The server offers
+a client command only when the session advertises it. A change to the
+server command set requires an amendment to this contract. The commands
+read workspace evidence, navigate or copy text. They do not edit source.
 
 First-useful-action integration is projection-only:
 `target/ripr/reports/first-useful-action.json` is consumed
@@ -137,6 +145,21 @@ The user should be able to answer:
 ```
 
 ### Producer-owned finding coordinates
+
+Diagnostic `data.line_level` carries producer-owned precision into hover coverage
+and same-kind ordering (#6799). Coarse Rust origins, seams and gap records are
+line-level; exact origins and nonempty fallback expression spans are precise.
+A precise span equal to the display cap (`0..120`) stays half-open and cannot
+reach unrelated text beyond its endpoint.
+A precise range is capped at that display width. When a single-line
+expression is longer, its finding diagnostic also carries
+`data.hover_end_character`, the expression's true end in the negotiated
+encoding, so hover still covers the expression's tail but not the text after
+it. Older diagnostics without this
+optional boolean retain whole-line behavior only for a zero-width range.
+A withheld-findings marker takes both its range and its `line_level` from the
+finding it is anchored on. An empty range is line-level whatever its origin.
+The additive field does not change `data.schema_version` or source coordinates.
 
 Rust finding origins use captured analysis bytes, not a later filesystem read.
 Editor rows end at LF, CRLF or bare CR; the analyzer's recorded rows end at LF.
@@ -414,6 +437,23 @@ the only word about a live finding:
   bounded `window/showMessage` warning per such language (shown again only
   after the language leaves the set); the VS Code status bar renders the
   typed rows, never the limitation's detail text.
+- `ripr/analysisStatus` carries `resolved_findings` (#13636): `count`, at
+  most 20 `rows` (`path`, `line`, `expression`, `previous_class`, `class`
+  = `exposed`, the witness-selected related `test` or `null`, and a static
+  `text` such as `src/pricing.rs:88: now exposed: a test appears to observe
+  the changed behavior`), `omitted`, and `evidence` = `static`. A row names
+  a finding that the previous committed snapshot of the same root listed as
+  a candidate-current gap (`weakly_exposed`, `reachable_unrevealed`,
+  `no_static_path`) and that the new snapshot, matched by finding id, finds
+  candidate-current `exposed`. A finding that merely disappears is never a
+  row, and neither is one whose finding id changed (for example because
+  the changed line moved): the match fails quiet. The set is computed once,
+  at snapshot commit, cleared with the snapshot, and read under the same
+  guard as the snapshot, so a later commit with nothing moved reports
+  `count` 0. It is static evidence, not a runtime mutation outcome. The VS
+  Code client shows one information message per row set and adds the rows to the status
+  detail, so a diagnostic that stops after a saved test reads as progress,
+  not a silent failure.
 - The pull channel (`textDocument/diagnostic`, `workspace/diagnostic`)
   emits the same one-line disclosure naming the count and the escape
   hatch when items are withheld, and the completion log carries
@@ -432,14 +472,17 @@ diagnostic. Under `actionable` the disclosure is additive: `ripr/analysisStatus`
 (`withheld_preview=N`) name them, so `findings=N, diagnostics=0` is never the
 only word about a live preview finding. These findings are disjoint from the
 `*_unknown` set and remain listed under `hidden_gaps` by
-`ripr/listActionableItems`.
+`ripr/listActionableItems`. An `exposed` preview finding is not withheld
+evidence and is never counted or marked as "not shown in the editor"
+(#13636); `resolved_findings` names one that a saved test turned exposed.
 
 The editor surface must not end on an empty list either. Each file with
 withheld preview gap findings carries exactly one passive Hint diagnostic,
 code `ripr-diagnostic-preview-withheld`, anchored on the first withheld
 finding, with a `preview:`-prefixed message such as `preview: 1 preview python
-finding(s) not shown in the editor; set diagnosticProfile: full or run
-`ripr check``. It carries no finding identity, repair data, witness,
+finding(s) not shown in the editor; to show them, set diagnosticProfile to
+full (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile =
+"full"` in ripr.toml) or run `ripr check``. It carries no finding identity, repair data, witness,
 `delivery_eligible` or `preview_actionability`, offers no code action beyond
 refresh, and is exempt from the diagnostic delivery budget: it takes no slot
 and the eligible-diagnostic caps are unchanged. It exists only under the
@@ -480,12 +523,27 @@ and share the 50 cap). The typed `data.kind`
 (`gap_findings_withheld`, limitation `actionable_profile_withheld_gap`)
 distinguishes it from `preview_findings_withheld`, and the message differs:
 `ripr: N changed-behavior finding(s) with no static test path found or weak
-static evidence not shown under the actionable profile; set diagnosticProfile:
-full or run `ripr check``. It uses static vocabulary only, names the count and
+static evidence, hidden by the actionable profile; to show them, set
+diagnosticProfile to full (VS Code setting `ripr.diagnosticProfile`, or
+`[lsp] diagnostic_profile = "full"` in ripr.toml) or run `ripr check`` (#18817
+named the client settings). It uses static vocabulary only, names the count and
 the `full` escape hatch, and carries no finding identity, repair data,
 witness, `delivery_eligible` or `preview_actionability`; its only code action
 is refresh. The code name keeps its historical `preview` spelling; renaming a
 governed code is a catalog-breaking change and is not worth it for wording.
+
+Unknown-share marker (#17414): the same per-file marker also covers a
+non-preview file whose withheld findings include the `*_unknown` share.
+The findings themselves stay unpublished, as #4418 requires; without the
+marker a file whose only changed behavior ripr could not classify read clean
+in the editor although `ripr check` led with that finding. When every
+withheld finding in the file is `*_unknown`, `data.kind` is
+`unknown_findings_withheld` (limitation `actionable_profile_withheld_unknown`)
+and the message reads `ripr: N changed-behavior finding(s) where ripr could
+not tell from reading the code whether tests would notice the change not
+shown under the actionable profile; ...`. A file holding both shares keeps
+`gap_findings_withheld` and names "unclear static evidence" beside the gap
+wording. Bounds, budget exemption and the refresh-only action are unchanged.
 
 ## Non-Goals
 
@@ -534,7 +592,8 @@ these states as an actionable offer:
   underlying `target/ripr/reports/first-useful-action.json`;
 - an empty diagnostic set presented as "workspace clean" instead of
   a scope statement;
-- a command outside the closed command vocabulary.
+- a server command outside the advertised set or a client command the
+  session did not advertise.
 
 The line hover for unpublished findings under the `actionable` profile
 (#13440) promises the Inspect finding quick fix with the `full` profile only
@@ -577,6 +636,10 @@ actionability or repair data and uses static vocabulary only.
 
 ## Test Mapping
 
+Run `cargo test -p ripr --lib initialize_result_exposes_existing_lsp_capabilities`
+for the advertised server capabilities. `cargo xtask lsp-cockpit-report`
+projects the editor surfaces into the repository report.
+
 - Existing feedback surfaces are registered in `.ripr/traceability.toml`.
 - `lsp::tests::bare_cr_origin_tests::rust_analysis_origins_project_editor_rows_for_bare_cr`:
   real Rust origins, five line-ending layouts, three encodings and changed disk bytes.
@@ -600,7 +663,7 @@ actionability or repair data and uses static vocabulary only.
 
 - docs/specs/RIPR-SPEC-0069-lsp-agent-feedback-use-case.md — this
   document.
-- plans/use-case-specs/implementation-plan.md (planned) — the
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the
   "LSP agent packet" slice: make every offered action carry the
   full bounded packet (edit surface, must-not-change, verify,
   receipt) or degrade to a named limitation, and add the

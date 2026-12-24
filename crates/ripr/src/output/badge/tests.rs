@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     BADGE_REASON_KEYS, BadgePolicy, BadgeScope, BadgeStatus, TestEfficiencyBadgeSummary,
     badge_status_color, parse_test_efficiency_badge_summary, refusal_badge_summary,
@@ -34,6 +35,7 @@ fn finding(class: ExposureClass, related: Vec<RelatedTest>) -> Finding {
         id: "probe:src_lib_rs:1:predicate".to_string(),
         canonical_gap: None,
         probe: Probe {
+            before_condition: None,
             id: ProbeId("probe:src_lib_rs:1:predicate".to_string()),
             family: ProbeFamily::Predicate,
             location: SourceLocation::new("src/lib.rs", 1, 1),
@@ -76,7 +78,9 @@ fn finding(class: ExposureClass, related: Vec<RelatedTest>) -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
+        base_line: None,
     }
 }
 
@@ -115,6 +119,7 @@ fn check_output(findings: Vec<Finding>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -146,6 +151,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
         evidence: TestGripEvidence {
             seam_id: seam.id().clone(),
             related_tests: vec![std::sync::Arc::new(RelatedTestGrip {
+                assertion_targets_non_function: None,
                 test_name: "discounted_total_boundary".to_string(),
                 file: PathBuf::from("tests/pricing.rs"),
                 line: 8,
@@ -161,6 +167,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
                 relation_confidence: RelationConfidence::High,
             })],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -175,6 +182,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -1231,6 +1239,7 @@ fn exposure_suppression(finding_id: &str, expires: Option<&str>) -> SuppressionE
         finding_id: Some(finding_id.to_string()),
         test: None,
         path: None,
+        function: None,
         reason: "x".to_string(),
         owner: "y".to_string(),
         expires: expires.map(str::to_string),
@@ -1256,6 +1265,7 @@ fn path_exposure_suppression(
         finding_id: None,
         test: None,
         path: Some(path.to_string()),
+        function: None,
         reason: "x".to_string(),
         owner: "y".to_string(),
         expires: expires.map(str::to_string),
@@ -1277,6 +1287,7 @@ fn te_suppression(test: &str, path: Option<&str>, expires: Option<&str>) -> Supp
         finding_id: None,
         test: Some(test.to_string()),
         path: path.map(str::to_string),
+        function: None,
         reason: "x".to_string(),
         owner: "y".to_string(),
         expires: expires.map(str::to_string),
@@ -2076,6 +2087,7 @@ fn check_output_with_preview_advisory(
             language: language.to_string(),
             file_count: 1,
             sample_paths: vec![format!("src/foo.{language}")],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled,
             nested_packages: Vec::new(),
@@ -2086,6 +2098,7 @@ fn check_output_with_preview_advisory(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2392,7 +2405,7 @@ fn base_deleted_findings_never_count_as_exposure_gaps() {
 /// `counts.unknowns` audit still lists every unknown class.
 #[test]
 fn withheld_owner_unknowns_stay_out_of_both_badge_headlines() {
-    use crate::analysis::owner_opt_out::{OwnerOptOut, OwnerOptOutReason};
+    use crate::analysis::owner_opt_out::{OwnerOptOut, OwnerOptOutReason, OwnerOptOutScope};
     let with_id = |class: ExposureClass, id: &str| {
         let mut finding = finding(class, vec![]);
         finding.id = id.to_string();
@@ -2408,6 +2421,8 @@ fn withheld_owner_unknowns_stay_out_of_both_badge_headlines() {
         finding_id: "probe:withheld_unknown".to_string(),
         owner: "skipped_owner".to_string(),
         reason: OwnerOptOutReason::MutantsSkip,
+        scope: OwnerOptOutScope::Fn,
+        scope_label: String::new(),
     }];
     let include_unknowns = || BadgePolicy {
         include_unknowns: true,

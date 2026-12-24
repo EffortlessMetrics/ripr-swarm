@@ -5,29 +5,33 @@ pub(crate) enum XtaskCommand {
     Shape,
     FixPr,
     InstallHooks(Vec<String>),
-    Commands,
+    Commands(Vec<String>),
     PrSummary,
     Proof(Vec<String>),
-    PrReady,
+    PrReady(Vec<String>),
     Cockpit,
     PrTriageReport,
     BranchInventory(Vec<String>),
     GhPrStatus(Vec<String>),
     CiBudget(Vec<String>),
     MergeQueue(Vec<String>),
+    ReleaseAuthority(Vec<String>),
     PerlMigrationRefresh(Vec<String>),
     FirstRun(Vec<String>),
     PublicProof(Vec<String>),
     ModuleHealth(Vec<String>),
+    CheckParallelBuildDir(Vec<String>),
     WindowsAdvisorySummary(Vec<String>),
     WindowsAdvisoryRun(Vec<String>),
     WindowsAdvisoryAclEvidence(Vec<String>),
     WindowsAdvisoryFilePolicyEvidence(Vec<String>),
     VerifyTestShards(Vec<String>),
     WindowsAdvisoryIsolatedSummary(Vec<String>),
+    WindowsAdvisoryFeatureRows(Vec<String>),
     SuggestedFixes,
     Precommit,
     CiPolicy,
+    CiPolicyNative(Vec<String>),
     CheckFast,
     CheckPr,
     Fixtures(Vec<String>),
@@ -37,6 +41,7 @@ pub(crate) enum XtaskCommand {
     RepairCardUsabilityReport,
     RepairFunnelReport,
     RepairStartPage(Vec<String>),
+    DxTrend(Vec<String>),
     BlindJourneyContract,
     BlindJourneyExecute,
     OrchestrationScorecard(Vec<String>),
@@ -76,6 +81,7 @@ pub(crate) enum XtaskCommand {
     RustCorpus(Vec<String>),
     BenchAgentSurfaces(Vec<String>),
     TokenCost,
+    AgentEval(Vec<String>),
     FvScoreboard,
     RepoContractReport,
     CurrentState(Vec<String>),
@@ -91,6 +97,8 @@ pub(crate) enum XtaskCommand {
     OperatorCockpitReport,
     ReleaseReadiness(Vec<String>),
     ReadinessSnapshot(Vec<String>),
+    ReadinessRehearsal(Vec<String>),
+    FreezeReadiness(Vec<String>),
     ReleaseNegativeCorpus(Vec<String>),
     ReleaseManifestProposal(Vec<String>),
     BumpVersion(Vec<String>),
@@ -103,7 +111,13 @@ pub(crate) enum XtaskCommand {
     ReleaseServerArchive(Vec<String>),
     ReleaseServerManifest(Vec<String>),
     ReleaseBindServerDescriptor(Vec<String>),
-    ReleaseUploadAssets(Vec<String>),
+    ReleaseGithubTransactionPlan(Vec<String>),
+    ReleaseGithubTransactionObserve(Vec<String>),
+    ReleaseGithubTransactionRehearse(Vec<String>),
+    ReleaseCratesIoTransactionPrepare(Vec<String>),
+    ReleaseCratesIoTransactionPlan(Vec<String>),
+    ReleaseCratesIoTransactionObserve(Vec<String>),
+    ReleaseCratesIoTransactionRehearse(Vec<String>),
     TargetedTestOutcome(Vec<String>),
     NativeLibtest(Vec<String>),
     MutationCalibration(Vec<String>),
@@ -140,8 +154,6 @@ pub(crate) enum XtaskCommand {
     CheckAllowAttributes,
     CheckLocalContext,
     CheckFilePolicy,
-    CheckFilePolicySourceOnly,
-    FilePolicyNativeReceipt(Vec<String>),
     CheckCoveredBy,
     Kani(Vec<String>),
     RustConversionCandidates,
@@ -176,6 +188,7 @@ pub(crate) enum XtaskCommand {
     CheckGenerated,
     CheckCommandCatalog,
     CheckEvidencePromotionHonesty(Vec<String>),
+    HonestyReportRecapture(Vec<String>),
     CheckBadgeDiffPolicy,
     CheckGeneratedClean,
     CheckVerificationContracts(Vec<String>),
@@ -193,9 +206,10 @@ pub(crate) enum XtaskCommand {
     CheckProductCopy,
     CheckUserText(Vec<String>),
     CheckPackagedReadme,
+    CheckPackageContent,
     CheckPositioningLanguage,
     CheckDocRoles,
-    CheckReleaseTargets,
+    CheckReleaseTargets(Vec<String>),
     PackageQualificationGate(Vec<String>),
     SizeScaling(Vec<String>),
     WarmAb(Vec<String>),
@@ -208,8 +222,11 @@ pub(crate) enum XtaskCommand {
     VscodeTest,
     VscodeTestE2e,
     Package,
-    PublishDryRun,
+    PublishDryRun(Vec<String>),
+    PublishPrecheck(Vec<String>),
+    PublishStageVerify(Vec<String>),
     Help(Vec<String>),
+    Version,
     IssueIntake(Vec<String>),
     WorkPortfolio(Vec<String>),
     WorkCandidates(Vec<String>),
@@ -234,24 +251,32 @@ impl XtaskCommand {
             return Self::Help(Vec::new());
         };
         let rest: Vec<String> = args.collect();
+        if matches!(command.as_str(), "--version" | "-V") && rest.is_empty() {
+            return Self::Version;
+        }
+        if let Some(query) = informational_help_query(&command, &rest) {
+            return Self::Help(query);
+        }
         match command.as_str() {
             "shape" => Self::Shape,
             "fix-pr" => Self::FixPr,
             "install-hooks" => Self::InstallHooks(rest),
-            "commands" => Self::Commands,
+            "commands" => Self::Commands(rest),
             "pr-summary" => Self::PrSummary,
             "proof" => Self::Proof(rest),
-            "pr-ready" => Self::PrReady,
+            "pr-ready" => Self::PrReady(rest),
             "cockpit" => Self::Cockpit,
             "pr-triage-report" => Self::PrTriageReport,
             "branch-inventory" => Self::BranchInventory(rest),
             "gh-pr-status" => Self::GhPrStatus(rest),
             "ci-budget" => Self::CiBudget(rest),
             "merge-queue" => Self::MergeQueue(rest),
+            "release-authority" => Self::ReleaseAuthority(rest),
             "perl-migration-refresh" => Self::PerlMigrationRefresh(rest),
             "first-run" => Self::FirstRun(rest),
             "public-proof" => Self::PublicProof(rest),
             "module-health" => Self::ModuleHealth(rest),
+            "check-parallel-build-dir" => Self::CheckParallelBuildDir(rest),
             "windows-advisory-summary" => Self::WindowsAdvisorySummary(rest),
             "windows-advisory-run" => Self::WindowsAdvisoryRun(rest),
             "windows-advisory-acl-evidence" => Self::WindowsAdvisoryAclEvidence(rest),
@@ -260,11 +285,13 @@ impl XtaskCommand {
             }
             "verify-test-shards" => Self::VerifyTestShards(rest),
             "windows-advisory-isolated-summary" => Self::WindowsAdvisoryIsolatedSummary(rest),
+            "windows-advisory-feature-rows" => Self::WindowsAdvisoryFeatureRows(rest),
             "eval-sweep" => Self::EvalSweep(rest),
             "suggested-fixes" => Self::SuggestedFixes,
             "precommit" => Self::Precommit,
             "ci-policy" if rest.is_empty() => Self::CiPolicy,
             "ci-policy" => Self::Unknown(format!("ci-policy {}", rest.join(" "))),
+            "ci-policy-native" => Self::CiPolicyNative(rest),
             "check-fast" => Self::CheckFast,
             "check-pr" => Self::CheckPr,
             "fixtures" => Self::Fixtures(rest),
@@ -274,6 +301,7 @@ impl XtaskCommand {
             "repair-card-usability-report" => Self::RepairCardUsabilityReport,
             "repair-funnel-report" => Self::RepairFunnelReport,
             "repair-start-page" => Self::RepairStartPage(rest),
+            "dx-trend" => Self::DxTrend(rest),
             "blind-journey-contract" => Self::BlindJourneyContract,
             "blind-journey-execute" => Self::BlindJourneyExecute,
             "orchestration-scorecard" => Self::OrchestrationScorecard(rest),
@@ -315,6 +343,7 @@ impl XtaskCommand {
             "rust-corpus" => Self::RustCorpus(rest),
             "bench-agent-surfaces" => Self::BenchAgentSurfaces(rest),
             "token-cost" => Self::TokenCost,
+            "agent-eval" => Self::AgentEval(rest),
             "fv-scoreboard" => Self::FvScoreboard,
             "repo-contract-report" => Self::RepoContractReport,
             "current-state" => Self::CurrentState(rest),
@@ -330,6 +359,8 @@ impl XtaskCommand {
             "operator-cockpit" | "operator-cockpit-report" => Self::OperatorCockpitReport,
             "release-readiness" => Self::ReleaseReadiness(rest),
             "readiness-snapshot" => Self::ReadinessSnapshot(rest),
+            "readiness-rehearsal" => Self::ReadinessRehearsal(rest),
+            "freeze-readiness" => Self::FreezeReadiness(rest),
             "release-negative-corpus" => Self::ReleaseNegativeCorpus(rest),
             "release-manifest-proposal" => Self::ReleaseManifestProposal(rest),
             "bump-version" => Self::BumpVersion(rest),
@@ -342,7 +373,19 @@ impl XtaskCommand {
             "release-server-archive" => Self::ReleaseServerArchive(rest),
             "release-server-manifest" => Self::ReleaseServerManifest(rest),
             "release-bind-server-descriptor" => Self::ReleaseBindServerDescriptor(rest),
-            "release-upload-assets" => Self::ReleaseUploadAssets(rest),
+            "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
+            "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
+            "release-github-transaction-rehearse" => Self::ReleaseGithubTransactionRehearse(rest),
+            "release-crates-io-transaction-prepare" => {
+                Self::ReleaseCratesIoTransactionPrepare(rest)
+            }
+            "release-crates-io-transaction-plan" => Self::ReleaseCratesIoTransactionPlan(rest),
+            "release-crates-io-transaction-observe" => {
+                Self::ReleaseCratesIoTransactionObserve(rest)
+            }
+            "release-crates-io-transaction-rehearse" => {
+                Self::ReleaseCratesIoTransactionRehearse(rest)
+            }
             "targeted-test-outcome" => Self::TargetedTestOutcome(rest),
             "native-libtest" => Self::NativeLibtest(rest),
             "mutation-calibration" => Self::MutationCalibration(rest),
@@ -381,8 +424,6 @@ impl XtaskCommand {
             "check-allow-attributes" => Self::CheckAllowAttributes,
             "check-local-context" => Self::CheckLocalContext,
             "check-file-policy" => Self::CheckFilePolicy,
-            "check-file-policy-source-only" => Self::CheckFilePolicySourceOnly,
-            "file-policy-native-receipt" => Self::FilePolicyNativeReceipt(rest),
             "check-covered-by" => Self::CheckCoveredBy,
             "kani" => Self::Kani(rest),
             "rust-conversion-candidates" => Self::RustConversionCandidates,
@@ -395,6 +436,7 @@ impl XtaskCommand {
             "check-generation-pins" => Self::CheckGenerationPins,
             "check-fixture-contracts" => Self::CheckFixtureContracts,
             "check-evidence-promotion-honesty" => Self::CheckEvidencePromotionHonesty(rest),
+            "honesty-report-recapture" => Self::HonestyReportRecapture(rest),
             "check-traceability" | "check-spec-ids" | "check-behavior-manifest" => {
                 Self::CheckTraceability
             }
@@ -436,9 +478,10 @@ impl XtaskCommand {
             "check-product-copy" => Self::CheckProductCopy,
             "check-user-text" => Self::CheckUserText(rest),
             "check-packaged-readme" => Self::CheckPackagedReadme,
+            "check-package-content" => Self::CheckPackageContent,
             "check-positioning-language" => Self::CheckPositioningLanguage,
             "check-doc-roles" => Self::CheckDocRoles,
-            "check-release-targets" => Self::CheckReleaseTargets,
+            "check-release-targets" => Self::CheckReleaseTargets(rest),
             "package-qualification-gate" => Self::PackageQualificationGate(rest),
             "size-scaling" => Self::SizeScaling(rest),
             "warm-ab" => Self::WarmAb(rest),
@@ -451,7 +494,9 @@ impl XtaskCommand {
             "vscode-test" => Self::VscodeTest,
             "vscode-test-e2e" => Self::VscodeTestE2e,
             "package" => Self::Package,
-            "publish-dry-run" => Self::PublishDryRun,
+            "publish-dry-run" => Self::PublishDryRun(rest),
+            "publish-precheck" => Self::PublishPrecheck(rest),
+            "publish-stage-verify" => Self::PublishStageVerify(rest),
             "issue-intake" => Self::IssueIntake(rest),
             "work" => match rest.first().map(|arg| arg.as_str()) {
                 Some("portfolio") => Self::WorkPortfolio(rest[1..].to_vec()),
@@ -538,6 +583,161 @@ impl XtaskCommand {
     }
 }
 
+// Commands whose modules render richer help successfully keep ownership of it.
+// Every other catalog-known command receives catalog help before dispatch: the
+// #16549 full-surface sweep found usage-as-error, plain argument errors, and
+// command-body execution across the unowned surface.
+const COMMAND_OWNED_HELP_COMMANDS: &[&str] = &[
+    "agent-eval",
+    "agentic-bench",
+    "bench-agent-surfaces",
+    "cache",
+    "ci-budget",
+    "dx-scoreboard",
+    "first-pr",
+    "fixtures",
+    "impacted-evidence",
+    "merge-queue",
+    "module-health",
+    "muse-plugin-setup",
+    "mutation-spot-check",
+    "perl-migration-refresh",
+    "pilot-ranking",
+    "real-crate-dogfood",
+    "release-authority",
+    "ripr-annotations",
+    "ripr-pr",
+    "ripr-pr-summary",
+    "ripr-review-comments",
+    "rust-corpus",
+    "scale-cliff-benchmark",
+    "seam-inventory-scaling-benchmark",
+    "slow-test-report",
+    "targeted-rerun-benchmark",
+];
+
+fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String>> {
+    let option_end = rest
+        .iter()
+        .position(|argument| argument == "--")
+        .unwrap_or(rest.len());
+    let option_args = &rest[..option_end];
+    let help_index = option_args
+        .iter()
+        .position(|argument| matches!(argument.as_str(), "--help" | "-h"));
+    let last = option_args.last();
+    let long_version = last.is_some_and(|argument| argument == "--version");
+    let trailing_version = long_version || last.is_some_and(|argument| argument == "-V");
+    if help_index.is_none() && !trailing_version {
+        return None;
+    }
+    // The sweep parsers accept flag-shaped paths. Only a standalone query
+    // for an actual sweep route is metadata; mixed input belongs to its parser.
+    if command == "eval-sweep" {
+        match rest {
+            [_] => {}
+            [subcommand, _] if matches!(subcommand.as_str(), "check" | "refresh" | "report") => {}
+            _ => return None,
+        }
+    }
+    if command == "help" {
+        // `help proof route --help` keeps the requested topic.
+        return Some(
+            option_args
+                .iter()
+                .take_while(|argument| !argument.starts_with('-'))
+                .cloned()
+                .collect(),
+        );
+    }
+    if !known_commands()
+        .iter()
+        .any(|entry| known_command_root(entry) == command)
+    {
+        return None;
+    }
+    if help_index.is_some() && command_owns_help(command, rest, help_index) {
+        return None;
+    }
+    // No-argument commands treat only a lone flag as metadata; mixed input
+    // returns to their dispatch guard, which refuses it before the body.
+    if rest.len() > 1 && NO_ARGUMENT_COMMANDS.contains(&command) {
+        return None;
+    }
+    // Transaction commands accept only a lone flag as metadata; mixed input
+    // returns to the command parser so malformed requests stay refused, even
+    // when an operand is spelled like a help or version flag.
+    if rest.len() > 1 && TRANSACTION_HELP_COMMANDS.contains(&command) {
+        return None;
+    }
+
+    let meta_index = help_index.unwrap_or(option_args.len() - 1);
+    let mut query = vec![command.to_string()];
+    for argument in &option_args[..meta_index] {
+        if argument.starts_with('-') {
+            break;
+        }
+        query.push(argument.clone());
+    }
+    if long_version && command_declares_version_argument(&query) {
+        return None;
+    }
+    Some(query)
+}
+
+/// True when the command's own module renders the requested help. `fixtures`
+/// answers help only as its first argument (`fixtures new --help` would
+/// scaffold a fixture named `--help`), and under `specs` only the
+/// `maintenance`, `digest` and `close` subcommands print their own usage.
+fn command_owns_help(command: &str, rest: &[String], help_index: Option<usize>) -> bool {
+    match command {
+        "fixtures" => help_index == Some(0),
+        "specs" => rest
+            .first()
+            .is_some_and(|sub| matches!(sub.as_str(), "maintenance" | "digest" | "close")),
+        _ => COMMAND_OWNED_HELP_COMMANDS.contains(&command),
+    }
+}
+
+// Commands that take no arguments (`no_arg_command` in dispatch).
+const NO_ARGUMENT_COMMANDS: &[&str] = &[
+    "commands",
+    "publish-dry-run",
+    "publish-precheck",
+    "publish-stage-verify",
+];
+
+// Release transaction commands whose lone `--help`/`-h` renders catalog help.
+const TRANSACTION_HELP_COMMANDS: &[&str] = &[
+    "release-github-transaction-plan",
+    "release-github-transaction-observe",
+    "release-github-transaction-rehearse",
+    "release-crates-io-transaction-plan",
+    "release-crates-io-transaction-observe",
+    "release-crates-io-transaction-prepare",
+    "release-crates-io-transaction-rehearse",
+];
+
+/// True when the catalog entry for the invoked command path (root plus the
+/// leading positional subcommands) declares a `--version` input. `back-sync
+/// --version` is a root-level metadata query; only `back-sync verify
+/// --version` carries a command-owned value.
+fn command_declares_version_argument(query: &[String]) -> bool {
+    command_catalog().into_iter().any(|entry| {
+        let mut words = entry.command.split(' ');
+        let root = words.next().unwrap_or_default();
+        let path: Vec<&str> = words
+            .take_while(|word| !word.starts_with(['-', '<', '[']))
+            .collect();
+        root == query[0]
+            && path
+                .iter()
+                .copied()
+                .eq(query[1..].iter().map(String::as_str))
+            && entry.command.contains("--version")
+    })
+}
+
 pub(crate) fn print_help(args: &[String]) -> Result<(), String> {
     println!("{}", help_message(args)?);
     Ok(())
@@ -568,12 +768,20 @@ fn help_entries_for_query(query: &str) -> Vec<CommandCatalogEntry> {
     command_catalog()
         .into_iter()
         .filter(|entry| {
+            if normalized.starts_with("eval-sweep ") {
+                return entry
+                    .command
+                    .strip_prefix(normalized)
+                    .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(' '));
+            }
             entry.command == normalized
                 || known_command_root(entry.command) == root
                 || known_command_root(entry.command) == normalized
         })
         .collect()
 }
+
+pub(crate) const PLANNED_SPEC_COMPARISON: &str = "source-promotion compare-planned-specs <inventory|integrated> <swarm-repo> <swarm-sha> <source-repo> <source-sha>";
 
 pub(crate) fn known_commands() -> Vec<&'static str> {
     vec![
@@ -592,23 +800,43 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "gh-pr-status --pr <number>",
         "ci-budget [--workflow <name>] [--limit <n>] [--input <path>]",
         "merge-queue capture [--repo <owner/name>] [--out <dir>] [--input <path>] [--prior <path>]",
+        "merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]",
+        "merge-queue conflict-notice <new-output-directory> <pr> <main> <head> [--post]",
+        "release-authority render-packet --input <packet-draft.json> [--out <dir>]",
+        "release-authority render-revocation --input <revocation-draft.json> [--out <dir>]",
+        "release-authority render-consumption --input <consumption-draft.json> [--out <dir>]",
+        "release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]",
+        "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
+        "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
+        "release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+        "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+        "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
         "module-health [--threshold <n>]",
-        "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path>",
+        "check-parallel-build-dir",
+        "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
         "windows-advisory-acl-evidence --log <path> --status <path> --expect <test-path> [--expect <test-path>...]",
         "windows-advisory-file-policy-evidence --report <path> --subject <path> --log <path> --status <path> --head <sha>",
-        "verify-test-shards --dir <path> --artifact <name> --attempt <n> --repository <owner/name> --sha <sha> --run-id <id> --shards <n> --out <path> [--all-features] [--native-receipt-context <json> --native-producer-result <result> --native-verifier-attempt <n>]",
+        "verify-test-shards --dir <path> --artifact <name> --attempt <n> --repository <owner/name> --sha <sha> --run-id <id> --shards <n> --out <path> [--all-features]",
         "windows-advisory-isolated-summary --dir <path>",
+        "windows-advisory-feature-rows --join <label> [--row <label> <status>]... --part <label> <status> [--part <label> <status>]...",
+        "eval-sweep [--manifest <path>] [--clone] [--checkout-root <dir>] [--repo <id>] [--timeout-secs <secs>] [--json-only]",
+        "eval-sweep check [--manifest <path>] [--runs <path>]",
+        "eval-sweep refresh --manifest <path> --ripr-bin <path> --out <dir> --allow-network [--checkout-root <dir>] [--timeout-secs <secs>] [--clone-timeout-secs <secs>]",
+        "eval-sweep report (--candidate <receipt.json> [--dispositions <path>] [--accept] | --check-currentness [--ripr-bin <path>] [--ripr-source-sha <sha>]) [--manifest <path>] [--state-dir <dir>] [--as-of <string>]",
         "suggested-fixes",
         "precommit",
         "check-fast",
         "ci-policy",
+        "ci-policy-native gate",
+        "ci-policy-native ripr",
         "check-pr",
         "fixtures [name]",
         "fixtures new <name>",
         "fixtures refresh-identity <typescript|python>",
         "goldens prepare [--offline]",
         "goldens check",
+        "goldens check-with-fixtures",
         "goldens bless <name> --reason <reason>",
         "golden-drift",
         "metrics",
@@ -616,6 +844,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "repair-card-usability-report",
         "repair-funnel-report",
         "repair-start-page [--ripr <binary>] [--date <YYYY-MM-DD>] [--receipts <dir>] [--dx-scoreboard <report.json>] [--work-dir <dir>] [--gate]",
+        "dx-trend --report <dx-scoreboard.json> --history <dir> [--date <YYYY-MM-DD>] [--keep <n>]",
         "blind-journey-contract",
         "blind-journey-execute",
         "orchestration-scorecard [--captured <corpus.json>]",
@@ -631,17 +860,20 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-release-challenge-selection",
         "check-release-challenge-judgments",
         "python-judged-panel check [--check]",
-        "python-judged-panel replay [--check] [--limit <n>] [--network]",
+        "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
         "python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]",
         "python-judged-panel adjudicate --case <id> --verdict <classification> --role <role> (--reviewer <identity> | env RIPR_PANEL_ADJUDICATOR) --evidence <ref> [--adjudications <dir>] [--records <dir>]",
         "python-judged-panel feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]",
         "check-python-judged-panel",
         "python-repair-trust check [--manifest <path>] [--attempts <dir-or-file>]",
+        "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
         "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",
         "python-repair-trust check-verification [--manifest <path>] --receipts <dir-or-file>",
+        "verdict-corpus inventory [--out <dir>]",
         "verdict-corpus validate [--language <language>]",
         "verdict-corpus check [--language <language>] [--cases <id,...>] [--out <dir>]",
         "verdict-corpus check-all",
+        "verdict-corpus check-affected (--paths <p1,p2,...> | --paths-file <file|->)",
         "verdict-corpus report [--language <language>] [--cases <id,...>] [--out <dir>]",
         "verdict-corpus bless [--language <language>]",
         "verdict-corpus split [--language <language>]",
@@ -665,7 +897,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "agentic-bench [--bench <id>]",
         "muse-plugin-setup [--scenario <id>] [--setup <missing-ripr|unapproved-capability>] [--muse <path>] [--suite <dir>] [--plugin-dir <dir>] [--expose-ripr <dir>] [--bundle-dir <dir>] [--read-only] | --evaluate-only <bundle-dir>",
         "seam-inventory-scaling-benchmark [--sizes <n,n,n>] [--samples <n>] [--timeout-ms <n>] [--keep-workspaces]",
-        "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json>",
+        "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json> [--committed-language <language>] | mutation-spot-check --validate-stryker-report <mutation.json>",
         "pilot-ranking check|fetch|label|score [--manifest <path>] [--root <dir>] [--repo <id>]... [--allow-network] [--mutants-out <id>=<dir>] [--ripr <binary>]",
         "real-crate-dogfood check|fetch|run [--manifest <path>] [--root <dir>] [--case <id>]... [--allow-network] [--ripr <binary>]",
         "dx-scoreboard [--boards <list>] [--repo <id>] [--include-heavy] [--corpus-dir <dir>] [--clone] [--ripr-bin <path>] [--ingest <file>] [--baseline <report.json>] [--gate] [--timeout-ms <n>] [--samples <n>]",
@@ -673,6 +905,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "rust-corpus check|list|fetch|smoke [--manifest <path>] [--tier fast|full|targets] [--repo <id>] [--root <dir>] [--allow-network] [--ripr <bin>] [--timeout-secs <n>]",
         "bench-agent-surfaces [--corpus <tiny|mid|repo>] [--timeout-ms <n>] [--self-deep] [--compare <path>]",
         "token-cost",
+        "agent-eval [--ripr <binary>] [--scenario <id>]... [--compare <baseline.json>] [--write-baseline] [--skip-cargo] | agent-eval trial-setup|trial-score <dir>",
         "fv-scoreboard",
         "repo-contract-report",
         "current-state",
@@ -692,8 +925,10 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "operator-cockpit",
         "operator-cockpit-report",
         "readiness-snapshot --sha <rev>",
+        "readiness-rehearsal --sha <rev> --plan [--json]",
+        "freeze-readiness --candidate <full-sha> [--public-head <full-sha>] [--control-tip <full-sha>] [--hosted-checks <check-runs.json>]... [--repo <dir>]",
         "release-readiness --version <version>",
-        "release-negative-corpus --version <version>",
+        "release-negative-corpus --version <version> [--controller-root <path> --candidate-source-root <path> --candidate-artifact <controller-relative-path> [--candidate-manifest-sha256 <accepted-raw-sha256>]]",
         "release-manifest-proposal --controller-root <path> --version <version> --input <relative-json> --out <new-relative-directory>",
         "bump-version <version>",
         "release-control --input <captured-snapshot.json>",
@@ -707,13 +942,20 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-ledger capture --base <sha> [--cut <rev>] [--main <rev>] [--repo <dir>] [--repository <owner/name>] --output <facts.json>",
         "release-ledger derive --facts <facts.json> --packet <release-selection.json> [--overrides <overrides.json>] [--audit <file>] [--stage <dry_run|final>] --output <ledger.json>",
         "release-ledger finalize --cut <full-sha> --packet <release-selection.json> --audit <file> [--overrides <overrides.json>] [--base <sha>] [--manifest <manifest.json>] [--repo <dir>] [--repository <owner/name>] [--outdir <dir>]",
-        "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
+        PLANNED_SPEC_COMPARISON,
+        "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--source-main <rev>] [--swarm-main <rev>] [--source-remote <owner/repo>] [--swarm-remote <owner/repo>] [--out <dir>]",
         "back-sync verify --swarm-before <sha> --source-release-head <sha> --source-release-tag <tag> --join <sha> --tree <tree-sha> --swarm-repo <path> --source-repo <path> --version <version> --release-receipt <path> --policy-before <path> --policy-exception <path> --policy-after <path> [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
         "release-scope --input <scope.json>",
         "release-server-archive --version <version> --target <triple> --executable <name> --archive <zip|tar.gz>",
         "release-server-manifest --version <version> --repository <owner/repo>",
         "release-bind-server-descriptor --version <version> --manifest <path> --manifest-sha256 <hex>",
-        "release-upload-assets --version <version>",
+        "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
+        "release-github-transaction-observe --request <request.json>",
+        "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
+        "release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>",
+        "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
+        "release-crates-io-transaction-observe --request <request.json>",
+        "release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]",
         "targeted-test-outcome --before <path> --after <path>",
         "native-libtest --root <path> --package <name> [--target-dir <path>] [--locked] [--offline] [--replay-filter <name>] [--out <path>]",
         "mutation-calibration [root] --mutants-json <path>",
@@ -740,6 +982,8 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "doctor",
         "worktree doctor",
         "specs next",
+        "specs fixture-links RIPR-SPEC-NNNN",
+        "specs source-links RIPR-SPEC-NNNN",
         "generations next [--base <ref>]",
         "specs maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
         "specs digest --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
@@ -754,8 +998,6 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-allow-attributes",
         "check-local-context",
         "check-file-policy",
-        "check-file-policy-source-only",
-        "file-policy-native-receipt --context <json>",
         "check-covered-by",
         "kani [--allow-empty] [--harness <name>] [--default-unwind <n>] [--timeout-secs <n>]",
         "rust-conversion-candidates",
@@ -770,7 +1012,8 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "perl-migration-refresh --producer-bin <path> [--case <id>]",
         "first-run [--ripr <path>] [--out <dir>] [--install-published | --install-archive <version>]",
         "public-proof [--check] [--refresh-receipts]",
-        "check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>]",
+        "check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]",
+        "honesty-report-recapture <case-id>",
         "check-traceability",
         "check-spec-ids",
         "check-behavior-manifest",
@@ -812,14 +1055,15 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-product-copy",
         "check-user-text [--ripr <path>] [--ratchet] [--full] [--tree <path>]",
         "check-packaged-readme",
+        "check-package-content",
         "check-positioning-language",
         "check-doc-roles",
-        "check-release-targets",
-        "package-qualification-gate --receipt <path>",
+        "check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
+        "package-qualification-gate --receipt <path> [--expected-version <version>] [--expected-target <target>] [--expected-package-name <name>] [--expected-commit <sha>] [--expected-tree <sha>] [--expected-package-hash <digest>] [--expected-payload-hash <digest>] [--out <dir>]",
         "size-scaling --binary <path>",
         "warm-ab --baseline <path> --candidate <path> --tree <dir> --diff <file> [--control-slowdown <ratio>]",
-        "termination-qualification --binary <path>",
-        "termination-removal-builds",
+        "termination-qualification --binary <path> [--expected-sha256 <hex>] [--expected-version <text>] [--expected-commit <sha> | --candidate-manifest <path> --candidate-manifest-sha256 <accepted-raw-sha256>] [--family <name>]... [--removal-control <family>=<binary>]... [--removal-manifest <manifest.json>] [--no-repeat] [--deadline-seconds <n>] [--allow-incomplete] [--work-dir <dir>] [--out <dir>]",
+        "termination-removal-builds [--source <repo>] [--out <dir>] [--profile release|dev]",
         "qualify-python-wheelhouse --receipts <file-or-dir>",
         "vscode-compile",
         "vscode-package",
@@ -828,6 +1072,8 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "vscode-test-e2e",
         "package",
         "publish-dry-run",
+        "publish-precheck",
+        "publish-stage-verify",
         "issue-intake --issue <number>",
         "work portfolio [--captured <dir>] [--json]",
         "work candidates [--captured <dir>] [--campaign <id>] [--surface <id>] [--limit <n>] [--json]",
@@ -862,7 +1108,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "source files and target/ripr/reports",
             false,
             false,
-            "Runs safe PR shaping and refreshes the reviewer packet.",
+            "Run from the RIPR workspace root. Formats source files, sorts allowlists and refreshes the reviewer packet.",
         ),
         command_entry(
             "install-hooks",
@@ -969,6 +1215,94 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Reads the current ripr-swarm merge/protection surface through GET-only GitHub endpoints or a sanitized --input snapshot and writes one MQ0 current-state packet; desired settings, live observation, apply-route capability, and rollback capture stay separate facts. It never mutates settings, rulesets, workflows, branches, PRs, or secrets, and it does not evaluate a future queue desired state.",
         ),
         command_entry(
+            "merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]",
+            "external_state_read",
+            "<new-output-directory>/{queue-pages.json,queue-conflicts.json}",
+            false,
+            false,
+            "Compares frozen PR heads to pinned main using a disposable bare Git store, without changing GitHub or scheduling CI.",
+        ),
+        command_entry(
+            "merge-queue conflict-notice <new-output-directory> <pr> <main> <head> [--post]",
+            "external_state_mutating",
+            "Pending and final queue-conflict-notice JSON receipts in <new-output-directory> and, only with --post, one GitHub PR comment",
+            true,
+            false,
+            "Rechecks one observed main/head conflict and previews its advisory. Explicit --post may add one PR comment.",
+        ),
+        command_entry(
+            "release-authority render-packet --input <packet-draft.json> [--out <dir>]",
+            "report_only",
+            "<out>/authorization-{packet.json,comment.md} (default target/ripr/reports/release-authority)",
+            true,
+            false,
+            "Canonicalizes one release authorization packet draft, checks it against the closed profile matrix and renders the copy-ready comment body (ripr#1651). It posts nothing; posting is a separate action of the authorized maintainer account.",
+        ),
+        command_entry(
+            "release-authority render-revocation --input <revocation-draft.json> [--out <dir>]",
+            "report_only",
+            "<out>/revocation-comment.md (default target/ripr/reports/release-authority)",
+            true,
+            false,
+            "Canonicalizes one release authorization revocation draft and renders the copy-ready comment body (ripr#1651). It posts nothing.",
+        ),
+        command_entry(
+            "release-authority render-consumption --input <consumption-draft.json> [--out <dir>]",
+            "report_only",
+            "<out>/consumption-comment.md (default target/ripr/reports/release-authority)",
+            true,
+            false,
+            "Canonicalizes one release authorization consumption draft and renders the copy-ready comment body (ripr#1652). It posts nothing and reads no remote state.",
+        ),
+        command_entry(
+            "release-authority verify-record --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> [--fixture <dir>] [--out <dir>]",
+            "external_state_read",
+            "<out>/authorization-receipt.{json,md} (default target/ripr/reports/release-authority)",
+            false,
+            false,
+            "Re-reads one exact authorization comment through GET-only GitHub endpoints (or a saved --fixture replay, which is never authority), verifies canonical bytes, issuer policy, profile, exact bindings, validity and supersession, and writes a deterministic receipt (ripr#1651). It creates no ref, comment or release and requests no credential.",
+        ),
+        command_entry(
+            "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
+            "external_state_mutating",
+            "<out>/pre-event-receipt.json (default target/ripr/reports/release-authority); with --push exact-tag, one new annotated tag ref on <remote>",
+            true,
+            false,
+            "Re-verifies one exact authorization record, derives the event envelope and the exact annotated tag object, reads the consumption state and the remote ref, and writes a pre-event receipt (ripr#1652). Without --push it only plans. With --push exact-tag it pushes one <oid>:<ref> no-force refspec and nothing else; it never moves, replaces or deletes a ref, refuses a --fixture replay and a CI or workflow run, creates no release and requests no environment or credential. Judgment required: the push is the release authorization event.",
+        ),
+        command_entry(
+            "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
+            "external_state_read",
+            "<out>/event-receipt.json (default target/ripr/reports/release-authority)",
+            false,
+            false,
+            "Inside the triggered workflow, re-reads the authorization record, re-derives the event envelope and tag object, and compares them with the observed event payload, tag object, actor, the workflow file and authorizer policy in the workflow commit, and consumption state (ripr#1652). Writes typed channel booleans that are all false unless the event is admitted, and exits zero only when it is. It reads through GET-only GitHub endpoints and local Git, pushes nothing, creates no ref, comment or release and requests no environment or credential.",
+        ),
+        command_entry(
+            "release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/publication-start-receipt.json and, on first start, one execution_started comment on the authorized issue",
+            true,
+            false,
+            "Revalidates the live workflow, authenticated input bytes, fixed environment and control account. Records or verifies the exact run's execution start before any publication. An uncertain POST is reconciled by fresh readback.",
+        ),
+        command_entry(
+            "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/github-publication-receipt.json and, when admitted, one GitHub draft release, its exact assets and its finalization",
+            true,
+            false,
+            "Inside the admitted GitHub environment job after record-publication-start, drives the GitHub release transaction (ripr#1644) with the reviewed route's publication credential. Every write follows a fresh revalidation of the event, start and retained inputs and a fresh read that decides exactly that step. It never creates or moves a tag, never replaces an asset and never retries a write whose outcome is unknown; exit is zero only when a fresh read shows the release complete.",
+        ),
+        command_entry(
+            "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/crates-io-publication-receipt.json; crates.io uploads of the exact retained packages; a per-package attempt record in RUNNER_TEMP",
+            true,
+            false,
+            "Inside the admitted crates.io environment job, after record-publication-start: revalidates the live workflow, inputs and route, requires this run's durable execution start, then drives the crates.io transaction (ripr#1649). Each upload is decided from a fresh registry read, recorded durably before it starts, sends only the captured exact payload and is never retried. Judgment required: this publishes to crates.io.",
+        ),
+        command_entry(
             "module-health [--threshold <n>]",
             "report_only",
             "target/ripr/reports/module-health.{json,md}",
@@ -977,7 +1311,15 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Walks crates/ripr/src/ and xtask/src/ for *.rs files, counts lines per file, and writes an advisory ranked report flagging files over the configurable line threshold (default 2000); always exits 0, never mutates source, and is never wired into CI gates.",
         ),
         command_entry(
-            "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path>",
+            "check-parallel-build-dir",
+            "mutating",
+            "<target-or-build-dir>/.ripr-build-dir-owner when that directory lies outside every registered worktree and is unclaimed",
+            false,
+            false,
+            "Reads `cargo metadata --no-deps` (workspace_root, target_directory, build_directory) and `git worktree list --porcelain`, canonicalizes every path (symlinks and junctions resolve to their destination), and refuses when the effective target or build directory lies inside another registered worktree, contains a worktree, or carries an ownership marker naming another worktree (#18026). A private directory outside every worktree is claimed with a `.ripr-build-dir-owner` marker. Operator helper; not part of precommit.",
+        ),
+        command_entry(
+            "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
             "report_only",
             "stdout only",
             false,
@@ -1009,12 +1351,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Admits the nightly Windows advisory lane's retained file-policy report only when the matching native policy facade ran successfully on the checkout head (#5044): the facade log must show exactly one ok row for policy_checker_facade_runs_current_repo_checks, the captured cargo status must be zero, the report must be present and Status: pass, the subject sidecar must match --head and the current host, and the shared packet-coverage oracle must accept the report rows. Missing, empty, malformed, stale, mismatched, or failed-producer controls exit non-zero while unrelated advisory test failures stay advisory. Reads only the supplied files and writes none.",
         ),
         command_entry(
-            "verify-test-shards --dir <path> --artifact <name> --attempt <n> --repository <owner/name> --sha <sha> --run-id <id> --shards <n> --out <path> [--all-features] [--native-receipt-context <json> --native-producer-result <result> --native-verifier-attempt <n>]",
+            "verify-test-shards --dir <path> --artifact <name> --attempt <n> --repository <owner/name> --sha <sha> --run-id <id> --shards <n> --out <path> [--all-features]",
             "report_only",
             "the --out directory",
             false,
             true,
-            "Verifies the hosted required test phase run as nextest count partitions (#10507): every shard must retain status 0, a run context naming this repository, checkout, run, attempt, profile, partition and command with nextest_exit=0, and a complete JUnit report with no failure or error whose testcases are exactly the shard's partition list; the partition lists must be a disjoint cover of the full workspace list. On success writes the combined junit.xml and run-context.txt the unpartitioned step retained, and always writes shards-summary.txt; any missing, stale, malformed or wrong-subject evidence exits non-zero. With --all-features the expected partition command is the Test Analytics all-features variant (#12916); every other conservation check is unchanged. The three native receipt options must be provided together. Diagnostic mode compares unauthenticated GitHub Actions environment identity with the requested current attempt, requires a unique xtask binary from the selected shard-one artifact matching the reopened current_exe path, and refuses verifier-only reruns using an older producer. These checks do not authenticate provenance, and diagnostic native receipt mode always refuses full proof.",
+            "Verifies the hosted required test phase run as nextest count partitions (#10507): every shard must retain status 0, a run context naming this repository, checkout, run, attempt, profile, partition and command with nextest_exit=0, and a complete JUnit report with no failure or error whose testcases are exactly the shard's partition list; the partition lists must be a disjoint cover of the full workspace list. On success writes the combined junit.xml and run-context.txt the unpartitioned step retained, and always writes shards-summary.txt; any missing, stale, malformed or wrong-subject evidence exits non-zero. With --all-features the expected partition command is the Test Analytics all-features variant (#12916); every other conservation check is unchanged.",
         ),
         command_entry(
             "windows-advisory-isolated-summary --dir <path>",
@@ -1023,6 +1365,46 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Reads three numbered native Windows nested-alias test logs and captured Cargo statuses from the directory, prints every exact named-test observation, and exits non-zero for a failed test or missing/malformed evidence. Used only by the manual #4377 isolation route; reads files and writes none.",
+        ),
+        command_entry(
+            "windows-advisory-feature-rows --join <label> [--row <label> <status>]... --part <label> <status> [--part <label> <status>]...",
+            "report_only",
+            "stdout only",
+            false,
+            true,
+            "Prints the Windows Advisory feature-combination rows (#2400, #16036) from captured step status files: PASS for 0, FAIL for another exit code, INCOMPLETE for 124 (cut at its deadline), 127 (did not start), an unparsable status or no status file. The `--part` rows are the parts of one split step; the `--join` row after them is FAIL when any part failed, PASS only when every part passed, and INCOMPLETE otherwise. Outcomes are advisory: exits non-zero only for a malformed invocation or a status file that exists but cannot be read. Reads only the supplied files and writes none.",
+        ),
+        command_entry(
+            "eval-sweep [--manifest <path>] [--clone] [--checkout-root <dir>] [--repo <id>] [--timeout-secs <secs>] [--json-only]",
+            "argument_dependent",
+            "target/ripr/reports/eval-sweep.{json,md}, build outputs and optional checkouts",
+            false,
+            false,
+            "Reports on pinned repositories. By default missing checkouts are skipped. Use --clone to materialize them.",
+        ),
+        command_entry(
+            "eval-sweep check [--manifest <path>] [--runs <path>]",
+            "report_only",
+            "target/ripr/reports/eval-sweep-check.{json,md}",
+            false,
+            false,
+            "Validates the accepted manifest and an optional retained receipt offline.",
+        ),
+        command_entry(
+            "eval-sweep refresh --manifest <path> --ripr-bin <path> --out <dir> --allow-network [--checkout-root <dir>] [--timeout-secs <secs>] [--clone-timeout-secs <secs>]",
+            "mutating",
+            "candidate output directory and checkout cache",
+            false,
+            false,
+            "Runs the managed refresh only with explicit network authorization.",
+        ),
+        command_entry(
+            "eval-sweep report (--candidate <receipt.json> [--dispositions <path>] [--accept] | --check-currentness [--ripr-bin <path>] [--ripr-source-sha <sha>]) [--manifest <path>] [--state-dir <dir>] [--as-of <string>]",
+            "argument_dependent",
+            "report outputs and, with --accept, receipts and current pointer",
+            true,
+            false,
+            "Validates candidate receipts or checks currentness with --check-currentness. Publishing accepted state requires --accept.",
         ),
         command_entry(
             "suggested-fixes",
@@ -1038,7 +1420,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/precommit.md",
             false,
             true,
-            "Local formatting, repository policy, complete change-set/whitespace checks and impact-selected strict Clippy. The docs lane retains this route; Rust CI uses ci-policy plus explicit workspace Clippy.",
+            "Checks workspace formatting in bounded rustfmt batches on native Windows and Unix, then runs repository policy, complete change-set/whitespace checks and impact-selected strict Clippy. On Unix, cargo fmt --check also checks formatting alone. The docs lane retains this route; Rust CI uses ci-policy plus explicit workspace Clippy.",
         ),
         command_entry(
             "check-fast",
@@ -1057,20 +1439,36 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Runs the existing repository policy and complete change-set/whitespace checks with nine-scan collect-all, without formatting or local selected Clippy. CI retains its explicit cargo fmt --check and full workspace/all-target Clippy obligations. Does not produce a local precommit receipt.",
         ),
         command_entry(
+            "ci-policy-native gate",
+            "non_mutating_check",
+            "target/ripr/reports/{ci-policy,file-policy}-native-gate.{json,md}",
+            false,
+            false,
+            "Hosted Linux qualification only. Run the policy gate with the packed RIPR inventory explicitly pending. Only the protected result can join both sides.",
+        ),
+        command_entry(
+            "ci-policy-native ripr",
+            "non_mutating_check",
+            "target/ripr/reports/file-policy-native-ripr.json",
+            false,
+            false,
+            "Hosted Linux qualification only. List package-native RIPR selectors from the current verified packed producer without recompilation.",
+        ),
+        command_entry(
             "check-pr",
             "non_mutating_check",
             "target/ripr/reports and target/ripr/receipts",
             false,
             false,
-            "Review-ready gate; must not mutate tracked files.",
+            "Run from the RIPR workspace root. Checks review readiness without changing tracked files.",
         ),
         command_entry(
             "fixtures [name]",
             "report_only",
             "target/ripr/reports and fixture actual outputs under target",
             false,
-            true,
-            "Runs fixture checks and writes local evidence.",
+            false,
+            "Runs fixture checks and writes local evidence; hosted CI uses goldens check-with-fixtures.",
         ),
         command_entry(
             "goldens prepare [--offline]",
@@ -1087,6 +1485,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Checks golden drift without updating expected outputs.",
+        ),
+        command_entry(
+            "goldens check-with-fixtures",
+            "non_mutating_check",
+            "target/ripr/reports/{fixtures,goldens,golden-drift}.md and golden-drift.json",
+            false,
+            true,
+            "Checks both required hosted obligations from one fixture evaluation.",
         ),
         command_entry(
             "goldens bless <name> --reason <reason>",
@@ -1135,6 +1541,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Measures the pinned 68-diff (Rust, Python, TypeScript) repair-start set against a built ripr binary, writes one dated receipt, and renders the outcome page (repair-start rate, first useful result, agent fix success, false-actionable rate) with trend and bars; --gate fails on a repair-start regression beyond tolerance or a broken instrument.",
+        ),
+        command_entry(
+            "dx-trend",
+            "report_only",
+            "target/ripr/reports/dx-trend.{md,json} and <history>/dx-trend-<date>.json",
+            false,
+            true,
+            "Projects one dx-scoreboard report into a dated trend receipt and renders one page ranking every measured metric by distance from its declared target, with the previous comparable night, the week-ago value and a sparkline; runner-dependent metrics trend only within one runner class. Advisory: no gate.",
         ),
         command_entry(
             "repair-funnel-report",
@@ -1265,12 +1679,12 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Validates the retained Python judged PR panel inventory (RIPR-SPEC-0092 seed plus the two historical judged panels): envelope identity, judgment and direction contracts, derived totals, and diff/anchor proofs. Read-only over immutable fixtures; replay and report land in later #3555 slices.",
         ),
         command_entry(
-            "python-judged-panel replay [--check] [--limit <n>] [--network]",
+            "python-judged-panel replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]",
             "report_only",
-            "target/ripr/python-judged-panel/replay/<case_id>.json",
+            "<out>/replay/<case_id>.json (default <out>: target/ripr/python-judged-panel)",
             false,
             false,
-            "Replays the retained Python judged-panel inventory against the real ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
+            "Replays the retained Python judged-panel inventory against one explicit ripr check binary over diff-proved temp workspaces (offline; --network is declared and refused until a later #3555 slice) and writes typed candidate records outside the accepted panel; accepted judgments are never rewritten.",
         ),
         command_entry(
             "python-judged-panel report [--records <dir>] [--adjudications <dir>] [--threshold-policy <path>] [--out <dir>] [--check]",
@@ -1294,7 +1708,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/python-judged-panel/feedback/",
             false,
             false,
-            "Stages deterministic regression-feedback proposals for confirmed over-credits (two independent roles agreeing verdict exposed with false_exposed decided true on a should_gap/should_limit row, replay still current) with full provenance and a promotion recipe; proposals never write the evidence-promotion corpus and never change analyzer behaviour - promotion is a human-reviewed PR.",
+            "Stages advisory proposals for independently confirmed over-credits, wrong targets, invalid verification commands, and promoted limitations on completed current replays. The index preserves the selected-case denominator and counts each family separately. Each proposal identifies its provenance and repair recipe.",
         ),
         command_entry(
             "check-python-judged-panel",
@@ -1313,6 +1727,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Validates the accepted Python repair-trust selection manifest and retained attempt envelopes offline (RIPR-SPEC-0176): immutable selection digests, lifecycle state machine, movement/execution separation, transition-required identities, unsafe edit surfaces, and row-derived aggregates. With no corpus the check reports not_run and never a vacuous pass; it executes no external command and makes no support-tier or repair-correctness claim.",
         ),
         command_entry(
+            "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
+            "report_only",
+            "target/ripr/reports/python-repair-trust/report.{json,md}",
+            false,
+            false,
+            "Reports governed Python repair selections, lifecycle evidence and verified receipt observations. Unmeasured outcomes remain unavailable.",
+        ),
+        command_entry(
             "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",
             "non_mutating_check",
             "target/ripr/reports/python-repair-driver-check.{json,md}",
@@ -1327,6 +1749,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Validates retained #3570 verification candidate receipts against the accepted selection manifest offline (RIPR-SPEC-0176): manifest and selection-digest staleness, native-identity and target agreement, the closed execution and movement vocabularies bound to their retained process dispositions, output commitments on real runs, typed reasons for stale/uncertain/limited movements, unrelated-finding visibility, rollback evidence, and the standing non-claims. No rule derives movement from execution or execution from movement, and the schema admits no lifecycle field, so a passing execution alone can never mark an attempt accepted or closed. It executes no external command and makes no support-tier or repair-correctness claim.",
+        ),
+        command_entry(
+            "verdict-corpus inventory [--out <dir>]",
+            "report_only",
+            "target/ripr/reports/semantic-evidence-inventory/inventory.{json,md} or --out <dir>",
+            false,
+            false,
+            "Indexes repository fixtures, retained judgments, observations, runtime witnesses and their source identities offline. Historical evidence stays attributed to its original owner.",
         ),
         command_entry(
             "verdict-corpus validate [--language <language>]",
@@ -1351,6 +1781,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Runs verdict-corpus check on every fixtures/<language>-verdict-corpus directory, found by name so a new language's corpus is gated without a workflow change, and fails if any corpus drifts or a corpus directory has no corpus.json. The required Rust gate runs this.",
+        ),
+        command_entry(
+            "verdict-corpus check-affected (--paths <p1,p2,...> | --paths-file <file|->)",
+            "report_only",
+            "target/ripr/reports/verdict-corpus/[<language>/]report.{json,md}; target/ripr/verdict-corpus/<language>/",
+            false,
+            false,
+            "Local selector, not the required gate: checks only the verdict corpora affected by the supplied changed paths (exactly one of --paths or --paths-file), widening fail-closed to every corpus on shared or unknown surfaces and naming unselected corpora as not run (not a pass). The required Rust gate still runs check-all.",
         ),
         command_entry(
             "verdict-corpus report [--language <language>] [--cases <id,...>] [--out <dir>]",
@@ -1537,9 +1975,9 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Times cold repo-seams-json and repo-exposure-json inventory runs on deterministic generated workspaces across file counts; the cost curve backs the seam-inventory construction-cap issues (#1887/#4996/#4997).",
         ),
         command_entry(
-            "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json>",
+            "mutation-spot-check --repo <name>=<checkout> [--mutants-out <name>=<dir>] [--run-mutants] [--mutants-arg <name>=<arg>] [--limitation <name>=<reason>] [--jobs <n>] [--mutant-timeout-secs <n>] [--examples <n>] [--ripr <binary>] | mutation-spot-check --repo <name>=<checkout> --stryker-report <name>=<mutation.json> [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --cosmic-ray-dump <name>=<dump> [--cosmic-ray-version <v>] [--max-mutants <n>] | mutation-spot-check --repo <name>=<checkout> --mutmut-dump <name>=<dump> [--mutmut-version <v>] [--mutmut-test-args <name>=<pytest args>] [--max-mutants <n>] | mutation-spot-check --rederive-summaries <mutation-spot-check.json> [--committed-language <language>] | mutation-spot-check --validate-stryker-report <mutation.json>",
             "report_only",
-            "target/ripr/reports/mutation-spot-check.{json,md}",
+            "target/ripr/reports/mutation-spot-check.{json,md} and mutation-spot-check-records.jsonl",
             false,
             false,
             "Scores static grip verdicts against real cargo-mutants outcomes on supplied checkouts through the ripr calibrate join; agreement counts only operator mutants joined by seam_id or span containment to predicate or return seams.",
@@ -1599,6 +2037,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Measures exact stdout bytes, finding/result counts, and bytes-per-finding of `ripr check` in json, json-compact, sarif, human, and human-full formats on the dogfood fixtures. Advisory; never a precommit/CI gate.",
+        ),
+        command_entry(
+            "agent-eval [--ripr <binary>] [--scenario <id>]... [--compare <baseline.json>] [--write-baseline] [--skip-cargo] | agent-eval trial-setup|trial-score <dir>",
+            "argument_dependent",
+            "target/ripr/reports/agent-eval.{json,md}; benchmarks/agent_eval/baseline.json with --write-baseline; trial-setup writes <dir>; trial-score writes target/ripr/reports/agent-eval-trial-score.json",
+            false,
+            false,
+            "By default it writes only target/ripr/reports/agent-eval.{json,md}; with --write-baseline it also rewrites benchmarks/agent_eval/baseline.json. Runs answer-keyed hermetic scenarios through each agent route (CLI agent loop, human check, json-terse, agent brief, MCP) and records estimated tokens to the actionable answer, total route tokens, and loop checks (missed and extra gaps, weak test still flagged, reference test closes the loop, cargo-confirmed keys); --compare fails on regressions against a committed baseline. trial-setup writes the scenario repositories for an agent-in-the-loop trial and trial-score judges the tests the agent added by one-line reverts of each keyed change (target/ripr/reports/agent-eval-trial-score.json). Advisory; never a precommit/CI gate.",
         ),
         command_entry(
             "fv-scoreboard",
@@ -1750,7 +2196,23 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/readiness-snapshot.{json,md}",
             false,
             false,
-            "Projects exact-SHA package, toolchain and supply-chain evidence into the readiness snapshot without building, installing, publishing, or signing.",
+            "Projects retained exact-SHA readiness evidence, including the saved-edit sequence receipt from lsp-performance-report, without running its producers.",
+        ),
+        command_entry(
+            "readiness-rehearsal --sha <rev> --plan [--json]",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Plans an exact clean HEAD no-publish rehearsal; all components remain not_run and establish no readiness.",
+        ),
+        command_entry(
+            "freeze-readiness --candidate <full-sha> [--public-head <full-sha>] [--control-tip <full-sha>] [--hosted-checks <check-runs.json>]... [--repo <dir>]",
+            "report_only",
+            "target/ripr/reports/freeze-readiness.{json,md}",
+            false,
+            false,
+            "Evaluates the eight #1609 freeze predicates against one exact candidate commit from Git objects and operator-captured check runs, and exits nonzero unless all eight pass; it never reads the working tree or an earlier receipt and never freezes, pins, qualifies, tags or publishes.",
         ),
         command_entry(
             "release-readiness --version <version>",
@@ -1761,7 +2223,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Writes release-readiness evidence; does not publish.",
         ),
         command_entry(
-            "release-negative-corpus --version <version>",
+            "release-negative-corpus --version <version> [--controller-root <path> --candidate-source-root <path> --candidate-artifact <controller-relative-path> [--candidate-manifest-sha256 <accepted-raw-sha256>]]",
             "report_only",
             "target/ripr/reports/release-negative-corpus.{json,md}",
             false,
@@ -1873,7 +2335,15 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Produces and validates the final direct-main release ledger at the frozen cut in one run (capture, derive at stage final, render Markdown, validate --final); it reads local Git and the named files only and never freezes, selects, qualifies, tags or publishes a candidate.",
         ),
         command_entry(
-            "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
+            PLANNED_SPEC_COMPARISON,
+            "external_state_read",
+            "stdout only",
+            false,
+            false,
+            "Compare the planned ecosystem spec families at two local commits for the integration resolution manifest.",
+        ),
+        command_entry(
+            "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--source-main <rev>] [--swarm-main <rev>] [--source-remote <owner/repo>] [--swarm-remote <owner/repo>] [--out <dir>]",
             "external_state_read",
             "<out>/source-promotion-preflight.{json,md}",
             false,
@@ -1921,12 +2391,60 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Verifies a published server manifest against its receipted digest and writes the editor descriptor at package time.",
         ),
         command_entry(
-            "release-upload-assets --version <version>",
-            "external_state_mutating",
-            "GitHub release assets",
-            true,
+            "release-github-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
+            "non_mutating_check",
+            "stdout",
             false,
-            "Source-repo release command; uploads assets only with explicit release approval.",
+            false,
+            "Decides the next GitHub tag/release transaction step from supplied request, verified-authorization and remote-inventory files; it reads no remote state and writes nothing (ripr#1644).",
+        ),
+        command_entry(
+            "release-github-transaction-observe --request <request.json>",
+            "external_state_read",
+            "stdout",
+            false,
+            false,
+            "Reads the request's GitHub tag, releases and expected asset bytes with GET requests only and prints the remote inventory, verifying provenance of downloaded subjects with gh attestation verify; it writes nothing remote (ripr#1644).",
+        ),
+        command_entry(
+            "release-github-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <uploads>]",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Drives the GitHub tag/release transaction to a receipt against an in-memory remote, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1644).",
+        ),
+        command_entry(
+            "release-crates-io-transaction-prepare --source <root> --stage <root> --packages <directory> --ship-packet <file> --stable-decision <file>",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Derives the complete publishable package roster from committed source/stage manifests and captures the closed retained archives into the existing transaction request and byte-custody receipt; no registry access, credential or upload (ripr#1649).",
+        ),
+        command_entry(
+            "release-crates-io-transaction-plan --request <request.json> --authorization <authorization.json> --inventory <inventory.json>",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Decides the next crates.io package-set publication step from supplied request, verified-authorization and registry-inventory files; it reads no registry state, holds no credential and uploads nothing (ripr#1649).",
+        ),
+        command_entry(
+            "release-crates-io-transaction-observe --request <request.json>",
+            "external_state_read",
+            "stdout",
+            false,
+            false,
+            "Reads each requested package version from the crates.io API, sparse index and archive host with GET requests only and prints the registry inventory; it uploads nothing and holds no credential (ripr#1649).",
+        ),
+        command_entry(
+            "release-crates-io-transaction-rehearse --request <request.json> --authorization <authorization.json> [--fault <fault> | --resume-after <published>]",
+            "non_mutating_check",
+            "stdout",
+            false,
+            false,
+            "Drives the crates.io transaction to a receipt against an in-memory registry, optionally with one injected fault; it reads and writes nothing outside the process (ripr#1649).",
         ),
         command_entry(
             "targeted-test-outcome --before <path> --after <path>",
@@ -2145,6 +2663,22 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Prints the next available RIPR-SPEC ID.",
         ),
         command_entry(
+            "specs fixture-links RIPR-SPEC-NNNN",
+            "report_only",
+            "stdout",
+            false,
+            false,
+            "Prints a reviewable traceability extension for fixture declarations missing from the named behavior.",
+        ),
+        command_entry(
+            "specs source-links RIPR-SPEC-NNNN",
+            "report_only",
+            "stdout",
+            false,
+            false,
+            "Prints missing Rust test and code links from the named spec's explicit mappings.",
+        ),
+        command_entry(
             "generations next [--base <ref>]",
             "report_only",
             "stdout",
@@ -2190,7 +2724,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports and target/ripr/receipts",
             false,
             false,
-            "Runs the full CI lane and writes local receipts.",
+            "Run from the RIPR workspace root. Runs the full CI lane and writes local receipts.",
         ),
         command_entry(
             "check-policy-all",
@@ -2214,7 +2748,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/agent-skills.{md,json}",
             false,
             true,
-            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, and required architecture-map module tokens in AGENTS.md, CLAUDE.md, and docs/ARCHITECTURE.md; it does not enforce prose symmetry or model choices.",
+            "Checks Codex, Claude, and ZCode instruction roots and their seven canonical skills for structural validity, provider separation, retired orchestration drift, sibling references, required yielding states, required architecture-map module tokens, required precommit inventories against the canonical source table, and equality of the marked shared evidence block; it does not establish semantic correctness, full prose symmetry, runtime loading or model compliance.",
         ),
         command_entry(
             "check-admission-incident-route",
@@ -2255,22 +2789,6 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Checks file policy.",
-        ),
-        command_entry(
-            "check-file-policy-source-only",
-            "non_mutating_check",
-            "target/ripr/reports/file-policy-source-only.md",
-            false,
-            false,
-            "Checks file-policy source declarations and paths; native test coverage proof remains pending.",
-        ),
-        command_entry(
-            "file-policy-native-receipt --context <json>",
-            "non_mutating_check",
-            "target/ripr/reports/file-policy-native-receipt.json",
-            false,
-            false,
-            "Runs exact native file-policy selectors and writes a context-unverified diagnostic receipt; never full proof.",
         ),
         command_entry(
             "check-covered-by",
@@ -2385,12 +2903,20 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Renders the public proof page from the committed receipts under metrics/public-proof/; --check fails when the page differs from its receipts or a receipt has drifted from its canonical in-repo source. The xtask unit test checks only the page against its receipts, so source drift is advisory: it fails only the Public Proof Drift workflow, a non-required lane that runs --check nightly and on source changes, and a drifted --check lists the page lines a refresh would change.",
         ),
         command_entry(
-            "check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>]",
+            "check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]",
             "non_mutating_check",
             "target/ripr/reports/evidence-promotion-honesty.md, target/ripr/reports/corpus-summary.{json,md}, and optional target/ripr/reports/evidence-promotion-pinned-external.{json,md}",
             false,
             true,
-            "Reads byte-pinned golden check.json files for pure charter members, writes a typed corpus summary envelope, and asserts semantic promotion honesty; with --pinned-external, runs exact external repo+commit+patch cases through the current ripr binary using an opt-in clone/cache path.",
+            "Reads byte-pinned golden check.json files for pure charter members, writes a typed corpus summary envelope, and asserts semantic promotion honesty; with --pinned-external, runs exact external repo+commit+patch cases through the current ripr binary using an opt-in clone/cache path. Standalone --producer-schemas checks report digests and cache schemas against local producer commits. The standalone --pre-label form checks committed report generations on the published target/PR composition.",
+        ),
+        command_entry(
+            "honesty-report-recapture <case-id>",
+            "mutating",
+            "fixtures/evidence-promotion-honesty-corpus/reports/<case report>.json",
+            false,
+            false,
+            "Regenerates one repo-seam honesty case's committed report from a scratch copy of its in-tree report_subject, with Git discovery stopped at the copy, and writes it with a repo-relative artifact.repository.root and a re-sealed content_sha256; it refuses a capture that recorded a checkout head or worktree state. The root and repository identity then do not depend on the host or checkout; producer version, input hashes and timestamps still differ per build and run (#16118, #16148).",
         ),
         command_entry(
             "check-traceability",
@@ -2534,7 +3060,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "CHANGELOG.md and changelog.d/*.md (only with --write; fragments are deleted unless --keep-fragments)",
             true,
             false,
-            "Folds changelog.d fragments into the first matching `### <Section>` under `## Unreleased` in CHANGELOG.md, in file-name order, preserving continuation lines, and deletes each folded fragment (README.md stays). Default is a dry run that prints the plan and writes nothing; --write applies it. --limit takes the first N fragments for a batch (the release checklist allows at most 150 files per PR). Refuses an unknown section, a missing section marker or any malformed fragment by file name, and an entry already present in Unreleased. --release-cut is the cut-day mode: it folds every fragment (conflicts with --limit and --keep-fragments), warns when the PR would exceed the 160-file admission cap, and after --write requires check-changelog-fragments --release-cut to pass. Release-cut tooling, not part of precommit; see changelog.d/README.md.",
+            "Folds changelog.d fragments into the first matching `### <Section>` under `## Unreleased` in CHANGELOG.md, in file-name order, preserving continuation lines, and deletes each folded fragment (README.md stays). Default is a dry run that prints the plan and writes nothing; --write applies it. --limit takes the first N fragments for a fold-and-delete batch (use at most 149 fragments when CHANGELOG.md is the only other path to stay within 150 changed files per PR). --keep-fragments leaves fragment files on disk for local inspection only: check-changelog-fragments rejects PRs that keep fragments duplicating Unreleased entries. Every run, dry or --write, first runs the whole check-changelog-fragments check and refuses with CHANGELOG.md and every fragment untouched when it fails. Refuses an unknown section, a missing section marker or any malformed fragment by file name, and a fragment with any bullet already present in Unreleased. --release-cut is the cut-day mode: it folds every fragment (conflicts with --limit and --keep-fragments), prints an advisory warning (not a write guard) when the PR would exceed the 160-file admission cap, and after --write requires check-changelog-fragments --release-cut to pass (a dry run does not run that release-cut check, and on --write both the size warning and the release-cut check run after writing). Release-cut tooling, not part of precommit; see changelog.d/README.md.",
         ),
         command_entry(
             "install-receipt [--check] | (--cells <dir> --run-id <id>)... [--write]",
@@ -2721,6 +3247,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Cut-step: binds the crate README cargo would ship (`cargo package -p ripr --list`) to the current-release sentence and default-base cascade.",
         ),
         command_entry(
+            "check-package-content",
+            "non_mutating_check",
+            "target/ripr/reports/package-content.md",
+            false,
+            true,
+            "Checks `cargo package -p ripr --list` and `-p ripr-contract --list` carry no test-only paths (`src/testing/**`, `tests.rs`, `tests/**`, `*_tests.rs`, `corpus_tests`, `kani_proofs`) and no production-declared module is left out of the list; runs in precommit and ci-policy; fails closed when a list cannot be obtained.",
+        ),
+        command_entry(
             "check-positioning-language",
             "non_mutating_check",
             "target/ripr/reports/positioning-language.md",
@@ -2737,15 +3271,15 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Checks documentation role policy.",
         ),
         command_entry(
-            "check-release-targets",
+            "check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
             "non_mutating_check",
-            "target/ripr/reports/release-targets.{json,md}",
+            "target/ripr/reports/release-targets.{json,md}, release-milestone-fixture.{json,md}, or release-milestone-live.{json,md}",
             false,
             true,
-            "Checks policy/release-targets.toml for internal release graph integrity offline; never reads GitHub and never qualifies or publishes a candidate.",
+            "Checks release graph integrity offline by default. --fixture compares a local snapshot offline. --live reads GitHub milestones, issues, and open pull requests. --retention-pr compares one checklist row with a captured PR and prints its finding. All modes write local reports and leave GitHub unchanged.",
         ),
         command_entry(
-            "package-qualification-gate --receipt <path>",
+            "package-qualification-gate --receipt <path> [--expected-version <version>] [--expected-target <target>] [--expected-package-name <name>] [--expected-commit <sha>] [--expected-tree <sha>] [--expected-package-hash <digest>] [--expected-payload-hash <digest>] [--out <dir>]",
             "non_mutating_check",
             "target/ripr/reports/package-qualification-{receipt,gate}.{json,md}",
             false,
@@ -2769,7 +3303,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Times a warm ripr check of one pinned diff of this repository with a baseline and a candidate binary on the same runner, alternating sides with a separate cache each, and fails when the candidate's median exceeds the baseline's by more than the ratio limit (and the noise floor), exceeds an absolute ceiling, or analyzes nothing. Reports whether the two findings reports are byte-identical. Wall time only. Does not change product behavior or qualify a release.",
         ),
         command_entry(
-            "termination-qualification --binary <path>",
+            "termination-qualification --binary <path> [--expected-sha256 <hex>] [--expected-version <text>] [--expected-commit <sha> | --candidate-manifest <path> --candidate-manifest-sha256 <accepted-raw-sha256>] [--family <name>]... [--removal-control <family>=<binary>]... [--removal-manifest <manifest.json>] [--no-repeat] [--deadline-seconds <n>] [--allow-incomplete] [--work-dir <dir>] [--out <dir>]",
             "non_mutating_check",
             "target/ripr/reports/termination-qualification.{json,md}",
             false,
@@ -2777,7 +3311,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Runs a deterministic adversarial corpus (Rust nesting, Python deep syntax, many-star path globs) against one exact ripr binary in owned disposable workspaces with per-row deadlines, and emits one JSON/Markdown packet with the binary SHA-256, per-case input digests, subject counts, cleanup state and negative controls. Does not change product behavior, build or install a candidate, or qualify a release.",
         ),
         command_entry(
-            "termination-removal-builds",
+            "termination-removal-builds [--source <repo>] [--out <dir>] [--profile release|dev]",
             "non_mutating_check",
             "target/ripr/termination-qualification/removal-builds/manifest.json",
             false,
@@ -2846,7 +3380,23 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "cargo publish dry-run staging output",
             false,
             true,
-            "Rehearses the ripr/ripr-contract lockstep publish (contract dry-run, vendored packaging, packaged check) without publishing.",
+            "Rehearses the ripr/ripr-contract lockstep publish (contract dry-run, multi-package packaging from the publish stage, packaged check) without publishing.",
+        ),
+        command_entry(
+            "publish-precheck",
+            "non_mutating_check",
+            "target/publish-precheck packaging output",
+            false,
+            false,
+            "Refuses to proceed unless a fresh registry-mode ripr package from the retained stage matches the rehearsal receipt's ripr_sha256.",
+        ),
+        command_entry(
+            "publish-stage-verify",
+            "non_mutating_check",
+            "none",
+            false,
+            false,
+            "Verifies the retained rehearsal source and receipt offline, without packaging or qualifying publication.",
         ),
         command_entry(
             "issue-intake --issue <number>",
@@ -2983,6 +3533,9 @@ const fn command_entry(
 
 pub(crate) fn unknown_command_message(command: &str) -> String {
     let normalized = command.trim();
+    if normalized == "version" {
+        return "unknown xtask command `version`. Did you mean `cargo xtask --version`? Run `cargo xtask help --all` for the full list.".to_string();
+    }
     // Retired commands: point users to the GitHub-based reconciliation flow.
     if matches!(
         normalized,
@@ -3045,34 +3598,378 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{XtaskCommand, command_catalog, help_message, levenshtein};
+    use super::{
+        XtaskCommand, command_catalog, help_message, known_command_root, known_commands,
+        levenshtein,
+    };
+
+    fn parse_args(args: &[&str]) -> XtaskCommand {
+        XtaskCommand::parse(args.iter().map(|arg| (*arg).to_string()))
+    }
 
     #[test]
-    fn verify_test_shards_help_discloses_native_receipt_refusal() -> Result<(), String> {
-        let help = help_message(&["verify-test-shards".to_string()])?;
-        assert!(help.contains("--native-receipt-context"));
-        assert!(help.contains("--native-producer-result"));
-        assert!(help.contains("--native-verifier-attempt"));
-        assert!(help.contains("GitHub Actions environment identity"));
-        assert!(help.contains("requested current attempt"));
-        assert!(help.contains("unique xtask binary from the selected shard-one artifact"));
-        assert!(help.contains("reopened current_exe path"));
-        assert!(help.contains("refuses verifier-only reruns"));
-        assert!(help.contains("do not authenticate provenance"));
-        assert!(help.contains("always refuses full proof"));
+    fn global_version_tokens_parse_to_the_version_surface() {
+        assert_eq!(parse_args(&["--version"]), XtaskCommand::Version);
+        assert_eq!(parse_args(&["-V"]), XtaskCommand::Version);
+    }
+
+    #[test]
+    fn bare_version_is_not_a_subcommand_but_points_to_the_flag() {
+        assert_eq!(
+            parse_args(&["version"]),
+            XtaskCommand::Unknown("version".to_string())
+        );
+        assert!(
+            super::unknown_command_message("version").contains("cargo xtask --version"),
+            "bare-version error must name the supported flag"
+        );
+    }
+
+    #[test]
+    fn trailing_help_routes_a_no_arg_release_command_to_help() {
+        assert_eq!(
+            parse_args(&["publish-dry-run", "--help"]),
+            XtaskCommand::Help(vec!["publish-dry-run".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["publish-precheck", "-h"]),
+            XtaskCommand::Help(vec!["publish-precheck".to_string()])
+        );
+    }
+
+    #[test]
+    fn trailing_informational_flags_never_enter_command_bodies() {
+        assert_eq!(
+            parse_args(&["release-github-transaction-plan", "--help"]),
+            XtaskCommand::Help(vec!["release-github-transaction-plan".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["doctor", "--version"]),
+            XtaskCommand::Help(vec!["doctor".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["check-pr", "-V"]),
+            XtaskCommand::Help(vec!["check-pr".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["commands", "--help"]),
+            XtaskCommand::Help(vec!["commands".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "-V"]),
+            XtaskCommand::Help(vec!["back-sync".to_string(), "verify".to_string()])
+        );
+    }
+
+    #[test]
+    fn catalog_known_commands_without_help_owners_use_the_catalog_fallback() {
+        for command in ["check-pr-shape", "actionable-gap-outcomes", "badge-basis"] {
+            assert_eq!(
+                parse_args(&[command, "--help"]),
+                XtaskCommand::Help(vec![command.to_string()])
+            );
+        }
+    }
+
+    #[test]
+    fn every_catalog_known_help_request_is_owned_or_uses_the_catalog_fallback() {
+        for entry in command_catalog() {
+            let root = super::known_command_root(entry.command);
+            let parsed = parse_args(&[root, "--help"]);
+            if super::COMMAND_OWNED_HELP_COMMANDS.contains(&root) {
+                assert!(
+                    !matches!(parsed, XtaskCommand::Help(_)),
+                    "help-owning command `{root}` was preempted by catalog help"
+                );
+            } else {
+                assert_eq!(
+                    parsed,
+                    XtaskCommand::Help(vec![root.to_string()]),
+                    "catalog-known command `{root}` lost the help fallback"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_known_command_root_has_catalog_help_for_the_fallback() -> Result<(), String> {
+        for entry in known_commands() {
+            let root = super::known_command_root(entry);
+            help_message(&[root.to_string()])
+                .map_err(|error| format!("catalog-known command `{root}` has no help: {error}"))?;
+        }
         Ok(())
     }
 
     #[test]
-    fn source_only_file_policy_command_discloses_pending_proof() -> Result<(), String> {
-        assert!(matches!(
-            XtaskCommand::parse(["check-file-policy-source-only".to_string()]),
-            XtaskCommand::CheckFilePolicySourceOnly
-        ));
-        let help = help_message(&["check-file-policy-source-only".to_string()])?;
-        assert!(help.contains("native test coverage proof remains pending"));
-        assert!(!help.contains("CI-enforced: yes"));
-        Ok(())
+    fn mixed_input_on_no_argument_commands_returns_to_the_dispatch_guard() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            for args in [
+                ["publish-dry-run", flag, "unexpected"],
+                ["publish-dry-run", "unexpected", flag],
+            ] {
+                assert_eq!(
+                    parse_args(&args),
+                    XtaskCommand::PublishDryRun(args[1..].iter().map(|s| s.to_string()).collect()),
+                    "{args:?}"
+                );
+            }
+            assert_eq!(
+                parse_args(&["publish-precheck", "unexpected", flag]),
+                XtaskCommand::PublishPrecheck(vec!["unexpected".to_string(), flag.to_string()])
+            );
+            assert_eq!(
+                parse_args(&["publish-stage-verify", flag, "unexpected"]),
+                XtaskCommand::PublishStageVerify(vec![flag.to_string(), "unexpected".to_string()])
+            );
+            assert_eq!(
+                parse_args(&["commands", "unexpected", flag]),
+                XtaskCommand::Commands(vec!["unexpected".to_string(), flag.to_string()])
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_commands_keep_version_tokens_for_the_unknown_command_error() {
+        assert_eq!(
+            parse_args(&["not-an-xtask-command", "--version"]),
+            XtaskCommand::Unknown("not-an-xtask-command".to_string())
+        );
+    }
+
+    #[test]
+    fn informational_tokens_after_the_separator_remain_command_input() {
+        assert_eq!(
+            parse_args(&["proof", "--", "--help"]),
+            XtaskCommand::Proof(vec!["--".to_string(), "--help".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["proof", "--", "--version"]),
+            XtaskCommand::Proof(vec!["--".to_string(), "--version".to_string()])
+        );
+    }
+
+    #[test]
+    fn nested_catalog_help_and_owned_help_survive_the_front_door() {
+        assert_eq!(
+            parse_args(&["proof", "route", "--help"]),
+            XtaskCommand::Help(vec!["proof".to_string(), "route".to_string()])
+        );
+        assert_eq!(
+            parse_args(&["cache", "--help"]),
+            XtaskCommand::Cache(vec!["--help".to_string()])
+        );
+    }
+
+    #[test]
+    fn declared_version_arguments_stay_with_the_command_even_when_missing() {
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "--version"]),
+            XtaskCommand::BackSync(vec!["verify".to_string(), "--version".to_string()])
+        );
+    }
+
+    #[test]
+    fn root_version_query_on_a_nested_version_owner_reaches_catalog_help() {
+        for flag in ["-V", "--version"] {
+            assert_eq!(
+                parse_args(&["back-sync", flag]),
+                XtaskCommand::Help(vec!["back-sync".to_string()]),
+                "back-sync {flag} must behave the same for both spellings"
+            );
+        }
+    }
+
+    #[test]
+    fn root_version_query_on_source_promotion_reaches_catalog_help() {
+        for flag in ["-V", "--version"] {
+            assert_eq!(
+                parse_args(&["source-promotion", flag]),
+                XtaskCommand::Help(vec!["source-promotion".to_string()]),
+                "source-promotion {flag} must behave the same for both spellings"
+            );
+        }
+        for args in [
+            &["source-promotion", "preflight", "--version"][..],
+            &["source-promotion", "preflight", "--version", "0.11.0"][..],
+        ] {
+            assert_eq!(
+                parse_args(args),
+                XtaskCommand::SourcePromotion(args[1..].iter().map(|s| s.to_string()).collect()),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_topic_survives_a_trailing_informational_flag() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            assert_eq!(
+                parse_args(&["help", "proof", "route", flag]),
+                XtaskCommand::Help(vec!["proof".to_string(), "route".to_string()]),
+                "help proof route {flag}"
+            );
+            assert_eq!(parse_args(&["help", flag]), XtaskCommand::Help(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn eval_sweep_metadata_is_standalone_on_its_four_routes() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            assert_eq!(
+                parse_args(&["eval-sweep", flag]),
+                XtaskCommand::Help(vec!["eval-sweep".to_string()])
+            );
+            for subcommand in ["check", "refresh", "report"] {
+                assert_eq!(
+                    parse_args(&["eval-sweep", subcommand, flag]),
+                    XtaskCommand::Help(vec!["eval-sweep".to_string(), subcommand.to_string()])
+                );
+            }
+            for args in [
+                &["eval-sweep", "--manifest", flag][..],
+                &["eval-sweep", "typo", flag][..],
+                &["eval-sweep", "check", "--manifest", flag][..],
+            ] {
+                assert_eq!(
+                    parse_args(args),
+                    XtaskCommand::EvalSweep(args[1..].iter().map(|s| s.to_string()).collect()),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn help_ownership_follows_where_the_command_actually_renders_it() {
+        for flag in ["--help", "-h"] {
+            assert_eq!(
+                parse_args(&["fixtures", flag]),
+                XtaskCommand::Fixtures(vec![flag.to_string()])
+            );
+            assert_eq!(
+                parse_args(&["fixtures", "new", flag]),
+                XtaskCommand::Help(vec!["fixtures".to_string(), "new".to_string()]),
+                "fixtures new {flag} must not scaffold a fixture named like the flag"
+            );
+            assert_eq!(
+                parse_args(&["specs", flag]),
+                XtaskCommand::Help(vec!["specs".to_string()])
+            );
+            assert_eq!(
+                parse_args(&["specs", "next", flag]),
+                XtaskCommand::Help(vec!["specs".to_string(), "next".to_string()])
+            );
+            for sub in ["maintenance", "digest", "close"] {
+                assert_eq!(
+                    parse_args(&["specs", sub, flag]),
+                    XtaskCommand::Specs(vec![sub.to_string(), flag.to_string()])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transaction_help_requires_a_lone_flag() {
+        use XtaskCommand::*;
+        type Route = fn(Vec<String>) -> XtaskCommand;
+        let routes: &[(&str, Route)] = &[
+            (
+                "release-github-transaction-plan",
+                ReleaseGithubTransactionPlan,
+            ),
+            (
+                "release-github-transaction-observe",
+                ReleaseGithubTransactionObserve,
+            ),
+            (
+                "release-github-transaction-rehearse",
+                ReleaseGithubTransactionRehearse,
+            ),
+            (
+                "release-crates-io-transaction-plan",
+                ReleaseCratesIoTransactionPlan,
+            ),
+            (
+                "release-crates-io-transaction-observe",
+                ReleaseCratesIoTransactionObserve,
+            ),
+            (
+                "release-crates-io-transaction-prepare",
+                ReleaseCratesIoTransactionPrepare,
+            ),
+            (
+                "release-crates-io-transaction-rehearse",
+                ReleaseCratesIoTransactionRehearse,
+            ),
+        ];
+        assert_eq!(routes.len(), super::TRANSACTION_HELP_COMMANDS.len());
+        for &(root, route) in routes {
+            for flag in ["--help", "-h"] {
+                assert_eq!(
+                    parse_args(&[root, flag]),
+                    XtaskCommand::Help(vec![root.into()])
+                );
+                for args in [
+                    [root, flag, "--invalid-option"],
+                    [root, "--invalid-option", flag],
+                    [root, flag, "--"],
+                    [root, "--", flag],
+                    [root, "--request", flag],
+                ] {
+                    assert_eq!(
+                        parse_args(&args),
+                        route(args[1..].iter().map(|s| s.to_string()).collect()),
+                        "{args:?}"
+                    );
+                }
+            }
+            for flag in ["--version", "-V"] {
+                assert_eq!(
+                    parse_args(&[root, flag]),
+                    XtaskCommand::Help(vec![root.into()])
+                );
+                for args in [[root, "--invalid-option", flag], [root, "--request", flag]] {
+                    assert_eq!(
+                        parse_args(&args),
+                        route(args[1..].iter().map(|s| s.to_string()).collect()),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn valued_version_arguments_remain_command_input() {
+        assert_eq!(
+            parse_args(&["back-sync", "verify", "--version", "0.11.0"]),
+            XtaskCommand::BackSync(vec![
+                "verify".to_string(),
+                "--version".to_string(),
+                "0.11.0".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn legacy_release_upload_has_no_dispatch_or_catalog_entry() {
+        let legacy = "release-upload-assets";
+        let args = [legacy, "--version", "0.11.0"].map(String::from);
+        assert_eq!(
+            XtaskCommand::parse(args),
+            XtaskCommand::Unknown(legacy.into())
+        );
+        assert!(
+            known_commands()
+                .iter()
+                .all(|command| known_command_root(command) != legacy)
+        );
+        assert!(
+            command_catalog()
+                .iter()
+                .all(|entry| known_command_root(entry.command) != legacy)
+        );
     }
 
     #[test]
@@ -3121,6 +4018,111 @@ mod tests {
             note("ripr-plus [--gap-ledger <path>] [--repo-exposure-summary <path>]")
                 .contains("downstream-consumable bounded summary artifact")
         );
+    }
+
+    fn flag_tokens(text: &str) -> std::collections::BTreeSet<String> {
+        let chars = text.chars().collect::<Vec<_>>();
+        let mut flags = std::collections::BTreeSet::new();
+        let mut index = 0;
+        while index + 2 <= chars.len() {
+            if chars[index] == '-' && chars[index + 1] == '-' {
+                let start = index;
+                index += 2;
+                while index < chars.len()
+                    && (chars[index].is_ascii_lowercase()
+                        || chars[index].is_ascii_digit()
+                        || chars[index] == '-')
+                {
+                    index += 1;
+                }
+                if index > start + 2 {
+                    flags.insert(chars[start..index].iter().collect());
+                }
+            } else {
+                index += 1;
+            }
+        }
+        flags
+    }
+
+    #[test]
+    fn release_qualification_help_lists_accepted_flags() -> Result<(), String> {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "release-negative-corpus",
+                &[
+                    "--controller-root",
+                    "--candidate-source-root",
+                    "--candidate-artifact",
+                    "--candidate-manifest-sha256",
+                ],
+            ),
+            ("source-promotion", &["--source-remote", "--swarm-remote"]),
+            (
+                "package-qualification-gate",
+                &[
+                    "--expected-version",
+                    "--expected-target",
+                    "--expected-package-name",
+                    "--expected-commit",
+                    "--expected-tree",
+                    "--expected-package-hash",
+                    "--expected-payload-hash",
+                    "--out",
+                ],
+            ),
+            (
+                "termination-qualification",
+                &[
+                    "--expected-sha256",
+                    "--expected-version",
+                    "--expected-commit",
+                    "--candidate-manifest",
+                    "--candidate-manifest-sha256",
+                    "--family",
+                    "--removal-control",
+                    "--removal-manifest",
+                    "--no-repeat",
+                    "--deadline-seconds",
+                    "--allow-incomplete",
+                    "--work-dir",
+                    "--out",
+                ],
+            ),
+            (
+                "termination-removal-builds",
+                &["--source", "--out", "--profile"],
+            ),
+        ];
+        for (command, flags) in cases {
+            let known = known_commands()
+                .into_iter()
+                .filter(|entry| known_command_root(entry) == *command)
+                .any(|entry| {
+                    let tokens = flag_tokens(entry);
+                    flags.iter().all(|flag| tokens.contains(*flag))
+                });
+            if !known {
+                return Err(format!(
+                    "known_commands entry for `{command}` omits an accepted flag: expected {flags:?}"
+                ));
+            }
+            let help = help_message(&[(*command).to_string()])?;
+            let usage = help
+                .lines()
+                .filter(|line| line.trim_start().starts_with("Usage:"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let help_flags = flag_tokens(&usage);
+            for flag in *flags {
+                if !help_flags.contains(*flag) {
+                    return Err(format!(
+                        "`cargo xtask help {command}` omits accepted flag `{flag}`"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

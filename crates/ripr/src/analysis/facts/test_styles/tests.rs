@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 use crate::analysis::facts::{FileFacts, OwnedRustIndex};
 use crate::analysis::syntax::{LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter};
@@ -39,6 +40,8 @@ fn exact_classifier_accepts_supported_test_defining_attributes() {
         "#[async_std::test]",
         "#[actix_rt::test]",
         "#[::actix_web::test]",
+        "#[test_log::test]",
+        "#[test_log::test(tokio::test)]",
         "#[rstest]",
         "#[rstest::rstest]",
         "#[quickcheck]",
@@ -70,6 +73,8 @@ fn exact_classifier_rejects_prefix_lookalikes_and_ambiguous_attributes() {
         "#[actix_rt::test_helper]",
         "#[actix_web::rt::test]",
         "#[actix::test]",
+        "#[test_log::test_helper]",
+        "#[test_log::rt::test]",
         "#[rstest_helper]",
         "#[quickcheck_config]",
         "#[wasm_bindgen_test_helper]",
@@ -1277,7 +1282,7 @@ fn normalize_file_test_styles(facts: &mut FileFacts) -> Result<(), String> {
         &mut index.function_facts,
         &mut index.test_facts,
         FileAliasCredit::default(),
-        false,
+        None,
     )?;
     *facts = index.owned_file(&path).ok_or("normalized fixture file")?;
     Ok(())
@@ -2044,4 +2049,27 @@ fn mutants_skip_ignores_paths_spelled_inside_any_string_literal() {
             "should be a mutants skip: {attribute}"
         );
     }
+}
+
+/// The identity maps are hash maps whose hash skips the body. Two functions
+/// that differ only in body must still be two entries, and a path spelled
+/// with a redundant separator must still find its entry, as the ordered map
+/// keyed on `Path` did.
+#[test]
+fn function_keys_that_differ_only_in_body_stay_distinct_in_a_hash_map() {
+    let key = |file: &'static str, body: &'static str| FunctionKey {
+        file: Path::new(file),
+        start_line: 3,
+        end_line: 5,
+        name: "pins_value",
+        body,
+    };
+    let mut roles = std::collections::HashMap::new();
+    roles.insert(key("src/lib.rs", "{ 1 }"), 1);
+    roles.insert(key("src/lib.rs", "{ 2 }"), 2);
+    assert_eq!(roles.len(), 2);
+    assert_eq!(roles.get(&key("src/lib.rs", "{ 1 }")), Some(&1));
+    assert_eq!(roles.get(&key("src//lib.rs", "{ 2 }")), Some(&2));
+    assert_eq!(roles.get(&key("src/lib.rs", "{ 3 }")), None);
+    assert_eq!(roles.get(&key("src/main.rs", "{ 1 }")), None);
 }

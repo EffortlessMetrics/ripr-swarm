@@ -7,8 +7,8 @@
 //! and keeps the update's existing `static_unknown`.
 
 use ra_ap_syntax::{
-    AstNode, AstToken, SyntaxKind,
-    ast::{self, HasArgList, HasName},
+    AstNode, AstToken, SyntaxKind, SyntaxToken,
+    ast::{self, HasArgList, HasGenericArgs, HasName},
 };
 
 /// The accumulator update an owner returns through its tail.
@@ -91,8 +91,10 @@ pub(crate) fn loop_accumulator(
             && ast::BinExpr::cast(update.rhs()?.syntax().clone())?
                 .op_token()
                 .is_some_and(|op| op.text() == "-"));
-    // A plain term, or a call of one other function on the loop variable.
-    let (call_term, awaited) = if is_plain_term(&term, &loop_variable) {
+    let method_chain = builtin_method_chain_term(&term, &loop_variable);
+    // A plain term, a whitelisted method chain on the loop variable, or a call
+    // of one other function on the loop variable.
+    let (call_term, awaited) = if is_plain_term(&term, &loop_variable) || method_chain {
         (None, false)
     } else {
         let (call, awaited) = call_term(&term, &loop_variable, subtracts)?;
@@ -111,10 +113,13 @@ pub(crate) fn loop_accumulator(
     if function.async_token().is_some() && call_term.is_none() {
         return None;
     }
-    let position = function
-        .param_list()?
-        .params()
-        .position(|param| parameter_is_integer_slice_named(&param, &walked))?;
+    let position = function.param_list()?.params().position(|param| {
+        if method_chain {
+            parameter_is_str_lines_slice_named(&param, &walked)
+        } else {
+            parameter_is_integer_slice_named(&param, &walked)
+        }
+    })?;
     // The owner returns the local as its whole tail.
     let tail = stmts.tail_expr()?;
     if path_ident(&tail).as_deref() != Some(local.as_str()) {
@@ -175,7 +180,11 @@ pub(crate) fn loop_accumulator(
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == local)
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && token.text() == local
+                && !token_is_method_name_ref(token)
+        })
         .count();
     let expected = if update.op_token().is_some_and(|op| op.text() == "=") {
         4
@@ -266,6 +275,41 @@ fn is_plain_term(term: &ast::Expr, loop_variable: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// A built-in method chain on the loop binding whose value is fixed by the
+/// element alone: `line.split_whitespace().count()`. User methods (`w.weight`)
+/// could carry a custom `AddAssign`, and operators inside the term have
+/// mutants a total pin does not separate.
+fn builtin_method_chain_term(term: &ast::Expr, loop_variable: &str) -> bool {
+    let ast::Expr::MethodCallExpr(count_call) = term else {
+        return false;
+    };
+    if count_call
+        .name_ref()
+        .is_none_or(|name| name.text() != "count")
+        || count_call
+            .arg_list()
+            .is_some_and(|args| args.args().next().is_some())
+    {
+        return false;
+    }
+    let Some(ast::Expr::MethodCallExpr(split_call)) = count_call.receiver() else {
+        return false;
+    };
+    if split_call
+        .name_ref()
+        .is_none_or(|name| name.text() != "split_whitespace")
+        || split_call
+            .arg_list()
+            .is_some_and(|args| args.args().next().is_some())
+    {
+        return false;
+    }
+    let Some(receiver) = split_call.receiver() else {
+        return false;
+    };
+    path_ident(&receiver).as_deref() == Some(loop_variable)
 }
 
 /// `callee(*x)`, `callee(x)`, either followed by `.await`, and optionally
@@ -370,6 +414,22 @@ fn path_ident(expr: &ast::Expr) -> Option<String> {
     Some(path.segment()?.name_ref()?.text().to_string())
 }
 
+fn token_is_method_name_ref(token: &SyntaxToken) -> bool {
+    let Some(name_ref) = token
+        .parent()
+        .filter(|parent| parent.kind() == SyntaxKind::NAME_REF)
+    else {
+        return false;
+    };
+    name_ref
+        .parent()
+        .and_then(ast::MethodCallExpr::cast)
+        .is_some_and(|call| {
+            call.name_ref()
+                .is_some_and(|method| method.syntax().text_range() == name_ref.text_range())
+        })
+}
+
 /// The parameter name `for _ in items` / `items.iter()` walks.
 fn walked_parameter(for_expr: &ast::ForExpr) -> Option<String> {
     let iterable = for_expr.iterable()?;
@@ -383,6 +443,63 @@ fn walked_parameter(for_expr: &ast::ForExpr) -> Option<String> {
         return None;
     }
     path_ident(&call.receiver()?)
+}
+
+/// `lines: &[&str]` (or `&mut [&str]`) walked by `for line in lines`.
+fn parameter_is_str_lines_slice_named(param: &ast::Param, name: &str) -> bool {
+    let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+        return false;
+    };
+    if pattern.name().is_none_or(|ident| ident.text() != name) {
+        return false;
+    }
+    let Some(ty) = param.ty() else {
+        return false;
+    };
+    // Read the reference and its `mut` from the syntax tree: flattened type
+    // text would let a by-value user type spelled `mutVec<&str>` pass.
+    let walked = match ty {
+        ast::Type::RefType(reference) => reference.ty(),
+        by_value => Some(by_value),
+    };
+    let element = match walked {
+        Some(ast::Type::SliceType(slice)) => slice.ty(),
+        Some(ast::Type::PathType(path)) => vec_element(&path),
+        _ => None,
+    };
+    element.is_some_and(|element| type_spelling_without_lifetimes(&element) == "&str")
+}
+
+/// The element type of an unqualified `Vec<T>`.
+fn vec_element(path: &ast::PathType) -> Option<ast::Type> {
+    let path = path.path()?;
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let segment = path.segment()?;
+    if segment.name_ref()?.text() != "Vec" {
+        return None;
+    }
+    let mut args = segment.generic_arg_list()?.generic_args();
+    let (Some(ast::GenericArg::TypeArg(arg)), None) = (args.next(), args.next()) else {
+        return None;
+    };
+    arg.ty()
+}
+
+fn type_spelling_without_lifetimes(ty: &ast::Type) -> String {
+    let mut spelling = String::new();
+    for token in ty
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        if token.kind() == SyntaxKind::LIFETIME_IDENT {
+            continue;
+        }
+        spelling.push_str(token.text());
+    }
+    spelling.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 fn parameter_is_integer_slice_named(param: &ast::Param, name: &str) -> bool {
@@ -472,151 +589,4 @@ fn declares_zero(let_stmt: &ast::LetStmt, local: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::syntax::parse_clean_source_file;
-
-    /// The accumulator any update in `source`'s first `fn` belongs to.
-    fn accumulator(source: &str) -> Option<LoopAccumulator> {
-        let parse = parse_clean_source_file(source)?;
-        let function = parse
-            .tree()
-            .syntax()
-            .descendants()
-            .find_map(ast::Fn::cast)?;
-        function
-            .syntax()
-            .descendants()
-            .filter_map(ast::BinExpr::cast)
-            .find_map(|bin_expr| loop_accumulator(&function, &bin_expr))
-    }
-
-    const SUM: &str = "fn total(items: &[u32]) -> u32 {\n    let mut sum = 0;\n    for w in items {\n        sum += w;\n    }\n    sum\n}\n";
-
-    #[test]
-    fn a_zero_initialized_returned_local_is_an_accumulator() {
-        let found = accumulator(SUM);
-        assert_eq!(
-            found,
-            Some(LoopAccumulator {
-                local: "sum".to_string(),
-                walked_position: 0,
-                term: None,
-            })
-        );
-    }
-
-    #[test]
-    fn plain_and_subtracting_forms_and_iter_walks_qualify() {
-        for body in [
-            "sum = sum + w;",
-            "sum = sum - w;",
-            "sum -= w;",
-            "sum += *w;",
-            "sum += 1;",
-        ] {
-            let source = SUM.replace("sum += w;", body);
-            assert!(accumulator(&source).is_some(), "{body}");
-        }
-        let walked = SUM.replace("for w in items", "for w in items.iter()");
-        assert!(accumulator(&walked).is_some());
-        let by_value = SUM.replace("for w in items", "for &w in items");
-        assert!(accumulator(&by_value).is_some());
-        let mutable = SUM.replace("&[u32]", "&mut [u32]");
-        assert!(accumulator(&mutable).is_some());
-        let second = "fn total(scale: u32, items: Vec<u32>) -> u32 {\n    let mut sum = 0u32;\n    for w in items {\n        sum += w;\n    }\n    sum\n}\n";
-        assert_eq!(
-            accumulator(second).map(|found| found.walked_position),
-            Some(1)
-        );
-    }
-
-    #[test]
-    fn a_call_on_the_loop_variable_is_the_call_term() {
-        let call = |term: &str| accumulator(&SUM.replace("sum += w;", term)).and_then(|a| a.term);
-        assert!(
-            call("sum += weigh(w);")
-                .is_some_and(|t| t.callee == "weigh" && !t.subtracts && t.scale.is_none())
-        );
-        assert!(
-            call("sum -= weigh(*w) * 3;").is_some_and(|t| t.subtracts && t.scale == Some(('*', 3)))
-        );
-        // A plain term carries none, and the owner's own name is not a callee.
-        assert!(accumulator(SUM).is_some_and(|a| a.term.is_none()));
-        assert!(call("sum += total(w);").is_none());
-        assert!(call("sum += weigh(w) * 0x2;").is_none());
-    }
-
-    #[test]
-    fn anything_beyond_the_one_shape_is_refused() {
-        let refused = [
-            // A nonzero start can make `*=` agree with `+=` on a pinned value.
-            SUM.replace("let mut sum = 0;", "let mut sum = 10;"),
-            SUM.replace("let mut sum = 0;", "let mut sum = 0.0;"),
-            SUM.replace("let mut sum = 0;", "let mut sum: u32 = 0;"),
-            // The returned value is not the accumulator.
-            SUM.replace("\n    sum\n}", "\n    sum + 1\n}"),
-            SUM.replace("\n    sum\n}", "\n    sum * 2\n}"),
-            // A call outside the call term can run code or exit.
-            SUM.replace("sum += w;", "sum += weigh(w, 1);"),
-            SUM.replace("sum += w;", "sum += self::weigh(w);"),
-            SUM.replace("sum += w;", "sum += w.weigh();"),
-            SUM.replace("sum += w;", "sum += weigh(w) * scale;"),
-            SUM.replace("sum += w;", "sum += weigh(w) * 2 + 1;"),
-            SUM.replace("sum += w;", "sum += w.get()?;"),
-            // An operator in the term has mutants a total pin does not separate.
-            SUM.replace("sum += w;", "sum += *w * 2;"),
-            SUM.replace("sum += w;", "sum += w + 1;"),
-            SUM.replace("sum += w;", "sum += w[0];"),
-            // A field or a second name could carry a user operator impl.
-            SUM.replace("sum += w;", "sum += w.weight;"),
-            SUM.replace("sum += w;", "sum += scale;")
-                .replace("items:", "scale: u32, items:"),
-            // Elements that are not a built-in integer type.
-            SUM.replace("&[u32]", "&[Money]"),
-            SUM.replace("&[u32]", "&[f64]"),
-            // A shadowed or rebound walked parameter, or a body in another order.
-            SUM.replace(
-                "let mut sum = 0;",
-                "let items = &[1u32][..];\n    let mut sum = 0;",
-            ),
-            SUM.replace(
-                "let mut sum = 0;",
-                "let mut sum = 0;\n    let items = &[1u32][..];",
-            ),
-            // Operators other than `+` and `-` are not the shape.
-            SUM.replace("sum += w;", "sum *= w;"),
-            SUM.replace("sum += w;", "sum = w;"),
-            SUM.replace("sum += w;", "sum = sum * w;"),
-            SUM.replace("sum += w;", "sum = sum + w - 1;"),
-            // The update must be the loop body's only statement, unconditional.
-            SUM.replace("sum += w;", "if *w > 0 { sum += w; }"),
-            SUM.replace("sum += w;", "sum += w; sum += 1;"),
-            SUM.replace("sum += w;", "continue; sum += w;"),
-            SUM.replace("sum += w;", "sum += w;\n        println!(\"{sum}\");"),
-            // The accumulator is named nowhere else.
-            SUM.replace("let mut sum = 0;", "let mut sum = 0;\n    let _copy = sum;"),
-            // The loop walks a parameter that is not slice-like.
-            SUM.replace("items: &[u32]", "items: u32"),
-            SUM.replace("for w in items", "for w in 0..3"),
-            // A second loop, an early exit or an async owner.
-            SUM.replace("    sum\n}", "    for _ in items {}\n    sum\n}"),
-            SUM.replace(
-                "let mut sum = 0;",
-                "if items.is_empty() { return 0; }\n    let mut sum = 0;",
-            ),
-            SUM.replace("fn total", "async fn total"),
-            SUM.replace("fn total", "unsafe fn total"),
-        ];
-        for source in refused {
-            assert!(accumulator(&source).is_none(), "{source}");
-        }
-    }
-
-    #[test]
-    fn the_accumulator_at_a_line_is_found_by_its_offset_from_the_fn_line() {
-        assert!(loop_accumulator_at(SUM, 3).is_some());
-        assert!(loop_accumulator_at(SUM, 2).is_none());
-        assert!(loop_accumulator_at(SUM, 5).is_none());
-    }
-}
+mod tests;

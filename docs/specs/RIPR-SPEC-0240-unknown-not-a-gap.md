@@ -102,7 +102,57 @@ stamp .. #[cfg(test)] mod tests { .. } }` reads `static_unknown`, neither a
 gap nor credit. A gate only the test carries (the default run never compiles
 the test), a different gate, a provably disabled gate (`cfg(any())`), a
 `cfg_attr` or unreadable gate, an owner in another file and an `#[ignore]`
-test keep the gap.
+test keep the gap. The out-of-line form follows the same rule (#14463): when
+the test's file is refused because a `mod name;` declaration on its module
+chain carries only `cfg` gates ripr cannot evaluate, and the changed owner's
+file is reached through that same declaration on a single module chain, the
+refusal is an analyzer limit, provided every other declaration on the test's
+chain is either shared with the owner or available in every test build (no
+attribute, or `cfg(test)`), the test's in-file `cfg` gates are a subset of
+the owner's, and the test's own reading of each assertion past that refusal is
+admitted or itself an analyzer limit. `#[cfg(feature = "v4")] mod v4;` with the owner
+and its tests in `src/v4.rs`, or in sibling files under `src/v4/`, reads
+`static_unknown`, also when another `mod` shares the declaration's line (the
+declaration is matched by its name and line). A gated declaration only the test's chain carries (alone or
+below a shared one), an inline gate only the test's module carries, owner and
+test under different gated declarations, and a provably disabled declaration
+gate (`cfg(any())`) keep the gap.
+A plain `#[cfg(..)]` that is provably true under the test file's own package's
+default features is no refusal at all (#8780): a plain `cargo test` compiles
+the test, so its assertions are read like an ungated test's, whether the gate
+sits on the test, an enclosing inline module, the file, or the `mod name;`
+declaration that mounts the test's file (#14116; the declaration's gate is
+read with the default features of the declaring file's own package). The feature set and
+the evaluator are the ones [RIPR-SPEC-0279](RIPR-SPEC-0279-rust-doc-examples-as-tests.md)
+uses for doc examples (`MemberCrates::default_test_features`,
+`test_gate_is_default_enabled`), with `test` as the build's own flag: a
+feature outside the default closure, a negation, a target or custom atom, a
+`cfg_attr` and an unreadable manifest resolve nothing and keep the readings
+above. One negation resolves (#17399): `not(P)` where `P` is false on every
+native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
+`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. A plain
+`cargo test` builds for the host unless Cargo is told otherwise, so the test
+is compiled. The rule applies only when nothing visible to the analysis may
+select another target: `CARGO_BUILD_TARGET` is unset, and no
+`.cargo/config` / `.cargo/config.toml` at the root, an ancestor or the Cargo
+home sets `[build] target`, has a top-level `include` key (#17877: Cargo
+merges the named files, any of which may set the target, and they are not
+read) or fails to read or parse
+(`cargo_configuration_may_select_a_target`, the inputs the seam cache key
+already binds). A `--target` on a CI command line is not visible and is not
+modelled; ripr reads the plain host `cargo test`.
+Under the same native-host condition the positive form is read too
+(#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
+native host as above, is not compiled, so it is treated as absent in two
+places. A `use .. as test` under such a gate, on the import or on a module
+around it, does not rebind `#[test]`
+(`#[cfg(all(target_family = "wasm", not(target_os = "wasi")))] use
+wasm_bindgen_test::wasm_bindgen_test as test;`). A macro call or macro
+definition under such a gate splices nothing into an integration test's crate
+root, so `krate::Ty::new()` there still names the library's type
+(`wasm_bindgen_test_configure!(run_in_browser);`). An inner `#![cfg(..)]`, a
+`cfg_attr`, `extern crate .. as test`, `include!` and every other gate keep
+their refusals, and no other reader of the file treats the item as absent.
 `cfg(false)` is read through the same shared evaluator, which does not yet
 evaluate the literal, so a test gated only by it is withheld rather than kept.
 Likewise `#[cfg_attr(test, ignore)]` and `#[cfg_attr(test, should_panic)]`
@@ -135,8 +185,10 @@ guarded-return refusal stands: its twin `trap-steps-early-return`
 (`if steps(2) < 1000 { return; }` before `assert_eq!(steps(2), 14)`, which
 also returns early for every wrong value below 1000) stays
 `reachable_unrevealed`. A guard that holds at `e` but at no wrong value
-(`== e`) lets every wrong value reach the assertion; it still reads as a
-gap and is a separate, pre-existing case (#7044). A call with a
+(`== e`) lets every wrong value reach the assertion, so it is the same
+analyzer limit (#7044): `AssertionRefusal::ValueGuard` with
+`fires_at_expected`, disclosed as returning only at the value the assertion
+expects rather than as sparing it. A call with a
 string or char literal argument stays out, since matching the guard's
 call ignores whitespace. Both cases' labeled mutants were run (runtime mutant
 kill truth in the verdict corpus). An unconditional `return;` before the
@@ -159,6 +211,24 @@ observation or discrimination while another related test reaches the owner. A
 reaching test with no assertion therefore yields `reachable_unrevealed`, and the
 unrelated assertion stays visible as `no_call_path`. A test that reaches the
 owner through a helper keeps its credit.
+
+A same-file/module test "may reach" the owner through a call ripr does not
+index (a std or dependency method such as `to_string`) only when the owner is,
+or is reached from, a trait method or a function of unknown container (#17469).
+Unindexed code reaches crate code only through such a method, so without one
+a derived `Size::default()` or a std `iter().sum()` in an unrelated test does
+not keep that test's exact assertion credited. A real cargo-mutants mutant on
+bytesize (`size * EB` to `size + EB`) survived while that credit read
+`exposed`.
+
+For a changed Rust field assignment, the producer may also account for uses
+of the owner itself (#16213). In a dependency-closed, single-source library with
+no opaque expansion, a unique inherent method can have every use accounted
+for by a direct statement in a private unit test whose name appears only at
+its declaration. An unindexed call in a different test, such as a derived
+constructor or a test helper, then supplies no path to that method. A use as a function value, a test called as a helper, or an
+unread source boundary withholds this evidence. Derived construction alone
+does not establish what code the fields' defaults run.
 
 The classifier marks a `reachable_unrevealed` finding whose observe summary is
 `rust_assertion_context_unestablished` when it has at least one refused related
@@ -294,11 +364,11 @@ checks after an earlier `return`, `#[should_panic]` tests, `Some(..)` tails,
 `async` owners), withholding gaps the `assert_eq!` twin keeps. The
 `debug_assertion_limit` tests pin the twin contract: for each body, the
 `debug_assert_eq!` spelling reads as a profile limit exactly where the
-`assert_eq!` twin is credited, and keeps a gap otherwise, with one declared
-exception: a `std::`/`core::`-qualified `debug_assert_eq!` is not recognized,
-because the `std`-root proof (#7857) is spelled for `assert_eq` only, so it
-keeps its gap (#8637). `debug_assert_ne!` and `debug_assert!` in any form are
-not read.
+`assert_eq!` twin is credited, and keeps a gap otherwise. A `std::`/`core::`
+(or `::std::`/`::core::`) qualified `debug_assert_eq!` is read like its
+qualified `assert_eq!` twin, under the same `std`-root proof (#7857): a root
+the file rebinds, or any other path, is not the standard macro and keeps its
+gap (#8637). `debug_assert_ne!` and `debug_assert!` in any form are not read.
 
 ### Call-fact budget of a related test line (#8600)
 
@@ -448,6 +518,12 @@ non-ignored related test matches one of these shapes:
   Ordinary inline snapshots and literal redactions retain their existing
   disposition when configuration is readable. This is bounded syntax admission;
   settings scopes, type aliases and dynamic selectors remain unsupported.
+  For shorthand initializers, the JSON snapshot reader checks the direct
+  owner call, the exact field in its returned literal, the snapshot macro
+  scope and the local field declaration. An omitted field or a visible
+  hand-written serializer supplies no field witness. When the serializer
+  cannot be established, the limitation names that uncertainty. A literal
+  selector naming the field retains the existing gap.
   Snapshot-byte identity and positive projection credit remain with #8121.
   The same reader governs candidate field changes in
   repository seam evidence (#13278). The adapter supplies each extracted field
@@ -769,7 +845,7 @@ three judged tests.
 
 ### Owners reached without a call ripr can place (#9442, #9443)
 
-A gap pairs an assertion with a call to the owner. Three source forms give
+A gap pairs an assertion with a call to the owner. Four source forms give
 ripr no such call although the test's oracle is real, and each used to read
 `weakly_exposed`. `indirect_owner::withhold_indirect_owner_gap` withholds a
 `weakly_exposed` or `reachable_unrevealed` finding with no `static_limit_kind`
@@ -810,11 +886,40 @@ under `rust_indirect_owner_call_unresolved`:
   keeps the limit, as does any scan containing `include!` or a `#[path]` module,
   whose unseen text may invoke the macro. This is not general name resolution or
   macro expansion (#10162).
+- **blanket impl hop** (#6732): the owner is a trait-impl method
+  (`impl Render for f64 { fn render .. }`), and a related test that never
+  spells the owner's name calls a blanket entry (`impl<T: Render> ToText for
+  T`, also `&T`) whose body calls the owner on `self`, on a receiver that
+  resolves to the owner's `Self`. Reach is established, but the owner pin
+  does not read a trait-impl owner behind such an entry, so the finding is
+  limited rather than left as a weak gap. The hop is reach only when the
+  bound is the owner's trait spelled as one bare name, the owner impl, the
+  blanket entry and that trait's only declaration share one module (so the
+  bare name cannot be an import of another crate's trait), no second trait
+  of either name is declared or named by another impl, and no function other
+  than the entry and its trait's own declaration shares the entry method's
+  name (a concrete `impl ToText for f64` is what Rust runs, and an unrelated
+  trait's method matches the same spelling). Symbol ids carry no fn-body
+  scope and a macro-generated impl is not indexed, so a trait declared inside
+  a function body or a generated concrete impl is a known reading limit; it
+  can only withhold a gap, never credit one. A
+  module-qualified or differently parameterised bound, a generic free helper
+  (`fn text_of<T: Render>(x: &T)`) and a call on another receiver type are not
+  the hop and keep the ordinary reading. A blanket test is judged even beside
+  a test that calls the owner by name: that direct assertion can be weak while
+  the blanket test discriminates, so it cannot establish a gap for the
+  combined test set; a direct-only test set keeps its gap.
 - **generated owner**: the changed line lies in no function of its file and the
   changed expression is an item-position macro invocation
-  (`def_add!(add_five, 2 + 3);`). The definition the macro emits is not source
-  ripr reads, so a related test's assertion cannot be paired with the changed
-  value.
+  (`def_add!(add_five, 2 + 3);`). No function fact covers the invocation, so a
+  related test's assertion cannot be paired with the changed value. When both
+  the new invocation and the old one (the probe's `before` text read against
+  the same definition) fit the bounded expansion below, ripr reads the
+  function the macro defines. A one-line edit of that invocation is then
+  classified through the generated function (RIPR-SPEC-0197, "Generated
+  owners"), and an assertion that pins its return credits it before this
+  limit is consulted. Every other case stays withheld under the same limit,
+  and the advice says ripr read the generated function (#9478).
 - **executor-wrapped call**: the owner is an `async fn`, and a related
   `direct_owner_call` test passes the owner call as the only argument of
   `block_on(..)`, written as a path (`futures::executor::block_on`) or as a
@@ -827,14 +932,47 @@ under `rust_indirect_owner_call_unresolved`:
   verifies as a poll-to-completion loop is followed to the future's output
   (#9478); every other helper leaves the finding limited rather than credited.
 
+#### Bounded expansion of a same-file owner macro (#9478)
+
+`syntax::generated_owner_macros` expands exactly one shape and refuses every
+other, so an unread definition never becomes a function fact:
+
+- the invocation is at item position, on one line, has no attribute and names
+  the macro by a plain identifier; an invocation inside another macro's tokens
+  is not an item and is never read;
+- the definition is the only `macro_rules!` (or `macro`) of that name in the
+  file, no `use` in the file imports the name, and it sits directly in the
+  file or an inline module, before the invocation and in a scope that encloses
+  it. Neither it nor an enclosing item carries an attribute that could drop or
+  rewrite it; `#[macro_export]` refuses too, since an exported macro can be
+  invoked elsewhere with other arguments;
+- the definition has exactly one arm, a matcher of comma-separated
+  `$name:fragment` metavariables, and a transcriber with no repetition
+  `$( .. )`, no `$crate`, no comment and no macro call;
+- every argument fits its fragment as ripr reads it (`ident`, `literal`,
+  `expr`, single-token `tt`, `block`), with no trailing comma and no macro call
+  or comment in the arguments;
+- the substituted text parses cleanly as exactly one `fn` item with no
+  attribute, a body and a declared return type.
+
+The expansion is rendered on one line, so `facts::macro_generated_owners` can
+pin the resulting function fact (its calls, returns and literals included) to
+the invocation line. The fact is never registered in the index: probe
+ownership, call identity, item nesting and rival-definition readers keep
+seeing no function at the invocation, which is the fail-closed reading. Only a
+caller that asks for the generated owner of one changed line gets it, with its
+macro name. The one such caller that can credit is the generated-owner
+classification in RIPR-SPEC-0197.
+
 These forms are limited, not credited: crediting an unresolved iterator path,
 an executor's return evaluated without a verified poll loop, or a macro-generated
-owner still needs evidence ripr does not have, and a wrong credit is worse than
-an honest unknown. Both `credited` and `limited` satisfy the corpus rows
-`shape-hostile-owner-through-fn-pointer`,
-`shape-async-fn-block-on` and `shape-hostile-macro-defined-owner`; bounded
-`.map(owner)` with a resolved path and literal expectation satisfies
-`shape-hostile-owner-as-path-value` as `credited`.
+owner outside the bounded expansion still needs evidence ripr does not have,
+and a wrong credit is worse than an honest unknown. Both `credited` and
+`limited` satisfy the corpus rows `shape-hostile-owner-through-fn-pointer` and
+`shape-async-fn-block-on`; bounded `.map(owner)` with a resolved path and
+literal expectation satisfies `shape-hostile-owner-as-path-value` as
+`credited`, and the pinned generated owner satisfies
+`shape-hostile-macro-defined-owner` as `credited`.
 
 Two reading defects behind a neighbouring row are fixed instead of limited:
 
@@ -1053,6 +1191,36 @@ gated.
 Corpus effect: `shape-op-add-impl` moves from `limited` to `credited`, its
 ideal verdict.
 
+### `FromStr::from_str` through `str::parse` (#5334)
+
+`"1.2".parse::<Version>()` runs `from_str` of `impl FromStr for Version`
+without naming it. `related_tests::parse_dispatch` relates such a test to the
+owner by `direct_owner_call`, so the turbofish spelling reads exactly as the
+same test written `Version::from_str("1.2")`; the finding is then judged by the
+ordinary oracle pipeline. The reading follows the operator one and fails
+closed. All of these hold, or the test is not related:
+
+- the owner is `from_str` of a non-generic `impl FromStr for T` with a plain
+  self type (`FromStr` spelled bare or under `str::`, `std::str::` or
+  `core::str::`), the trait name is the standard one (no workspace file
+  declares a trait `FromStr` and the owner's file imports none by a
+  non-standard path or glob), and it is the only indexed `FromStr` impl for `T`;
+- the test is in the owner's file, outside property-test macros and
+  `stringify!`, no scope between the test and the file declares or renames
+  another `T`, the owner's file defines no `macro_rules!`, and no workspace
+  `macro_rules!` expands to an `impl` the index never sees;
+- the call is `.parse::<T>()` with the bare type name as its only generic
+  argument and no arguments, and its receiver is a whole plain or raw string
+  literal. A literal is a `&str`, whose inherent `parse` wins over any trait
+  method of that name, so the call is `str::parse`. A byte or C string
+  (`b".."`, `br".."`, `c".."`) is no `&str`, and a user trait may give it a
+  `parse` method, so it is refused.
+
+A receiver ripr cannot type (`text.parse::<T>()`), an annotated binding
+(`let v: Result<T, E> = "1".parse();`), another target type, a call through a
+test helper or from another file, and a commented or stringified call relate
+nothing and keep their previous reading. `parse_call_credit` pins both sides.
+
 ### A refused owner assertion beside an admitted weaker oracle (#5431)
 
 A `weakly_exposed` finding asks for a stronger assertion. When a related test
@@ -1092,8 +1260,9 @@ TypeScript discovery counts at most `RIPR_TS_MAX_WORKSPACE_FILES` candidate
 source files (20,000 by default; routed extensions minus the generated-name
 family). Directories, assets and generated files do not consume that cap. A
 separate total-entry backstop of five times the cap (100,000 by default) still
-ends a walk over a huge non-source tree, and entries are visited in sorted-name
-order. Either bound sets the one `truncated` flag, so the disclosure names both
+ends a walk over a huge non-source tree. A diff visits directories on changed
+source paths first, then the immediate children of the containing directories
+below the workspace root. This can admit a nearby test before the cut. Either bound sets the one `truncated` flag, so the disclosure names both
 bounds rather than which tripped. When a bound trips, the test universe is partial, so a finding that would say no test
 reaches the change rests on tests the walk may never have read.
 
@@ -1182,6 +1351,104 @@ closure whose body drops the call as a statement
 and is named. Nothing is credited, no runtime is chosen,
 and repair still does not start.
 
+### Owner gated like an unread doc example (#14935)
+
+The doctest admission (RIPR-SPEC-0279) refuses a fenced doc example whose
+item carries a `#[cfg(..)]` it cannot prove true, or any `#[cfg_attr(..)]`,
+between the comment and the item. anyhow's nightly-only examples wrap
+themselves in
+`#[cfg_attr(not(error_generic_member_access), doc = "# _ = stringify! {")]`
+and run for real only with that cfg on, which is also the only build that
+compiles the `#[cfg(error_generic_member_access)]` `provide` methods they
+exercise. A changed `provide` read `reachable_unrevealed` from name-token and
+same-file relations alone, and the anyhow diff-mode receipt scored four caught
+mutants as false gaps.
+
+Doctest registration now records, per doctested library root, the custom cfg
+names that gate a refused runnable fenced example (plain, `rust` or an edition
+fence):
+
+- a `#[cfg_attr(P, doc = "..")]` line inside an open runnable fence gives
+  the names `not(P)` requires on (`not(x)` stubs the example when `x` is off,
+  so it runs only when `x` is on; `cfg_attr(x, ..)` runs it only with `x` off
+  and gives nothing);
+- an unprovable `#[cfg(P)]` after a runnable fence and before its item gives
+  the names `P` requires on.
+
+Only a document on a public production function counts, as for the admission
+itself: rustdoc compiles no example inside a `#[cfg(test)]` module.
+
+A name is required on when every combinator above it is a conjunction once
+negations are pushed inward (`all(..)`, or `any(..)` under an odd number of
+`not(..)`) and an even number of `not(..)` encloses it; `not(all(not(x), y))`
+is `x || not(y)` and requires nothing. Only custom names count, the ones a build script or `RUSTFLAGS`
+sets. `key = "value"` pairs (`feature`, `target_os`) and built-in names
+(`unix`, `windows`, `debug_assertions`, `miri`, `target_*`, `test`, `doctest`,
+`docsrs`, ..) gate ordinary code everywhere, and the match is library-wide,
+not per item: anyhow's examples sit on `into_boxed_dyn_error` in `error.rs`
+and exercise `provide` in `context.rs` through std's provider dispatch, which
+no call edge shows.
+
+When a `reachable_unrevealed` finding has reach `weak` (no indexed test is
+seen calling the owner) and the owner's own or enclosing `#[cfg(..)]` gates,
+as `unestablished_cfg_gates_of_fn` reads them, require one of those names on,
+the finding is rewritten through `withhold_gap` to `static_unknown` under
+`rust_gated_doctest_unread`. Reach, related tests and stages are unchanged.
+
+A test seen calling the owner, a gate on another name, an owner behind
+`not(x)`, `any(x, y)` or `not(all(not(x), y))`, a shared built-in or `feature` gate, an example that
+is not refused, a `cfg_attr` that adds no doc text, an example item behind
+`cfg(not(x))`, an example stubbed out under `cfg_attr(x, ..)`, a refused
+example inside a `#[cfg(test)]` module, a `weakly_exposed` finding, an owner whose gates do not read
+and an owner outside a doctested library keep today's reading. A gate on an
+enclosing `mod` or `impl` of the example is not collected. Nothing is
+credited.
+
+### String-literal text outside every function (#13843)
+
+A row of a `static` help table (`summary: "Print a completion script.",`) has
+no owning function, so no test can be seen calling it. The only tests ripr
+relates share the file or a name token. Reach read `weak`, a neighbour's
+assertion was graded as if it observed the row, and a copy edit of ten help
+summaries read `weakly_exposed` ten times, each next to an unrelated test,
+although a golden-file test rendered through the binary pins every byte.
+#13896 removed the prose-word links; the class and the next step stayed.
+
+`unowned_literal::withhold_unowned_literal_gap` withholds a `weakly_exposed`
+or `reachable_unrevealed` finding with no `static_limit_kind` and reach `weak`
+through `withhold_gap`, as `static_unknown` under
+`rust_unowned_literal_reader_unresolved`, when every link holds:
+
+- the probe has no owner and no indexed function spans its line;
+- the diff pairs the changed line with one removed line by position
+  (`ChangedFile::replaced_line_counterpart`), and the two differ only inside
+  string literals, read by the shared `string_literal_spans` scan. A one-line
+  struct row (`C { id: "init", w: 1 },`) yields a probe for each side; the
+  base-side probe has no head text and sits at the coordinate where its
+  replacement run starts, so its pair is the one paired removed line recorded
+  there whose text is the probe expression. Two such lines with the same text
+  are no pair;
+- every related test is a proximity relation
+  (`RelationReason::establishes_reach` is false);
+- no test assertion contains, quotes included, a string literal the head
+  side added. The base-side probe relates through the old text, so a test
+  updated to quote the new text relates only to the head-side probe;
+  withholding the base side would then say no test reads a row the head side
+  says a test asserts.
+
+Reach and stages are unchanged. The withheld finding links no test: its
+proximity relations never reach the text, so they are dropped and counted in
+a `proximity_tests_unlinked:` evidence line instead of pointing an agent at an
+unrelated assertion. A test whose assertion quotes
+the changed literal whole is related by `assertion_target_affinity`, which
+establishes reach for a probe with no function owner, and keeps its reading.
+A changed identifier, number or call beside the literal, an added line, a
+row inserted beside an edited row (an unequal run pairs neither line, and the
+probe's display `before` text is not a counterpart), a literal inside a
+function body, and a line that begins or ends inside a
+multi-line string keep today's reading. Nothing is credited: the golden-file
+test is not read as an oracle.
+
 ## Scope boundary
 
 - Rust check findings, the TypeScript truncated-discovery and byte-read-limit
@@ -1191,7 +1458,10 @@ and repair still does not start.
 - `weakly_exposed` findings are out of scope except for the framework
   oracles above and the profile-dependent `debug_assert_eq!` above (which the
   owner pin would credit as `assert_eq!`): a credited weak oracle is read
-  evidence even when a stronger assertion was refused.
+  evidence even when a stronger assertion was refused. String-literal text
+  outside every function (#13843) is the other exception: its weak oracle
+  belongs to a test related only by file or name token, which is not read
+  evidence about the text.
 - Two broader rules were built and dropped. Withholding every refused-context
   gap hid the runtime-controlled gaps above. Withholding `weakly_exposed` when
   a strong oracle's text does not name the changed arm hid the sibling-arm
@@ -1207,10 +1477,37 @@ and repair still does not start.
 - `shared_cfg_gate_owner_pin.rs` pins the shared-gate exception (#9643): the
   nested `cfg(feature)` module and a spelling-insensitive shared gate read
   `static_unknown`, while an ungated owner, another feature, `cfg(any())` and
-  an ignored test keep the gap.
-- A paired fixture: a default-feature `cfg` test is withheld
-  (`gap_withheld_feature_gated_test`); an `#[ignore]` test keeps the gap
-  (`gap_kept_ignored_test`).
+  an ignored test keep the gap. Its out-of-line rows (#14463) read a shared
+  gated `mod name;` declaration as `static_unknown` for the owner's own file
+  and for sibling files, and keep the gap for a test-only declaration,
+  different declarations and `cfg(any())`, and for an ignored test, an
+  expected-panic test or a conditional assertion under a shared declaration.
+- A paired fixture: a `cfg(feature)` test whose feature is off by default is
+  withheld (`gap_withheld_feature_gated_test`); an `#[ignore]` test keeps the
+  gap (`gap_kept_ignored_test`).
+- `native_host_test_gate.rs` pins the native-host negation (#17399): a
+  test under `not(target_family = "wasm")`, a `wasm32` arch negation or
+  their `any`/`all` forms reads `exposed` like the ungated control, while a
+  positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
+  `not(any(wasm32, unix))`, and a Cargo configuration that sets or may set
+  `[build] target` (an `include` of another file among them, #17877) do not.
+- `native_host_compiled_out_items.rs` pins the positive form (#17829): a
+  wasm-only `use .. as test` and a wasm-only item macro read `exposed` like
+  the file without them, while the same lines ungated, under `cfg(unix)`, a
+  feature, `target_os = "wasi"`, a negated wasm gate, a mixed `any(..)` or a
+  configured build target do not.
+- `default_feature_test_gate.rs` pins the default-feature rule (#8780): a
+  file, function or `all(test, ..)` gate on a feature in the default closure
+  reads `exposed` like the ungated control, while a non-default feature, a
+  negation, a gate with a second unresolved atom and a sibling package's
+  default do not. The same file pins the rule on a `mod name;` declaration
+  (#14116): a default-enabled declaration gate reads `exposed`, and a
+  non-default feature, a negation, a second unresolved atom and a
+  `cfg_attr` on the declaration do not. A root-qualified `std::assert_eq!`
+  under the same gate takes the targeted source-provenance route and reads
+  the same way. `default_feature_gate_tests` and
+  `a_test_gate_resolves_with_test_as_the_build_flag` pin the scan and the
+  evaluator.
 - `pinned_shape_limit.rs` pins each shape's withholding and the controls that
   keep the gap: `Option::map`, another exit, a non-exact, non-isolated,
   ignored or `#[should_panic]` pin, the RIPR-SPEC-0265 empty slice, an effect
@@ -1246,7 +1543,9 @@ a credited weak oracle) and semver `op()` (reach with no retained test, #5344).
 ## Non-Goals
 
 - Crediting any assertion, or changing equality admission.
-- Evaluating Cargo features or `cfg` predicates.
+- Evaluating Cargo features or `cfg` predicates, beyond a plain gate that the
+  package's default features prove true (#8780) or a negated WebAssembly
+  target on a native host build (#17399).
 - A population claim. The rates describe the corpus only.
 
 ## Acceptance Examples
@@ -1462,10 +1761,17 @@ precedence over a competing field-snapshot witness. The existing genuine
 selection remain unchanged, including its all-concrete-stage case.
 
 `crates/ripr/tests/indirect_owner_limit.rs` (function value, pointer binding,
-local and known executors, item macro, inert-macro, `cfg_attr` and
-trailing-comment controls) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
+local and known executors, item macro, expandable item macro and its second-arm,
+repetition and `#[macro_export]` controls, inert-macro, `cfg_attr` and
+trailing-comment controls), `syntax::generated_owner_macros::tests` (every
+refusal of the bounded expansion) and `facts::macro_generated_owners::tests`
+(line pinning and the old side) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
 
 Fixtures: `gap_withheld_feature_gated_test`, `gap_kept_ignored_test`.
+
+The blanket-impl-hop controls (#6732) are also in
+`crates/ripr/tests/indirect_owner_limit.rs`; the blanket identity unit
+controls are in `classify/transitive_reach.rs` tests.
 
 `crates/ripr/tests/typescript_truncated_discovery.rs` (a finished walk keeps
 `no_static_path`; a truncated walk withholds it, names the cap, keeps the changed
@@ -1515,8 +1821,13 @@ and `crates/ripr-contract/src/domain/probe.rs::tests::stop_reason_glosses_are_cl
   rule (#9441).
 - `crates/ripr/src/analysis/classify/indirect_owner.rs` owns the
   indirect-owner decision.
+- `crates/ripr/src/analysis/syntax/generated_owner_macros.rs` owns the bounded
+  owner-macro expansion and `crates/ripr/src/analysis/facts/macro_generated_owners.rs`
+  the synthetic owner fact pinned to the invocation (#9478).
 - `crates/ripr/src/analysis/classify/unpolled_future.rs` owns the
   never-polled future decision (#13702).
+- `crates/ripr/src/analysis/classify/unowned_literal.rs` owns the
+  string-literal-outside-every-function decision (#13843).
 - `crates/ripr/src/analysis/language/rust/mod.rs` calls it last in
   `apply_probe_and_oracle_limits`.
 - `crates/ripr/src/analysis/language/typescript/mod.rs` applies byte-read

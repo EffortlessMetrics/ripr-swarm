@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 use crate::analysis::extract::extract_call_facts;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
@@ -44,6 +45,7 @@ fn evidence(states: [StageState; 5], missing: usize) -> TestGripEvidence {
         seam_id: seam.id().clone(),
         related_tests: Vec::new(),
         reach: stage(states[0].clone()),
+        unresolved_reach_limit: None,
         activate: stage(states[1].clone()),
         propagate: stage(states[2].clone()),
         observe: stage(states[3].clone()),
@@ -60,11 +62,14 @@ fn evidence(states: [StageState; 5], missing: usize) -> TestGripEvidence {
             .collect(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: std::collections::BTreeMap::new(),
     }
 }
 
 fn names_limit(stage: &StageEvidence) -> bool {
-    stage.state == StageState::Unknown && stage.summary.contains(LIMIT.as_str())
+    stage.state == StageState::Unknown
+        && stage.static_limit_kind == Some(LIMIT)
+        && stage.summary.contains(LIMIT.as_str())
 }
 
 #[test]

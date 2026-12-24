@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/tests/lib_root_outside_src_repair_start.rs::a_module_declared_by_a_manifest_side_library_gets_a_repair_start",
+  "crates/ripr/tests/lib_root_outside_src_repair_start.rs::the_manifest_side_inventory_follows_only_declared_modules",
+  "crates/ripr/tests/lib_root_outside_src_repair_start.rs::nested_module_paths_require_a_known_production_directory",
+  "crates/ripr/tests/lib_root_outside_src_repair_start.rs::a_module_path_cannot_erase_a_directory_alias",
+]

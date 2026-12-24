@@ -15,8 +15,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::domain::{OracleKind, OracleStrength};
 
-use super::arguments::{complete_macro_arguments, parenthesized_contents};
+use super::arguments::{
+    AssertionComparison, assertion_comparison, complete_macro_arguments, parenthesized_contents,
+};
 use super::classify::OracleClassification;
+use super::patterns::{
+    PatternPolarity, pattern_comparison_polarity, pattern_operand_negations, transparent_operand,
+};
 
 /// The `Option` and `Result` constructors, which only say which side a value
 /// is on.
@@ -36,7 +41,8 @@ enum Reading {
     SideOnly(Side),
     /// A range, or a constructor whose payload is a range.
     Range { err: bool },
-    /// Fixes a shape (a slice length, a tuple of side checks) but no value.
+    /// Fixes a shape (a slice length, a tuple of side checks) but no value,
+    /// or accepts several values (an or-pattern of pins, #16286).
     PinsNothing { err: bool },
     /// Contains a literal, a constant or an unresolved variant.
     Pins,
@@ -322,10 +328,12 @@ fn pattern_pair_classification(
     reading_classification(read_pattern(pattern, decls), guarded)
 }
 
-/// The pattern operand of an `assert_matches!` / `debug_assert_matches!`, or
-/// of a `matches!` that is the whole condition of `assert!`, `debug_assert!`,
-/// `prop_assert!` or `ensure!`. A compound condition is not a pattern
-/// assertion.
+/// The pattern operand of an `assert_matches!` / `debug_assert_matches!`, of
+/// a `matches!` that is the whole condition of `assert!`, `debug_assert!`,
+/// `prop_assert!` or `ensure!`, or of a `matches!` an equality macro
+/// compares with positive polarity (`assert_eq!(matches!(..), true)`,
+/// `assert_ne!(false, matches!(..))`; #16290). A compound condition is not a
+/// pattern assertion.
 fn asserted_pattern(line: &str) -> Option<(String, String)> {
     let pair = |arguments: Vec<String>| match arguments.as_slice() {
         [scrutinee, pattern] => Some((scrutinee.clone(), pattern.clone())),
@@ -336,6 +344,20 @@ fn asserted_pattern(line: &str) -> Option<(String, String)> {
         .find_map(|name| complete_macro_arguments(line, name))
     {
         return pair(arguments);
+    }
+    // RIPR-SPEC-0231 rule 1 owns the polarity: only `== true`, `!= false`
+    // and their negated-literal spellings assert the pattern. Any other
+    // comparison is capped at the inequality strength before this reading.
+    if pattern_comparison_polarity(line) == Some(PatternPolarity::Positive)
+        && let Some(AssertionComparison::Operands { left, right, .. }) = assertion_comparison(line)
+    {
+        let operand = [left, right]
+            .into_iter()
+            .find(|operand| pattern_operand_negations(operand) == Some(0))?;
+        return pair(complete_macro_arguments(
+            transparent_operand(&operand),
+            "matches!",
+        )?);
     }
     let condition = ["assert!", "debug_assert!", "prop_assert!", "ensure!"]
         .into_iter()
@@ -674,9 +696,15 @@ fn or_pattern_classification(
             strength: OracleStrength::Weak,
         });
     }
-    // Otherwise the or-pattern reads as its weakest alternative. An
-    // alternative that pins a value keeps the ordinary chain's (strong)
-    // reading, so only when every alternative pins does the chain decide.
+    // Otherwise the or-pattern reads as its weakest alternative. When every
+    // alternative pins a value, the pattern still accepts several values: a
+    // disjunction that passes when any one alternative holds, so, as for a
+    // `||` (RIPR-SPEC-0231 rule 1), no alternative lends it an exact kind
+    // (#16286). Alternatives that are all `Err(..)` pins are a broad error.
+    if readings.iter().all(|reading| *reading == Reading::Pins) {
+        let err = sides.len() == alternatives.len() && sides.iter().all(|side| *side == Side::Err);
+        return reading_classification(Reading::PinsNothing { err }, guarded);
+    }
     readings
         .into_iter()
         .filter_map(|reading| reading_classification(reading, guarded))
@@ -992,7 +1020,12 @@ fn nested_or_reading(alternatives: &[&str], decls: &LocalDecls) -> Reading {
         .filter(|reading| **reading != Reading::Pins)
         .collect::<Vec<_>>();
     if weaker.is_empty() {
-        Reading::Pins
+        // Every alternative pins, so the pattern accepts several values and
+        // pins none of them (#16286). Alternatives that are all `Err(..)`
+        // pins (`e @ (Err(1) | Err(2))`) stay a broad error; an enclosing
+        // constructor still decides its own side.
+        let err = sides.len() == alternatives.len() && sides.iter().all(|side| *side == Side::Err);
+        Reading::PinsNothing { err }
     } else if let [Reading::SideOnly(side), rest @ ..] = weaker.as_slice()
         && rest
             .iter()
@@ -1162,430 +1195,4 @@ fn is_literal(pattern: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::pattern_assertion_classification;
-    use crate::domain::{OracleKind, OracleStrength};
-
-    #[test]
-    fn spec_0231_rules_2_and_3_read_the_pattern() -> Result<(), String> {
-        use OracleKind::{BroadError, RelationalCheck, SmokeOnly};
-        use OracleStrength::{Smoke, Weak};
-        let weakened = [
-            // Acceptance examples 3, 4, 7, 17, 18, 21, 23, 24, 25 and 26.
-            (
-                "assert!(matches!(check(20), Err(e) if !e.is_empty()))",
-                BroadError,
-                Weak,
-            ),
-            ("assert!(matches!(check(20), Err(_)))", BroadError, Weak),
-            ("assert!(matches!(check(5), Ok(_)))", SmokeOnly, Smoke),
-            ("assert!(matches!(check(20), Err(_e)))", BroadError, Weak),
-            ("ensure!(matches!(check(5), Ok(_)))", SmokeOnly, Smoke),
-            (
-                "assert!(matches!(check(20), Err(ref e) if e.len() > 1))",
-                BroadError,
-                Weak,
-            ),
-            ("assert!(matches!(check(20), Err(mut e)))", BroadError, Weak),
-            ("assert!(matches!(check(20), Err(e @ _)))", BroadError, Weak),
-            (
-                "assert!(matches!(lookup(1), Some(ref x)))",
-                SmokeOnly,
-                Smoke,
-            ),
-            ("assert!(matches!(check(5), Ok(x @ _)))", SmokeOnly, Smoke),
-            (
-                "assert!(matches!(lookup(1), Some(_) | None))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(check(5), Ok(_) | Err(_)))",
-                RelationalCheck,
-                Weak,
-            ),
-            ("assert!(matches!(pair(), (_, _)))", RelationalCheck, Weak),
-            (
-                "assert!(matches!(lookup(1), Some(1..=5)))",
-                RelationalCheck,
-                Weak,
-            ),
-            ("assert!(matches!(parse(), Some(Ok(_))))", SmokeOnly, Smoke),
-            ("assert!(matches!(lookup(1), &Some(_)))", SmokeOnly, Smoke),
-            ("assert!(matches!(items(), [_, ..]))", RelationalCheck, Weak),
-            (
-                "assert!(matches!(check(20), Ok(_) | Err(E::Bad)))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(3) | Some(_)))",
-                SmokeOnly,
-                Smoke,
-            ),
-            ("assert!(matches!(items(), [..]))", RelationalCheck, Weak),
-            (
-                "assert!(matches!(items(), [rest @ ..]))",
-                RelationalCheck,
-                Weak,
-            ),
-            // Nested or-patterns, `(..)`, comments and qualified sides.
-            (
-                "assert!(matches!(lookup(1), Some(Ok(_) | Err(_))))",
-                SmokeOnly,
-                Smoke,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(None | Some(_))))",
-                SmokeOnly,
-                Smoke,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(_ | _)))",
-                SmokeOnly,
-                Smoke,
-            ),
-            // A nested disjunction reads as its weakest alternative, and
-            // alternatives on both sides observe only a relation.
-            (
-                "assert!(matches!(lookup(1), Some(3 | 4..=9)))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(Ok(_) | Err(E::X))))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(Some(3) | Some(_))))",
-                SmokeOnly,
-                Smoke,
-            ),
-            ("assert!(matches!(pair(), (..)))", RelationalCheck, Weak),
-            (
-                "assert!(matches!(lookup(1), Some(x /* any */)))",
-                SmokeOnly,
-                Smoke,
-            ),
-            (
-                "assert!(matches!(lookup(1), std::option::Option::Some(_)))",
-                SmokeOnly,
-                Smoke,
-            ),
-            (
-                "assert!(matches!(check(5), Result::Ok(_)))",
-                SmokeOnly,
-                Smoke,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(x) if !(x == 3)))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(x) if x > 1 || x == 0))",
-                RelationalCheck,
-                Weak,
-            ),
-            // Other forms the rules name. A guard `==` that does not equate
-            // the scrutinee, a binding, or a field/deref/tuple projection
-            // of either pins no value (decision 7, #7726).
-            (
-                "assert!(matches!(check(20), Err(e) if e.len() == 3))",
-                BroadError,
-                Weak,
-            ),
-            (
-                "assert!(matches!(check(5), Ok(_) if flag == true))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(check(20), Err(e) if e == e))",
-                BroadError,
-                Weak,
-            ),
-            (
-                "assert!(matches!(value, _ if value == value))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(pair(), (a, b) if a == b))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(v) if v.id == v.id))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(v) if v.a == v.b))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(v) if other.id == 3))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(lookup(1), Some(v) if v.len() == 3))",
-                RelationalCheck,
-                Weak,
-            ),
-            ("assert!(matches!(check(20), Err(1..=5)))", BroadError, Weak),
-            (
-                "assert!(matches!(lookup(1), Some(x) if x > 3))",
-                RelationalCheck,
-                Weak,
-            ),
-            ("assert_matches!(check(5), Ok(_))", SmokeOnly, Smoke),
-            ("debug_assert_matches!(lookup(1), None)", SmokeOnly, Smoke),
-            ("assert_matches!(check(20), Err(_e))", BroadError, Weak),
-            ("assert!((matches!(check(5), Ok(_))))", SmokeOnly, Smoke),
-            ("assert!(matches!(check(5), Ok(..)))", SmokeOnly, Smoke),
-            (
-                "assert!(matches!(pair(), (Some(_), _)))",
-                RelationalCheck,
-                Weak,
-            ),
-        ];
-        for (text, kind, strength) in weakened {
-            let actual = pattern_assertion_classification(text);
-            if actual.as_ref().map(|c| (&c.kind, &c.strength)) != Some((&kind, &strength)) {
-                return Err(format!(
-                    "{text}: expected {kind:?}/{strength:?}, got {actual:?}"
-                ));
-            }
-        }
-        // Patterns that pin a value keep the ordinary chain's reading, and
-        // compound conditions are not pattern assertions. `Only::Value` and
-        // `Cfg { .. }` pin nothing per examples 24 and 25, but a line with
-        // no local declarations cannot show them, so they keep today's
-        // exact reading until [`LocalDecls`] names the type (#6737).
-        for text in [
-            "assert!(matches!(check(5), Ok(5)))",
-            "assert!(matches!(check(20), Err(E::Bad)))",
-            "assert!(matches!(check(20), Err(e @ E::Bad)))",
-            "assert!(matches!(check(20), Err(E::Bad(..))))",
-            "assert!(matches!(check(20), Err(E::Bad { .. })))",
-            "assert!(matches!(lookup(1), Some(x @ 3)))",
-            "assert!(matches!(items(), [1, ..]))",
-            "assert!(matches!(lookup(1), Some(\"a\")))",
-            "assert!(matches!(make(), Only::Value))",
-            "assert!(matches!(cfg(), Cfg { .. }))",
-            "assert!(matches!(check(20), Err(E::A) | Err(E::B)))",
-            "assert!(matches!(check(5), Ok(_)) && score(2) == 4)",
-            "assert_eq!(check(20), Err(e))",
-            // A guard equating the scrutinee, a binding, or a field /
-            // deref / tuple projection of either pins a value
-            // (decision 7, #7726).
-            "assert!(matches!(value, _ if value == 2))",
-            "assert_matches!(value, _ if value == 2)",
-            "assert!(matches!(lookup(1), Some(x) if x == 3))",
-            "assert!(matches!(lookup(1), Some(x) if ready && *x == 3))",
-            "assert!(matches!(check(20), Err(e) if e == E::Bad))",
-            "assert!(matches!(check(20), Err(e) if E::Bad == e))",
-            "assert!(matches!(lookup(1), Some(v) if v.id == 3))",
-            "assert!(matches!(lookup(1), Some(v) if 3 == v.id))",
-            "assert!(matches!(lookup(1), Some(v) if (*v).id == 3))",
-            "assert!(matches!(lookup(1), Some(v) if v.0 == 3))",
-            "assert!(matches!(value, _ if value.id == 3))",
-            // A user enum's `None`, `Ok` or `Err` variant is a variant pin.
-            "assert!(matches!(mode(), Mode::None))",
-            "assert!(matches!(reply(), Reply::Ok(_)))",
-            "assert!(matches!(reply(), Reply::Err(_)))",
-            "assert!(matches!(lookup(1), Some(Foo::A | Foo::None)))",
-            "assert!(matches!(lookup(1), Some(3 | 4)))",
-            "assert!(matches!(lookup(1), Some(3 /* three */)))",
-        ] {
-            let actual = pattern_assertion_classification(text);
-            if actual.is_some() {
-                return Err(format!(
-                    "{text}: expected no pattern reading, got {actual:?}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn spec_0231_local_struct_and_single_variant_enum_are_weak() -> Result<(), String> {
-        use super::super::classify::classify_assertion_in;
-        use super::{LocalDecls, pattern_assertion_classification_in};
-        use OracleKind::{ExactValue, RelationalCheck};
-        use OracleStrength::{Strong, Weak};
-
-        let source = r#"
-pub struct Cfg { pub retries: u32 }
-pub fn cfg() -> Cfg { Cfg { retries: 2 } }
-enum Only { Value }
-fn make() -> Only { Only::Value }
-enum Wrap { Value(u32) }
-fn wrap() -> Wrap { Wrap::Value(1) }
-enum Two { A, B }
-"#;
-        let decls = LocalDecls::from_source(source);
-        let weakened = [
-            "assert!(matches!(cfg(), Cfg { .. }))",
-            "assert!(matches!(cfg(), Cfg { retries: _ }))",
-            "assert!(matches!(make(), Only::Value))",
-            "assert!(matches!(wrap(), Wrap::Value(_)))",
-            "assert_matches!(cfg(), Cfg { .. })",
-        ];
-        for text in weakened {
-            let actual = pattern_assertion_classification_in(text, &decls);
-            if actual.as_ref().map(|c| (&c.kind, &c.strength)) != Some((&RelationalCheck, &Weak)) {
-                return Err(format!(
-                    "{text}: expected RelationalCheck/Weak from local decls, got {actual:?}"
-                ));
-            }
-            let classified = classify_assertion_in(text, source);
-            if classified.kind != RelationalCheck || classified.strength != Weak {
-                return Err(format!(
-                    "{text}: expected RelationalCheck/Weak through classify_assertion_in, got {:?}/{:?}",
-                    classified.kind, classified.strength
-                ));
-            }
-        }
-
-        let still_pin = [
-            "assert!(matches!(cfg(), Cfg { retries: 2 }))",
-            "assert!(matches!(make(), Two::A))",
-            "assert!(matches!(make(), crate::Only::Value))",
-            "assert!(matches!(cfg(), other::Cfg { .. }))",
-        ];
-        for text in still_pin {
-            if pattern_assertion_classification_in(text, &decls).is_some() {
-                return Err(format!(
-                    "{text}: expected no pattern ceiling with local decls"
-                ));
-            }
-            let classified = classify_assertion_in(text, source);
-            if classified.kind != ExactValue || classified.strength != Strong {
-                return Err(format!(
-                    "{text}: expected ExactValue/Strong when the path is not shown, got {:?}/{:?}",
-                    classified.kind, classified.strength
-                ));
-            }
-        }
-
-        let empty = LocalDecls::from_source("");
-        for text in [
-            "assert!(matches!(cfg(), Cfg { .. }))",
-            "assert!(matches!(make(), Only::Value))",
-        ] {
-            if pattern_assertion_classification_in(text, &empty).is_some() {
-                return Err(format!(
-                    "{text}: empty decls must keep today's exact reading"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn guard_projection_of_a_pattern_binding_pins_a_value() -> Result<(), String> {
-        use crate::analysis::extract::oracles::classify_assertion;
-        use OracleKind::{BroadError, ExactValue, RelationalCheck};
-        use OracleStrength::{Strong, Weak};
-
-        let whole_pattern_pins = [
-            "assert!(matches!(x, Some(v) if v.id == 3))",
-            "assert!(matches!(x, Some(v) if 3 == v.id))",
-            "assert!(matches!(x, Some(v) if (*v).id == 3))",
-            "assert!(matches!(x, Some(v) if ready && v.id == 3))",
-            "assert!(matches!(x, Some(v) if v.inner.id == 3))",
-            "assert!(matches!(x, Some(v) if v.0 == 3))",
-            "assert!(matches!(value, _ if value.id == 3))",
-        ];
-        for text in whole_pattern_pins {
-            if let Some(ceiling) = pattern_assertion_classification(text) {
-                return Err(format!(
-                    "{text}: expected a pinning guard (no pattern ceiling), got {ceiling:?}"
-                ));
-            }
-            let actual = classify_assertion(text);
-            if actual.kind != ExactValue || actual.strength != Strong {
-                return Err(format!(
-                    "{text}: expected ExactValue/Strong through classify_assertion, got {:?}/{:?}",
-                    actual.kind, actual.strength
-                ));
-            }
-        }
-        // Nested `matches!` is not a whole-pattern assertion; the same
-        // guard reader still lets `some_matches_pins_a_value` keep exact
-        // credit. The closure-body `*r == Ok(3)` form is out of this claim.
-        let nested = "assert!(xs.iter().any(|x| matches!(x, Some(v) if v.id == 3)))";
-        if pattern_assertion_classification(nested).is_some() {
-            return Err(format!(
-                "{nested}: nested matches! is not a whole-pattern assertion, got {:?}",
-                pattern_assertion_classification(nested)
-            ));
-        }
-        let nested_actual = classify_assertion(nested);
-        if nested_actual.kind != ExactValue || nested_actual.strength != Strong {
-            return Err(format!(
-                "{nested}: expected ExactValue/Strong through classify_assertion, got {:?}/{:?}",
-                nested_actual.kind, nested_actual.strength
-            ));
-        }
-
-        let still_weak = [
-            (
-                "assert!(matches!(x, Some(v) if v.id == v.id))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(x, Some(v) if v.a == v.b))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(x, Some(v) if v.id == 3 || v.id == 4))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(x, Some(v) if other.id == 3))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(x, Some(w) if v.id == 3))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(x, Some(v) if v.len() == 3))",
-                RelationalCheck,
-                Weak,
-            ),
-            (
-                "assert!(matches!(check(20), Err(e) if e.len() == 3))",
-                BroadError,
-                Weak,
-            ),
-        ];
-        for (text, kind, strength) in still_weak {
-            let ceiling = pattern_assertion_classification(text);
-            if ceiling.as_ref().map(|c| (&c.kind, &c.strength)) != Some((&kind, &strength)) {
-                return Err(format!(
-                    "{text}: expected pattern ceiling {kind:?}/{strength:?}, got {ceiling:?}"
-                ));
-            }
-            let actual = classify_assertion(text);
-            if actual.kind != kind || actual.strength != strength {
-                return Err(format!(
-                    "{text}: expected {kind:?}/{strength:?} through classify_assertion, got {:?}/{:?}",
-                    actual.kind, actual.strength
-                ));
-            }
-        }
-        Ok(())
-    }
-}
+mod tests;

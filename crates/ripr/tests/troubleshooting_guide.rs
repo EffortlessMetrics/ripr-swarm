@@ -23,6 +23,13 @@ const BASE_TEST: &str =
     "use tg::price;\n#[test]\nfn small() {\n    assert_eq!(price(2, 3), 6);\n}\n";
 const BOUNDARY_TEST: &str = "use tg::price;\n#[test]\nfn small() {\n    assert_eq!(price(2, 3), 6);\n}\n#[test]\nfn boundary() {\n    assert_eq!(price(9, 3), 27);\n    assert_eq!(price(10, 3), 25);\n    assert_eq!(price(11, 3), 28);\n}\n";
 const LONE_FN: &str = "pub fn lonely(x: u32) -> u32 {\n    if x > 3 { x + 1 } else { x }\n}\n";
+/// A test reaches `inner` only through a macro call, which ripr names but
+/// does not trace (RIPR-SPEC-0114).
+const MACRO_LIB: &str = "mod internal;\n\nmacro_rules! call_inner {\n    ($a:expr, $b:expr) => {\n        internal::inner($a, $b)\n    };\n}\n\npub fn outer(a: i32, b: i32) -> i32 {\n    call_inner!(a, b)\n}\n";
+const MACRO_INNER_BASE: &str = "pub(crate) fn inner(a: i32, b: i32) -> i32 {\n    if a >= b {\n        a - b\n    } else {\n        b\n    }\n}\n";
+const MACRO_INNER_CHANGED: &str = "pub(crate) fn inner(a: i32, b: i32) -> i32 {\n    if a > b {\n        a - b\n    } else {\n        b\n    }\n}\n";
+const MACRO_TEST: &str =
+    "use tg::outer;\n#[test]\nfn difference() {\n    assert_eq!(outer(10, 3), 7);\n}\n";
 /// The production change as a patch whose paths carry a prefix the tree
 /// does not have.
 const PREFIXED_PATCH: &str = "diff --git a/sub/src/lib.rs b/sub/src/lib.rs\n--- a/sub/src/lib.rs\n+++ b/sub/src/lib.rs\n@@ -1,5 +1,5 @@\n pub fn price(qty: u32, unit: u32) -> u32 {\n-    if qty > 10 {\n+    if qty >= 10 {\n         qty * unit - 5\n     } else {\n         qty * unit\n";
@@ -205,6 +212,9 @@ const SITUATIONS: &[Situation] = &[
                 return Ok(None);
             }
             let repo = Scratch::repo()?;
+            // A root-level Python file now auto-enables Python (#13342), so the
+            // preview-not-enabled state needs an explicit Rust-only opt-in.
+            repo.write("ripr.toml", "[languages]\nenabled = [\"rust\"]\n")?;
             repo.write("over.py", "def over(qty):\n    return qty > 10\n")?;
             repo.git(&["add", "over.py"])?;
             repo.ripr(&["check"]).map(Some)
@@ -290,6 +300,29 @@ const SITUATIONS: &[Situation] = &[
         },
     },
     Situation {
+        section: "A partial clone has no network",
+        exit: 2,
+        reproduce: || {
+            if !cfg!(unix) {
+                return Ok(None);
+            }
+            // A blob-filtered clone of a changed branch, whose remote is then
+            // gone: the base-side contents can no longer be downloaded.
+            let origin = Scratch::repo()?;
+            origin.write("src/lib.rs", CHANGED_SRC)?;
+            origin.commit("change")?;
+            origin.git(&["config", "uploadpack.allowFilter", "true"])?;
+            let holder = Scratch::new()?;
+            let source = format!("file://{}", origin.0.display());
+            git_in(
+                &holder.0,
+                &["clone", "-q", "--filter=blob:none", &source, "clone"],
+            )?;
+            drop(origin);
+            ripr_in(&holder.0.join("clone"), &["check", "--base", "HEAD~1"]).map(Some)
+        },
+    },
+    Situation {
         section: "The directory is not a Git repository",
         exit: 2,
         reproduce: || match outside_any_repository()? {
@@ -352,6 +385,19 @@ const SITUATIONS: &[Situation] = &[
         },
     },
     Situation {
+        section: "\"no path\" although a test covers the code",
+        exit: 0,
+        reproduce: || {
+            let repo = Scratch::repo()?;
+            repo.write("src/lib.rs", MACRO_LIB)?;
+            repo.write("src/internal.rs", MACRO_INNER_BASE)?;
+            repo.write("tests/t.rs", MACRO_TEST)?;
+            repo.commit("macro reach")?;
+            repo.write("src/internal.rs", MACRO_INNER_CHANGED)?;
+            repo.ripr(&["check"]).map(Some)
+        },
+    },
+    Situation {
         section: "\"weak\" although the test has assertions",
         exit: 0,
         reproduce: || {
@@ -385,6 +431,15 @@ const SITUATIONS: &[Situation] = &[
             let repo = Scratch::repo()?;
             repo.write("src/lib.rs", CHANGED_SRC)?;
             repo.ripr(&["explain", "tests/t.rs:4"]).map(Some)
+        },
+    },
+    Situation {
+        section: "Attach a verbose log",
+        exit: 0,
+        reproduce: || {
+            let repo = Scratch::repo()?;
+            repo.write("src/lib.rs", CHANGED_SRC)?;
+            repo.ripr(&["-v", "check"]).map(Some)
         },
     },
 ];
@@ -516,4 +571,68 @@ fn stated_exit_codes_match_the_reproduced_situations() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Digits become `N`, so a timing or a count compares by shape.
+fn shape(line: &str) -> String {
+    let mut out = String::new();
+    let mut in_number = false;
+    for c in line.chars() {
+        if c.is_ascii_digit() {
+            if !in_number {
+                out.push('N');
+            }
+            in_number = true;
+        } else {
+            out.push(c);
+            in_number = false;
+        }
+    }
+    out
+}
+
+/// The full sample log under "Attach a verbose log" (a `console` fence,
+/// whose timings vary) matches the shape of the log the built binary prints
+/// for the same change: every sample line, digits aside, is a line the
+/// binary printed. A truncated `took` or a verdict line without its prefix
+/// or reason cannot pass.
+#[test]
+fn the_sample_verbose_log_has_the_shape_the_binary_prints() -> Result<(), String> {
+    let guide = guide()?;
+    let start = guide
+        .find("### Attach a verbose log\n")
+        .ok_or("the guide has no verbose-log section")?;
+    let section = &guide[start..];
+    let fence = section
+        .find("```console\n")
+        .ok_or("the verbose-log section has no console sample")?;
+    let body = &section[fence + "```console\n".len()..];
+    let end = body.find("```").ok_or("unterminated console sample")?;
+    let sample: Vec<&str> = body[..end]
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if !sample.iter().any(|l| l.starts_with("ripr: verdict "))
+        || !sample.iter().any(|l| l.starts_with("ripr: timing "))
+    {
+        return Err(format!(
+            "the sample must show timing and verdict lines: {sample:?}"
+        ));
+    }
+    let repo = Scratch::repo()?;
+    repo.write("src/lib.rs", CHANGED_SRC)?;
+    let run = repo.ripr(&["-v", "check"])?;
+    let printed: Vec<String> = run.text.lines().map(shape).collect();
+    let missing: Vec<&&str> = sample
+        .iter()
+        .filter(|line| !printed.contains(&shape(line)))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "sample lines the binary does not print (digits aside): {missing:?}\nbinary printed:\n{}",
+            run.text
+        ))
+    }
 }
