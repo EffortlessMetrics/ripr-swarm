@@ -137,5 +137,22 @@ fn a_branch_that_may_run_or_a_swallowed_skip_keeps_its_reading() -> Result<(), S
     let suppress = "with contextlib.suppress(BaseException):\n    EXIT";
     assert_eq!(read(suppress, "pytest.skip(\"x\")")?, "exposed");
     assert_ne!(read(suppress, "return")?, "exposed");
+    // #20211 review: a call before the exit raises into a handler or
+    // manager that resumes, so the assertion after it runs.
+    for row in [
+        "try:\n    int(\"x\")\n    pytest.fail(\"no raise\")\nexcept ValueError:\n    pass",
+        "with contextlib.suppress(ValueError):\n    int(\"x\")\n    return",
+    ] {
+        assert_eq!(read(row, "")?, "exposed", "{row}");
+    }
+    // The outcome opening the body under an `Exception`-family handler
+    // still leaves.
+    assert_ne!(
+        read(
+            "try:\n    pytest.skip(\"x\")\nexcept OSError:\n    pass",
+            ""
+        )?,
+        "exposed"
+    );
     Ok(())
 }

@@ -11,16 +11,18 @@
 //! A direct `return`, `raise` or test-framework skip or fail already ends a
 //! block. This reads the compound statements around one:
 //!
-//! - a `with` whose body always leaves. A `return` passes through any
-//!   context manager. An exception (`raise`, `pytest.skip`, ...) passes only
-//!   through managers known not to swallow it (`open(..)`), since others
-//!   such as `contextlib.suppress(BaseException)` or `pytest.raises` may;
+//! - a `with` whose body always leaves through managers known not to
+//!   swallow an exception (`open(..)`). Through any other manager (such as
+//!   `contextlib.suppress(..)` or `pytest.raises`) only a `return` that
+//!   opens the body counts, since a statement before it may raise into the
+//!   manager;
 //! - a `try` whose `finally` always leaves, or whose body always leaves
 //!   when no handler can resume it: there are no handlers, every handler
 //!   leaves too, the body opens with a bare `return` that cannot raise, or
-//!   the body leaves through a pytest outcome (`pytest.skip`, outside the
+//!   the body opens with a pytest outcome (`pytest.skip`, outside the
 //!   `Exception` family) and every handler names builtin `Exception`-family
-//!   types only (`except OSError:`);
+//!   types only (`except OSError:`). "Opens" also reads through a literal
+//!   `if` or loop whose own body opens that way;
 //! - `while` on a true literal with no `break` of its own, which never
 //!   falls through;
 //! - a `for` over a non-empty literal whose body always leaves, with no
@@ -150,12 +152,64 @@ fn worst(left: Leave, right: Leave) -> Leave {
 }
 
 fn with_leaves(items: &[ast::WithItem], body: &[Stmt]) -> Option<Leave> {
-    match suite_leaves(body)? {
-        Leave::Return => Some(Leave::Return),
-        leave => items
-            .iter()
-            .all(|item| keeps_exceptions(&item.context_expr))
-            .then_some(leave),
+    let leave = suite_leaves(body)?;
+    if items
+        .iter()
+        .all(|item| keeps_exceptions(&item.context_expr))
+    {
+        return Some(leave);
+    }
+    // Another manager may swallow an exception raised before the `return`
+    // (`contextlib.suppress(ValueError)` around `clamp(-1); return`), so
+    // only a `return` that opens the body leaves through it.
+    (opening_leave(body) == Some(Leave::Return)).then_some(Leave::Return)
+}
+
+/// How `stmts` leaves when its first statement leaves before anything can
+/// raise: a `return` of nothing, a literal or a name; a pytest outcome with
+/// literal arguments; a `raise`; or a literal `if`, a `while` on a true
+/// literal or a `for` over a non-empty literal whose own body opens that
+/// way. A handler or manager that resumes after an exception can then
+/// never run.
+fn opening_leave(stmts: &[Stmt]) -> Option<Leave> {
+    match stmts.first()? {
+        Stmt::Return(ret)
+            if ret
+                .value
+                .as_deref()
+                .is_none_or(|value| matches!(value, Expr::Constant(_) | Expr::Name(_))) =>
+        {
+            Some(Leave::Return)
+        }
+        Stmt::Raise(_) => Some(Leave::Raise),
+        Stmt::Expr(expr) => match expr.value.as_ref() {
+            Expr::Call(call)
+                if call.args.iter().all(|arg| matches!(arg, Expr::Constant(_)))
+                    && call
+                        .keywords
+                        .iter()
+                        .all(|keyword| matches!(keyword.value, Expr::Constant(_))) =>
+            {
+                match expr_full_name(call.func.as_ref())?.as_str() {
+                    "pytest.skip" | "pytest.fail" | "pytest.xfail" => Some(Leave::Outcome),
+                    _ => None,
+                }
+            }
+            _ => None,
+        },
+        Stmt::If(stmt) => match literal_truth(&stmt.test)? {
+            true => opening_leave(&stmt.body),
+            false => opening_leave(&stmt.orelse),
+        },
+        Stmt::While(stmt)
+            if literal_truth(&stmt.test) == Some(true) && !exits_loop(&stmt.body, false) =>
+        {
+            opening_leave(&stmt.body)
+        }
+        Stmt::For(stmt) if iterates_something(&stmt.iter) && !exits_loop(&stmt.body, true) => {
+            opening_leave(&stmt.body)
+        }
+        _ => None,
     }
 }
 
@@ -187,7 +241,11 @@ fn try_leaves(body: &[Stmt], handlers: &[ast::ExceptHandler], finalbody: &[Stmt]
     if let Some(handler_leaves) = handler_leaves {
         return Some(handler_leaves.into_iter().fold(body_leave, worst));
     }
+    // A statement before the outcome may raise into a handler that resumes
+    // (`clamp(-1); pytest.fail(..)` under `except ValueError: pass`), so
+    // the outcome must open the body.
     if body_leave == Leave::Outcome
+        && opening_leave(body) == Some(Leave::Outcome)
         && handlers
             .iter()
             .all(|ast::ExceptHandler::ExceptHandler(handler)| {
@@ -196,19 +254,8 @@ fn try_leaves(body: &[Stmt], handlers: &[ast::ExceptHandler], finalbody: &[Stmt]
     {
         return Some(Leave::Outcome);
     }
-    // A bare `return` (or one of a literal or a name) opening the body
-    // cannot raise, so no handler runs.
-    match body.first() {
-        Some(Stmt::Return(ret))
-            if ret
-                .value
-                .as_deref()
-                .is_none_or(|value| matches!(value, Expr::Constant(_) | Expr::Name(_))) =>
-        {
-            Some(Leave::Return)
-        }
-        _ => None,
-    }
+    // A `return` opening the body cannot raise, so no handler runs.
+    (opening_leave(body) == Some(Leave::Return)).then_some(Leave::Return)
 }
 
 /// Builtin exception types of the `Exception` family, which do not catch a

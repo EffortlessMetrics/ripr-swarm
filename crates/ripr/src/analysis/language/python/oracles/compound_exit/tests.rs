@@ -160,3 +160,45 @@ fn literal_comparisons_evaluate() {
     assert_eq!(condition("x == 1"), None);
     assert_eq!(condition("1 is 1"), None);
 }
+
+#[test]
+fn a_statement_before_the_exit_may_raise_into_a_resuming_handler() -> Result<(), String> {
+    // #20211 review: `clamp(-1)` raises, the handler passes, and the test
+    // carries on.
+    assert!(!leaves(
+        "try:\n    clamp(-1)\n    pytest.fail('no raise')\nexcept ValueError:\n    pass"
+    )?);
+    assert!(!leaves(
+        "try:\n    import foo\n    pytest.skip('x')\nexcept ImportError:\n    pass"
+    )?);
+    assert!(!leaves(
+        "with contextlib.suppress(ValueError):\n    clamp(-1)\n    return"
+    )?);
+    // One level down, inside a loop.
+    assert!(!leaves(
+        "try:\n    for _ in 'a':\n        clamp(-1)\n        pytest.skip('x')\nexcept ValueError:\n    pass"
+    )?);
+    assert!(!leaves(
+        "with contextlib.suppress(ValueError):\n    while True:\n        clamp(-1)\n        return"
+    )?);
+    // An outcome whose argument is computed may raise first.
+    assert!(!leaves(
+        "try:\n    pytest.skip(reason())\nexcept ValueError:\n    pass"
+    )?);
+    // The exit opening the body, directly or one level down, still leaves.
+    assert!(leaves(
+        "try:\n    for _ in 'a':\n        pytest.skip('x')\nexcept ValueError:\n    pass"
+    )?);
+    assert!(leaves(
+        "with contextlib.suppress(ValueError):\n    while True:\n        return"
+    )?);
+    // Handlers that all leave, or a manager that keeps exceptions, still
+    // leave after an earlier statement.
+    assert!(leaves(
+        "try:\n    clamp(-1)\n    pytest.fail('no raise')\nexcept ValueError:\n    return"
+    )?);
+    assert!(leaves(
+        "with open('/dev/null'):\n    clamp(-1)\n    return"
+    )?);
+    Ok(())
+}
