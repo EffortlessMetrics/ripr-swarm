@@ -5482,6 +5482,19 @@ keys); do not take the next number.
   `typescript_for_of_filled_const_argument` and
   `typescript_braceless_if_for_of_empty_argument` /
   `typescript_braceless_if_for_of_filled_argument`.
+- #20152 string-method guard: the #8569 reader evaluates
+  `name.startsWith("x")`, `name.endsWith("x")` and `name.includes("x")` when
+  `name` holds a string literal for the call and the one argument is a string
+  literal, so a guard such as `if (input.startsWith("data:"))` that no tested
+  string passes reads `reachable_unrevealed`. A position argument, a
+  non-literal needle or argument, `?.`, a chained or member receiver, a regex,
+  a user function, a rewritten parameter and any condition holding `?` are not
+  read and keep the verdict. Pinned by
+  `a_string_test_on_a_literal_argument_is_read`,
+  `a_string_test_on_a_rewritten_parameter_is_not_read` and
+  `a_string_prefix_guard_is_read_against_the_tested_strings`; fixtures
+  `typescript_string_prefix_guard_unentered` (honesty-corpus case) and
+  `typescript_string_prefix_guard_entered`.
 - #17978: the rule requires that the owner's module names the owner once and
   that every mention of it in a test is a call. An owner that shares its name
   with a property (`price(item)` typed `item: { price: number }` that returns

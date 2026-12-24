@@ -1117,3 +1117,106 @@ fn only_a_plain_member_read_off_a_parameter_is_blanked() {
         );
     }
 }
+
+#[test]
+fn a_string_test_on_a_literal_argument_is_read() {
+    // #20152: `startsWith` / `endsWith` / `includes` with a literal needle on a
+    // parameter bound to a literal string. `Some(true)` means the call
+    // provably leaves the guarded arm closed.
+    let params = vec!["input".to_string(), "other".to_string()];
+    let excluded = |condition: &str, arguments: &[&str]| {
+        let source = format!(
+            "function f(input: string, other: string) {{\n  if ({condition}) {{\n    return input;\n  }}\n}}\n"
+        );
+        let defaults = parameter_defaults(&source, &params).unwrap_or_default();
+        let arguments: Vec<String> = arguments.iter().map(|a| (*a).to_string()).collect();
+        let arms = enclosing_conditions(&source, 1, 3, "    return input;").unwrap_or_default();
+        assert_eq!(arms.len(), 1, "{condition}");
+        call_excludes_arm(
+            &CallInputs {
+                owner_source: &source,
+                params: &params,
+                defaults: &defaults,
+                options: &[],
+                arguments: &arguments,
+            },
+            &arms,
+        )
+    };
+    let http = ["\"http://a.com\"", "\"\""];
+    let data = ["\"data:x\"", "\"\""];
+    for (condition, closed, open) in [
+        ("input.startsWith(\"data:\")", http, data),
+        ("input.startsWith('data:')", http, data),
+        ("input.endsWith(\":x\")", http, data),
+        ("input.includes(\"ta:\")", http, data),
+        ("!input.startsWith(\"http\")", http, data),
+        ("input.startsWith(\"data:\") === true", http, data),
+        (
+            "input.startsWith(\"data:\") || input.startsWith(\"blob:\")",
+            http,
+            data,
+        ),
+        // One false conjunct closes the arm whatever the other holds.
+        ("input.startsWith(\"data:\") && isOk(other)", http, data),
+    ] {
+        assert!(excluded(condition, &closed), "{condition}");
+        assert!(!excluded(condition, &open), "{condition}");
+    }
+    // Nothing here is provably closed, so the verdict is left alone.
+    for condition in [
+        "input.startsWith(\"data:\", 5)",
+        "input.startsWith(other)",
+        "input.includes(1)",
+        "input.startsWith(`${other}:`)",
+        "input.startsWith(\"\\x64ata:\")",
+        "input.startsWith(\"data\" + \":\")",
+        "input?.startsWith(\"data:\")",
+        "input!.startsWith(\"data:\")",
+        "input.toLowerCase().startsWith(\"data:\")",
+        "input.startsWith(\"data:\").valueOf()",
+        "input.indexOf(\"data:\") === 0",
+        "/^data:/.test(input)",
+        "isData(input)",
+        "other.value.startsWith(\"data:\")",
+        "input.startsWith(\"data:\") || isOk(other)",
+    ] {
+        assert!(!excluded(condition, &http), "{condition}");
+    }
+    // Arguments the reader cannot bind to a string.
+    for argument in [
+        "url",
+        "`${scheme}://a`",
+        "\"http\" + \"://a\"",
+        "\"\\x64ata:x\"",
+        "[\"http://a\"]",
+        "null",
+        "7",
+        "...args",
+    ] {
+        assert!(
+            !excluded("input.startsWith(\"data:\")", &[argument, "\"\""]),
+            "{argument}"
+        );
+    }
+}
+
+#[test]
+fn a_string_test_on_a_rewritten_parameter_is_not_read() {
+    let source = "function f(input: string) {\n  input += \",\";\n  if (input.endsWith(\",\")) {\n    return input;\n  }\n}\n";
+    let params = vec!["input".to_string()];
+    let defaults = parameter_defaults(source, &params).unwrap_or_default();
+    let arms = enclosing_conditions(source, 1, 4, "    return input;").unwrap_or_default();
+    assert_eq!(arms.len(), 1);
+    let arguments = vec!["\"a\"".to_string()];
+    assert!(!call_excludes_arm(
+        &CallInputs {
+            owner_source: source,
+            params: &params,
+            defaults: &defaults,
+            options: &[],
+            arguments: &arguments,
+        },
+        &arms,
+    ));
+}

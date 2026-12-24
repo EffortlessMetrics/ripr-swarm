@@ -9,7 +9,8 @@
 //! guard-entry rule (RIPR-SPEC-0263) and the Python guarded-arm gate.
 //!
 //! The rule only withdraws credit, and only on proof. A condition it cannot
-//! read (member access, calls, a rebound or defaulted parameter, a computed
+//! read (member access, calls other than the string tests of
+//! `CallInputs::string_test`, a rebound or defaulted parameter, a computed
 //! or non-literal argument) is `None`, which never excludes a call, so the
 //! existing verdict stands. This module reads structure and evaluates
 //! literals; which calls a test makes is the classifier's glue.
@@ -1914,6 +1915,40 @@ impl CallInputs<'_> {
         plain.then_some(Lit::Num(elements.len() as f64))
     }
 
+    /// #20152: `name.startsWith("x")`, `.endsWith` or `.includes` where
+    /// `name` holds a string literal for this call and the one argument is a
+    /// string literal. These read the string and write nothing. A position
+    /// argument, a non-literal needle, `?.` and a receiver that is not a
+    /// bound string (a member, a call result, an array) are not read.
+    fn string_test(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
+        let (receiver, call) = text.split_once('.')?;
+        let receiver = receiver.trim();
+        let (method, argument) = call.split_once('(')?;
+        let test: fn(&str, &str) -> bool = match method.trim() {
+            "startsWith" => |value, needle| value.starts_with(needle),
+            "endsWith" => |value, needle| value.ends_with(needle),
+            "includes" => |value, needle| value.contains(needle),
+            _ => return None,
+        };
+        let Some(Lit::Str(needle)) = parse_literal(argument.strip_suffix(')')?) else {
+            return None;
+        };
+        if !is_plain_identifier(receiver) {
+            return None;
+        }
+        let value = match entry {
+            Some(scope) => match self.entry_value(scope, receiver)? {
+                Shape::Prim(literal) => literal,
+                Shape::Array | Shape::Object | Shape::Function => return None,
+            },
+            None => self.lookup(receiver)?,
+        };
+        match value {
+            Lit::Str(value) => Some(Lit::Bool(test(&value, &needle))),
+            _ => None,
+        }
+    }
+
     /// The shape of a guard operand: at entry a parameter, derived local or
     /// `param.key`; elsewhere a stable plain parameter only.
     fn operand_shape(&self, text: &str, entry: Option<&EntryScope>) -> Option<Shape> {
@@ -1966,6 +2001,9 @@ impl CallInputs<'_> {
         }
         if let Some(length) = self.length_of(text, entry) {
             return Some(length);
+        }
+        if let Some(found) = self.string_test(text, entry) {
+            return Some(found);
         }
         if let Some(scope) = entry {
             return match self.entry_value(scope, text)? {

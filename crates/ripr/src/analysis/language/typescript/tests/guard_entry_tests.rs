@@ -1726,3 +1726,45 @@ fn crlf_sources_read_the_unentered_guard_like_lf() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #20152: the arm of `if (input.startsWith("data:"))` runs only for a tested
+/// string that passes the test. An argument the reader cannot evaluate keeps
+/// the verdict.
+#[test]
+fn a_string_prefix_guard_is_read_against_the_tested_strings() -> Result<(), String> {
+    let source = "export function withProtocol(input: string, proto: string): string {\n  if (input.startsWith(\"data:\")) {\n    return input;\n  }\n  return proto + input.replace(/^[a-z]+:\\/\\//, \"\");\n}\n";
+    for (label, argument, expected, class) in [
+        (
+            "prefix-unentered",
+            "\"http://a.com\"",
+            "\"https://a.com\"",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "prefix-entered",
+            "\"data:x\"",
+            "\"data:x\"",
+            ExposureClass::Exposed,
+        ),
+        (
+            "prefix-unread-argument",
+            "\"data\" + \":x\"",
+            "\"data:x\"",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = format!(
+            "import {{ withProtocol }} from \"../src/price\";\ntest(\"t\", () => {{\n  expect(withProtocol({argument}, \"https://\")).toBe({expected});\n}});\n"
+        );
+        let finding = finding_at(
+            label,
+            source,
+            3,
+            "    return input.trim();",
+            "    return input;",
+            &test,
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
