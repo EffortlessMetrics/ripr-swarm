@@ -1570,7 +1570,7 @@ impl ReExportIndex {
         alias_map: Option<&TsAliasMap>,
         workspace_root: Option<&Path>,
     ) -> bool {
-        if owner.commonjs_whole_function
+        if !import_of_owner_name_reaches_declaration(&owner.name, owner)
             || !matches!(
                 owner.owner_kind,
                 OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::Component
@@ -2261,7 +2261,12 @@ impl ReExportIndex {
                 && self.entries.is_empty()
                 && self.star_edges.is_empty()
                 && self.import_forwards.is_empty()
-                && self.commonjs_forwards.is_empty())
+                && self.commonjs_forwards.is_empty()
+                && !classes.default_modules.iter().any(|(module, name)| {
+                    self.local_exports
+                        .get(module)
+                        .is_some_and(|exports| exports.contains(name))
+                }))
         {
             return;
         }
@@ -2349,6 +2354,18 @@ impl ReExportIndex {
         })
     }
 
+    /// Whether `module` exports its own binding `local` by name, as
+    /// `export { local }` or under an alias (`export { local as Alias }`).
+    fn exports_local_binding(&self, module: &str, local: &str) -> bool {
+        self.local_exports
+            .get(module)
+            .is_some_and(|exports| exports.contains(local))
+            || self
+                .entries
+                .values()
+                .any(|(original, source)| source == module && original == local)
+    }
+
     /// The test's imports with each named import of a CLASS that reaches the
     /// class through a re-export barrel (`import { Url } from '../src'` where
     /// `src/index.ts` has `export * from './url'`) replaced by the direct
@@ -2362,7 +2379,8 @@ impl ReExportIndex {
     /// cyclic or over-deep chain, a name that resolves to anything that is
     /// not a class declaration the owners index knows (or a named exported
     /// instance factory of one, #15924), and namespace or unresolved imports
-    /// all leave the import as written.
+    /// all leave the import as written. A named binding of the
+    /// default class itself is canonicalized in place (#18991).
     pub(crate) fn with_class_barrel_imports(
         &self,
         test: &TypeScriptTest,
@@ -2409,20 +2427,30 @@ impl ReExportIndex {
                         else {
                             return None;
                         };
-                        // A direct import of the declaring module (or an own
-                        // rename export) is not a barrel hop.
-                        if target_module == module || mocked(&target_module) {
+                        if mocked(&target_module) {
                             return None;
+                        }
+                        // `export default class C {}` followed by `export { C }`
+                        // or `export { C as Alias }` exposes the same class
+                        // twice. `target_name` is the local binding, so
+                        // `export { Other as C }` resolves to `Other` and does
+                        // not qualify.
+                        let dual_export = classes.default_modules.get(&target_module)
+                            == Some(&target_name)
+                            && self.exports_local_binding(&target_module, &target_name);
+                        if target_module == module {
+                            return dual_export
+                                .then(|| (import.source.clone(), "default".to_string()));
                         }
                         let imported_as = if let Some(local) = self
                             .commonjs_class_aliases
                             .get(&(target_module.clone(), target_name.clone()))
                         {
                             (!replaced(imported) && !replaced(&target_name)).then(|| local.clone())
-                        } else if target_name == "default" {
+                        } else if target_name == "default" || dual_export {
                             classes
                                 .default_modules
-                                .contains(&target_module)
+                                .contains_key(&target_module)
                                 .then(|| "default".to_string())
                         } else {
                             classes
@@ -2554,10 +2582,29 @@ fn namespace_member_replaced(body: &str, local: &str) -> bool {
     false
 }
 
+/// Whether a named import of `imported` may reach the owner's declaration.
+/// `commonjs_whole_function` and matching rebound export slots both block the
+/// same-named declaration; slots are tracked separately so an ESM local that
+/// is also exported under another name stays reachable through that alias
+/// (#19408).
+pub(crate) fn import_of_owner_name_reaches_declaration(
+    imported: &str,
+    owner: &TypeScriptOwner,
+) -> bool {
+    !owner.commonjs_whole_function
+        && !owner
+            .rebound_export_slots
+            .iter()
+            .any(|slot| slot == imported)
+}
+
 /// Whether an export resolved to `(target_module, target_name)` is `owner`:
 /// the owner's own named export, or the default export when the owner is it.
 /// A CommonJS whole-function module exports the function as its value, not as
 /// a named member, so a named hop onto it does not name the owner.
+/// `target_name` is the resolved local binding, not a public slot, so the
+/// rebound slots do not apply here: a barrel that forwards `raw` from
+/// `export { price as raw, flat as price }` still lands on `price` (#19408).
 fn lands_on_owner(
     target_module: &str,
     target_name: &str,
@@ -2602,7 +2649,7 @@ fn body_declares_class(body_text: &str, name: &str) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct ExportedClasses {
     named: HashSet<(String, String)>,
-    default_modules: HashSet<String>,
+    default_modules: HashMap<String, String>,
     /// `(module, factory_name)` for each named export that
     /// `instance_factories` proved returns a fresh instance of an owner's
     /// class (#15924). A test that imports the factory through a barrel
@@ -2621,7 +2668,9 @@ impl ExportedClasses {
             };
             let module = normalized_module_path(&owner.file);
             if owner.class_default_export {
-                classes.default_modules.insert(module.clone());
+                classes
+                    .default_modules
+                    .insert(module.clone(), class_name.to_string());
             }
             for entry in &owner.module_entries {
                 if entry.instance_factory
@@ -4282,6 +4331,7 @@ pub(crate) fn module_entry_owner(
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: false,
             method_kind: member.method_kind,
             module_entries: Vec::new(),
@@ -4336,6 +4386,7 @@ pub(crate) fn module_entry_owner(
         // A CommonJS whole export is bound by `require(...)` itself (#16369).
         commonjs_default_export: entry.commonjs_whole,
         commonjs_whole_function: entry.commonjs_whole,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         method_kind: TypeScriptMethodKind::Ordinary,
         module_entries: Vec::new(),
@@ -4368,10 +4419,11 @@ pub(crate) fn module_initializer_observer_relation(
             return false;
         }
         if import.namespace {
-            return expect_actual_references_member(&test.body_text, &import.local, &owner.name);
+            return import_of_owner_name_reaches_declaration(&owner.name, owner)
+                && expect_actual_references_member(&test.body_text, &import.local, &owner.name);
         }
         import.imported.as_deref() == Some(owner.name.as_str())
-            && !owner.commonjs_whole_function
+            && import_of_owner_name_reaches_declaration(&owner.name, owner)
             && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && expect_actual_references_identifier(&test.body_text, &import.local)
     })
@@ -4412,7 +4464,7 @@ fn module_value_use_relation(
             return false;
         }
         if import.namespace {
-            if owner.commonjs_whole_function {
+            if !import_of_owner_name_reaches_declaration(&owner.name, owner) {
                 return false;
             }
             if direct && contains_member_reference(body, &import.local, &owner.name) {
@@ -4434,7 +4486,7 @@ fn module_value_use_relation(
                     ));
         }
         import.imported.as_deref().is_some_and(|imported| {
-            (imported == owner.name && !owner.commonjs_whole_function)
+            (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
                 || (imported == "default"
                     && owner.exported_as_default
                     && !owner.commonjs_whole_function)
@@ -5669,9 +5721,12 @@ pub(crate) fn class_method_owner_call_relation(
     if class_names.is_empty() {
         return false;
     }
+    // In `obj. /* comment */ Alias.method()`, Alias is a property, not the
+    // imported class. Mask the comment before checking the receiver boundary.
+    let masked = classifier::ts_mask_literals_and_comments(&test.body_text);
     class_names
         .iter()
-        .any(|class_name| contains_member_call_name(&test.body_text, class_name, &owner.name))
+        .any(|class_name| contains_member_call_name(&masked, class_name, &owner.name))
 }
 
 /// `true` when a binding outside the test body but inside the file-level
@@ -5698,6 +5753,7 @@ pub(crate) fn class_names_for_class_method_owner(
         && !local_identifier_declared_in_test_body(&test.body_text, class_name)
         && !body_declares_class_named(&test.body_text, class_name)
         && !enclosing_scope_shadows(test, class_name)
+        && !local_destructured_in_test_body(&test.body_text, class_name)
     {
         push_unique_string(&mut names, class_name.to_string());
     }
@@ -5706,32 +5762,38 @@ pub(crate) fn class_names_for_class_method_owner(
     // whole-module `require` binds, under any local name; a named binding
     // reads a static property of it, not the class (#16252).
     let commonjs_whole_class = owner.class_default_export && owner.commonjs_default_export;
+    // For `export default class C`, C is a local declaration name. A
+    // separate named export C can even refer to another class (#18991).
+    let exported = if owner.class_default_export {
+        "default"
+    } else {
+        class_name
+    };
     for import in &test.imports_in_file {
         if import.namespace != commonjs_whole_class
+            || import.imported.as_deref() != Some(exported)
             || !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         {
             continue;
         }
-        if commonjs_whole_class {
-            if import.imported.as_deref() == Some("default")
-                && !test.written_locals_in_file.contains(&import.local)
-                && !test.imports_in_file.iter().any(|other| {
+        // An ES import cannot be reassigned, and a rewritten `require()` of a
+        // named or default member is never recorded as an import, so a write
+        // of the same name elsewhere in the file is another binding. Only the
+        // whole-module `require` local can hold a replacement.
+        if owner.class_default_export
+            && ((commonjs_whole_class && test.written_locals_in_file.contains(&import.local))
+                || test.imports_in_file.iter().any(|other| {
                     other.local == import.local
                         && (other.imported != import.imported
                             || other.namespace != import.namespace)
-                })
-                && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
-                && !body_declares_class_named(&test.body_text, &import.local)
-                && !enclosing_scope_shadows(test, &import.local)
-            {
-                push_unique_string(&mut names, import.local.clone());
-            }
+                }))
+        {
             continue;
         }
-        if import.imported.as_deref() == Some(class_name)
-            && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+        if !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && !body_declares_class_named(&test.body_text, &import.local)
             && !enclosing_scope_shadows(test, &import.local)
+            && !local_destructured_in_test_body(&test.body_text, &import.local)
         {
             push_unique_string(&mut names, import.local.clone());
         }
@@ -6052,9 +6114,162 @@ fn constructed_receiver_declaration(
         let receiver_name = receiver_name_from_declaration(declaration)?;
         constructor_names
             .iter()
-            .any(|constructor| contains_new_constructor_call(initializer, constructor))
+            .any(|constructor| initializer_is_direct_construction(initializer, constructor))
             .then_some(receiver_name)
     }
+}
+
+/// `true` when `initializer` is the construction `new C(...)` (with nested
+/// arguments, optionally awaited, parenthesized, non-null asserted or cast),
+/// or a conditional or logical expression with such an arm (`cond ? fake :
+/// new C()`, `x ?? new C()`), so the declared name can hold the `C` instance.
+/// A construction passed to another call (`store.add(new C())`) binds whatever
+/// that call returns, which is no evidence of the class (#18620). A call
+/// chained on the construction (`new C().with(3)`) runs a method of `C`, which
+/// often returns the instance, so the name stays a possible receiver; a
+/// property read off it (`new C().child`) does not. `Object.assign`, `freeze`
+/// and `seal` return their first argument, so that argument is judged in
+/// their place. Arguments continued on a
+/// later line are still the construction: the statement split only sees this
+/// line's text.
+fn initializer_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
+    top_level_alternatives(skip_leading_block_comments(initializer))
+        .into_iter()
+        .any(|arm| arm_is_direct_construction(arm, constructor_name))
+}
+
+/// `text` split at the conditional (`?`, `:`) and logical (`||`, `&&`, `??`)
+/// operators outside brackets and quotes; optional chaining (`?.`) is kept.
+fn top_level_alternatives(text: &str) -> Vec<&str> {
+    let mut arms = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        let next = chars.peek().map(|(_, next)| *next);
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            '?' if next == Some('.') => {}
+            '?' | ':' | '|' | '&' if depth == 0 => {
+                let doubled = next == Some(ch);
+                if matches!(ch, '|' | '&') && !doubled {
+                    continue;
+                }
+                arms.push(&text[start..idx]);
+                if doubled {
+                    chars.next();
+                }
+                start = chars.peek().map_or(text.len(), |(next_idx, _)| *next_idx);
+            }
+            _ => {}
+        }
+    }
+    arms.push(&text[start..]);
+    arms
+}
+
+/// `text` without leading whitespace and `/* .. */` comments.
+fn skip_leading_block_comments(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some((_, after)) = rest
+        .strip_prefix("/*")
+        .and_then(|comment| comment.split_once("*/"))
+    {
+        rest = after.trim_start();
+    }
+    rest
+}
+
+/// The text after `(` when `text` calls an `Object` method that returns its
+/// first argument itself.
+fn object_identity_call_arguments(text: &str) -> Option<&str> {
+    let member = text.strip_prefix("Object.")?;
+    ["assign", "freeze", "seal"]
+        .into_iter()
+        .find_map(|name| member.strip_prefix(name)?.trim_start().strip_prefix('('))
+}
+
+fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
+    let mut rest = initializer;
+    loop {
+        rest = skip_leading_block_comments(rest);
+        if let Some(inner) = rest.strip_prefix('(') {
+            let inner = inner.trim_start();
+            let (group, tail) = super::classifier::balanced_close_offset(inner)
+                .map_or((inner, ""), |close| (&inner[..close], &inner[close + 1..]));
+            // A parenthesized conditional or logical expression holds
+            // several arms (`(flag ? fake : new C())`); judge each of them.
+            // The text after the group is judged like the text after `new C()`.
+            if top_level_alternatives(group).len() > 1 {
+                return tail_keeps_constructed_value(tail)
+                    && initializer_is_direct_construction(group, constructor_name);
+            }
+            rest = inner;
+        } else if let Some(inner) = rest
+            .strip_prefix("await")
+            .filter(|inner| inner.starts_with(char::is_whitespace))
+        {
+            rest = inner;
+        } else if let Some(inner) = skip_type_arguments(rest).filter(|_| rest.starts_with('<')) {
+            // An angle-bracket cast (`<C>new C()`).
+            rest = inner;
+        } else if let Some(inner) = object_identity_call_arguments(rest) {
+            let (arguments, tail) = super::classifier::balanced_close_offset(inner)
+                .map_or((inner, ""), |close| (&inner[..close], &inner[close + 1..]));
+            return tail_keeps_constructed_value(tail)
+                && split_top_level_arguments(arguments)
+                    .first()
+                    .is_some_and(|first| {
+                        initializer_is_direct_construction(first, constructor_name)
+                    });
+        } else {
+            break;
+        }
+    }
+    // The head `new C(` must name the class right after `new`; the shared
+    // constructor-call matcher judges the spelling between them.
+    let Some(open) = rest.find('(') else {
+        return false;
+    };
+    let head = &rest[..=open];
+    let names_class = head
+        .strip_prefix("new ")
+        .is_some_and(|after_new| after_new.trim_start().starts_with(constructor_name));
+    if !names_class || !contains_new_constructor_call(head, constructor_name) {
+        return false;
+    }
+    let args = &rest[open + 1..];
+    let Some(close) = super::classifier::balanced_close_offset(args) else {
+        return true;
+    };
+    tail_keeps_constructed_value(&args[close + 1..])
+}
+
+/// Whether the text after a construction, or after the group holding it,
+/// leaves that value as the initializer: closing parentheses, a non-null
+/// assertion, a cast, the end of the declarator, or a chained method call,
+/// which may return the instance.
+fn tail_keeps_constructed_value(tail: &str) -> bool {
+    let tail = tail.trim_start_matches(|ch: char| ch == ')' || ch == '!' || ch.is_whitespace());
+    tail.is_empty()
+        || tail.starts_with(',')
+        || tail.starts_with("as ")
+        || tail.starts_with("satisfies ")
+        || (tail.starts_with(['.', '?']) && tail.contains('('))
 }
 
 /// `true` when the body calls `method_name` directly on a freshly constructed
@@ -7066,7 +7281,7 @@ pub(crate) fn awaited_dynamic_import_source(init: &str) -> Option<String> {
 pub(crate) fn dynamic_import_destructure_binds_owner(owner: &TypeScriptOwner) -> bool {
     !owner.exported_as_default
         && !owner.commonjs_default_export
-        && !owner.commonjs_whole_function
+        && import_of_owner_name_reaches_declaration(&owner.name, owner)
         && owner.class_name.is_none()
 }
 
@@ -7114,7 +7329,7 @@ pub(crate) fn named_import_owner_locals<'t>(
             !import.namespace
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import.imported.as_deref() == Some(owner.name.as_str())
-                && !owner.commonjs_whole_function
+                && import_of_owner_name_reaches_declaration(owner.name.as_str(), owner)
                 && contains_bare_call_in(test, test.execution_body(), &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
@@ -7192,22 +7407,54 @@ fn destructure_patterns_naming(masked: &str, name: &str) -> usize {
 }
 
 /// Whether a body-local destructuring declaration (`const { cost } = h`,
-/// `const { a: cost } = h`, `let [cost] = fns`) names `local` anywhere in
+/// `const { a: cost } = h`, `let [cost] = fns`) binds `local` anywhere in
 /// its pattern, read from the opening bracket to its match so a pattern
 /// spread over several lines or holding a default initializer
 /// (`const { cost = fallback } = h`) is read whole, in every declarator of
-/// the statement. Any mention counts as a shadow: a renamed import local
-/// (`import { owner as local }`, `import local from`) has no destructuring
-/// that could re-anchor it to the owner, so this reads more widely than the
-/// owner-name check and fails closed.
+/// the statement. Where the value comes from is not read: a renamed import
+/// local (`import { owner as local }`, `import local from`) has no
+/// destructuring that could re-anchor it to the owner, so this fails closed.
 fn local_destructured_in_test_body(body: &str, local: &str) -> bool {
     let masked = ts_mask_literals_and_comments(body);
     ["const", "let", "var"].into_iter().any(|keyword| {
         identifier_offsets(&masked, keyword).into_iter().any(|at| {
             declarator_patterns(&masked[at + keyword.len()..])
-                .any(|pattern| ts_references_identifier(pattern, local))
+                .any(|pattern| pattern_binds_name(pattern, local))
         })
     })
+}
+
+/// Whether a destructuring pattern, with literals and comments masked, binds
+/// `name`. A property key (`{ name: copy }`) and a default value
+/// (`{ other = name }`) only mention it. A computed key counts as a binding.
+fn pattern_binds_name(pattern: &str, name: &str) -> bool {
+    // A rest element (`...name`) binds the name; it is not a member access.
+    let pattern = pattern.replace("...", "   ");
+    let mentions = super::mock_payload_guard::identifier_offsets(&pattern, name);
+    let mut depth = 0usize;
+    // The bracket depth of the element whose default value is being read.
+    let mut default_at: Option<usize> = None;
+    for (offset, c) in pattern.char_indices() {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => {
+                if default_at == Some(depth) {
+                    default_at = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            ',' if default_at == Some(depth) => default_at = None,
+            '=' if default_at.is_none() => default_at = Some(depth),
+            _ if default_at.is_none() && mentions.contains(&offset) => {
+                let after = pattern[offset + name.len()..].trim_start();
+                if !after.starts_with(':') {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The destructuring patterns of one declaration statement, read from the
@@ -7345,7 +7592,9 @@ fn direct_owner_call_has_declaration_anchor(
                 // RIPR-SPEC-0243 rule 5: a default binding anchors the bare
                 // call only when the owner IS the module's default export.
                 Some("default") => owner.exported_as_default,
-                Some(name) => name == owner.name,
+                Some(name) => {
+                    name == owner.name && import_of_owner_name_reaches_declaration(name, owner)
+                }
                 // A bare namespace binding without a default/name record is
                 // not an anchor for a bare call.
                 None => false,
@@ -7398,7 +7647,9 @@ fn dynamic_import_member_call(
         let Some(binding) = awaited_import_binding_before(body, at) else {
             continue;
         };
-        if contains_member_call_name(body, &binding, &owner.name) {
+        if import_of_owner_name_reaches_declaration(&owner.name, owner)
+            && contains_member_call_name(body, &binding, &owner.name)
+        {
             return true;
         }
     }
@@ -7548,14 +7799,14 @@ fn test_references_owner(
         }
         if import.namespace {
             // `k.triple` is a property of a CommonJS function export, not it.
-            return !owner.commonjs_whole_function
+            return import_of_owner_name_reaches_declaration(&owner.name, owner)
                 && contains_member_reference(body, &import.local, &owner.name);
         }
         // Same default-export rule as `import_references_owner_call` (#4103):
         // a default import binds the owner only when the owner is the
         // module's default export.
         import.imported.as_deref().is_some_and(|imported| {
-            (imported == owner.name && !owner.commonjs_whole_function)
+            (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
                 || (imported == "default"
                     && owner.exported_as_default
                     && !owner.commonjs_whole_function)
@@ -8125,7 +8376,7 @@ fn type_argument_list_end(text: &str) -> Option<usize> {
     None
 }
 
-fn has_call_boundary(body_text: &str, idx: usize) -> bool {
+pub(super) fn has_call_boundary(body_text: &str, idx: usize) -> bool {
     let prefix = &body_text[..idx];
     let Some(ch) = prefix.chars().next_back() else {
         return true;
@@ -8345,7 +8596,8 @@ fn owner_name_import_binding_mismatch(
                         } else {
                             // A named binding of a CommonJS function export is
                             // a property of the function, not the owner.
-                            imported != owner.name.as_str() || owner.commonjs_whole_function
+                            imported != owner.name.as_str()
+                                || !import_of_owner_name_reaches_declaration(imported, owner)
                         }
                     })
                     .then_some(OwnerBindingMismatch::Unrelated),
@@ -8564,7 +8816,7 @@ fn import_references_owner_call(
             && !test.written_locals_in_file.contains(&import.local);
     }
     if import.namespace {
-        return !owner.commonjs_whole_function
+        return import_of_owner_name_reaches_declaration(&owner.name, owner)
             && (contains_member_call_name(body_text, &import.local, &owner.name)
                 || (destructured_namespace_binding(import, test, owner)
                     && contains_call_name(body_text, &owner.name)
@@ -8589,7 +8841,7 @@ fn import_references_owner_call(
     // local when the owner IS that default export. An anonymous default
     // already matches via `owner.name == "default"`.
     import.imported.as_deref().is_some_and(|imported| {
-        (imported == owner.name && !owner.commonjs_whole_function)
+        (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
             || (imported == "default"
                 && owner.exported_as_default
                 && !owner.commonjs_whole_function)
@@ -9547,8 +9799,10 @@ pub(crate) fn contains_member_call_name(
     .iter()
     .any(|needle| {
         body_text.match_indices(needle.as_str()).any(|(idx, _)| {
-            has_member_call_boundary(body_text, idx)
-                && !line_prefix_looks_like_comment_or_string(body_text, idx)
+            let prefix = body_text[..idx].trim_end();
+            let root = prefix.ends_with("...")
+                || (has_member_call_boundary(body_text, idx) && !prefix.ends_with('.'));
+            root && !line_prefix_looks_like_comment_or_string(body_text, idx)
                 && !inside_block_comment(body_text, idx)
         })
     })
@@ -10260,9 +10514,10 @@ pub(crate) fn scan_body_lexical_facts(body_text: &str, identifier: &str) -> Body
             // module's reference boundaries — never a member access
             // (`x.owner`), object-literal key, or the declared name token
             // itself. Comment/string occurrences cannot reach this event
-            // (the state machine skips them).
+            // (the state machine skips them). A spread operand (`...owner`)
+            // is a reference, not a member access.
             if body_text[idx..].starts_with(identifier)
-                && has_member_call_boundary(body_text, idx)
+                && has_call_boundary(body_text, idx)
                 && body_text[idx + identifier.len()..]
                     .chars()
                     .next()
@@ -10487,6 +10742,89 @@ fn declaration_line_declares_identifier(line: &str, identifier: &str) -> bool {
     declaration_line_declarators(line)
         .iter()
         .any(|(name, _)| *name == identifier)
+}
+
+/// Initializer text for one plain `local` on a declaration line, bounded to
+/// that declarator. For `function local`, the declaration itself through its
+/// closing `}`, or the rest of the line when the body continues below.
+pub(super) fn declaration_line_local_initializer<'a>(
+    line: &'a str,
+    local: &str,
+) -> Option<&'a str> {
+    if let Some(rest) = line.strip_prefix("function ") {
+        let rest = rest.trim_start().strip_prefix(local)?.trim_start();
+        if !rest.starts_with('(') {
+            return None;
+        }
+        let end = line
+            .find('{')
+            .and_then(|open| matching_close_brace(line, open))
+            .map_or(line.len(), |close| close + 1);
+        return line.get(..end);
+    }
+    let after = ["const ", "let ", "var "]
+        .into_iter()
+        .find_map(|keyword| line.strip_prefix(keyword))?;
+    let after = &after[..top_level_semicolon(after)];
+    for declarator in split_top_level_declarators(after) {
+        if declarator_plain_name(declarator)? != local {
+            continue;
+        }
+        return initializer_from_plain_declarator(declarator);
+    }
+    None
+}
+
+fn declarator_plain_name(declarator: &str) -> Option<&str> {
+    let masked = super::tests_extract::byte_preserving_code_mask(declarator)?;
+    let is_separator = |ch: char| {
+        ch == ':' || ch == '=' || ch == '(' || ch == '<' || ch == ';' || ch.is_whitespace()
+    };
+    let name_start = masked.find(|ch: char| !is_separator(ch))?;
+    let name_len = masked[name_start..]
+        .find(is_separator)
+        .unwrap_or(masked.len() - name_start);
+    declarator.get(name_start..name_start + name_len)
+}
+
+fn initializer_from_plain_declarator(declarator: &str) -> Option<&str> {
+    let name = declarator_plain_name(declarator)?;
+    let after_name = declarator[name.len()..].trim_start();
+    if let Some(annotated) = after_name.strip_prefix(':') {
+        return initializer_after_type_annotation(annotated);
+    }
+    let rest = after_name.strip_prefix('=')?.trim_start();
+    (!rest.starts_with('=')).then_some(rest)
+}
+
+fn initializer_after_type_annotation(annotated: &str) -> Option<&str> {
+    let bytes = annotated.as_bytes();
+    bytes.iter().enumerate().find_map(|(index, byte)| {
+        let previous = index.checked_sub(1).map(|at| bytes[at]);
+        let next = bytes.get(index + 1).copied();
+        (*byte == b'='
+            && !matches!(next, Some(b'>' | b'='))
+            && !matches!(previous, Some(b'=' | b'!' | b'<' | b'>')))
+        .then(|| annotated[index + 1..].trim_start())
+    })
+}
+
+fn matching_close_brace(text: &str, open: usize) -> Option<usize> {
+    let masked = super::tests_extract::byte_preserving_code_mask(text)?;
+    let mut depth = 0usize;
+    for (offset, ch) in masked[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Every name a declaration declares through a PLAIN declarator, with the byte

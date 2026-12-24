@@ -105,6 +105,12 @@ pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
 /// Diff guidance when the complete Rust workspace index contains no tests.
 pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
+/// The inspection a TypeScript `no_static_path` Next step asks for before any
+/// new test. The producer writes it only for an ordinary owner; a method,
+/// module value or replaced member gets another step. The repair-start line
+/// looks for it in the finding's own Next step (#18347).
+pub(crate) const TYPESCRIPT_INSPECT_CALLS_STEP: &str =
+    "inspect existing test calls and their import/export paths";
 pub use ripr_contract::domain::NetworkPolicy;
 pub use ripr_contract::domain::ORACLE_ALIGNMENT_VALUES;
 pub(crate) use ripr_contract::domain::ObligationSatisfaction;
@@ -122,6 +128,7 @@ pub(crate) use ripr_contract::domain::RIPR_INTERVENTION_STUDY_SCHEMA_VERSION;
 pub(crate) use ripr_contract::domain::ReferenceState;
 pub(crate) use ripr_contract::domain::RefusalRemedy;
 pub use ripr_contract::domain::RelatedTest;
+pub(crate) use ripr_contract::domain::RelatedTestEvidenceFacts;
 pub use ripr_contract::domain::RelatedTestMiss;
 pub use ripr_contract::domain::RelatedTestMissSupport;
 pub use ripr_contract::domain::RelatedTestRole;
@@ -155,6 +162,7 @@ pub use ripr_contract::domain::TestCandidateRow;
 pub use ripr_contract::domain::TestCandidateSet;
 pub use ripr_contract::domain::TestEvidenceEntry;
 pub use ripr_contract::domain::TestEvidenceSummary;
+pub(crate) use ripr_contract::domain::TestEvidenceSummaryAnchor;
 pub(crate) use ripr_contract::domain::UNREFERENCED_IN_WORKSPACE;
 pub use ripr_contract::domain::ValueContext;
 pub use ripr_contract::domain::ValueFact;
@@ -185,7 +193,6 @@ pub(crate) use ripr_contract::domain::input_boundary_fact;
 pub(crate) use ripr_contract::domain::intervention_study_codes;
 pub(crate) use ripr_contract::domain::is_pytest_verify_command;
 pub(crate) use ripr_contract::domain::is_unselected_input_reason;
-pub(crate) use ripr_contract::domain::normalize_transport_path;
 #[cfg(feature = "lang-perl")]
 pub(crate) use ripr_contract::domain::perl_fact_packet_guidance;
 pub(crate) use ripr_contract::domain::pytest_verify_interpreter;

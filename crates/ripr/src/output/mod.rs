@@ -49,6 +49,7 @@ pub(crate) mod limited_check;
 pub(crate) mod markdown;
 pub(crate) mod missed_txt;
 pub(crate) mod mutation_calibration;
+pub(crate) mod nested_python_preview;
 pub(crate) mod oracle_phrase;
 #[cfg(test)]
 mod related_test_role_tests;

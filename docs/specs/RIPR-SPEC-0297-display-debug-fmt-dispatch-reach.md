@@ -227,6 +227,22 @@ re-exported type is not credited). A same-named type with the same `Display`
 impl in another package makes the formatted type declared twice, so no test
 relates in either package.
 
+Implicit dispatch is not reach for every test (#20090). An owner whose only
+path to a test runs through a trait `fmt` impl (`Display::fmt` calling a
+changed helper) is reached only through formatting. Such a test may supply the
+oracle only when it can run that `fmt`: it names one of the impl self types
+(or a workspace alias of one, `use path::Version as V;` or `type V =
+path::Version;`, followed through alias chains), names any capitalized
+identifier outside the standard prelude (a `const` or `static` such as `BIG`,
+a glob-imported variant, a type path such as `Config::default()`, also as an
+inline format argument `{BIG}`), names any `const` or `static` item declared
+in the workspace (a lowercase `static big_one` too), calls an indexed function,
+test helper or another test, or invokes an opaque macro. A same-file test that only formats a plain number names none of these
+and calls nothing the workspace defines, so its assertion is not credited. A
+generic or non-identifier self type, a non-`fmt` implicit method on the path,
+or a `fmt` that is not a trait impl keeps the earlier behavior. The rule only
+removes credit; it never raises a class.
+
 Formatter-option branches (#20090). A block of the `fmt` body that runs only
 when the caller set a formatter option (the `else` of `if f.width().is_none()`
 or `f.precision().is_none()`; the `then` of `.is_some()`, `if let Some(w) =
@@ -299,6 +315,9 @@ removes reach; it never raises a class.
   module, one test per dead-code shape and its live counterpart.
 - `crates/ripr/tests/fmt_body_dead_flow.rs`: public-API controls for dead
   control flow inside the `fmt` body, direct and helper-entry routes.
+- `crates/ripr/tests/fmt_implicit_dispatch_proximity.rs`: a same-file test
+  that cannot run the `fmt` impl supplies no oracle; one that formats the type
+  keeps its credit.
 - `crates/ripr/tests/fmt_option_branch_reach.rs`: a width-only `fmt` branch
   is not reached by plain formatting and stays reached by `{:6}`.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_option_branch.rs`: the
@@ -332,6 +351,10 @@ removes reach; it never raises a class.
   `calls_owner` and `owner_call_relation_reason` wiring.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:
   `assertion_pins_display_string`.
+- `crates/ripr/src/analysis/classify/transitive_reach.rs`:
+  `fmt_only_dispatch_types`, `with_type_aliases`, `with_value_item_names`,
+  `names_capitalized_item` and
+  `OwnerReach::fmt_dispatch_may_run`.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_option_branch.rs`:
   `line_needs_format_option`, `calls_only_under_format_option`,
   `formats_without_options`; wired in `related_tests.rs` through
