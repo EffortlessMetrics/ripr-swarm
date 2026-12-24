@@ -3882,8 +3882,7 @@ fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
         else {
             return false;
         };
-        target.id.as_str() == var
-            && spelled_as(call.func.as_ref(), class_local)
+        target.id.as_str() == var && spelled_as(call.func.as_ref(), class_local)
     };
     let (built, mut rest): (Vec<Stmt>, Vec<Stmt>) = statements.into_iter().partition(constructs);
     // Keeping one construction, any further binding of `var` left in the
@@ -5817,8 +5816,7 @@ pub(super) fn owner_method_bound_locals(
         // local's single assignment to the class unambiguous.
         for &construction in &constructions {
             if let Some(var) = binding_target_for_construction(body, construction)
-                && (assignment_count(body, &var) == 1
-                    || rebuilt_only_by(body, &var, &class_local))
+                && (assignment_count(body, &var) == 1 || rebuilt_only_by(body, &var, &class_local))
                 && !binds_other_than_assignment(test, &var)
                 && !nested_parameter_named_in_test(test, &var)
                 && contains_attribute_call(body, &var, method)

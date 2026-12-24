@@ -52,8 +52,9 @@ fn a_construction_bound_to_another_local_is_not_the_receiver() -> Result<(), Str
 }
 
 fn rebound_reads_bound(rebinding: &str) -> Result<bool, String> {
-    let body =
-        format!("    v = Version(5)\n{rebinding}    assert v.bump_pre(\"\") == Version(6, \"1\")\n");
+    let body = format!(
+        "    v = Version(5)\n{rebinding}    assert v.bump_pre(\"\") == Version(6, \"1\")\n"
+    );
     let locals = !bound_locals(&body)?.is_empty();
     let relation = body_calls_method_on_owner_bound_receiver(&body, "Version", "bump_pre");
     if locals != relation {
