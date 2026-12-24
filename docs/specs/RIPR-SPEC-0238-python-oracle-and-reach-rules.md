@@ -1741,7 +1741,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     letter, `_` or `.`; a string as a complete quoted literal with the
     same content. A changed key is observed by a literal subscript or
     `.get(` of that key, and a changed list index by a literal subscript
-    of that index (unchanged). A changed value literal counts only when
+    of that index (unchanged). A method-result local reads a changed list
+    index the same way only when the method returns the list as the changed
+    line writes it: `return [...]`, or `name = [...]` followed at the same
+    depth by a plain `return name`, with nothing between them that names
+    the list except a store into another literal index (#18735). A call on
+    the list, a slice, a wrapping, a rebinding, a comprehension or a branch
+    keeps the reading of the whole result. A changed value literal counts only when
     the same assertion does not subscript, by literal or `.get(`, a key
     or index of that collection other than a changed one; an equal value
     held by an unchanged sibling is not the changed element. A
@@ -3112,11 +3118,27 @@ mutant calibrates the rule; ripr reports only the static shape.
     old side cannot be paired (the restored old source does not parse, or
     its comparisons do not match the new ones), reads `weakly_exposed` the
     same way. Removing `1` while `True` stays alters nothing, so a row
-    passing `1` never hits it. Not engaged, so the existing verdict stands:
+    passing `1` never hits it. A subject that is a local the owner binds
+    once, before the comparison, to `os.environ.get(...)`, `os.getenv(...)`
+    or `os.environ[...]` (optionally followed by a method chain, and with
+    nothing else on the right-hand side) takes the value tests set through
+    `monkeypatch.setenv` or `mock.patch.dict(os.environ, ...)`, which no
+    owner call carries. When members are altered and at least one is kept,
+    the related tests' text (bodies, decorators, attached fixtures and
+    same-file helpers) is read for the altered members as literals, ignoring
+    letter case. A member no test spells, and the read's own default does not
+    supply, is named and the change reads `weakly_exposed` (#17643). When a
+    value reaches the test from text this read does not follow (a named
+    table, `HTTPStatus.X`, an imported builder, a computed value), the change
+    reads `weakly_exposed` and no member is named. When every altered member
+    is spelled the rule does not engage, so writing the advised case clears
+    the finding (#17706). Not engaged, so the existing verdict stands:
     a whole-collection replacement (no member kept) with nothing else on the
     line changed, a non-literal or computed display (`TRUTHY + ("t",)`, a
-    named constant), a subject that is not a parameter or one of the
-    transforms above (an alias bound from the parameter, `self.attr`,
+    named constant), a binding whose right-hand side can select a value
+    other than the environment read (`os.getenv("X") if from_env else
+    supplied`, `or`, an operator), a subject that is not a parameter, such an
+    environment-read local, or one of the transforms above (an alias bound from the parameter, `self.attr`,
     `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
