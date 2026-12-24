@@ -1,0 +1,22 @@
+{
+  "id": "typescript_object_key_added_key_read",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_object_key_added_key_read",
+  "vector": "a_read_of_the_added_key_witnesses_the_edit",
+  "probe_family": "field_construction",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

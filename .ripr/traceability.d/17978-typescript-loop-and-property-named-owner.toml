@@ -1,0 +1,25 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "fixtures/typescript_for_of_empty_array_argument",
+  "fixtures/typescript_for_of_filled_array_argument",
+  "fixtures/typescript_for_of_empty_const_argument",
+  "fixtures/typescript_for_of_filled_const_argument",
+  "fixtures/typescript_braceless_if_for_of_empty_argument",
+  "fixtures/typescript_braceless_if_for_of_filled_argument",
+  "fixtures/typescript_property_named_owner_object_argument",
+  "fixtures/typescript_property_named_owner_null_argument",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_for_of_empty_array_argument",
+  "fixtures/typescript_for_of_filled_array_argument",
+  "fixtures/typescript_for_of_empty_const_argument",
+  "fixtures/typescript_for_of_filled_const_argument",
+  "fixtures/typescript_braceless_if_for_of_empty_argument",
+  "fixtures/typescript_braceless_if_for_of_filled_argument",
+  "fixtures/typescript_property_named_owner_object_argument",
+  "fixtures/typescript_property_named_owner_null_argument",
+]

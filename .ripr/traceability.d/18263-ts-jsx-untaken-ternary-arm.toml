@@ -1,0 +1,29 @@
+# Registers the JSX untaken-ternary-arm reading (#18263) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/jsx_untaken_arm_tests.rs::a_render_that_never_selects_the_changed_arm_withdraws_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/jsx_untaken_arm_tests.rs::a_render_that_may_select_the_changed_arm_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm/tests.rs::reads_the_changed_consequent_of_a_prop_ternary",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm/tests.rs::reads_the_changed_alternate_and_a_negated_condition",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm/tests.rs::refuses_a_defaulted_renamed_or_reused_prop",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm/tests.rs::refuses_an_edit_outside_one_arm_or_an_unreadable_condition",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm/tests.rs::reads_literal_attributes_and_an_absent_prop",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm/tests.rs::refuses_spread_non_literal_repeated_or_non_jsx_references",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm.rs::changed_prop_arm",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm.rs::renders_leaving_arm_untaken",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::ts_unrendered_jsx_arm",
+]
+fixtures = [
+  "fixtures/typescript_jsx_untaken_ternary_arm",
+  "fixtures/typescript_jsx_selected_ternary_arm_exposed",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_jsx_untaken_ternary_arm",
+  "fixtures/typescript_jsx_selected_ternary_arm_exposed",
+]

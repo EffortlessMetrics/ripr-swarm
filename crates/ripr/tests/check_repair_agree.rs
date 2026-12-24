@@ -1039,14 +1039,16 @@ fn repair_never_says_check_reports_the_same_while_check_reports_a_weak_gap() -> 
             && !repair.contains("already check it"),
         "repair must not call a change check reads as weak already checked:\n{repair}"
     );
-    // Since #15359 no test input is read as selecting the changed arm, so the
-    // arm is no longer read as gripped and repair names the missing evidence
-    // instead of contradicting check.
+    // Since #18957 the byte-literal arm is read like an integer arm: the
+    // inputs `b'a'` and `b'-'` select it or not the same way under both
+    // patterns, so the seam keeps its grip elsewhere. Repair then repeats
+    // check's weak reading, says that grip does not close it, and names the
+    // by-hand next step, instead of contradicting check.
     assert!(
-        repair.contains("repair route not ready")
-            && repair.contains("a test input that reaches the changed code")
-            && repair.contains("Check by hand"),
-        "repair must name the missing evidence and the by-hand next step:\n{repair}"
+        repair.contains("`ripr check` reads this changed code as weak")
+            && repair.contains("do not close that")
+            && repair.contains("write or strengthen the test by hand"),
+        "repair must name check's reading and the by-hand next step:\n{repair}"
     );
     Ok(())
 }
@@ -1156,6 +1158,95 @@ fn pilot_never_says_no_test_to_add_while_check_reports_a_weak_gap() -> Result<()
             && pilot.contains("Pilot ranked no gap, but `ripr check` reads your changed code")
             && pilot.contains("run `ripr check --root "),
         "pilot must point at check's reading of the change:\n{pilot}"
+    );
+    Ok(())
+}
+
+const PRICING_OLD: &str = "pub fn discount(rate: f64) -> f64 {\n    if rate > 0.5 {\n        0.5\n    } else {\n        rate\n    }\n}\n\npub fn label(total: f64) -> String {\n    format!(\"total: {total}\")\n}\n";
+
+const PRICING_TEST: &str = "use ar::discount;\n\n#[test]\nfn small_rate_is_kept() {\n    assert_eq!(discount(0.2), 0.2);\n}\n\n#[test]\nfn large_rate_is_capped() {\n    assert!(discount(0.9) > 0.0);\n}\n";
+
+/// `pilot`'s terminal `current change:` line.
+fn pilot_change_line(pilot: &str) -> Result<&str, String> {
+    pilot
+        .lines()
+        .find(|line| line.trim_start().starts_with("current change: "))
+        .ok_or_else(|| format!("pilot printed no current change line:\n{pilot}"))
+}
+
+/// #16230: one commit changes `discount`'s capped return and `label`'s
+/// text, and the tests observe neither. The capped-rate test enters the
+/// `if` with a loose assertion, so the seam view still credits `discount`
+/// (#18636 reads an `if` no related call enters as activation unknown). `ripr check` reads the changed
+/// return as weak and leads with it; pilot's whole-spot reading credits the
+/// test's exact pin on `discount` and leads with the unreached `label`. Pilot
+/// must say that check reads another changed spot as a gap, so the two first
+/// commands no longer give silently different answers.
+#[test]
+fn pilot_names_checks_reading_when_check_leads_with_another_changed_gap() -> Result<(), String> {
+    let new = PRICING_OLD
+        .replace("        0.5\n", "        0.6\n")
+        .replace("\"total: ", "\"Total: ");
+    let repo = Repo::create(PRICING_OLD, &new, PRICING_TEST)?;
+    let check = repo.ripr(&["check"])?;
+    let (_, start) = check
+        .split_once("Start here:")
+        .ok_or_else(|| format!("check named no starting point:\n{check}"))?;
+    let (start, hidden) = start
+        .split_once("Hidden:")
+        .ok_or_else(|| format!("check hid no finding:\n{check}"))?;
+    assert!(
+        start.contains("File: ./src/lib.rs:3") && start.contains("Static exposure: weak"),
+        "precondition, check leads with the weak changed return:\n{check}"
+    );
+    assert!(
+        hidden.contains("./src/lib.rs:10 (no path)"),
+        "precondition, check hides the unreached label:\n{check}"
+    );
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("src/lib.rs:10 label"),
+        "precondition, pilot leads with the unreached label:\n{pilot}"
+    );
+    let line = pilot_change_line(&pilot)?;
+    assert!(
+        line.contains("part of it (this gap is on a line changed since HEAD~1)")
+            && line.contains("`ripr check` reads 1 other changed spot as a gap or cannot tell")
+            && line
+                .contains("so check's Start here can name a different gap: run ripr check --root "),
+        "pilot must name check's reading of the other changed spot:\n{pilot}"
+    );
+    let md = std::fs::read_to_string(repo.0.join("target/ripr/pilot/pilot-summary.md"))
+        .map_err(|e| e.to_string())?;
+    assert!(
+        md.contains("`ripr check` reads 1 other changed spot as a gap or cannot tell"),
+        "the Markdown summary carries the same clause:\n{md}"
+    );
+    Ok(())
+}
+
+/// #16230 control: with only `label` changed, check and pilot both lead with
+/// it and no gripped changed spot carries another reading, so pilot adds no
+/// clause.
+#[test]
+fn pilot_adds_no_check_clause_when_check_leads_with_the_same_gap() -> Result<(), String> {
+    let new = PRICING_OLD.replace("\"total: ", "\"Total: ");
+    let repo = Repo::create(PRICING_OLD, &new, PRICING_TEST)?;
+    let check = repo.ripr(&["check"])?;
+    assert!(
+        check.contains("File: ./src/lib.rs:10"),
+        "precondition, check leads with the unreached label:\n{check}"
+    );
+    let pilot = repo.ripr(&["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("src/lib.rs:10 label"),
+        "precondition, pilot leads with the unreached label:\n{pilot}"
+    );
+    let line = pilot_change_line(&pilot)?;
+    assert_eq!(
+        line.trim(),
+        "current change: part of it (this gap is on a line changed since HEAD~1)",
+        "{pilot}"
     );
     Ok(())
 }
@@ -2867,8 +2958,18 @@ fn commit_step_names_deleted_and_inline_test_files_the_start_refuses_over() -> R
         ("src/other.rs", OTHER),
         ("src/plain.rs", PLAIN),
     ];
+    // The crate declares the two edited files: an edited file no `mod` reaches
+    // whose own `mod tests` has unknown gating withholds the owner's
+    // propagation (#15198), so check would print no start to compare.
+    let declared = |source: &str| format!("pub mod other;\npub mod plain;\n{source}");
     let create = |commit_change: bool| {
-        Repo::create_with_base_files(CONST_OLD, CONST_NEW, CONST_TEST, commit_change, &base)
+        Repo::create_with_base_files(
+            &declared(CONST_OLD),
+            &declared(CONST_NEW),
+            CONST_TEST,
+            commit_change,
+            &base,
+        )
     };
 
     // Clean control: the same files, all committed, print no commit step.
