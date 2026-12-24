@@ -26,8 +26,10 @@ mod proptest;
 pub(crate) mod renamed_import;
 mod tolerance_macro;
 mod top_level_loads;
+mod trybuild;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;
+pub(crate) use trybuild::{TrybuildProfile, TrybuildSelection, trybuild_selections};
 pub(crate) mod run_memo;
 mod source_snapshot;
 pub(crate) use constant_return::returns_only_a_literal;
@@ -80,7 +82,8 @@ pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
 };
 pub(crate) use generated_owner_macros::{
-    ExpandedOwnerMacro, expand_owner_macro_at, expand_owner_macro_with_invocation,
+    ExpandedOwnerMacro, changed_owner_tail, expand_owner_macro_at,
+    expand_owner_macro_with_invocation, generated_owner_invocation_start,
 };
 pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{

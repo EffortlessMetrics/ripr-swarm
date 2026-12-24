@@ -173,7 +173,7 @@ pub(super) use baseline::baseline;
 mod ci_packet;
 #[path = "commands/ci_summary.rs"]
 mod ci_summary;
-#[path = "commands/pr_comments_github.rs"]
+#[path = "commands/pr/comments_github.rs"]
 mod pr_comments_github;
 
 #[path = "commands/check.rs"]
@@ -208,7 +208,7 @@ pub(crate) mod first_pr;
 pub(crate) mod impacted_evidence_command;
 #[path = "commands/pr_evidence.rs"]
 pub(crate) mod pr_evidence_command;
-#[path = "commands/pr_summary.rs"]
+#[path = "commands/pr/summary.rs"]
 pub(crate) mod pr_summary_command;
 #[path = "commands/reports.rs"]
 mod reports;
