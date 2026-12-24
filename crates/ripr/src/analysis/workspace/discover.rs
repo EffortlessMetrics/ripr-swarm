@@ -603,42 +603,6 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
     root: &Path,
     max_entries: usize,
 ) -> (Vec<(&'static str, PathBuf)>, bool) {
-    fn visit_bounded(
-        root: &Path,
-        dir: &Path,
-        out: &mut Vec<(&'static str, PathBuf)>,
-        visited: &mut usize,
-        max_entries: usize,
-        partial: &mut bool,
-    ) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            if *partial {
-                return;
-            }
-            if cancellation::checkpoint().is_err() {
-                return;
-            }
-            *visited += 1;
-            if *visited > max_entries {
-                *partial = true;
-                return;
-            }
-            let path = entry.path();
-            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                if DEFAULT_IGNORED_DIRS.contains(&name) || is_vendored_dir(&path, name) {
-                    continue;
-                }
-                visit_bounded(root, &path, out, visited, max_entries, partial);
-            } else if let Some(language) = unanalyzed_source_language(&path) {
-                let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-                out.push((language, relative));
-            }
-        }
-    }
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
     let mut visited = 0usize;
     let mut partial = false;
@@ -646,12 +610,79 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
         root,
         root,
         &mut out,
+        &unanalyzed_source_language,
         &mut visited,
         max_entries,
         &mut partial,
     );
     out.sort_by(|a, b| a.1.cmp(&b.1));
     (out, partial)
+}
+
+/// [`discover_preview_language_files`] with a visited-entry budget, skipping
+/// virtualenv and tool-cache directories as well. `ripr init` uses it to read
+/// which preview languages a Rust-free repository holds (#20301). Files past
+/// the budget are not seen.
+pub(crate) fn discover_preview_language_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> Vec<(LanguageId, PathBuf)> {
+    let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
+    let mut visited = 0usize;
+    let mut partial = false;
+    visit_bounded(
+        root,
+        root,
+        &mut out,
+        &route,
+        &mut visited,
+        max_entries,
+        &mut partial,
+    );
+    out.retain(|(language, _)| *language != LanguageId::Rust);
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+/// The budgeted walk behind the two functions above: skips
+/// `DEFAULT_IGNORED_DIRS` and vendored directories, and sets `partial` when it
+/// stops at `max_entries`.
+fn visit_bounded<T>(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(T, PathBuf)>,
+    classify: &dyn Fn(&Path) -> Option<T>,
+    visited: &mut usize,
+    max_entries: usize,
+    partial: &mut bool,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if *partial {
+            return;
+        }
+        if cancellation::checkpoint().is_err() {
+            return;
+        }
+        *visited += 1;
+        if *visited > max_entries {
+            *partial = true;
+            return;
+        }
+        let path = entry.path();
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            if DEFAULT_IGNORED_DIRS.contains(&name) || is_vendored_dir(&path, name) {
+                continue;
+            }
+            visit_bounded(root, &path, out, classify, visited, max_entries, partial);
+        } else if let Some(class) = classify(&path) {
+            let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+            out.push((class, relative));
+        }
+    }
 }
 
 /// Whether the workspace holds any regular source file ripr reads (Rust),

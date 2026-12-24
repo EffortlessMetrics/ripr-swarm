@@ -541,7 +541,9 @@ fn generated_config_enables_typescript_source_under_a_child_directory() -> Resul
 
 /// The child-directory rule needs real, analyzable TypeScript source one
 /// level down. A manifest alone, declarations, excluded, hidden or docs
-/// trees, deeper nesting, and a Rust crate's `test/` fixtures leave the pin alone.
+/// trees, deeper nesting beside a crate, and a Rust crate's `test/` fixtures
+/// leave the pin alone. (A Rust-free root with deeper source is enabled by the
+/// source census, #20301.)
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn generated_config_keeps_typescript_off_without_child_directory_source() -> Result<(), String> {
@@ -551,7 +553,7 @@ fn generated_config_keeps_typescript_off_without_child_directory_source() -> Res
         ("ts-node-modules", &["package.json", "node_modules/x.ts"]),
         ("ts-hidden", &["package.json", ".storybook/x.ts"]),
         ("ts-docs-site", &["package.json", "docs/site.ts"]),
-        ("ts-two-deep", &["package.json", "web/app/x.ts"]),
+        ("ts-two-deep", &["Cargo.toml", "web/app/x.ts"]),
         ("ts-rust-fixture", &["Cargo.toml", "test/fixture.ts"]),
     ];
     for (label, files) in cases {
