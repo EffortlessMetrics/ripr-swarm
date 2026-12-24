@@ -1588,4 +1588,32 @@ fn an_asserted_error_value_is_not_asked_for_again() {
     );
     let bare = "assert_eq!(parse(\"-1\"), Err(E::Invalid(n)));";
     assert_eq!(step(bare, "return Err(e)"), None);
+    // One spelling is one value only when nothing in it can be bound twice.
+    for (value, same) in [
+        ("Err(E::Invalid(n))", false),
+        ("Err(E::Invalid(LIMIT))", false),
+        ("Err(E::Invalid(N))", false),
+        ("Err(E::Invalid(limit()))", false),
+        ("Err(E::Range { low, high: 2 })", false),
+        ("Err(E::Range { low: 1, high: 2 })", true),
+        ("Err(crate::error::E::Kind(Kind::Sign))", true),
+        ("Err(E::Msg(\"a  b\".to_string()))", true),
+        ("Err(E::Msg(String::from(\"n\")))", true),
+        ("Err(E::Invalid(u32::MAX, 1_u8, true))", true),
+    ] {
+        let oracle = format!("assert_eq!(parse(\"-1\"), {value});");
+        assert_eq!(
+            step(&oracle, &format!("return {value};")).is_some(),
+            same,
+            "{value}"
+        );
+    }
+    // Spacing inside a literal is part of the value.
+    assert_eq!(
+        step(
+            "assert_eq!(parse(\"-1\"), Err(E::Msg(\"a b\")));",
+            "return Err(E::Msg(\"a  b\"));"
+        ),
+        None
+    );
 }

@@ -5,7 +5,8 @@ use crate::analysis::classify::{
     ensure_unknown_stop_reason, exact_error_variant, exact_oracle_gap_next_step,
     is_free_function_call_at, is_partial_eq_method, missing_evidence, oracle_crediting_relations,
     recommended_next_step, recommended_next_step_with_boundary, self_comparison_next_step,
-    shared_owner_call_identity, stop_reasons, whole_word_offsets, wrapper_error_seam_expression,
+    shared_owner_call_identity, stop_reasons, targeted_name_is_alias, whole_word_offsets,
+    wrapper_error_seam_expression,
 };
 use crate::analysis::extract::mask::mask_comments_and_strings;
 use crate::analysis::rust_index::TestSummary;
@@ -64,8 +65,18 @@ fn asserted_call_settles_on_owner(
 }
 
 /// Whether every mention of `name` in `row`'s test is a call, so the test
-/// binds no local function, closure or import of that name.
+/// binds no local function, closure or import of that name, and the test's
+/// file imports no other item under it. A rename to that name anywhere in the
+/// index refuses too, since a re-export can carry it into the test.
 fn test_only_calls_the_name(context: &ProbeContext<'_>, row: &RelatedTest, name: &str) -> bool {
+    let Some(facts) = context.index.files().get(&row.file) else {
+        return false;
+    };
+    if context.test_file_imports_foreign_callee_name(&row.file, &facts.source, name)
+        || targeted_name_is_alias(context.index, name)
+    {
+        return false;
+    }
     context
         .related_tests
         .iter()

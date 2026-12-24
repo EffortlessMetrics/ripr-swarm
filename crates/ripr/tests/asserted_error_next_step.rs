@@ -1,6 +1,6 @@
 //! #15274: a weak finding on a changed `return Err(E::Invalid(0));` does not
 //! ask for the assertion a test already makes, and it does not mistake a local
-//! function of the owner's name for the owner.
+//! or imported function of the owner's name for the owner.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -13,8 +13,9 @@ impl Drop for TempRepo {
     }
 }
 
-/// The class and next step of the added guard's return for the test `test`.
-fn next_step(name: &str, test: &str) -> Result<(ExposureClass, String), String> {
+/// The class and next step of the added guard's return for the test `test`,
+/// in a test module that also holds `import`.
+fn next_step(name: &str, import: &str, test: &str) -> Result<(ExposureClass, String), String> {
     let repo = TempRepo(
         std::env::temp_dir().join(format!("ripr-asserted-error-{name}-{}", std::process::id())),
     );
@@ -46,6 +47,7 @@ fn digits(s: &str) -> Result<u32, E> {{
 #[cfg(test)]
 mod tests {{
     use super::*;
+    {import}
     #[test]
     fn a_leading_minus_is_refused() {{
         {test}
@@ -98,11 +100,13 @@ fn the_step_names_an_assertion_on_the_owner_only() -> Result<(), String> {
         let parse = |_: &str| -> Result<u32, E> {{ Err(E::Invalid(0)) }};
         {asserted}"
     );
-    for (name, test, names_the_test) in [
-        ("direct", asserted, true),
-        ("local-closure", closure.as_str(), false),
+    for (name, import, test, names_the_test) in [
+        ("direct", "", asserted, true),
+        ("local-closure", "", closure.as_str(), false),
+        ("imported", "use other::parse;", asserted, false),
+        ("renamed", "use other::scan as parse;", asserted, false),
     ] {
-        let (class, step) = next_step(name, test)?;
+        let (class, step) = next_step(name, import, test)?;
         assert_eq!(class, ExposureClass::WeaklyExposed, "{name}");
         assert_eq!(
             step.contains("`a_leading_minus_is_refused` already asserts an exact value"),

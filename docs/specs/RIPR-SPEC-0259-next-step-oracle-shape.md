@@ -114,12 +114,15 @@ alone:
   and says how to settle it: undo only this line's change, run the test, and
   look for a separating input only if it still passes. Undoing the whole diff
   would not settle it, since another added guard may return the same error.
-  The expected value must read exactly as the changed one up to spacing, and
-  the other operand must be the owner call alone, settled on the owner by the
-  same check the `-> bool` step uses, in a test that binds nothing else to
-  that name. A different payload or variant, `assert_ne!`, an adapted call
-  (`parse(s).or(..)`), a method call, another function, or a changed `Err(e)`
-  keeps the earlier guidance. The class does not move.
+  The expected value must read exactly as the changed one, up to spacing
+  outside literals, and may hold only literals, type and variant paths, and a
+  literal's own conversion (`"x".to_string()`): a binding, a constant or
+  another call can differ under one spelling. The other operand must be the
+  owner call alone, settled on the owner by the same check the `-> bool` step
+  uses, in a test that binds nothing else to that name, in its body or through
+  its file's imports. A different payload or variant, `assert_ne!`, an adapted
+  call (`parse(s).or(..)`), a method call, another function, or a changed
+  `Err(e)` keeps the earlier guidance. The class does not move.
 - When the strongest related oracle is not exact (broad error check, smoke
   assertion, unreadable shape), or no related test row exists, the existing
   family template stands unchanged; that advice is honest for those shapes.
