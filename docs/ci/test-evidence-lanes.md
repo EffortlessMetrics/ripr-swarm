@@ -60,7 +60,7 @@ manual dispatch
   coverage.yml        coverage report
   test-analytics.yml  Test Analytics
   future-clippy.yml   future-Clippy readiness
-  ci.yml              MSRV, Perl adapter checks, VS Code E2E
+  ci.yml              MSRV, Rust-only feature lane, Perl adapter checks, VS Code E2E
 ```
 
 The `coverage` and `release-check` labels start nothing.

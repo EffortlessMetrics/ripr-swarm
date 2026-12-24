@@ -10,7 +10,7 @@ vocabulary; the next section separates current wiring from target behavior.
 | Label | Effect |
 | --- | --- |
 | `full-ci` | Read at the `merge-ready` request: selects the VS Code extension e2e, runs the advisory reports and uploads success artifacts. It does not start the coverage, Test Analytics, future-Clippy or release-proof workflows. |
-| `release-check` | Target vocabulary; no label or plain manual dispatch runs release-surface proof. Run `cargo package -p ripr --list`, `cargo xtask publish-dry-run` and `cargo xtask release-readiness --version <version>` locally. |
+| `release-check` | Target vocabulary; the label starts nothing, and a plain manual dispatch of `ci.yml` skips its release-surface steps. Run `cargo package -p ripr --list`, `cargo xtask publish-dry-run` and `cargo xtask release-readiness --version <version>` locally. |
 | `ci-budget-ack` | Acknowledges an over-budget forecast at the `large` band. Budget-neutral; does not run additional lanes. |
 | `vscode` | Runs the VS Code extension e2e lane under `merge-ready` on PRs that do not touch `editors/vscode/` but need it. Editor path changes select the lane without the label (#12122). |
 | `coverage` | Target vocabulary; coverage runs by manual dispatch. |
