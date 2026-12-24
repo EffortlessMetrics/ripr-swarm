@@ -5382,7 +5382,11 @@ keys); do not take the next number.
   `p`; for an array literal argument without a spread or a hole it is the
   element count, read only at a first-level guard that nothing but inert
   declarations precedes, because the body could grow or shrink the array
-  before a later guard. An array, object or function literal argument is
+  before a later guard. The count is of elements, not commas: an element that
+  holds a comma of its own (`new Map<string, number>()`, `/,/`, a comment, an
+  escaped quote) is one element (#18637). A template literal holding a raw
+  carriage return is not read as text, because JavaScript reads CRLF there as
+  one character. An array, object or function literal argument is
   truthy, is never strictly equal to a primitive literal, and is never loosely
   equal to `null` or `undefined`; other loose comparisons coerce and stay
   unread. A non-literal argument, a rewritten parameter and every other member

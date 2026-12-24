@@ -15158,6 +15158,7 @@ fn ts_excluded_guard_inputs(
                     defaults: &defaults,
                     options: &options,
                     arguments: &resolved_arguments,
+                    test_file: &test.file,
                 };
                 if !call_excludes_arm(&inputs, conditions) {
                     return None;
@@ -17079,6 +17080,7 @@ pub(crate) fn ts_dropped_term_witness(
                                         defaults,
                                         options,
                                         arguments: &arguments,
+                                        test_file: &candidate.test.file,
                                     },
                                     exits,
                                 )
