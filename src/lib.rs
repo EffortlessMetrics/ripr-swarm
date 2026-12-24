@@ -252,6 +252,16 @@ impl ByteSize {
         self.0
     }
 
+    /// Returns true when the size is at least one mebibyte.
+    pub const fn is_at_least_mib(&self) -> bool {
+        self.0 >= MIB
+    }
+
+    /// Returns true when the size is zero or exactly one byte.
+    pub const fn is_tiny(&self) -> bool {
+        self.0 == 0 || self.0 == 1
+    }
+
     /// Returns byte count as kilobytes.
     #[inline(always)]
     pub fn as_kb(&self) -> f64 {
@@ -578,6 +588,12 @@ mod core_tests {
             core::iter::empty::<ByteSize>().sum::<ByteSize>(),
             ByteSize::b(0)
         );
+    }
+
+    #[test]
+    fn is_at_least_mib_smoke() {
+        let _ = ByteSize::mib(2).is_at_least_mib();
+        let _ = ByteSize::b(0).is_tiny();
     }
 
     #[test]
