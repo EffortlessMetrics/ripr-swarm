@@ -193,8 +193,8 @@ struct LengthGuard {
     new: LengthTest,
     old: Option<LengthTest>,
     parameter: String,
-    /// Each readable condition on the way to the changed one, and the result
-    /// it must have for a call to get there.
+    /// Each condition on the way to the changed one, and the result it must
+    /// have for a call to get there.
     earlier: Vec<(Earlier, bool)>,
 }
 
@@ -230,6 +230,7 @@ impl LengthGuard {
             .decorators
             .iter()
             .any(|name| !matches!(name.as_str(), "staticmethod" | "classmethod"))
+            || owner.term_facts.may_yield()
         {
             return None;
         }
@@ -260,8 +261,8 @@ impl LengthGuard {
             .chain(&function.args.kwonlyargs)
             .map(|parameter| parameter.def.arg.as_str())
             .collect();
-        let (parameter, copied_by) = if parameters.contains(&new.name.as_str()) {
-            (new.name.as_str(), None)
+        let parameter = if parameters.contains(&new.name.as_str()) {
+            new.name.as_str()
         } else {
             let build = built_from(&function.body, &new.name)?;
             if !parameters.contains(&build.parameter)
@@ -269,7 +270,7 @@ impl LengthGuard {
             {
                 return None;
             }
-            (build.parameter, build.builtin)
+            build.parameter
         };
         let bound = body_bound_names(&function.body)?;
         let module_bindings = ModuleBindingFacts::of(source, &module.body);
@@ -281,7 +282,10 @@ impl LengthGuard {
                     .iter()
                     .any(|parameter| parameter.name == name)
         };
-        if !builtin_ok("len") || copied_by.is_some_and(|name| !builtin_ok(name)) {
+        if !["len", "list", "tuple", "sorted"]
+            .into_iter()
+            .all(builtin_ok)
+        {
             return None;
         }
         let mut names = vec![new.name.as_str()];
@@ -298,8 +302,8 @@ impl LengthGuard {
         }
         let earlier = path
             .into_iter()
-            .filter_map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
-            .collect();
+            .map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
+            .collect::<Option<_>>()?;
         Some(Self {
             parameter: parameter.to_string(),
             new,
@@ -361,7 +365,10 @@ impl LengthGuard {
 /// The condition of the `if` / `elif` whose header is `line`, reached through
 /// `if` bodies alone. `path` collects the conditions decided first and the
 /// result each must have: the enclosing arms (true), the earlier arms of the
-/// same chain and earlier sibling `if`s that leave (false).
+/// same chain and earlier sibling `if`s that leave (false). None when an
+/// earlier statement can leave the owner in any other way (an `else` or
+/// nested arm, an `assert`, a loop), because no result then tells whether a
+/// call gets past it.
 fn condition_on_line<'a>(
     body: &'a [Stmt],
     line: usize,
@@ -370,6 +377,9 @@ fn condition_on_line<'a>(
 ) -> Option<&'a Expr> {
     for stmt in body {
         let Stmt::If(found) = stmt else {
+            if can_leave(std::slice::from_ref(stmt)) {
+                return None;
+            }
             continue;
         };
         let starts = |expr: &Expr| text.line_for_offset(usize::from(expr.range().start()));
@@ -391,15 +401,25 @@ fn condition_on_line<'a>(
             && matches!(found.body.last(), Some(Stmt::Return(_) | Stmt::Raise(_)))
         {
             path.push((&found.test, false));
+        } else if can_leave(std::slice::from_ref(stmt)) {
+            return None;
         }
     }
     None
 }
 
+/// Whether a statement at any depth can end the call.
+fn can_leave(body: &[Stmt]) -> bool {
+    let mut leaves = false;
+    visit_statements(body, &mut |stmt| {
+        leaves |= matches!(stmt, Stmt::Return(_) | Stmt::Raise(_) | Stmt::Assert(_));
+    });
+    leaves
+}
+
 /// The single binding of a local that copies a parameter item for item.
 struct Build<'a> {
     parameter: &'a str,
-    builtin: Option<&'a str>,
     end: usize,
 }
 
@@ -424,7 +444,6 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                 Expr::Name(iterable) if generator.ifs.is_empty() && !generator.is_async => {
                     Some(Build {
                         parameter: iterable.id.as_str(),
-                        builtin: None,
                         end,
                     })
                 }
@@ -438,7 +457,6 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
             {
                 Some(Build {
                     parameter: argument.id.as_str(),
-                    builtin: Some(function.id.as_str()),
                     end,
                 })
             }
@@ -506,11 +524,12 @@ fn only_measured_before(
     else {
         return false;
     };
-    // A comment line is not code. A comment after code still counts, which
-    // only refuses.
+    // A comment line is not code, unless a triple-quoted f-string may hold it.
+    // A comment after code still counts, which only refuses.
+    let comments = !text.contains("\"\"\"") && !text.contains("'''");
     let mentions: usize = text
         .lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter(|line| !(comments && line.trim_start().starts_with('#')))
         .map(|line| {
             line.split(|ch: char| !is_python_identifier_char(ch))
                 .filter(|word| names.contains(word))
@@ -608,8 +627,8 @@ pub(super) fn evidence(
                 guard.parameter
             ),
             None => format!(
-                "Strong related test calls pass `{}` with {} items and with a length for which `{condition}` holds",
-                guard.parameter, guard.new.bound
+                "Strong related test calls pass `{}` with a length at the bound of `{condition}` and with one for which it holds",
+                guard.parameter
             ),
         };
         return Some(PythonBoundaryEvidence {

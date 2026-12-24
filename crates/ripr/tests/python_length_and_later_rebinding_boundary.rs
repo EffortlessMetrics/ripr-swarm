@@ -233,6 +233,10 @@ fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
         ("a delete", &["del xs[0]"][..]),
         ("an alias", &["ys = xs", "ys.append(1)"][..]),
         ("a lambda default", &["g = lambda a=xs.append(1): 0"][..]),
+        (
+            "a comment-like f-string line",
+            &["text = f\"\"\"", "#{xs.append(1)}\"\"\""][..],
+        ),
         ("an f-string field", &["text = f\"{xs.append(1)}\""][..]),
         ("a call that takes it", &["log(xs)"][..]),
         ("a loop target", &["for xs in [xs]:", "    pass"][..]),
@@ -270,6 +274,86 @@ fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
         let found = edited(&[], OLD, NEW, &(asserts(&[(argument, "big")]) + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_may_leave_before_the_condition_is_no_witness() -> Result<(), String> {
+    for (name, setup) in [
+        (
+            "an arm with an else",
+            &[
+                "if len(xs) == 5:",
+                "    return \"five\"",
+                "else:",
+                "    pass",
+            ][..],
+        ),
+        (
+            "a leaving elif",
+            &[
+                "if not xs:",
+                "    pass",
+                "elif len(xs) == 5:",
+                "    return \"five\"",
+            ][..],
+        ),
+        (
+            "a nested return",
+            &[
+                "if len(xs) == 5:",
+                "    if True:",
+                "        return \"five\"",
+            ][..],
+        ),
+        (
+            "an unreadable condition",
+            &["if FLAG:", "    return \"five\""][..],
+        ),
+        (
+            "a compound condition",
+            &["if len(xs) == 5 and FLAG:", "    return \"five\""][..],
+        ),
+        ("an assert", &["assert len(xs) != 5"][..]),
+        ("a loop", &["for x in xs:", "    return \"five\""][..]),
+    ] {
+        let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "five")]) + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        // No length is named: a call passing it may never get there.
+        let found = edited(setup, OLD, NEW, &(asserts(&[("[1, 2]", "small")]) + UNREAD))?;
+        assert!(
+            !missing(&found).contains("len(xs) equal to"),
+            "{name}: {}",
+            missing(&found)
+        );
+    }
+    // The enclosing arm must be readable too.
+    let nested = |condition: &str| {
+        format!(
+            "def pick(xs):\n    if {condition}:\n        if len(xs) >= 5:\n            return \"big\"\n    return \"small\"\n"
+        )
+    };
+    for (condition, expected) in [("xs", "exposed"), ("FLAG", "weakly_exposed")] {
+        let found = finding(
+            &nested(condition),
+            "        if len(xs) > 5:",
+            "        if len(xs) >= 5:",
+            &(asserts(&[(FIVE, "big")]) + UNREAD),
+        )?;
+        assert_eq!(class(&found), expected, "{condition}");
+    }
+    // A name the module binds is not the builtin.
+    let shadowed = format!(
+        "def sorted(items):\n    items.append(0)\n\n\n{}",
+        owner(&["sorted(xs)"], NEW)
+    );
+    let found = finding(
+        &shadowed,
+        &format!("    {OLD}"),
+        &format!("    {NEW}"),
+        &(asserts(&[(FIVE, "big")]) + UNREAD),
+    )?;
+    assert_eq!(class(&found), "weakly_exposed", "a shadowed sorted");
     Ok(())
 }
 

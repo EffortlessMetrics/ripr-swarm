@@ -2045,8 +2045,12 @@ argument must be a list or tuple display without a starred item, or a plain
 string literal. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
 truth test, so nothing the owner does can change the length first. Only `if`
-arms may enclose the condition, and an earlier condition on the same length
-that keeps a call from getting there takes away its witness. On a changed line,
+arms may enclose the condition. Each enclosing arm, each earlier arm of its
+chain and each earlier `if` that returns or raises must test the same length
+(`not items`, `len(items) == 1`), and a call one of them keeps from getting
+there is no witness. An owner that can leave earlier in any other way (another
+condition, an `else` or nested arm, an `assert`, a loop that returns) or that
+yields is not read. On a changed line,
 whose old condition must have the same shape over the same name, a call is a
 witness when the two comparisons give its length different results. An added
 condition needs both the length at the bound and one for which the condition
