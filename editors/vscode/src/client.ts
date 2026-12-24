@@ -29,8 +29,10 @@ import { windowsShellArguments } from './lspCompatibility';
 import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
 import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
-import { statusText, statusSummary, statusBarColors, canProjectFirstUsefulAction, shouldShowMainStatusBar, workspaceStatusDeliveryBudgetLines } from './statusRender';
-import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus, StatusBarColors } from './statusRender';
+import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
+import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
+import { RiprStatusBarController } from './statusBar';
+import { repairUnavailableMessage } from './repairUnavailableMessage';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
@@ -52,10 +54,19 @@ import {
   firstPrPacketAllowsOpen,
   firstPrPacketCanBecomeStale,
   firstPrPacketStoredInTarget,
-  diagnosticMatchesFirstPrPacket,
-  firstPrPathIsWorkspaceLocal
+  diagnosticMatchesFirstPrPacket
 } from './firstPrProjection';
 import type { RiprFirstPrPacketState, RiprFirstPrPacketStatus } from './firstPrProjection';
+import {
+  ACTIONABLE_GAP_QUEUE_RELATIVE_PATH,
+  actionableGapQueueCanBecomeStale,
+  actionableGapQueueStatusLines,
+  actionableGapQueueStoredInTarget,
+  currentFileActionableState,
+  readActionableGapQueueStatus,
+  workspaceActionableState,
+} from './gapQueue';
+import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
 import {
   DEFAULT_LIFECYCLE_SETTLE_BUDGET_MS,
   RiprClientLifecycleTimeoutError,
@@ -122,6 +133,13 @@ import {
 export { workspaceRootPickItems };
 export type { WorkspaceRootPickItem };
 
+// Re-export actionable-gap queue symbols that moved to gapQueue.ts (#2952).
+export {
+  readActionableGapQueueStatus,
+  ACTIONABLE_GAP_QUEUE_RELATIVE_PATH
+};
+export type { RiprActionableGapQueueState, RiprActionableGapQueueStatus };
+
 // Re-export public first-PR types that moved to firstPrProjection.ts (#2543).
 export type { RiprFirstPrPacketState, RiprFirstPrPacketStatus };
 
@@ -144,32 +162,6 @@ function disabledStatus(): RiprStatusState {
     detail: 'Set ripr.enabled to true to start saved-workspace diagnostics.',
     nextStep: 'Set ripr.enabled to true, then run ripr: Restart Server.'
   };
-}
-
-/**
- * Status-bar colour pair for one attempt-status tone, or `undefined` for the
- * theme default (pass/info). Mirrors the main status bar's convention:
- * `statusBarItem.*Background`, error for refused/failed, warning for degraded
- * or historical states. Never invoked with a stronger tone than the typed
- * class carries.
- */
-function attemptStatusBarColors(
-  tone: AttemptStatusPresentation['tone']
-): StatusBarColors | undefined {
-  switch (tone) {
-    case 'error':
-      return {
-        background: new vscode.ThemeColor('statusBarItem.errorBackground'),
-        foreground: new vscode.ThemeColor('statusBarItem.errorForeground')
-      };
-    case 'warning':
-      return {
-        background: new vscode.ThemeColor('statusBarItem.warningBackground'),
-        foreground: new vscode.ThemeColor('statusBarItem.warningForeground')
-      };
-    default:
-      return undefined;
-  }
 }
 
 export const RIPR_DOCUMENT_SELECTORS: Array<{ language: string; scheme: 'file' }> = [
@@ -408,7 +400,6 @@ const RIPR_FIRST_PR_PACKET_ARTIFACTS = [
     markdownRelativePath: 'target/ripr/first-pr/start-here.md'
   }
 ];
-const ACTIONABLE_GAP_QUEUE_RELATIVE_PATH = 'target/ripr/reports/actionable-gaps.json';
 
 export interface RiprContextTarget {
   uri?: string;
@@ -436,6 +427,8 @@ export interface RiprTargetedTestBriefTarget {
 }
 
 export interface RiprAgentLoopCommandTarget {
+  project_verify?: unknown;
+  shell?: unknown;
   command?: string;
   label?: string;
   root?: string;
@@ -674,15 +667,23 @@ export class RiprClientController {
     diagnosticProfile: undefined
   };
   private readonly agentHandoff: AgentHandoffController;
+  private readonly statusBarController: RiprStatusBarController;
+  // Wired items stay visible for extension smoke tests that observe the real
+  // status-bar surface (#9917); painting is owned by statusBarController.
+  readonly statusBar?: vscode.StatusBarItem;
+  readonly attemptStatusBar?: vscode.StatusBarItem;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly output: vscode.LogOutputChannel,
     private readonly runtime: RiprClientRuntime = defaultRuntime,
-    private readonly statusBar?: vscode.StatusBarItem,
-    private readonly attemptStatusBar?: vscode.StatusBarItem,
+    statusBar?: vscode.StatusBarItem,
+    attemptStatusBar?: vscode.StatusBarItem,
     crashRecovery?: CrashRecoveryController
   ) {
+    this.statusBar = statusBar;
+    this.attemptStatusBar = attemptStatusBar;
+    this.statusBarController = new RiprStatusBarController(statusBar, attemptStatusBar);
     this.crashRecovery = crashRecovery ?? new CrashRecoveryController();
     this.agentHandoff = new AgentHandoffController({
       runtime: this.runtime,
@@ -2056,7 +2057,13 @@ export class RiprClientController {
     }
     const diagnostic = containingGapDiagnostic(editor);
     if (!diagnostic) {
-      this.runtime.showInformationMessage('No ripr repair gap diagnostic contains the active selection.');
+      this.runtime.showInformationMessage(repairUnavailableMessage(
+        vscode.languages.getDiagnostics(editor.document.uri),
+        editor.selection.active.line,
+        'copy',
+        'No ripr repair gap diagnostic contains the active selection.',
+        editor.document.isDirty
+      ));
       return;
     }
 
@@ -2567,23 +2574,11 @@ export class RiprClientController {
     if (!this.statusBar) {
       return;
     }
-    this.statusBar.text = statusText(this.status.kind, this.firstUsefulAction);
-    this.statusBar.tooltip = statusTooltip(this.status, this.firstUsefulAction, this.statusContext());
-    this.statusBar.command = 'ripr.showStatus';
-    // Set background and foreground colors so error and warning states are
-    // visible at a glance — otherwise `ripr: failed` and `ripr: ready` differ
-    // only in codicon, which is hard to read in peripheral vision. VS Code's
-    // documented convention is red for errors, yellow for warnings. When no
-    // color applies (idle/OK/transient), both are cleared so the theme
-    // default re-applies.
-    const colors = statusBarColors(this.status.kind);
-    this.statusBar.backgroundColor = colors?.background;
-    this.statusBar.color = colors?.foreground;
-    if (shouldShowMainStatusBar(this.status.kind)) {
-      this.statusBar.show();
-    } else {
-      this.statusBar.hide();
-    }
+    this.statusBarController.renderMain({
+      kind: this.status.kind,
+      firstUsefulAction: this.firstUsefulAction,
+      tooltip: statusTooltip(this.status, this.firstUsefulAction, this.statusContext()),
+    });
   }
 
   private async showStatusAsync(): Promise<void> {
@@ -2896,33 +2891,17 @@ export class RiprClientController {
   }
 
   private renderAttemptStatusBar(presentation: AttemptStatusPresentation): void {
-    if (!this.attemptStatusBar) {
-      return;
-    }
-    this.attemptStatusBar.text = presentation.statusBarText;
-    this.attemptStatusBar.tooltip = presentation.summaryLines.join('\n');
-    this.attemptStatusBar.command = 'ripr.showAttemptStatus';
-    const colors = attemptStatusBarColors(presentation.tone);
-    this.attemptStatusBar.backgroundColor = colors?.background;
-    this.attemptStatusBar.color = colors?.foreground;
-    this.attemptStatusBar.show();
+    this.statusBarController.renderAttempt(presentation);
   }
 
   private failAttemptStatus(message: string): void {
     this.output.appendLine(message);
-    if (this.attemptStatusBar) {
-      this.attemptStatusBar.text = '$(warning) ripr: attempt status unavailable';
-      this.attemptStatusBar.tooltip = message;
-      this.attemptStatusBar.command = 'ripr.showAttemptStatus';
-      this.attemptStatusBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-      this.attemptStatusBar.color = new vscode.ThemeColor('statusBarItem.warningForeground');
-      this.attemptStatusBar.show();
-    }
+    this.statusBarController.showAttemptUnavailable(message);
     this.warnWithOutput(message);
   }
 
   private clearAttemptStatusBar(): void {
-    this.attemptStatusBar?.hide();
+    this.statusBarController.clearAttempt();
   }
 
   // ---------------------------------------------------------------------------
@@ -3323,52 +3302,6 @@ export interface RiprSetupStatus {
   firstPr: RiprFirstPrPacketStatus;
 }
 
-export type RiprActionableGapQueueState =
-  | 'topActionableGap'
-  | 'noAction'
-  | 'reportOnly'
-  | 'staticLimitOnly'
-  | 'blocked'
-  | 'missing'
-  | 'malformed'
-  | 'unsupportedSchema'
-  | 'wrongRoot'
-  | 'stale'
-  | 'unsafePath'
-  | 'unsafeCommand'
-  | 'noWorkspace';
-
-export interface RiprActionableGapQueueStatus {
-  relativePath: string;
-  path?: string;
-  state: RiprActionableGapQueueState;
-  detail?: string;
-  repoRoot?: string;
-  actionableGaps?: number;
-  packetsEmitted?: number;
-  reportOnlyGaps?: number;
-  staticLimitOnlyGaps?: number;
-  topRepair?: string;
-  sourceFile?: string;
-  evidenceClass?: string;
-  actionability?: string;
-  changedBehavior?: string;
-  missingDiscriminator?: string;
-  focusedProofIntent?: string;
-  why?: string;
-  canonicalGapId?: string;
-  seamId?: string;
-  findingId?: string;
-  language?: string;
-  languageStatus?: string;
-  relatedTest?: string;
-  targetTestType?: string;
-  assertionShape?: string;
-  verifyCommand?: string;
-  receiptCommandOrPath?: string;
-  confidenceBasis?: string;
-  projectionExclusionReasons?: string[];
-}
 
 type RiprReceiptArtifactState =
   | 'found'
@@ -3429,7 +3362,7 @@ function statusTooltip(
     );
   }
   if (context) {
-    const queueLines = actionableGapQueueStatusLines(status, context);
+    const queueLines = actionableGapQueueStatusLines(status.kind, context.setupStatus.actionableQueue, context.workspaceRoot);
     if (queueLines.length > 0) {
       lines.push('', ...queueLines);
     }
@@ -3474,7 +3407,7 @@ function setupDiagnosisReport(
     );
   }
   const receiptLines = receiptStatusLines(status, firstAction, context);
-  const queueLines = actionableGapQueueStatusLines(status, context);
+  const queueLines = actionableGapQueueStatusLines(status.kind, context.setupStatus.actionableQueue, context.workspaceRoot);
   if (queueLines.length > 0) {
     lines.push('', ...queueLines);
   }
@@ -3610,11 +3543,6 @@ function artifactDirectoryState(setup: RiprSetupStatus): RiprSetupState {
   return trackedArtifactFound ? 'artifact_dir_present' : 'artifact_dir_missing';
 }
 
-function actionableGapQueueStoredInTarget(queue: RiprActionableGapQueueStatus): boolean {
-  return queue.state !== 'missing'
-    && queue.state !== 'noWorkspace'
-    && queue.relativePath.startsWith('target/ripr/');
-}
 
 function riprServerVersionState(context: RiprStatusContext): { state: RiprSetupState; detail?: string } {
   const version = context.server?.binaryVersion;
@@ -3660,6 +3588,7 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisFiltered':
     case 'analysisLimited':
     case 'analysisDeferred':
+    case 'analysisStaticLimit':
     case 'languageNotEnabled':
     case 'gapActionable':
     case 'gapNoAction':
@@ -3698,6 +3627,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
       return 'limited; run ripr: Refresh Full Analysis for full evidence';
     case 'analysisDeferred':
       return 'diagnostics current for the saved workspace; spot and gap evidence deferred until ripr: Refresh Full Analysis';
+    case 'analysisStaticLimit':
+      return 'current saved-workspace status reported by server refresh; some findings name a static analysis limit, which a refresh does not change';
     case 'analysisQueued':
     case 'analysisRunning':
     case 'starting':
@@ -3796,45 +3727,6 @@ function repairFirstStatusLines(
   return lines;
 }
 
-function workspaceActionableState(queue: RiprActionableGapQueueStatus): string {
-  switch (queue.state) {
-    case 'topActionableGap':
-      return `repairable (${queue.actionableGaps ?? 1} actionable; ${queue.relativePath})`;
-    case 'noAction':
-      return `no_action (${queue.relativePath})`;
-    case 'reportOnly':
-      return `report_only (${queue.reportOnlyGaps ?? 0} report-only; ${queue.relativePath})`;
-    case 'staticLimitOnly':
-      return `static_limit_only (${queue.staticLimitOnlyGaps ?? 0} static-limited; ${queue.relativePath})`;
-    case 'blocked':
-    case 'missing':
-    case 'malformed':
-    case 'unsupportedSchema':
-    case 'wrongRoot':
-    case 'stale':
-    case 'unsafePath':
-    case 'unsafeCommand':
-      return `fail_closed (${queue.state}; ${queue.relativePath})`;
-    case 'noWorkspace':
-      return 'fail_closed (no workspace)';
-  }
-}
-
-function currentFileActionableState(
-  queue: RiprActionableGapQueueStatus,
-  activeRelativePath: string | undefined
-): string {
-  if (!activeRelativePath) {
-    return 'fail_closed (no active workspace file)';
-  }
-  if (queue.state !== 'topActionableGap') {
-    return `fail_closed (${queue.state}; ${activeRelativePath})`;
-  }
-  if (queue.sourceFile && sameWorkspaceRelativePath(activeRelativePath, queue.sourceFile)) {
-    return `repairable (${activeRelativePath})`;
-  }
-  return `no_matching_gap (${activeRelativePath}; top repair source ${queue.sourceFile ?? 'not_available'})`;
-}
 
 function receiptStateForRepairFirst(
   receipt: RiprReceiptArtifactStatus,
@@ -3871,145 +3763,7 @@ function repairFirstFailClosedCommand(
   return actionableGapQueueSuppressedMessage(queue);
 }
 
-function sameWorkspaceRelativePath(left: string, right: string): boolean {
-  return normalizePath(left) === normalizePath(right);
-}
 
-function actionableGapQueueStatusLines(
-  status: RiprStatusState,
-  context: RiprStatusContext
-): string[] {
-  const queue = context.setupStatus.actionableQueue;
-  if (queue.state === 'noWorkspace') {
-    return [];
-  }
-  if (status.kind === 'stale' && actionableGapQueueCanBecomeStale(queue.state)) {
-    return [
-      `Actionable gap queue: stale; ${queue.relativePath} exists, but editor evidence is stale.`,
-      'Refresh saved-workspace evidence before acting on the queue.',
-      'Actionable gap queue is advisory static evidence only; it does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.'
-    ];
-  }
-  switch (queue.state) {
-    case 'missing':
-      return [
-        `Actionable gap queue: missing; ${queue.relativePath} was not found.`,
-        'Next safe queue action: none required. The queue is optional repository evidence; ripr diagnostics, hover and code actions work without it.'
-      ];
-    case 'malformed':
-      return [
-        `Actionable gap queue: malformed; ${queue.relativePath} could not be parsed as an actionable-gaps packet.`,
-        queue.detail ?? 'No parser detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'unsupportedSchema':
-      return [
-        `Actionable gap queue: malformed; ${queue.relativePath} uses an unsupported actionable-gaps schema.`,
-        queue.detail ?? 'No schema detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'wrongRoot':
-      return [
-        `Actionable gap queue: wrong root; queue root ${queue.repoRoot ?? 'unknown'} does not match this workspace.`,
-        `Expected workspace root: ${context.workspaceRoot ?? 'unknown'}.`,
-        'Queue repair actions are suppressed.'
-      ];
-    case 'stale':
-      return [
-        `Actionable gap queue: stale; ${queue.relativePath} reports stale upstream evidence.`,
-        queue.detail ?? 'Refresh saved-workspace evidence before acting on the queue.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'unsafePath':
-      return [
-        `Actionable gap queue: unsafe path; ${queue.relativePath} references a path outside this workspace.`,
-        queue.detail ?? 'No path detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'unsafeCommand':
-      return [
-        `Actionable gap queue: unsafe command; ${queue.relativePath} contains a command payload outside the editor safety contract.`,
-        queue.detail ?? 'No command detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'blocked':
-      return [
-        `Actionable gap queue: blocked; ${queue.relativePath} has bounded run limitations or producer exclusion reasons.`,
-        queue.detail ?? 'No limitation detail was reported.',
-        'Queue repair actions are suppressed.'
-      ];
-    case 'topActionableGap':
-      return actionableGapQueueTopLines(queue);
-    case 'reportOnly':
-      return [
-        `Actionable gap queue: report-only; ${queue.relativePath} has no repairable queue item.`,
-        `Report-only gaps: ${queue.reportOnlyGaps ?? 0}. Static-limit-only gaps: ${queue.staticLimitOnlyGaps ?? 0}.`,
-        'No local queue repair action is projected from report-only evidence.'
-      ];
-    case 'staticLimitOnly':
-      return [
-        `Actionable gap queue: static-limit-only; ${queue.relativePath} has no repairable queue item.`,
-        `Static-limit-only gaps: ${queue.staticLimitOnlyGaps ?? 0}.`,
-        'Static-limit-only evidence is advisory and must not become a repair packet without a typed repair route.'
-      ];
-    case 'noAction':
-      return [
-        `Actionable gap queue: no actionable gap; ${queue.relativePath} reports zero safe repair packets.`,
-        'No local queue repair action is projected from this packet.',
-        'No-action queue state does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.'
-      ];
-  }
-}
-
-function actionableGapQueueTopLines(queue: RiprActionableGapQueueStatus): string[] {
-  const lines = [
-    `Actionable gap queue: top repair ready; ${queue.relativePath} is advisory.`,
-    `Actionable gaps: ${queue.actionableGaps ?? 1}. Report-only gaps: ${queue.reportOnlyGaps ?? 0}. Static-limit-only gaps: ${queue.staticLimitOnlyGaps ?? 0}.`
-  ];
-  if (queue.topRepair) {
-    lines.push(`Top repair: ${queue.topRepair}`);
-  }
-  const identity = queue.canonicalGapId ?? queue.seamId ?? queue.findingId;
-  if (identity) {
-    lines.push(`Gap identity: ${identity}`);
-  }
-  if (queue.changedBehavior) {
-    lines.push(`Changed behavior: ${queue.changedBehavior}`);
-  }
-  if (queue.why) {
-    lines.push(`Why this matters: ${queue.why}`);
-  }
-  if (queue.missingDiscriminator) {
-    lines.push(`Missing check: ${queue.missingDiscriminator}`);
-  }
-  if (queue.focusedProofIntent) {
-    lines.push(`Focused proof intent: ${queue.focusedProofIntent}`);
-  }
-  if (queue.language) {
-    lines.push(`Language: ${queue.language}${queue.languageStatus ? ` (${queue.languageStatus})` : ''}`);
-  }
-  if (queue.relatedTest) {
-    lines.push(`Related test: ${queue.relatedTest}`);
-  }
-  if (queue.targetTestType) {
-    lines.push(`Target test type: ${queue.targetTestType}`);
-  }
-  if (queue.assertionShape) {
-    lines.push(`Target assertion: ${queue.assertionShape}`);
-  }
-  if (queue.verifyCommand) {
-    lines.push(`Verify: ${queue.verifyCommand}`);
-  }
-  if (queue.receiptCommandOrPath) {
-    lines.push(`Receipt: ${queue.receiptCommandOrPath}`);
-  }
-  if (queue.confidenceBasis) {
-    lines.push(`Confidence basis: ${queue.confidenceBasis}`);
-  }
-  lines.push('Next safe queue action: inspect the related test or matching diagnostic; copying the repair packet is a later queue action.');
-  lines.push('Actionable gap queue is advisory static evidence only; it does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.');
-  return lines;
-}
 
 function pushOptionalLine(lines: string[], label: string, value: string | undefined): void {
   if (value) {
@@ -4093,13 +3847,6 @@ function firstPrPacketStatusLines(
   }
 }
 
-function actionableGapQueueCanBecomeStale(state: RiprActionableGapQueueState): boolean {
-  return state === 'topActionableGap'
-    || state === 'noAction'
-    || state === 'reportOnly'
-    || state === 'staticLimitOnly'
-    || state === 'blocked';
-}
 
 function receiptStatusLines(
   status: RiprStatusState,
@@ -4530,6 +4277,11 @@ function capitalizeFirst(value: string): string {
  *   after-save state and renders in the default colour with its own
  *   `$(history)` icon (#17414 finding 7). The summary still says seam/gap
  *   evidence is deferred and the recovery is the full refresh;
+ * - a `limited` run whose typed components are present and none degraded gets
+ *   its own `analysisStaticLimit` kind: the limit comes from findings that name
+ *   a static analysis limit, a refresh re-derives it, and it renders in the
+ *   default colour so the warning is not this workspace's steady state
+ *   (#19689 finding 1);
  * - `'full'`, a missing run_status, and any unknown value keep today's healthy
  *   `analysisReady` presentation.
  */
@@ -4594,14 +4346,23 @@ function presentRunStatus(
     };
   }
   if (runStatus === 'seams_deferred') {
+    // #19689 finding 4: a save defers spots on every run, so this is the
+    // status most users see. Findings the actionable profile hid are the same
+    // ones a full refresh reports as `analysisFiltered`; name their count here
+    // too, or it only appears after a full refresh.
+    const hidden = input.withheldCount ?? 0;
     return {
       kind: 'analysisDeferred',
-      summary: 'ripr analysis completed; spot and gap evidence is deferred.',
+      summary: hidden > 0
+        ? `ripr analysis completed; spot and gap evidence is deferred, and ${hidden} finding(s) are hidden by the actionable diagnostic profile.`
+        : 'ripr analysis completed; spot and gap evidence is deferred.',
       detail: [
         input.detail,
         'Interactive saves defer the spot inventory to keep saves fast, so spot and gap evidence is absent until a full refresh.'
       ].filter((line): line is string => Boolean(line)).join('\n'),
-      nextStep: `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
+      nextStep: hidden > 0
+        ? `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory. To see the hidden findings, set ripr.diagnosticProfile to "full".`
+        : `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
     };
   }
   // #8585: changed files of a language whose adapter is not enabled were not
@@ -4622,7 +4383,7 @@ function presentRunStatus(
   }
   if (limitedByFindingStaticLimitOnly(runStatus, input.components)) {
     return {
-      kind: 'analysisLimited',
+      kind: 'analysisStaticLimit',
       summary: STATIC_LIMIT_RUN_STATUS_PRESENTATION.summary,
       detail: [input.detail, STATIC_LIMIT_RUN_STATUS_PRESENTATION.detail]
         .filter((line): line is string => Boolean(line))
@@ -4679,7 +4440,7 @@ function presentRunStatus(
       kind: 'analysisFiltered',
       summary: `ripr analysis completed; ${input.withheldCount} finding(s) are hidden by the actionable diagnostic profile.`,
       detail: input.detail,
-      nextStep: 'Set ripr.diagnosticProfile to "full" to publish them. [lsp] diagnostic_profile = "full" in ripr.toml applies only when the ripr.diagnosticProfile editor setting is not set.'
+      nextStep: 'Set ripr.diagnosticProfile to "full" to publish them. [lsp] diagnostic_profile = "full" in ripr.toml applies only when the ripr.diagnosticProfile editor setting is inherit or not set.'
     };
   }
   return {
@@ -4735,7 +4496,9 @@ function statusForUnavailableLanguages(
     : 'Add the language to ripr.toml [languages] enabled, then run ripr: Restart Server.';
   // A degraded base (incomplete input with component recoveries) keeps its
   // own detail and next step after the language disclosure.
-  const degradedBase = base.kind === 'analysisLimited' || base.kind === 'analysisDeferred';
+  const degradedBase = base.kind === 'analysisLimited'
+    || base.kind === 'analysisDeferred'
+    || base.kind === 'analysisStaticLimit';
   return {
     kind: 'languageNotEnabled',
     summary: `ripr did not analyze changed ${described.join(', ')}: the language adapter is not enabled.`,
@@ -5071,299 +4834,6 @@ function setupNoWorkspaceFile(label: string, relativePath: string): RiprSetupFil
   };
 }
 
-export async function readActionableGapQueueStatus(
-  workspaceRoot: string,
-  readFile: RiprClientRuntime['readFile']
-): Promise<RiprActionableGapQueueStatus> {
-  const filePath = setupFilePath(workspaceRoot, ACTIONABLE_GAP_QUEUE_RELATIVE_PATH);
-  let raw: string | undefined;
-  try {
-    raw = await readFile(filePath);
-  } catch (error) {
-    return {
-      relativePath: ACTIONABLE_GAP_QUEUE_RELATIVE_PATH,
-      path: filePath,
-      state: 'malformed',
-      detail: error instanceof Error ? error.message : String(error)
-    };
-  }
-  if (raw === undefined) {
-    return {
-      relativePath: ACTIONABLE_GAP_QUEUE_RELATIVE_PATH,
-      path: filePath,
-      state: 'missing',
-      detail: 'actionable-gaps queue not generated; optional repository evidence'
-    };
-  }
-  return validateActionableGapQueue(raw, workspaceRoot, filePath, await workspaceRedirectRoots(workspaceRoot));
-}
-
-function validateActionableGapQueue(
-  raw: string,
-  workspaceRoot: string,
-  filePath: string,
-  redirectRoots: readonly string[]
-): RiprActionableGapQueueStatus {
-  const base = {
-    relativePath: ACTIONABLE_GAP_QUEUE_RELATIVE_PATH,
-    path: filePath
-  };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    return {
-      ...base,
-      state: 'malformed',
-      detail: error instanceof Error ? error.message : String(error)
-    };
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return {
-      ...base,
-      state: 'malformed',
-      detail: 'actionable-gaps JSON root is not an object'
-    };
-  }
-  const queue = parsed as Record<string, unknown>;
-  if (
-    stringField(queue, 'schema_version') !== '0.1' ||
-    stringField(queue, 'tool') !== 'ripr' ||
-    stringField(queue, 'report') !== 'actionable-gaps'
-  ) {
-    return {
-      ...base,
-      state: 'unsupportedSchema',
-      detail: 'expected ripr actionable-gaps report schema_version 0.1'
-    };
-  }
-  const repoRoot = stringField(queue, 'root');
-  if (!rootMatchesWorkspace(repoRoot, workspaceRoot)) {
-    return {
-      ...base,
-      state: 'wrongRoot',
-      repoRoot,
-      detail: 'actionable-gaps root does not match the active workspace'
-    };
-  }
-  if (stringField(queue, 'status') === 'stale' || staleFreshness(queue)) {
-    return {
-      ...base,
-      state: 'stale',
-      detail: 'actionable-gaps report freshness is stale'
-    };
-  }
-  const runLimitations = queue['run_limitations'];
-  if (Array.isArray(runLimitations) && runLimitations.length > 0) {
-    return {
-      ...base,
-      state: 'blocked',
-      detail: 'actionable-gaps report carries run_limitations, so counts are not complete repo truth'
-    };
-  }
-  const packets = queue['packets'];
-  if (!Array.isArray(packets)) {
-    return {
-      ...base,
-      state: 'malformed',
-      detail: 'actionable-gaps report must contain packets[]'
-    };
-  }
-  const summary = objectField(queue, 'summary');
-  const actionableGaps = summary ? numberFieldValue(summary, 'actionable_gaps') : undefined;
-  const packetsEmitted = summary ? numberFieldValue(summary, 'packets_emitted') : undefined;
-  if (packets.length === 0) {
-    if (actionableGaps === 0 && packetsEmitted === 0) {
-      return {
-        ...base,
-        state: 'noAction',
-        actionableGaps,
-        packetsEmitted
-      };
-    }
-    return {
-      ...base,
-      state: 'malformed',
-      detail: 'empty actionable-gaps report must carry completed zero-count summary'
-    };
-  }
-
-  let reportOnlyGaps = 0;
-  let staticLimitOnlyGaps = 0;
-  let noActionGaps = 0;
-  let topActionable: Record<string, unknown> | undefined;
-  for (const packet of packets) {
-    if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
-      return {
-        ...base,
-        state: 'malformed',
-        detail: 'actionable-gaps packets must be objects'
-      };
-    }
-    const packetObject = packet as Record<string, unknown>;
-    const packetPaths = actionableGapQueuePacketPaths(packetObject);
-    if (packetPaths.some((packetPath) => !firstPrPathIsWorkspaceLocal(packetPath))) {
-      return {
-        ...base,
-        state: 'unsafePath',
-        detail: 'actionable-gaps packet path is outside the workspace'
-      };
-    }
-    const relatedVerifyIsBounded = actionableGapQueueRelatedVerifyIsBounded(packetObject);
-    for (const { command, role } of actionableGapQueuePacketCommands(packetObject)) {
-      if (
-        !actionableGapQueueCommandIsSafe(command, redirectRoots)
-        && !(role === 'verify' && relatedVerifyIsBounded)
-      ) {
-        return {
-          ...base,
-          state: 'unsafeCommand',
-          detail: 'actionable-gaps packet command payload is not safe for editor projection'
-        };
-      }
-    }
-    if (stringField(packetObject, 'gap_state') === 'actionable') {
-      const exclusions = packetObject.projection_exclusion_reasons;
-      if (
-        stringField(packetObject, 'repair_route_source') !== 'canonical_item.repair_route'
-        || !(stringField(packetObject, 'verify_command_source') === 'canonical_item.verify_command' || relatedVerifyIsBounded)
-        || packetObject.public_projection_eligible !== true
-        || !Array.isArray(exclusions)
-        || !exclusions.every(reason => typeof reason === 'string')
-        || exclusions.length > 0
-      ) {
-        return {
-          ...base, state: 'blocked',
-          detail: Array.isArray(exclusions) && exclusions.length > 0
-            && exclusions.every(reason => typeof reason === 'string')
-            ? `producer excluded packet from projection: ${exclusions.join(', ')}`
-            : 'producer did not mark every actionable packet safe for public projection'
-        };
-      }
-      if (!stringField(packetObject, 'canonical_gap_id')) {
-        return {
-          ...base,
-          state: 'blocked',
-          detail: 'actionable packet is missing canonical_gap_id'
-        };
-      }
-      if (!stringField(packetObject, 'verify_command') || !stringField(packetObject, 'receipt_command_or_path')) {
-        return {
-          ...base,
-          state: 'malformed',
-          detail: 'actionable packet is missing verify or receipt payload'
-        };
-      }
-      topActionable ??= packetObject;
-    } else if (packetIsStaticLimitOnly(packetObject)) {
-      staticLimitOnlyGaps += 1;
-    } else if (packetIsReportOnly(packetObject)) {
-      reportOnlyGaps += 1;
-    } else if (packetIsNoAction(packetObject)) {
-      noActionGaps += 1;
-    }
-  }
-
-  if (!topActionable) {
-    if (staticLimitOnlyGaps > 0) {
-      return {
-        ...base,
-        state: 'staticLimitOnly',
-        actionableGaps,
-        packetsEmitted,
-        reportOnlyGaps,
-        staticLimitOnlyGaps
-      };
-    }
-    if (reportOnlyGaps > 0) {
-      return {
-        ...base,
-        state: 'reportOnly',
-        actionableGaps,
-        packetsEmitted,
-        reportOnlyGaps,
-        staticLimitOnlyGaps
-      };
-    }
-    if (noActionGaps === packets.length) {
-      return {
-        ...base,
-        state: 'noAction',
-        actionableGaps,
-        packetsEmitted,
-        reportOnlyGaps,
-        staticLimitOnlyGaps
-      };
-    }
-    return {
-      ...base,
-      state: 'blocked',
-      detail: 'actionable-gaps report has no validated actionable packet'
-    };
-  }
-
-  const verifyCommand = stringField(topActionable, 'verify_command');
-  const receiptCommandOrPath = stringField(topActionable, 'receipt_command_or_path');
-  const canonicalGapId = stringField(topActionable, 'canonical_gap_id');
-  return {
-    ...base,
-    state: 'topActionableGap',
-    actionableGaps,
-    packetsEmitted,
-    reportOnlyGaps,
-    staticLimitOnlyGaps,
-    topRepair: stringField(topActionable, 'repair_kind'),
-    sourceFile: stringField(topActionable, 'source_file'),
-    evidenceClass: stringField(topActionable, 'evidence_class'),
-    actionability: stringField(topActionable, 'actionability'),
-    changedBehavior: stringField(topActionable, 'changed_behavior'),
-    missingDiscriminator: actionableGapPacketMissingDiscriminator(topActionable),
-    focusedProofIntent: actionableGapPacketFocusedProofIntent(topActionable),
-    why: stringField(topActionable, 'why'),
-    canonicalGapId,
-    seamId: stringField(topActionable, 'seam_id'),
-    findingId: stringField(topActionable, 'finding_id'),
-    language: actionableGapPacketLanguage(topActionable),
-    languageStatus: actionableGapPacketLanguageStatus(topActionable),
-    relatedTest: actionableGapPacketRelatedTest(topActionable),
-    targetTestType: stringField(topActionable, 'target_test_type'),
-    assertionShape: stringField(topActionable, 'assertion_shape'),
-    verifyCommand,
-    receiptCommandOrPath,
-    confidenceBasis: stringField(topActionable, 'confidence_basis')
-  };
-}
-
-function actionableGapPacketMissingDiscriminator(packet: Record<string, unknown>): string | undefined {
-  return stringField(packet, 'missing_discriminator')
-    ?? firstMissingDiscriminatorValue(packet)
-    ?? stringField(packet, 'candidate_value_or_observer')
-    ?? stringField(packet, 'assertion_shape');
-}
-
-function firstMissingDiscriminatorValue(packet: Record<string, unknown>): string | undefined {
-  const discriminators = packet.missing_discriminators;
-  if (!Array.isArray(discriminators)) {
-    return undefined;
-  }
-  const first = discriminators[0];
-  if (!first || typeof first !== 'object' || Array.isArray(first)) {
-    return undefined;
-  }
-  return stringField(first as Record<string, unknown>, 'value');
-}
-
-function actionableGapPacketFocusedProofIntent(packet: Record<string, unknown>): string | undefined {
-  return stringField(packet, 'focused_proof_intent')
-    ?? stringField(packet, 'recommended_repair')
-    ?? assertionShapeFocusedProofIntent(packet);
-}
-
-function assertionShapeFocusedProofIntent(packet: Record<string, unknown>): string | undefined {
-  const assertionShape = stringField(packet, 'assertion_shape');
-  return assertionShape ? `Add or strengthen \`${assertionShape}\`.` : undefined;
-}
-
 export async function readFirstPrPacketStatus(
   workspaceRoot: string,
   readFile: RiprClientRuntime['readFile']
@@ -5405,191 +4875,6 @@ export async function readFirstPrPacketStatus(
     detail: 'first-pr start-here packet missing; run ripr first-pr --root . for the current workspace'
   };
 }
-
-function staleFreshness(value: Record<string, unknown>): boolean {
-  const freshness = stringField(value, 'freshness');
-  if (freshness === 'stale') {
-    return true;
-  }
-  const editorContext = objectField(value, 'editor_context');
-  return editorContext ? stringField(editorContext, 'freshness') === 'stale' : false;
-}
-
-function actionableGapQueuePacketPaths(packet: Record<string, unknown>): string[] {
-  const observer = objectField(packet, 'related_test_or_observer');
-  const anchor = objectField(packet, 'primary_anchor');
-  const receiptPath = actionableGapQueueReceiptPath(packet);
-  return [
-    stringField(packet, 'source_file'),
-    stringField(packet, 'target_test'),
-    stringField(packet, 'target_file'),
-    anchor ? stringField(anchor, 'file') : undefined,
-    observer ? stringField(observer, 'file') : undefined,
-    observer ? stringField(observer, 'path') : undefined,
-    observer ? stringField(observer, 'related_test') : undefined,
-    observer ? stringField(observer, 'test') : undefined,
-    observer ? stringField(observer, 'target_file') : undefined,
-    receiptPath
-  ].filter((value): value is string => value !== undefined);
-}
-
-function actionableGapQueuePacketCommands(packet: Record<string, unknown>): Array<{
-  command: string; role: 'verify' | 'receipt';
-}> {
-  // Preserve raw bytes for the safety check; trimming first could hide a
-  // leading/trailing line break in a copied shell command.
-  const rawString = (field: string): string | undefined => {
-    const value = packet[field];
-    return typeof value === 'string' && value.trim() !== '' ? value : undefined;
-  };
-  const commands: Array<{ command: string; role: 'verify' | 'receipt' }> = [];
-  const verify = rawString('verify_command');
-  if (verify) {
-    commands.push({ command: verify, role: 'verify' });
-  }
-  const receipt = rawString('receipt_command_or_path');
-  if (receipt && looksLikeActionableQueueCommand(receipt)) {
-    commands.push({ command: receipt, role: 'receipt' });
-  }
-  return commands;
-}
-
-function actionableGapQueueReceiptPath(packet: Record<string, unknown>): string | undefined {
-  const receipt = stringField(packet, 'receipt_command_or_path');
-  return receipt && !looksLikeActionableQueueCommand(receipt) ? receipt : undefined;
-}
-
-function looksLikeActionableQueueCommand(value: string): boolean {
-  const normalized = value.trim();
-  return normalized.startsWith('cargo ') || normalized.startsWith('ripr ');
-}
-
-function packetIsStaticLimitOnly(packet: Record<string, unknown>): boolean {
-  return stringField(packet, 'gap_state') === 'static_limit_only'
-    || stringField(packet, 'actionability') === 'static_limit_only';
-}
-
-function packetIsReportOnly(packet: Record<string, unknown>): boolean {
-  return stringField(packet, 'gap_state') === 'report_only'
-    || stringField(packet, 'actionability') === 'report_only';
-}
-
-function packetIsNoAction(packet: Record<string, unknown>): boolean {
-  const state = stringField(packet, 'gap_state');
-  const actionability = stringField(packet, 'actionability');
-  return actionability === 'no_action'
-    || state === 'already_improved'
-    || state === 'already_observed'
-    || state === 'baseline_only'
-    || state === 'internal'
-    || state === 'internal_only'
-    || state === 'no_actionable_seam'
-    || state === 'not_policy_targeted'
-    || state === 'resolved'
-    || state === 'suppressed'
-    || state === 'acknowledged'
-    || state === 'waived';
-}
-
-function actionableGapPacketLanguage(packet: Record<string, unknown>): string | undefined {
-  const direct = stringField(packet, 'language');
-  if (direct) {
-    return direct;
-  }
-  return firstRawFindingString(packet, 'language');
-}
-
-function actionableGapPacketLanguageStatus(packet: Record<string, unknown>): string | undefined {
-  const direct = stringField(packet, 'language_status');
-  if (direct) {
-    return direct;
-  }
-  return firstRawFindingString(packet, 'language_status');
-}
-
-function actionableGapPacketRelatedTest(packet: Record<string, unknown>): string | undefined {
-  const observer = objectField(packet, 'related_test_or_observer');
-  return stringField(packet, 'target_test')
-    ?? (observer ? stringField(observer, 'related_test') : undefined)
-    ?? (observer ? stringField(observer, 'test') : undefined)
-    ?? (observer ? stringField(observer, 'file') : undefined);
-}
-
-function firstRawFindingString(packet: Record<string, unknown>, field: string): string | undefined {
-  const findings = packet['raw_findings'];
-  if (!Array.isArray(findings)) {
-    return undefined;
-  }
-  for (const finding of findings) {
-    if (finding && typeof finding === 'object' && !Array.isArray(finding)) {
-      const value = stringField(finding as Record<string, unknown>, field);
-      if (value) {
-        return value;
-      }
-    }
-  }
-  return undefined;
-}
-
-function actionableGapQueueCommandIsSafe(command: string, redirectRoots: readonly string[]): boolean {
-  const windowsQuoting = isWindowsHost();
-  if (hasUnsafeShellMetacharacter(command, windowsQuoting)) {
-    return false;
-  }
-  const normalized = command.trim().replace(/\s+/g, ' ');
-  // Decode the quoted words permitted by the existing passive safety grammar
-  // (single quotes, and the server's console double quotes on Windows),
-  // including quoted fragments of flags. This is display admission, not a
-  // shell evaluator or command-execution authority.
-  const words = (command.match(/(?:'[^']*'|"(?:[^"]|"")*"|[^\s'"])+/g) ?? [])
-    .map(word => word.replace(/'/g, '').replace(/""/g, '\0').replace(/"/g, '').replace(/\0/g, '"'));
-  const decoded = words.join(' ').replace(/\\/g, '/');
-  const broadSnapshot = decoded.includes('ripr agent verify')
-    && decoded.includes('--before') && decoded.includes('--after')
-    && decoded.includes('repo-exposure.json');
-  return normalized !== ''
-    && !broadSnapshot
-    && !testRunnerCommandLeavesScope(normalized)
-    && redirectStaysInWorkspace(normalized, redirectRoots, windowsQuoting)
-    && ACTIONABLE_QUEUE_SAFE_COMMAND_PREFIXES.some((prefix) =>
-      normalized === prefix || normalized.startsWith(`${prefix} `)
-    );
-}
-
-function actionableGapQueueRelatedVerifyIsBounded(packet: Record<string, unknown>): boolean {
-  if (stringField(packet, 'verify_command_source') !== 'related_test_or_observer.name') {
-    return false;
-  }
-  const related = objectField(packet, 'related_test_or_observer');
-  const file = related ? stringField(related, 'file') : undefined;
-  const name = related ? stringField(related, 'name') : undefined;
-  const command = packet.verify_command;
-  if (!file || !name || typeof command !== 'string' || hasUnsafeShellMetacharacter(command, isWindowsHost())) {
-    return false;
-  }
-  // RIPR-SPEC-0057's existing typed-target fallback: the projector derives
-  // exactly this package/filter pair from its related target. Do not broaden
-  // the command-prefix list to all Cargo tests or infer another proof route.
-  const target = file.replace(/\\/g, '/');
-  const packageName = target.startsWith('crates/') ? target.split('/')[1]
-    : target.startsWith('xtask/') ? 'xtask' : undefined;
-  return Boolean(packageName && /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(packageName)
-    && /^[A-Za-z0-9_][A-Za-z0-9_:-]*$/.test(name)
-    && command.trim() === `cargo test -p ${packageName} ${name}`);
-}
-
-const ACTIONABLE_QUEUE_SAFE_COMMAND_PREFIXES = [
-  'cargo xtask evidence-quality-audit',
-  'cargo xtask evidence-quality-scorecard',
-  'cargo xtask fixtures',
-  'cargo xtask goldens check',
-  'ripr agent verify',
-  'ripr agent receipt',
-  'ripr outcome',
-  'ripr first-pr',
-  'ripr start-here',
-  ...TEST_RUNNER_VERIFY_COMMAND_PREFIXES
-];
 
 async function readReceiptStatus(
   workspaceRoot: string,

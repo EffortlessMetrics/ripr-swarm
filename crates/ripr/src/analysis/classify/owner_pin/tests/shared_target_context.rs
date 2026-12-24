@@ -563,6 +563,7 @@ fn alternative_execution_ancestry_obeys_depth_and_cycle_bounds() -> Result<(), S
             declaration: "mod child;".to_string(),
             line: 1,
             requires_test: false,
+            block_level: false,
         };
         // A valid shallow route runs first; a bad alternative must still fail.
         let mut parents = BTreeMap::from([(

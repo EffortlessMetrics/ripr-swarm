@@ -936,6 +936,61 @@ fn fifo_first_pr_and_start_here_inputs_do_not_block() -> Result<(), String> {
     assert_no_panic(&ran, "doctor with a FIFO start-here.json")
 }
 
+/// #18897: a FIFO at `t/*.t` or `t2/*.t` blocked `ripr doctor` forever while
+/// scanning Perl test frameworks. Doctor must finish promptly and still name
+/// frameworks read from regular `.t` siblings.
+#[cfg(unix)]
+#[test]
+fn fifo_perl_test_files_do_not_block_doctor() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-perl-t")?;
+    let root = scratch.path.join("perl");
+    fs::create_dir_all(root.join("lib/Acme")).map_err(|e| format!("mkdir failed: {e}"))?;
+    fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|e| format!("write Calc.pm failed: {e}"))?;
+    for dir in ["t", "t2"] {
+        fs::create_dir_all(root.join(dir)).map_err(|e| format!("mkdir {dir} failed: {e}"))?;
+        plant_fifo(&root.join(dir).join("x.t"))?;
+    }
+    fs::write(
+        root.join("t/real.t"),
+        "use Test::More;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|e| format!("write t/real.t failed: {e}"))?;
+    fs::write(
+        root.join("t2/other.t"),
+        "use Test2::V0;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|e| format!("write t2/other.t failed: {e}"))?;
+    let root_arg = root
+        .to_str()
+        .ok_or_else(|| format!("non-UTF8 root path {}", root.display()))?;
+    let ran = ripr(&root, &["doctor", "--root", root_arg, "--json"], &[])?;
+    assert_no_panic(&ran, "doctor with FIFO Perl .t files")?;
+    let doc: serde_json::Value = serde_json::from_str(ran.stdout.trim())
+        .map_err(|e| format!("doctor --json stdout is not JSON: {e}\n{}", ran.stdout))?;
+    let frameworks = doc
+        .pointer("/perl_preview/frameworks")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("missing perl_preview.frameworks in:\n{}", ran.stdout))?;
+    let names: Vec<&str> = frameworks
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    if !names.contains(&"Test::More") {
+        return Err(format!(
+            "expected Test::More among perl frameworks, got {names:?}\n{}",
+            ran.stdout
+        ));
+    }
+    if !names.contains(&"Test2::V0") {
+        return Err(format!(
+            "expected Test2::V0 among perl frameworks, got {names:?}\n{}",
+            ran.stdout
+        ));
+    }
+    Ok(())
+}
+
 /// #17514: a workspace member whose `Cargo.toml` is a FIFO (or a link to one)
 /// must not block `ripr check` forever. Every reader that walks member
 /// manifests (module graph ancestors, package identity, facade and owner-pin
@@ -2374,6 +2429,47 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
     if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
         return Err(format!(
             "expected an exit-2 refusal naming the FIFO agent receipt verify JSON\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #19542 / #19239: more user-named reads moved to the refusing readers.
+/// `reports kani --input` reads a path the user names; a FIFO there blocked
+/// the read until a writer appeared. The run now ends with the refusal named.
+#[cfg(unix)]
+#[test]
+fn fifo_kani_input_is_refused() -> Result<(), String> {
+    let scratch = Scratch::new("fifokani")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let input = root.join("kani-native.json");
+    plant_fifo(&input)?;
+    let binding = root.join("kani-binding.json");
+    fs::write(&binding, "{}\n").map_err(|e| format!("write failed: {e}"))?;
+    let input_arg = input
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", input.display()))?;
+    let binding_arg = binding
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", binding.display()))?;
+    let ran = ripr(
+        &root,
+        &[
+            "reports",
+            "kani",
+            "--input",
+            input_arg,
+            "--binding",
+            binding_arg,
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo kani input")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO kani input\n{:?}\n{}",
             ran.code, ran.stderr
         ));
     }

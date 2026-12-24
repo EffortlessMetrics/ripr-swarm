@@ -1284,12 +1284,74 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "xo && ava",
         "tsc; uvu tests",
         "cat list | xargs uvu",
+        "uvu tests 'a|b'&&echo done",
+        "uvu tests \"unfinished|pattern",
+        "uvu -t 'a|b' # trailing file would be commented out",
+        "sh -c 'uvu && report'",
+        "NODE_ENV=test sh -c 'node --test'",
+        "env NODE_ENV=test sh -c 'node --test'",
+        "NODE_ENV=test bash -o pipefail -c 'uvu tests'",
+        "bash -O extglob -c 'uvu tests'",
+        "sh -c 'node --test'&&echo done",
+        "uvu tests;",
+        "/usr/bin/env -S 'sh -c uvu'",
+        "CI=1 cross-env NODE_ENV=test pnpm run test:unit",
+        "/bin/bash -e -c 'uvu && report'",
+        // A wrapper runs the inline shell program; the file becomes `$0`.
+        "exec sh -c 'tap && echo done'",
+        "command sh -c 'tap && echo done'",
+        "nohup bash -c 'tap'",
+        "exec -a name tap",
+        // A line continuation joins `sh` and its `-c`.
+        "sh \\\n-c 'tap && echo done'",
+        "sh \\\r\n-c 'tap && echo done'",
+        // A background `&` and `&&` still separate commands.
+        "tap & echo done",
+        "tap 2>&1 && echo done",
+        "tap 2>&1 | tee out",
     ] {
         assert!(test_script_cannot_forward_file(script), "{script}");
     }
-    for script in ["uvu tests", "tap", "node --test", "c8 uvu tests", ""] {
+    for script in [
+        "uvu tests",
+        "tap",
+        "node --test",
+        "c8 uvu tests",
+        "",
+        "jest -t 'a|b'",
+        "CI=1 NODE_ENV='test mode' node runner.cjs -t 'a|b'",
+        "env NODE_ENV=test node runner.cjs",
+        r#"uvu -t "a;b&&c""#,
+        r"uvu -t a\|b",
+        // A redirection keeps one command; the appended file reaches it.
+        "tap 2>&1",
+        "tap 0<&0",
+        "uvu tests >out 2>&1",
+        "mocha &>out.log",
+        "exec tap",
+        "command tap --bail",
+        "uvu \\\ntests",
+    ] {
         assert!(!test_script_cannot_forward_file(script), "{script}");
     }
+}
+
+#[test]
+fn an_inline_shell_program_is_not_a_framework_signal() {
+    for script in [
+        "NODE_ENV=test sh -c 'node --test'",
+        "env CI=1 bash -ec 'jest'",
+        "bash -o pipefail -c 'node --test'",
+        "xo && sh -c 'node --test'",
+        "xo&&env CI=1 bash -c 'jest'",
+        "xo # node --test",
+        "env -S 'sh -c vitest'",
+    ] {
+        let pkg = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
+        assert_eq!(detect_framework(&pkg), None, "{script}");
+    }
+    let direct = r#"{"scripts":{"test":"env CI=1 node --test"}}"#;
+    assert_eq!(detect_framework(direct), Some(TsFramework::NodeTest));
 }
 
 #[test]
@@ -1304,6 +1366,10 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "group('pads', () => {",
         "run('pads', () => {",
         "run.it('pads', () => {",
+        // A multi-byte character before the callee is a delimiter, not a
+        // slice point inside it.
+        "\u{a0}test('pads', () => {",
+        "\u{3000}\u{a0}spec('pads', () => {",
     ] {
         assert!(node_test_registration_line(line, &bindings), "{line}");
     }
@@ -1311,6 +1377,7 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "mock('pads')",
         "suite('pads', () => {",
         "check('pads', () => {",
+        "\u{a0}check('pads', () => {",
         "no call",
     ] {
         assert!(!node_test_registration_line(line, &bindings), "{line}");
@@ -1326,6 +1393,112 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "nodeCheck('x', () => {",
         &incidental
     ));
+}
+
+#[test]
+fn node_test_registration_reads_a_multiline_import() {
+    // #19946: the import clause may span lines; the binding is still `test`.
+    let bindings = node_test_registration_bindings(
+        "import {\n  test,\n} from 'node:test';\ntest('pads', () => {});\n",
+    );
+    assert!(node_test_registration_line(
+        "test('pads', () => {",
+        &bindings
+    ));
+    let aliased = node_test_registration_bindings(
+        "import {\n  test as check,\n  describe,\n} from 'node:test';\n",
+    );
+    assert!(node_test_registration_line(
+        "check('pads', () => {",
+        &aliased
+    ));
+    assert!(node_test_registration_line(
+        "describe('pads', () => {",
+        &aliased
+    ));
+    assert!(!node_test_registration_line(
+        "test('pads', () => {",
+        &aliased
+    ));
+}
+
+#[test]
+fn unbound_registration_call_withholds_the_direct_command() {
+    // #19946: an imported `test` plus a bare harness-global `describe.skip`
+    // is not runnable under a bare `node --test`.
+    let mixed = "import { test } from 'node:test';\ntest('pads', () => {});\ndescribe.skip('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(mixed);
+    assert!(has_unbound_registration_call(mixed, &bindings));
+    let bound = "import { test, describe } from 'node:test';\ntest('pads', () => {});\ndescribe.skip('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(bound);
+    assert!(!has_unbound_registration_call(bound, &bindings));
+    let elsewhere = "import { test } from 'node:test';\nimport { describe } from 'vitest';\ntest('pads', () => {});\ndescribe('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(elsewhere);
+    assert!(!has_unbound_registration_call(elsewhere, &bindings));
+}
+
+#[test]
+fn node_test_registration_reads_semicolonless_imports() {
+    // The retained `javascript_awaited_registration` consumer: no semicolons,
+    // and the binding belongs to the import that names `node:test`.
+    let awaited = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { nanoid } from '../non-secure/index.js'\n\nawait test('default id length', () => {\n  assert.strictEqual(nanoid().length, 21)\n})\n";
+    let bindings = node_test_registration_bindings(awaited);
+    assert_eq!(bindings, vec!["test".to_string()]);
+    assert!(node_test_registration_line(
+        "await test('default id length', () => {",
+        &bindings
+    ));
+    assert!(!has_unbound_registration_call(awaited, &bindings));
+
+    // The same consumer with a multi-line clause, and with a comment in it.
+    let multiline = "import assert from 'node:assert/strict'\nimport {\n  test, // the runner (Node)\n  it as check\n} from 'node:test'\nimport { nanoid } from '../non-secure/index.js'\n";
+    assert_eq!(
+        node_test_registration_bindings(multiline),
+        vec!["test".to_string(), "check".to_string()]
+    );
+
+    // A semicolonless harness global beside the import is still refused.
+    let mixed = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\n\nawait test('pads', () => {})\ndescribe.skip('suite', () => {})\n";
+    let bindings = node_test_registration_bindings(mixed);
+    assert_eq!(bindings, vec!["test".to_string()]);
+    assert!(has_unbound_registration_call(mixed, &bindings));
+
+    // CommonJS, inside a function body and beside another require.
+    let required = "const assert = require('node:assert')\nfunction load() {\n  const { it } = require('node:test')\n  return it\n}\nconst {\n  test,\n  describe: group\n} = require('node:test')\n";
+    assert_eq!(
+        node_test_registration_bindings(required),
+        vec!["it".to_string(), "test".to_string(), "group".to_string()]
+    );
+}
+
+#[test]
+fn only_a_binding_supplies_a_registration_name() {
+    // A name on the value side, or renamed away, leaves the call unbound.
+    for (text, unbound) in [
+        ("const group = describe('suite', () => {})\n", true),
+        (
+            "import { describe as group } from 'vitest'\ndescribe('suite', () => {})\n",
+            true,
+        ),
+        (
+            "import { describe } from 'vitest'\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "const { describe } = require('mocha')\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "export function describe(name, run) {\n  run()\n}\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "function register(describe) {\n  describe('suite', () => {})\n}\n",
+            false,
+        ),
+    ] {
+        assert_eq!(has_unbound_registration_call(text, &[]), unbound, "{text}");
+    }
 }
 
 #[test]
@@ -1631,4 +1804,48 @@ fn a_package_config_file_names_its_own_framework() {
     assert_eq!(discovery.own_config_framework, Some(TsFramework::Vitest));
     assert_eq!(discovery.own_manifest_framework, None);
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn monorepo_workspace_root_reads_nested_manifests_against_repo_root_overlay() -> Result<(), String>
+{
+    use std::sync::Arc;
+
+    let root = unique_test_dir("overlay-ws-root");
+    let _ = fs::create_dir_all(root.join("packages/a/tests"));
+    // Dirty worktree root manifest omits the monorepo marker.
+    let _ = fs::write(root.join("package.json"), r#"{"name":"ws","private":true}"#);
+    let _ = fs::write(root.join("package-lock.json"), "{}");
+    let leaf = r#"{"name":"a","devDependencies":{"vitest":"^3.0.0"}}"#;
+    let _ = fs::write(root.join("packages/a/package.json"), leaf);
+    let _ = fs::write(
+        root.join("packages/a/tests/x.test.ts"),
+        "test('x', () => {})\n",
+    );
+
+    let head_root = r#"{"name":"ws","private":true,"workspaces":["packages/*"]}"#;
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        vec![
+            ("package.json", Some(head_root.as_bytes())),
+            ("packages/a/package.json", Some(leaf.as_bytes())),
+        ],
+    );
+    let discovery =
+        crate::analysis::committed_source::with_overlay(Some(Arc::new(overlay)), || {
+            resolve_package_discovery(&root.join("packages/a/tests/x.test.ts"), &root)
+        });
+
+    assert_eq!(
+        discovery.workspace_root.as_deref(),
+        Some(std::path::Path::new(".")),
+        "workspace root must be the repo root from committed root package.json"
+    );
+    assert_ne!(
+        discovery.workspace_root.as_deref(),
+        Some(std::path::Path::new("packages/a")),
+        "must not treat the leaf package as the monorepo root from a mis-stripped overlay lookup"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
 }

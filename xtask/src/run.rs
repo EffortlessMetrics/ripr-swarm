@@ -663,16 +663,19 @@ pub(crate) fn capture_output_with_timeout_typed(
     error_context: &str,
 ) -> Result<TimedOutput, TimedCaptureError> {
     capture_output_sampled_owned(
-        program,
-        args,
-        None,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd: None,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&Some(timeout)),
         CaptureMode::Platform {
             sample_rss: false,
             require_complete_output: true,
         },
-        error_context,
+        &[],
     )
     .map(|(output, _)| output)
 }
@@ -691,13 +694,57 @@ pub(crate) fn capture_output_measured(
 ) -> Result<MeasuredOutput, String> {
     let deadline = Some(timeout);
     let (output, peak_rss_bytes) = capture_output_sampled(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         true,
-        error_context,
+        &[],
+    )?;
+    Ok(MeasuredOutput {
+        output,
+        peak_rss_bytes,
+    })
+}
+
+/// `capture_output_measured` that also replays the child's progress lines on
+/// this process's stderr as they arrive, while still returning both captured
+/// streams complete.
+///
+/// A child terminated by an *outer* deadline never gets to return, so the
+/// captured diagnostic it would have printed is lost. A child that names its
+/// phase on stderr keeps that attribution only if the lines pass through live.
+/// Only lines beginning with one of `forwarded_prefixes` are replayed: the
+/// caller decides what may be duplicated into the parent's log, and
+/// test-harness rows must stay out of it.
+///
+/// Its only caller is the isolated policy facade, which exists on Windows.
+#[cfg(all(test, windows))]
+pub(crate) fn capture_output_measured_forwarding(
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    error_context: &str,
+    forwarded_prefixes: &[&str],
+) -> Result<MeasuredOutput, String> {
+    let deadline = Some(timeout);
+    let (output, peak_rss_bytes) = capture_output_sampled(
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
+        &mut CaptureDeadline::FromStart(&deadline),
+        true,
+        forwarded_prefixes,
     )?;
     Ok(MeasuredOutput {
         output,
@@ -789,8 +836,18 @@ pub(crate) fn capture_output_measured_after_readiness(
     error_context: &str,
 ) -> Result<(MeasuredOutput, Option<Duration>), String> {
     let mut deadline = CaptureDeadline::AfterReadiness(deadline);
-    let (output, peak_rss_bytes) =
-        capture_output_sampled(program, args, cwd, envs, &mut deadline, true, error_context)?;
+    let (output, peak_rss_bytes) = capture_output_sampled(
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
+        &mut deadline,
+        true,
+        &[],
+    )?;
     let elapsed_at_abort = match deadline {
         CaptureDeadline::AfterReadiness(phase) => phase.elapsed_at_abort,
         CaptureDeadline::FromStart(_) => None,
@@ -835,37 +892,43 @@ fn capture_output_with_deadline(
     error_context: &str,
 ) -> Result<TimedOutput, String> {
     capture_output_sampled(
-        program,
-        args,
-        None,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd: None,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         false,
-        error_context,
+        &[],
     )
     .map(|(output, _)| output)
 }
 
+/// Launch and diagnostic inputs shared by the sampled capture entry points.
+struct SampledCaptureRequest<'a> {
+    program: &'a str,
+    args: &'a [String],
+    cwd: Option<&'a Path>,
+    envs: &'a [(&'a str, &'a str)],
+    error_context: &'a str,
+}
+
 fn capture_output_sampled(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    envs: &[(&str, &str)],
+    request: SampledCaptureRequest<'_>,
     deadline: &mut CaptureDeadline<'_>,
     sample_rss: bool,
-    error_context: &str,
+    forwarded_prefixes: &[&str],
 ) -> Result<(TimedOutput, Option<u64>), String> {
     capture_output_sampled_owned(
-        program,
-        args,
-        cwd,
-        envs,
+        request,
         deadline,
         CaptureMode::Platform {
             sample_rss,
             require_complete_output: false,
         },
-        error_context,
+        forwarded_prefixes,
     )
     .map_err(TimedCaptureError::into_message)
 }
@@ -883,13 +946,16 @@ pub(crate) fn capture_isolated_test(
     error_context: &str,
 ) -> Result<MeasuredOutput, String> {
     let (output, peak_rss_bytes) = capture_output_sampled_owned(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&Some(timeout)),
         CaptureMode::TestSession,
-        error_context,
+        &[],
     )
     .map_err(TimedCaptureError::into_message)?;
     Ok(MeasuredOutput {
@@ -909,14 +975,18 @@ enum CaptureMode {
 }
 
 fn capture_output_sampled_owned(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    envs: &[(&str, &str)],
+    request: SampledCaptureRequest<'_>,
     deadline: &mut CaptureDeadline<'_>,
     mode: CaptureMode,
-    error_context: &str,
+    forwarded_prefixes: &[&str],
 ) -> Result<(TimedOutput, Option<u64>), TimedCaptureError> {
+    let SampledCaptureRequest {
+        program,
+        args,
+        cwd,
+        envs,
+        error_context,
+    } = request;
     let started = Instant::now();
     let (sample_rss, isolated_test, require_complete_output) = match mode {
         CaptureMode::Platform {
@@ -972,8 +1042,10 @@ fn capture_output_sampled_owned(
     let (stdout_handle, stdout_rx) = spawn_stream_reader_channel(stdout);
     let (stderr_handle, stderr_rx) = if echo_latency_trace {
         spawn_latency_stream_reader_channel(stderr)
-    } else {
+    } else if forwarded_prefixes.is_empty() {
         spawn_stream_reader_channel(stderr)
+    } else {
+        spawn_forwarding_stream_reader_channel(stderr, forwarded_prefixes)
     };
 
     #[cfg(all(test, target_os = "linux"))]
@@ -1074,6 +1146,7 @@ pub(crate) fn capture_bytes_in_dir_with_timeout(
         ByteCaptureEnvironment::Inherited { envs, env_remove },
         (timeout, None),
         error_context,
+        None,
     )
 }
 
@@ -1099,6 +1172,7 @@ pub(crate) fn capture_bytes_in_dir_with_input_timeout(
         },
         (timeout, None),
         error_context,
+        None,
     )
 }
 
@@ -1129,6 +1203,7 @@ pub(crate) fn capture_bytes_in_dir_with_budget(
         },
         (budget.timeout, Some(budget)),
         error_context,
+        None,
     )
 }
 
@@ -1150,6 +1225,7 @@ pub(crate) fn capture_bytes_in_dir_with_env_budget(
         ByteCaptureEnvironment::Inherited { envs, env_remove },
         (budget.timeout, Some(budget)),
         error_context,
+        None,
     )
 }
 
@@ -1171,6 +1247,7 @@ pub(crate) fn capture_bytes_in_dir_with_input_env_budget(
         ByteCaptureEnvironment::Inherited { envs, env_remove },
         (budget.timeout, Some(budget)),
         error_context,
+        None,
     )
 }
 
@@ -1192,6 +1269,35 @@ pub(crate) fn capture_bytes_in_dir_with_input_clean_env_budget(
         ByteCaptureEnvironment::Cleared { envs },
         (budget.timeout, Some(budget)),
         error_context,
+        None,
+    )
+}
+
+/// `capture_bytes_in_dir_with_input_env_budget` for a JSON-RPC stdio
+/// session: stdin stays open until the child has written `responses` lines
+/// that carry a JSON-RPC `id`, then closes. A server that cancels running work
+/// on stdin EOF (`ripr mcp --stdio`, #18022) therefore answers a whole scripted
+/// batch. If the child never answers them all, the deadline kill closes stdout
+/// and stdin is closed then.
+pub(crate) fn capture_bytes_in_dir_with_input_env_budget_until_responses(
+    program: &Path,
+    args: &[String],
+    source: (&Path, &[u8]),
+    envs: (&[(&str, &str)], &[&str]),
+    budget: ByteCaptureBudget,
+    responses: usize,
+    error_context: &str,
+) -> Result<TimedBytesOutput, String> {
+    let (envs, env_remove) = envs;
+    let (cwd, input) = source;
+    capture_bytes_with_input(
+        program,
+        args,
+        (cwd, Some(input)),
+        ByteCaptureEnvironment::Inherited { envs, env_remove },
+        (budget.timeout, Some(budget)),
+        error_context,
+        Some(responses),
     )
 }
 
@@ -1212,6 +1318,7 @@ fn capture_bytes_with_input(
     environment: ByteCaptureEnvironment<'_>,
     deadline: (Duration, Option<ByteCaptureBudget>),
     error_context: &str,
+    hold_stdin_until_responses: Option<usize>,
 ) -> Result<TimedBytesOutput, String> {
     let (cwd, input) = source;
     let (timeout, budget) = deadline;
@@ -1250,6 +1357,19 @@ fn capture_bytes_with_input(
         .stderr_pipe()
         .take()
         .ok_or_else(|| format!("failed to capture stderr for {error_context}"))?;
+    // The release signal fires once the child has answered enough requests,
+    // or is dropped when stdout ends (exit or deadline kill).
+    let (stdout, stdin_release) = match hold_stdin_until_responses {
+        Some(responses) => {
+            let (release, released) = mpsc::channel();
+            (
+                Box::new(ResponseCountingReader::new(stdout, responses, release))
+                    as Box<dyn Read + Send>,
+                Some(released),
+            )
+        }
+        None => (Box::new(stdout) as Box<dyn Read + Send>, None),
+    };
     let (stdout_handle, stdout_rx) =
         spawn_byte_reader_channel(stdout, budget.map(|v| ("stdout", v.stdout_bytes)));
     let (stderr_handle, stderr_rx) =
@@ -1266,7 +1386,14 @@ fn capture_bytes_with_input(
         let _input_writer = thread::Builder::new()
             .name("bounded-process-stdin".to_string())
             .spawn(move || {
-                let result = stdin.write_all(&bytes);
+                let result = stdin.write_all(&bytes).and_then(|()| stdin.flush());
+                if result.is_ok()
+                    && let Some(released) = stdin_release
+                {
+                    // Either the answers arrived or stdout closed; both end
+                    // the hold.
+                    let _ = released.recv();
+                }
                 drop(stdin);
                 let _ = sender.send(result);
             })
@@ -2083,6 +2210,22 @@ fn read_stream_with_latency_progress<T: Read>(stream: T) -> Result<String, Strin
 }
 
 fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<String, String> {
+    read_stream_forwarding_limited(stream, limit, LATENCY_PROGRESS_PREFIXES)
+}
+
+/// The latency protocol's own lines, replayed while the capture is still open.
+const LATENCY_PROGRESS_PREFIXES: &[&str] = &["ripr_repo_exposure_latency "];
+
+/// Read a stream line by line, replaying the lines whose prefix names live
+/// progress on this process's stderr, and return the whole stream.
+///
+/// The replay is a diagnostic copy: the returned text keeps every line, so a
+/// caller's captured output is unchanged whether or not anything matched.
+fn read_stream_forwarding_limited<T: Read, P: AsRef<str>>(
+    stream: T,
+    limit: usize,
+    forwarded_prefixes: &[P],
+) -> Result<String, String> {
     let mut reader = BufReader::new(stream);
     let mut out = String::new();
     let mut line = String::new();
@@ -2094,7 +2237,7 @@ fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<Strin
         if bytes == 0 {
             break;
         }
-        if line.starts_with("ripr_repo_exposure_latency ") {
+        if is_forwarded_progress_line(&line, forwarded_prefixes) {
             eprint!("{line}");
         }
         if out.len().saturating_add(line.len()) > limit {
@@ -2105,6 +2248,13 @@ fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<Strin
         out.push_str(&line);
     }
     Ok(out)
+}
+
+fn is_forwarded_progress_line<P: AsRef<str>>(line: &str, forwarded_prefixes: &[P]) -> bool {
+    forwarded_prefixes.iter().any(|prefix| {
+        let prefix: &str = prefix.as_ref();
+        line.starts_with(prefix)
+    })
 }
 
 /// Spawn a stream reader that delivers its result over a channel rather than
@@ -2125,6 +2275,76 @@ fn spawn_stream_reader_channel<T: Read + Send + 'static>(
         let _ = tx.send(result);
     });
     (handle, rx)
+}
+
+/// Passes a child's stdout through unchanged while counting complete lines
+/// that parse as a JSON object with an `id` (JSON-RPC responses; server
+/// notifications carry none). Sends one release once `wanted` are seen.
+struct ResponseCountingReader<R> {
+    inner: R,
+    wanted: usize,
+    seen: usize,
+    line: Vec<u8>,
+    release: Option<mpsc::Sender<()>>,
+}
+
+impl<R> ResponseCountingReader<R> {
+    fn new(inner: R, wanted: usize, release: mpsc::Sender<()>) -> Self {
+        let mut reader = Self {
+            inner,
+            wanted,
+            seen: 0,
+            line: Vec::new(),
+            release: Some(release),
+        };
+        reader.release_if_done();
+        reader
+    }
+
+    fn release_if_done(&mut self) {
+        if self.seen >= self.wanted
+            && let Some(release) = self.release.take()
+        {
+            let _ = release.send(());
+        }
+    }
+
+    fn observe(&mut self, bytes: &[u8]) {
+        if self.release.is_none() {
+            return;
+        }
+        for byte in bytes {
+            if *byte == b'\n' {
+                let is_response = serde_json::from_slice::<serde_json::Value>(&self.line)
+                    .ok()
+                    .is_some_and(|value| {
+                        // A server-to-client request also carries an id; only
+                        // a frame without a method answers one of ours.
+                        value.get("id").is_some() && value.get("method").is_none()
+                    });
+                self.line.clear();
+                if is_response {
+                    self.seen += 1;
+                    self.release_if_done();
+                    if self.release.is_none() {
+                        return;
+                    }
+                }
+            } else {
+                self.line.push(*byte);
+            }
+        }
+    }
+}
+
+impl<R: Read> Read for ResponseCountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        if let Some(bytes) = buf.get(..read) {
+            self.observe(bytes);
+        }
+        Ok(read)
+    }
 }
 
 fn spawn_byte_reader_channel<T: Read + Send + 'static>(
@@ -2155,6 +2375,29 @@ fn spawn_latency_stream_reader_channel<T: Read + Send + 'static>(
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
         let result = read_stream_with_latency_progress(stream);
+        let _ = tx.send(result);
+    });
+    (handle, rx)
+}
+
+/// Spawn a stream reader that replays the lines whose prefix names live
+/// progress and still hands the whole stream back over its channel. The
+/// prefixes are owned by the thread, so a caller passes the lines it wants to
+/// see while its child is still running.
+fn spawn_forwarding_stream_reader_channel<T: Read + Send + 'static>(
+    stream: T,
+    forwarded_prefixes: &[&str],
+) -> (
+    thread::JoinHandle<()>,
+    mpsc::Receiver<Result<String, String>>,
+) {
+    let forwarded: Vec<String> = forwarded_prefixes
+        .iter()
+        .map(|prefix| (*prefix).to_string())
+        .collect();
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let result = read_stream_forwarding_limited(stream, UNBUDGETED_OUTPUT_BYTES, &forwarded);
         let _ = tx.send(result);
     });
     (handle, rx)
@@ -2284,6 +2527,45 @@ mod tests {
             assert_eq!(ordinary(None), super::Duration::from_millis(millis));
             assert_eq!(measured(None), super::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_response_counting_reader_releases_after_the_wanted_responses() -> Result<(), String> {
+        let stream = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"roots/list\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}\r\n",
+        );
+        // A notification carries no id and a server request carries a
+        // method, so neither counts toward the hold. A CRLF line still
+        // parses: JSON treats the carriage return as whitespace.
+        let (release, released) = super::mpsc::channel();
+        let mut reader =
+            super::ResponseCountingReader::new(Cursor::new(stream.as_bytes()), 3, release);
+        let mut out = Vec::new();
+        reader
+            .read_to_end(&mut out)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(out, stream.as_bytes());
+        assert!(released.try_recv().is_err());
+        drop(reader);
+        // Stdout closing drops the sender: the writer's wait ends.
+        assert!(released.recv().is_err());
+
+        let (release, released) = super::mpsc::channel();
+        let mut reader =
+            super::ResponseCountingReader::new(Cursor::new(stream.as_bytes()), 2, release);
+        reader
+            .read_to_end(&mut Vec::new())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(released.try_recv(), Ok(()));
+
+        // Nothing to wait for releases at once.
+        let (release, released) = super::mpsc::channel();
+        let _reader = super::ResponseCountingReader::new(Cursor::new(&b""[..]), 0, release);
+        assert_eq!(released.try_recv(), Ok(()));
+        Ok(())
     }
 
     #[test]
@@ -3306,6 +3588,45 @@ if [ "$RIPR_CAPTURE_WAIT" = yes ]; then wait; fi
         let stderr = "first\nripr_repo_exposure_latency phase=evidence_for_seams status=start duration_ms=0\nlast\n";
         let captured = read_stream_with_latency_progress(Cursor::new(stderr.as_bytes()))?;
         assert_eq!(captured, stderr);
+        Ok(())
+    }
+
+    /// #5044: the facade parent replays its child's phase lines while the child
+    /// runs, and must not replay the child's libtest rows — a duplicated
+    /// `test <name> ... ok` row would read as a second observation.
+    #[test]
+    fn forwarded_progress_reader_replays_only_the_named_prefixes() -> Result<(), String> {
+        const PREFIXES: &[&str] = &[
+            "policy facade phase: ",
+            "policy cargo child start: ",
+            "policy cargo child done after ",
+        ];
+        let stderr = "policy facade phase: check_file_policy\nrunning 1 test\ntest tests::policy_checker_facade_runs_current_repo_checks ... ok\npolicy cargo child start: test-valued covered_by build: cargo test --no-run\npolicy cargo child done after 312s: test-valued covered_by build: cargo test --no-run\n";
+        let captured =
+            super::read_stream_forwarding_limited(Cursor::new(stderr.as_bytes()), 4096, PREFIXES)?;
+        assert_eq!(
+            captured, stderr,
+            "forwarding must not change what is captured"
+        );
+        assert!(super::is_forwarded_progress_line(
+            "policy facade phase: check_file_policy\n",
+            PREFIXES
+        ));
+        assert!(super::is_forwarded_progress_line(
+            "policy cargo child done after 312s: test-valued covered_by build: cargo test --no-run\n",
+            PREFIXES
+        ));
+        assert!(!super::is_forwarded_progress_line(
+            "running 1 test\n",
+            PREFIXES
+        ));
+        assert!(!super::is_forwarded_progress_line(
+            &format!(
+                "test {} ... ok\n",
+                "tests::policy_checker_facade_runs_current_repo_checks"
+            ),
+            PREFIXES
+        ));
         Ok(())
     }
 

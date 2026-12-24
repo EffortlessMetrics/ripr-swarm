@@ -278,6 +278,36 @@ can only hint that a caller "may lead here" without changing anything.
   competes for every type path (#18921). Known limit: the qualifier is
   matched by name, so a module or renamed import spelled exactly like a
   sibling's self type (`mod Foo` beside `impl Foo`) is read as that type.
+  A same-named definition in a plain integration-test target (a file under
+  `tests/` of a package that compiles every file in place) is another
+  entity, not a second candidate: that target is its own crate, so its
+  helper `comparator` cannot be the private `fn comparator` of `src/`, and
+  a production caller cannot name it. When exactly one definition remains
+  outside such targets and it is private to its crate, chain resolution
+  treats the name as unique (#18829), and that one definition is the
+  chain's callee at every by-name lookup on the chain path (caller
+  discovery, the member-package check, call-site binding): index order is
+  file order, so a first match could be a member package's test helper
+  (`crates/support/tests/api.rs` sorts before `src/lib.rs`), whose own
+  tests must never be related to the production function. The admission
+  holds for that definition only: a chain whose caller is the test target's
+  same-named function does not climb above it by name, so the production
+  function's callers are never placed above a hop they do not reach. A `pub`
+  definition, two production definitions, or an unreadable placement keep
+  the refusal. The refusal
+  names its definitions as `path:line` (ordered by path then numeric line,
+  forward slashes, at most five listed then `and N more`) and its next step
+  asks for a full path call or a rename of one same-named function, not a
+  disambiguation the user cannot perform. A test file mounted into the
+  production crate by `#[path]` or `include!`, and a helper under `src/`,
+  are not separate targets and keep the refusal. For the issue's shape, once
+  the false name clash is removed the finding reads `no_static_path` with the
+  named limit `rust_integration_public_api_path_unresolved` (a test may reach
+  this change through a call path ripr does not trace), the same class the
+  analyzer already gives this shape when no test helper shares the name; it
+  is advisory and does not offer a repair start. The relation and row
+  transfer rules above are unchanged; the finding lands on the class the
+  remaining evidence supports.
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
@@ -749,8 +779,10 @@ close that gap, both reach-only and both fail-closed:
 - **Module-qualified hop.** A hop whose caller spells the call
   `<qualifier>::<callee>(..)` binds when the callee is the one function of its
   name, a module-level `fn` with a body, caller and callee both items of the
-  root package's library (composing under `src/lib.rs`, no `#[path]` remap,
-  every module segment declared once), the caller mentions the name exactly
+  same package's library (composing under that package's `src/lib.rs` — the
+  root package's or a workspace member's, #20001 — no `#[path]` remap,
+  every module segment declared exactly once in that package; a same-named
+  module in another member neither satisfies nor ambiguates the path), the caller mentions the name exactly
   once, and the qualifier (`crate::`, `self::`, `super::` or a child module of
   the caller's module; no import, crate alias, type alias, generic parameter,
   local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. Anything else keeps the
@@ -789,7 +821,7 @@ close that gap, both reach-only and both fail-closed:
 
 The receiver name must resolve through the shared call-identity authority to
 one nongeneric declared struct, enum or union in the method impl's own module. The
-root-package library declaration path and the test's import must be established;
+own-package library declaration path and the test's import must be established;
 foreign unrenamed imports, sibling namesakes, aliases, generic self types and
 unreadable or generated bindings decline. Qualified type references and
 constructor calls in the test decline even beside a genuine unused import.
@@ -799,9 +831,209 @@ value rather than a reference pattern. The inherent method must take `&self`;
 the shared owner-pin prelude-method veto also applies. Visible imports must name
 unique unconditional data declarations in the owner's module, without competing
 declarations or imports. Source attributes must satisfy the shared source-item
-preservation rule (with the built-in `#[test]` admitted); unsupported attributes,
-including derives, remain outside this narrow route. Foreign, renamed (including
-`as _`), glob and unresolved imports, and local trait declarations, decline.
+preservation rule (with the built-in `#[test]` admitted) widened by the entry
+allow-list (#19134). The widened list admits, wherever the attribute sits, a
+derive whose every path is a std builtin (`Clone`, `Copy`, `Debug`, `Default`,
+`PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash`, bare or `core::`/`std::`
+qualified), and the built-in attributes `non_exhaustive`, `track_caller`,
+`repr(..)`, `inline`, `cold`, `must_use` and `automatically_derived`. These are
+read as item-preserving by name, so the names must be the compiler's own:
+
+- A built-in attribute needs no binding check. rustc rejects a use of one
+  beside a same-named macro in scope (E0659), so a crate that compiles reads
+  `#[inline]` as the built-in.
+- `derive` and the derivable trait names are prelude macros that an import can
+  rebind to a procedural macro, which may emit a trait carrying the entry
+  method. A derive is admitted only when no indexed file binds `derive`, one of
+  the nine trait names or the path roots `std` and `core` to anything this scan
+  cannot show is std's own item: a `use` leaf that binds one of those names
+  unless it is the unrenamed std item itself (`use std::fmt::Debug;`,
+  `use core::hash::{Hash, Hasher};`), an `extern crate` that binds one or
+  renames a crate to `std`/`core`, a `mod std` or `mod core`, a
+  `#[macro_use] extern crate` (also under `cfg_attr`) of a crate other than
+  `std` and `core`, or a `Cargo.toml` above an indexed file that keys a
+  dependency as `std` or `core` (`core = { package = ".." }`). A `use` whose
+  path holds anything but plain ASCII identifiers (a comment between its
+  tokens, a non-ASCII segment) counts as such a binding, because the scan
+  cannot say what it binds. This derive scan covers every indexed file,
+  including benches, examples and other tests that could not reach the
+  deriving crate; that is wider than needed and only ever declines. (The
+  macro scans under "Other targets" below are separate and are narrowed.)
+  A nearest manifest that cannot be read or parsed decides nothing here. The deriving file must
+  also hold no glob import rooted outside `std`, `core`, `crate`, `self` and
+  `super`, and a `crate`/`self`/`super` glob in it is admitted only while no
+  indexed file holds a foreign glob it could relay. A file with no syntax
+  tree, or an index with no workspace root to read manifests from, declines.
+  A derive spelled with a leading `::`, or spelled or imported through
+  `alloc::`, declines.
+  Named limit, shared with the assertion-root reading this manifest check
+  reuses: a dependency keyed under another name whose library target is itself
+  named `core` or `std` is not seen.
+
+Custom derives, any unknown (proc-macro) attribute, a `cfg_attr` introducing
+anything outside the list, `path` and `macro_use` still decline. A plain `cfg`
+declines except directly on an out-of-line module declaration
+(`#[cfg(feature = "serde")] mod serde;`): compiled or not, that module is
+another file, it cannot define the entry type's inherent method a second time,
+and a trait it declares reaches a call only through an import the test file's
+own checks read. A `cfg` on an inline module, on any other item, or as an inner
+attribute declines. An ancestor `cfg_attr` of the declaration (for example
+`#![cfg_attr(docsrs, feature(doc_cfg))]` or
+`#![cfg_attr(not(feature = "std"), no_std)]`) declines only when it can gate or
+remap the item; a plain `cfg` ancestor declines. A sibling `extern crate NAME
+[as ALIAS];` declines only when the name it binds equals the entry type's, or
+when its attributes mention `macro_use` (directly or under `cfg_attr`). A test-file import is admitted beyond the owner's
+data types only when it cannot bind the entry type's name and cannot bring a
+trait carrying the entry method into scope: a non-glob import rooted at `std`,
+`core` or `alloc` (not rebound locally) of a module, function, constant, known std
+data type, or a listed std trait whose methods exclude the entry method
+(`Hash`, `Hasher`, `BuildHasher`, `Display`, `Debug`), with or without a
+non-`_` rename. Foreign imports, an import that binds the entry type's name
+(including by rename), `as _`, block-scoped imports, unresolved imports and
+local trait declarations decline.
+
+A glob import declines, even beside an explicit import of the type: the
+receiver is typed by value, so an imported trait method taking `self` would be
+probed before the inherent `&self` method. One glob form is admitted (#19134):
+`use crate::NAME::*` or `use self::NAME::*` at the root scope of an
+integration-test crate root file, where `mod NAME;` in that file resolves to
+exactly one indexed file and that file can supply neither a trait nor the entry
+type's name. It must parse, and declare no trait, no module, no `extern crate`,
+no macro, no item-position macro call, no `include!`-family call, no `use` with
+a visibility and no item of the entry type's name at any depth, under
+attributes of the list above only. Its private imports are not visible to the
+parent's glob. A glob of the library, of a dependency, of a deeper path, in any
+other scope, or in a file that is not the sole root of its test crate declines.
+
+Receiver bindings (#19134). A receiver is a plain top-level `let` of the test
+body (or an established helper parameter) whose name no other pattern in the
+body binds. A `for`, `match`, `if let`, `while let`, tuple or nested `let` that
+does not bind the receiver's name therefore leaves the route open, and any
+pattern that binds it again declines, as does a closure. A `let`, `for` or
+`match` inside macro arguments is not in the syntax tree, so its binders cannot
+be read and it declines.
+
+Other targets (#19134). The macro-rebinding scan behind the receiver route
+reads only the files that can be compiled into a crate with the test file: those
+whose resolved module ancestry shares a crate root with it, plus every file
+whose ancestry is unresolved. The scan of module declarations behind the entry's
+module path, which has no test file to anchor it, skips root-package files
+whose path has no `src/` directory component. A bench, an example, a fuzz
+target or a build script is its own crate, so its `macro_rules!`, imports and
+item-position macro calls (`criterion_group!`, `fuzz_target!`) cannot bind a
+name in the test's crate or declare a library module. Both narrowings are off
+(every indexed file is read, as before) when the package holds a `#[path]`
+remap, an `include!`, a module mounted from outside its directory or a
+remapped test module, and the first also when the test file's own ancestry is
+unresolved.
+
+Default-build view of test sources (#19134 row 6). A crate can keep a second
+type of the entry type's name in a test module that only a custom `cfg`
+compiles (`#![cfg(test_node_semver)]` in `tests/node/mod.rs`), with the test
+file's imports switched on the same `cfg`. Read as text that is two types and
+two methods of one name, and every identity check above declines. Before the
+index is built, the diff analysis therefore rewrites the sources under `tests/`
+(never under `src/`) to what a plain `cargo test` compiles, for the `cfg` names
+it can show are off there:
+
+- The name is declared by the package's own `build.rs` with the literal
+  `rustc-check-cfg=cfg(NAME)`, and is not a name rustc or common tooling sets
+  (`test`, `miri`, `docsrs`, `loom`, `fuzzing` and the like).
+- Nothing in the checkout can set it. A build script is a program, so it is
+  read only when all of it is readable, by an allow-list: it parses; every
+  identifier it spells is a name it declares or one of a short vocabulary
+  (control flow, `Option`/`Result`, integer and string types, `env::var`,
+  `env::var_os`, `Command::new`, `.arg`, `.output`, string splitting and
+  parsing); it has no attribute, no cast, and no macro but `println!`; every
+  `println!` takes exactly one plain string literal (no escape, no `{}`
+  placeholder, no line break, not a raw string); and the only child process
+  is the compiler version probe, `Command::new(NAME)` where `NAME` is
+  declared once in the whole script, by `let NAME = env::var_os("RUSTC")..`
+  (no `const`, `static`, parameter or second binding of that name), with
+  `.arg("--version")` (or `-V`, `-vV`, `--verbose`), no `.env(..)`, and
+  captured output. What such a script prints is
+  then the list of its literals: none of them is `rustc-cfg=NAME`, and each
+  `rustc-cfg` or `rustc-check-cfg` directive has the plain one-name form. A
+  script that touches a file, starts another program, builds a string to
+  print, or uses any name outside the vocabulary decides nothing. The
+  manifest parses, names no `build` path, has no build dependencies and no
+  `rustflags` key in any spelling. No `.cargo/config.toml` or `.cargo/config`
+  sits at the package directory or above it inside the analysis root. A
+  `rust-toolchain` or `rust-toolchain.toml` there is accepted only as a
+  channel pin: the file parses to one `[toolchain]` table whose keys are
+  `channel` (a plain release name), `components`, `targets` and `profile`,
+  or, for the legacy file name, it is one bare release name. A `path` key in
+  any spelling, a bare compiler directory, another key or a file that does
+  not parse decides nothing (a checked-in compiler can add `--cfg` itself).
+  A `Cargo.toml` above the package inside the analysis root (a workspace
+  root, whose profiles Cargo uses) parses and spells no `rustflags` key.
+  Each of these files is read both as the analysed snapshot holds it and as
+  the working tree holds it, and every reading must pass, so a local edit
+  cannot decide what the committed build compiles; a link or a directory in
+  place of one of them decides nothing. A name in the compiler's `target_`
+  family is never custom, whatever the build script declares.
+  Above the analysis root, Cargo keeps reading (#19993): when the root is
+  inside a git work tree, every directory strictly above it up to and
+  including the work-tree top (the nearest ancestor with a `.git` entry) is
+  read from the working tree, never past it. There a `Cargo.toml` spells no
+  `rustflags` key, a toolchain file only pins a channel, and a
+  `.cargo/config.toml` or `.cargo/config` parses, spells no `rustflags` key
+  and holds only tables that leave the compiler and its flags alone:
+  `alias`, `net`, `http`, `registry`, `registries`, `source`, `term`,
+  `cargo-new`, `credential-alias`; `build` with only `jobs`, `target-dir`,
+  `incremental` or `dep-info-basedir`; `target.<triple or cfg>` with only
+  `linker`, `runner` or `ar` (a `<links>` override table can print
+  `rustc-cfg`); and `env` naming no `RUST*` or `CARGO*` variable. Inside
+  the analysis root any cargo configuration still decides nothing.
+  Named limit: files past the work-tree top (or above a root outside any
+  work tree), a cargo run from a subdirectory holding its own
+  `.cargo/config.toml`, the user's own cargo configuration and an exported
+  `RUSTFLAGS` are the caller's environment and are not read.
+- The name is read nowhere the view does not cover. No library, binary, bench
+  or example source of the package spells it, and every test source that
+  spells it is rewritten completely: after the rewrite the name appears in no
+  code text. A `cfg_attr`, a `cfg!(..)`, a gate another atom still decides, a
+  decided-off gate on a field, variant, statement or match arm, or a decided
+  inner attribute below the file level each drop the name for the whole
+  package.
+
+With such a name off, a file whose inner `#![cfg(..)]` is false becomes blank,
+an item under an outer `#[cfg(..)]` that is false becomes blank, and a
+`#[cfg(..)]` that is true is removed from its item. Only spaces replace ASCII
+text, so every remaining line and column keeps its position; a region holding
+a wider character is not rewritten, which drops the name. Every later reading
+(type and method uniqueness, imports, test discovery) then sees one build.
+
+This is a reading of the default build and says so here: a build that passes
+`--cfg NAME` through `RUSTFLAGS`, a cargo config past the work-tree top or an
+environment variable compiles the other code, where these tests call the twin
+type and do not reach the owner. That configuration is outside what the
+analysis describes, as a non-default feature set already is. Not covered: a
+declaration in `[lints.rust] unexpected_cfgs`, names declared with values, and
+a gate that sits only on the module declaration (`#[cfg(NAME)] mod node;`):
+the declaration is removed but the module file's text is kept, so its twin
+type still counts and the route declines.
+
+The view is per package: a workspace member's test sources are rewritten on
+the same terms, with the authority files read from the member's directory up
+to the analysis root. The inherent method entry it serves reaches a member
+on the same terms as the root package, because the module-qualified hop
+binds between items of the caller's own package library; a member's test
+that reaches a helper through `Type::method` and `module::helper(..)`
+relates as `helper_owner_call` with or without the view (#19992, #20001).
+A module path that names a same-named module of a different member stays
+unrelated: the hop, the module-path readers and the entry-type binding all
+read the caller's own package and its own library root and `[lib]` name.
+The same package reading applies to a bare wrapper chain, so a member's
+finding reads as the same crate's would as a root package. That includes
+`exposed` when the wrapper forwards the result and the test pins it exactly
+(`assert_eq!(tally::heavy(5), 15)` through `heavy(count) = weight(count)`);
+a broad assertion (`tally::heavy(5) > 0`) stays `weakly_exposed` in both.
+A member's crate-qualified entry relates its tests only to an owner in that
+same member. When the chain crosses into another member (`ledger::heavy`
+calling `tally::weight`), no result is read across that step, so the finding
+keeps `rust_integration_public_api_path_unresolved` rather than reporting the
+test's exact assertion as missing.
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop
@@ -837,6 +1069,132 @@ call inside a loop, a branch or a `match` arm still reads as reached because
 the chain records one call site and no control-flow condition. That is
 acceptable because only a hop whose tail is exactly the call forwards a
 result, and such a tail has no loop, branch or arm around the call.
+
+## An associated-function entry, the standard `FromStr` hop and a sibling-module test helper (#5334)
+
+semver's `dot` edit read `no_static_path` although `tests/test_version.rs`
+catches it at runtime: the test calls `version("1.2.3")`, a helper in
+`tests/util/mod.rs` that is `Version::parse(text).unwrap()`; `Version::parse`
+is `Version::from_str(text)`; and the one `impl FromStr for Version` calls
+`dot`. Three edges had no route; each is reach only (the hops are marked
+reach-only, so no forwarding or binding rule reads them) and fail-closed:
+
+- **Associated-function entry.** A test relates as `helper_owner_call` when
+  it spells `Type::name(..)` for a chain hop that is an inherent associated
+  function without `self`. The path is exactly the one type segment (a
+  longer path such as `other::Type::name(..)` beside an import of the type is
+  another function and refuses), and it must settle on the entry
+  through the shared owner-call identity (`text_calls_only_owner`: a method
+  site, a bare call and a path naming another impl refuse), the test's type
+  name must bind to the entry's data type by the lexical authority the
+  receiver entry uses (`binds_assoc_entry_type`: the type imported unrenamed,
+  no rebinding, no `as _`, no trait declared in the file). An inherent
+  associated item is chosen before any trait item on a `Type::name` path, so a
+  plain, unconditional, non-glob import of another name leaves the path
+  alone, but an import of the type's own name, a conditional import and any
+  glob import that is not provably free of traits and types refuse
+  (`use std::collections::*;` and `use the_crate::*;` both refuse). The entry
+  must be the one inherent function of its name on a once-declared type with no
+  trait, trait impl or unplaced function of that name, and an integration test
+  never reaches a private entry. The import root of the path (the package
+  name) is read only when the package manifest leaves it unambiguous: it sets
+  no `[lib] name` apart from the normalised package name, no dependency table
+  (`dependencies`, `dev-dependencies`, `build-dependencies` or a `[target.*]`
+  table) holds a key equal to the root, and the manifest is readable, in the
+  analysed snapshot and in the working tree alike.
+  Otherwise `use sv::Version;` may name another crate (`sv = { package =
+  "other" }`) and the route refuses.
+- **Standard `FromStr` hop.** The climb above `from_str` is typed by the impl
+  type, not the name five impls share. The callee is typed only when it is
+  the `from_str` of the one plain `impl FromStr for T` of std's trait (the
+  `str::parse` dispatch's authority, #5334) and no inherent `from_str` could
+  be `T`'s: every inherent `from_str` of the workspace sits on a self type
+  that is a plain identifier declared exactly once by a `struct`, `enum` or
+  `union`, by no `type` item and by no `.. as NAME` rename anywhere in the
+  workspace, and is not `T`; `r#from_str` is the same name. An inherent
+  `from_str` on `T`
+  itself, on a path spelling (`impl crate::T`), on a generic, on an alias in
+  any file (`type V = T; impl V { fn from_str }`, an alias chain, a `pub`
+  alias) or on a renamed import therefore stops the chain, because
+  `T::from_str(..)` would then run it. The caller binds only when it is a
+  production method of an `impl T` block that calls `T::from_str(..)` or
+  `Self::from_str(..)` exactly once with no macro and no item in the body (no
+  `use`, `struct`, `enum`, `union`, `type`, `trait`, `mod`, `impl`, `fn`,
+  `const`, `static`, `extern` or `macro_rules`; a call inside a nested item is
+  not a call of the enclosing function) and no import of the type's name in
+  its file. A caller whose every call of the name is a method call or a path
+  through another once-declared type is not a caller of the typed function.
+- **Sibling-module test helper.** The same-file helper credit never lends a
+  helper of another file. A test in a test-crate root `tests/<file>.rs`
+  relates through a bare call of a helper that is a top-level, visible,
+  `cfg`-free free `fn` of the one module file (`tests/<m>.rs` xor
+  `tests/<m>/mod.rs`) the root mounts with an attribute-free out-of-line
+  `mod <m>;`, when the whole file has exactly one glob import and it is
+  `crate::<m>::*` or `self::<m>::*`, no item or import of the file is named
+  like the helper, and nothing shadows the call. The helper's visibility is
+  `pub`, `pub(crate)` or `pub(super)`; `pub(self)` and `pub(in ..)` refuse.
+  Neither the test file nor the helper file may carry an attribute that can
+  make its items dead (an `#[ignore]` test, a `#[cfg(..)]` item or statement, an
+  inner `#![cfg(..)]` on the root): the liveness reading of the spelled
+  associated-function route, shared so both routes decline the same tests.
+  Neither file may hold an `extern crate` item: `extern crate other as sv;` at
+  the test-crate root rebinds the import root for the helper's module while
+  the manifest key says nothing. The
+  helper's own hop spells `Type::name(..)` for a public associated function
+  with the helper body free of items (above) and binds the type in the
+  helper's file by the same identity as a test's.
+- **A private production caller that a test helper shares a name with
+  (#15932).** A plain integration test cannot name a function its crate does
+  not export, so its call of a name that is a lone private production function
+  (and the only non-test-target definition of the name) is a test helper's and
+  does not make that function a reached caller of the chain. The rule may let a
+  chain progress to a real relation (the mirror's `comparator` helper no longer
+  hides the genuine chain through the public API). Invariant: when the rule
+  changed a decision and no test is related, the finding is exactly the
+  reading without the rule (the chain is resolved again with the rule off), so
+  it never turns an honest abstention into a verdict; a public owner, a name
+  with two production definitions and a unit test never take the rule.
+
+Named limits (each keeps its reading, none is claimed as covered):
+
+- Dead code stays a lexical imprecision shared with the free-function walk:
+  `if false { .. }`, an uncalled closure, code after `return` or `panic!`, a
+  `while false` and an unpolled `async` block still count as a call. A
+  call that sits in a nested item is not that (refused above).
+- Only the first helper caller stands: when several callers of the entry are
+  reached through reach-only hops, the first in source order is the witness and
+  tests through the others stay unrelated (under-relates, never binds a
+  value); a body that calls the name twice is refused, not read.
+- A crate-qualified spelling of the entry (`the_crate::Type::name(..)`) is
+  unsupported: only the one type segment is read, because nothing here
+  establishes what a longer path names. A test that spells the entry both
+  ways (one plain `Type::name(..)` call and one with a longer path) is
+  refused whole (under-relates).
+- Named-import (`use crate::util::version;`) and qualified (`util::version(..)`)
+  helper calls are unsupported; so is any `as Type` rename of the entry type,
+  which disables the type identity for that type, and a free-function caller
+  of `from_str`.
+- Refused although the test runs the owner (under-relates): a macro call in
+  the helper body (`format!`, `vec!`), a `'static` lifetime in a hop body
+  (read as the `static` item keyword), a `#[should_panic]` test, a
+  `::core::str::FromStr` or renamed (`FromStr as Parse`) spelling of the trait.
+  A `type $name = ..;` inside a macro body is an alias of unknown name, so a
+  workspace that has one and also has any inherent `from_str` refuses the
+  standard `FromStr` hop.
+- A related test that was linked only by a name token before can leave the
+  list once a call-shaped relation exists for the owner; the real chain a
+  dropped test takes (for semver, `req(..)` through `VersionReq::parse` and
+  `comparator`) is not followed here.
+- Accepted but unmentioned forms: a call inside a closure of the helper or of
+  `parse` is accepted (the closure may never run), as are the other dead-code
+  forms above.
+
+None of these raises a class by itself: a chain of these hops reads
+`infection_unknown` or the ordinary class the relation yields. The cross-file
+helper hop is read by the test-crate-root shape only; helpers reached by
+named imports, qualified calls (`util::version(..)`), nested modules or
+`#[path]` remaps keep their previous reading.
+Controls: `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`.
 
 ## Relation to RIPR-SPEC-0114
 
@@ -1014,6 +1372,16 @@ method entry through a module-qualified hop: typed-receiver positives, and the
 untyped/constructor-factory, `str::matches`, second-method, foreign/renamed
 imports, foreign UFCS, sibling namesakes, crate/type aliases and Unicode
 qualifier refusals; the class stays below `exposed`);
+`crates/ripr/tests/assoc_fn_entry_chain_reach.rs` (#5334 associated-function
+entry, standard `FromStr` hop and sibling-module helper: the semver-shaped and
+direct positives, and the method-call, alias, missing-import, trait-function,
+cfg-twin, private-entry, inherent `from_str`, second standard impl, workspace
+`FromStr` trait, other-type call, invisible helper, nested glob, shadowing
+helper, attributed and inline module and foreign helper-type refusals; the
+alias-, path- and generic-hidden inherent `from_str`, renamed package/library,
+nested-item, ignored/cfg-gated/inner-cfg, non-`pub(super)` visibility and
+private-name-rule controls; the class stays `infection_unknown`, below
+`exposed`);
 `crates/ripr/tests/own_crate_test_helper_hop.rs` (#8387 own-library hop from an
 integration-test helper: the imported baseline, the qualified,
 public-wrapper and unrelated-import positives, the below-`exposed` bound, and
@@ -1066,6 +1434,10 @@ targeting-call, sibling-type, unknown-context, receiver, module-path and type-al
   `calls_helper_method_entry` — the inherent method entry (#8999).
 - `crates/ripr/src/analysis/classify/helper_transfer/own_crate_test_hop.rs` — the own-library
   hop from an integration-test helper (#8387).
+- `crates/ripr/src/analysis/classify/helper_transfer/assoc_hop.rs` — the typed
+  associated-function and standard `FromStr` hops and the test-helper hop;
+  `related_tests.rs` `assoc_entry_hops` and `related_tests/module_helper.rs` —
+  the entry and sibling-module helper relations (#5334).
 - `crates/ripr/src/analysis/classify/activation.rs` — transferred rows, call operands.
 - `crates/ripr/src/analysis/classify/context.rs` — the chain on `ProbeContext`.
 - `crates/ripr/src/analysis/classifier/evidence.rs` — the hop-propagation stop

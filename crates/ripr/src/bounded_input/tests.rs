@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "bounded_input"))]
 use super::*;
 
 fn temp_file(name: &str, contents: &[u8]) -> Result<std::path::PathBuf, String> {
@@ -427,4 +428,37 @@ fn failure_detail_drops_only_the_errno_token_and_keeps_a_trailing_hint() {
     );
     assert_eq!(strip_os_error_token("no token here"), "no token here");
     assert_eq!(strip_os_error_token("cut (os error 5"), "cut");
+}
+
+#[test]
+fn repository_artifact_leaf_is_regular_file_matches_symlink_metadata() -> Result<(), String> {
+    let path = temp_file("artifact-leaf", b"x")?;
+    assert!(super::repository_artifact_leaf_is_regular_file(&path));
+    assert!(!super::repository_artifact_leaf_is_regular_file(
+        &path.with_file_name("missing")
+    ));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_artifact_leaf_rejects_fifo_and_symlink_without_following() -> Result<(), String> {
+    let path = temp_file("artifact-leaf-base", b"x")?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("temp artifact path {} has no parent", path.display()))?
+        .to_path_buf();
+    let fifo = dir.join("fifo-leaf");
+    let _ = std::fs::remove_file(&fifo);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    assert!(!super::repository_artifact_leaf_is_regular_file(&fifo));
+    let link = dir.join("link-leaf");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink("/dev/zero", &link).map_err(|err| err.to_string())?;
+    assert!(!super::repository_artifact_leaf_is_regular_file(&link));
+    Ok(())
 }

@@ -799,23 +799,531 @@ fn submodule_of_a_built_integration_root_still_exposes() -> Result<(), String> {
         "an explicit target of another name shadows nothing: {finding:?}"
     );
     // The built explicit target loads the submodule itself: the walk reaches
-    // the file, so it reads as it does when nothing is shadowed (#19210 is
-    // the reading of a `#[path]`-loaded test file, not this rule).
-    let loader = "#[path = \"../tests/gate/helpers.rs\"]\nmod helpers;\n";
-    let shadowed = shadowed_submodule_case(SHADOWING_ENTRY, loader)?;
-    let unshadowed = shadowed_submodule_case(
-        "autotests = false\n\n[[test]]\nname = \"other\"\npath = \"checks/gate.rs\"\n",
-        loader,
-    )?;
+    // the file, so it stays related (#19210 is the reading of a
+    // `#[path]`-loaded test file, not this rule).
+    let shadowed = shadowed_submodule_case(SHADOWING_ENTRY, SUBMODULE_LOADER)?;
     assert_ne!(
         shadowed.class,
         ExposureClass::NoStaticPath,
         "a built target that loads the submodule keeps it related: {shadowed:?}"
     );
-    assert_eq!(
-        shadowed.class, unshadowed.class,
-        "the shadowed layout reads as the same loader without a shadowed root"
+    Ok(())
+}
+
+const SUBMODULE_LOADER: &str = "#[path = \"../tests/gate/helpers.rs\"]\nmod helpers;\n";
+const DIRECT_GATE_TEST: &str = "use assertion_helper_credit::gate;\n\n#[test]\nfn boundary() {\n    assert_eq!(gate(10), true);\n    assert_eq!(gate(9), false);\n}\n";
+
+#[test]
+fn shadowed_root_is_not_a_second_parent_of_a_submodule_a_built_target_loads() -> Result<(), String>
+{
+    // #19642: cargo builds checks/gate.rs, which loads tests/gate/helpers.rs,
+    // and never builds the shadowed tests/gate/main.rs (measured with cargo
+    // 1.100.0). The unbuilt root's `mod helpers;` must not make the file a
+    // two-parent module: it reads as it does when that root does not exist.
+    let shadowed = shadowed_submodule_case(SHADOWING_ENTRY, SUBMODULE_LOADER)?;
+    let without_root = TempRepo::create_files(&[
+        ("Cargo.toml", package_manifest(SHADOWING_ENTRY)),
+        ("src/lib.rs", GATE.to_string()),
+        ("tests/gate/helpers.rs", DIRECT_GATE_TEST.to_string()),
+        ("checks/gate.rs", SUBMODULE_LOADER.to_string()),
+    ])?
+    .predicate()?;
+    assert!(
+        !shadowed.related_tests.is_empty()
+            && shadowed
+                .related_tests
+                .iter()
+                .all(|test| test.miss.is_none() && test.oracle.is_some()),
+        "the loaded submodule's assertions are placed and read: {shadowed:?}"
     );
+    assert_eq!(
+        (shadowed.class.clone(), shadowed.related_tests.clone()),
+        (
+            without_root.class.clone(),
+            without_root.related_tests.clone()
+        ),
+        "the shadowed root changes nothing about the loaded submodule"
+    );
+    // Control: an unshadowed root is built, so the file really has two
+    // parents and stays unplaced.
+    let two_parents = shadowed_submodule_case(
+        "\n[[test]]\nname = \"other\"\npath = \"checks/gate.rs\"\n",
+        SUBMODULE_LOADER,
+    )?;
+    assert!(
+        two_parents
+            .related_tests
+            .iter()
+            .any(|test| test.miss.is_some()),
+        "a built root and a built loader both claim the file: {two_parents:?}"
+    );
+    Ok(())
+}
+
+/// The predicate finding when `tests/gate/main.rs` loads `tests/gate/data/h.rs`
+/// through `#[path]`, with `checks` in `checks/gate.rs` and `extra` in the
+/// manifest.
+fn shadowed_path_target_case(extra: &str, checks: &str) -> Result<Finding, String> {
+    TempRepo::create_files(&[
+        ("Cargo.toml", package_manifest(extra)),
+        ("src/lib.rs", GATE.to_string()),
+        (
+            "tests/gate/main.rs",
+            "#[path = \"data/h.rs\"]\nmod h;\n".to_string(),
+        ),
+        ("tests/gate/data/h.rs", DIRECT_GATE_TEST.to_string()),
+        ("checks/gate.rs", checks.to_string()),
+    ])?
+    .predicate()
+}
+
+#[test]
+fn path_target_of_a_shadowed_integration_root_does_not_expose() -> Result<(), String> {
+    // #19642: the only loader of tests/gate/data/h.rs is the shadowed
+    // tests/gate/main.rs, so cargo compiles neither (measured with cargo
+    // 1.100.0).
+    let finding = shadowed_path_target_case(SHADOWING_ENTRY, "#[test]\nfn z() {}\n")?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "a file only a shadowed root loads is not evidence: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn load_edge_the_walk_cannot_follow_in_a_shadowed_root_does_not_raise_its_target()
+-> Result<(), String> {
+    // #19642 review: cargo builds neither tests/gate/main.rs nor other/x.rs
+    // in any of these (measured with cargo 1.100.0; the only test run is
+    // `z`). Dropping the unbuilt root while a file it names stays indexed
+    // without a parent read `exposed`, so a root whose tree does not fully
+    // resolve is left alone, and what a resolved tree spells spares no file.
+    let roots = [
+        (
+            "cfg_attr path",
+            "#[cfg_attr(all(), path = \"../../other/x.rs\")]\nmod x;\n",
+        ),
+        (
+            "macro-generated path",
+            "macro_rules! m {\n    ($n:ident) => {\n        #[path = \"../../other/x.rs\"]\n        mod $n;\n    };\n}\nm!(real);\n",
+        ),
+        (
+            "disabled path",
+            "#[path = \"../../other/x.rs\"]\n#[cfg(any())]\nmod x;\n",
+        ),
+        (
+            "path to a missing file",
+            "#[path = \"../../other/missing.rs\"]\nmod x;\n",
+        ),
+        (
+            "non-literal include",
+            "include!(concat!(\"../../other/\", \"x.rs\"));\n",
+        ),
+    ];
+    for (label, root) in roots {
+        let finding = TempRepo::create_files(&[
+            ("Cargo.toml", package_manifest(SHADOWING_ENTRY)),
+            ("src/lib.rs", GATE.to_string()),
+            ("tests/gate/main.rs", root.to_string()),
+            ("other/x.rs", DIRECT_GATE_TEST.to_string()),
+            ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+        ])?
+        .predicate()?;
+        assert!(
+            !matches!(
+                finding.class,
+                ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ),
+            "{label}: a file no built target loads is not evidence: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn shadowed_root_loading_a_target_cargo_test_skips_does_not_raise_it() -> Result<(), String> {
+    // #19642 review: other/x.rs is a target root of its own that `cargo
+    // test` does not run (measured with cargo 1.100.0; the only test run is
+    // `z`), and the shadowed root also loads it. A tree that holds another
+    // target root is left as it was: dropping the unbuilt root would leave
+    // the file reading as a plain single-parent test file.
+    let targets = [
+        (
+            "test = false",
+            "\n[[test]]\nname = \"xx\"\npath = \"other/x.rs\"\ntest = false\n",
+        ),
+        (
+            "unmet required-features",
+            "\n[[test]]\nname = \"xx\"\npath = \"other/x.rs\"\nrequired-features = [\"f\"]\n\n[features]\nf = []\n",
+        ),
+        (
+            "bench",
+            "\n[[bench]]\nname = \"b\"\npath = \"other/x.rs\"\n",
+        ),
+        (
+            "example",
+            "\n[[example]]\nname = \"e\"\npath = \"other/x.rs\"\n",
+        ),
+    ];
+    for (label, target) in targets {
+        let finding = TempRepo::create_files(&[
+            (
+                "Cargo.toml",
+                package_manifest(&format!("{SHADOWING_ENTRY}{target}")),
+            ),
+            ("src/lib.rs", GATE.to_string()),
+            (
+                "tests/gate/main.rs",
+                "#[path = \"../../other/x.rs\"]\nmod x;\n".to_string(),
+            ),
+            ("other/x.rs", DIRECT_GATE_TEST.to_string()),
+            ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+        ])?
+        .predicate()?;
+        assert!(
+            !matches!(
+                finding.class,
+                ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ),
+            "{label}: a target `cargo test` skips is not evidence: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn second_loader_cargo_test_skips_does_not_settle_a_shadowed_tree() -> Result<(), String> {
+    // #19642 review: tests/common/mod.rs is loaded by the shadowed
+    // tests/gate/main.rs and by tests/real.rs. Only a loader `cargo test`
+    // runs makes the file evidence once the unbuilt root is set aside
+    // (measured with cargo 1.100.0: with `test = false` or an unmet
+    // `required-features` on `real`, the only test run is `z`).
+    let layout = |real: &str| {
+        TempRepo::create_files(&[
+            (
+                "Cargo.toml",
+                package_manifest(&format!("{SHADOWING_ENTRY}{real}")),
+            ),
+            ("src/lib.rs", GATE.to_string()),
+            (
+                "tests/gate/main.rs",
+                "#[path = \"../common/mod.rs\"]\nmod common;\n".to_string(),
+            ),
+            ("tests/real.rs", "mod common;\n".to_string()),
+            ("tests/common/mod.rs", DIRECT_GATE_TEST.to_string()),
+            ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+        ])?
+        .predicate()
+    };
+    for (label, real) in [
+        (
+            "test = false",
+            "\n[[test]]\nname = \"real\"\npath = \"tests/real.rs\"\ntest = false\n",
+        ),
+        (
+            "unmet required-features",
+            "\n[[test]]\nname = \"real\"\npath = \"tests/real.rs\"\nrequired-features = [\"f\"]\n\n[features]\nf = []\n",
+        ),
+    ] {
+        let finding = layout(real)?;
+        assert!(
+            !matches!(
+                finding.class,
+                ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ),
+            "{label}: a loader `cargo test` skips builds nothing: {finding:?}"
+        );
+    }
+    // Control: the discovered `real` target runs, so the file is its module.
+    let running = layout("")?;
+    assert_eq!(
+        running.class,
+        ExposureClass::Exposed,
+        "a running loader keeps the file as evidence: {running:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn second_loader_behind_an_unmet_cfg_gives_a_shadowed_tree_file_no_credit() -> Result<(), String> {
+    // #19642 review (merged-head round): the running tests/real.rs names
+    // tests/common/mod.rs only under a `cfg` this build does not meet, so
+    // `cargo test` runs `z` alone (measured with cargo 1.100.0). Setting the
+    // shadowed root aside must give the file's tests no credit: the reading
+    // is the one the same workspace has with tests/gate/main.rs deleted.
+    let layout = |shadowed_root: bool, gate: &str| {
+        let mut files = vec![
+            ("Cargo.toml", package_manifest(SHADOWING_ENTRY)),
+            ("src/lib.rs", GATE.to_string()),
+            ("tests/real.rs", format!("{gate}\nmod common;\n")),
+            ("tests/common/mod.rs", DIRECT_GATE_TEST.to_string()),
+            ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+        ];
+        if shadowed_root {
+            files.push((
+                "tests/gate/main.rs",
+                "#[path = \"../common/mod.rs\"]\nmod common;\n".to_string(),
+            ));
+        }
+        TempRepo::create_files(&files)?.predicate()
+    };
+    for gate in [
+        "#[cfg(windows)]",
+        "#[cfg(feature = \"absent\")]",
+        "#[cfg(not(test))]",
+    ] {
+        let finding = layout(true, gate)?;
+        assert!(
+            !matches!(
+                finding.class,
+                ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ),
+            "{gate}: a loader the build leaves out runs nothing: {finding:?}"
+        );
+        let without_root = layout(false, gate)?;
+        assert_eq!(
+            finding.class, without_root.class,
+            "{gate}: the shadowed root reads as absent: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn second_loader_in_a_nested_package_does_not_settle_a_shadowed_tree() -> Result<(), String> {
+    // #19642 review: tests/common/ is a package of its own whose test loads
+    // tests/common/mod.rs. `cargo test` in the outer package builds neither
+    // that package nor the shadowed root (measured with cargo 1.100.0; the
+    // only test run is `z`), so only the shadowed root's own package can
+    // supply the running loader.
+    let finding = TempRepo::create_files(&[
+        ("Cargo.toml", package_manifest(SHADOWING_ENTRY)),
+        ("src/lib.rs", GATE.to_string()),
+        (
+            "tests/gate/main.rs",
+            "#[path = \"../common/mod.rs\"]\nmod common;\n".to_string(),
+        ),
+        ("tests/common/mod.rs", DIRECT_GATE_TEST.to_string()),
+        (
+            "tests/common/Cargo.toml",
+            "[package]\nname = \"cm\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n"
+                .to_string(),
+        ),
+        ("tests/common/src/lib.rs", String::new()),
+        (
+            "tests/common/tests/t.rs",
+            "#[path = \"../mod.rs\"]\nmod common;\n".to_string(),
+        ),
+        ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+    ])?
+    .predicate()?;
+    assert!(
+        !matches!(
+            finding.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ),
+        "a nested package's test is not this package's loader: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn second_loader_discovery_off_by_inherited_edition_does_not_settle_a_shadowed_tree()
+-> Result<(), String> {
+    // #19642 review: the package inherits edition 2015, and with an explicit
+    // `[[test]]` that turns test discovery off, so tests/real.rs is never
+    // built (measured with cargo 1.100.0; the only test run is `z`). The
+    // repository root here is an absolute path, where the inherited edition
+    // once read as unknown and tests/real.rs passed for a running loader.
+    let finding = TempRepo::create_files(&[
+        (
+            "Cargo.toml",
+            format!(
+                "[package]\nname = \"assertion-helper-credit\"\nversion = \"0.0.0\"\nedition.workspace = true\n{SHADOWING_ENTRY}\n[workspace]\n\n[workspace.package]\nedition = \"2015\"\n"
+            ),
+        ),
+        ("src/lib.rs", GATE.to_string()),
+        (
+            "tests/gate/main.rs",
+            "#[path = \"../common/mod.rs\"]\nmod common;\n".to_string(),
+        ),
+        ("tests/real.rs", "mod common;\n".to_string()),
+        ("tests/common/mod.rs", DIRECT_GATE_TEST.to_string()),
+        ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+    ])?
+    .predicate()?;
+    assert!(
+        !matches!(
+            finding.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ),
+        "a root discovery never builds is no loader: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn file_outside_tests_that_only_a_shadowed_root_loads_does_not_expose() -> Result<(), String> {
+    // #19642 review: the shadowed root's `#[path]` target sits outside
+    // `tests/gate/`, and cargo compiles neither (measured with cargo
+    // 1.100.0). Dropping the unbuilt root alone would leave this file
+    // indexed without a parent and read `exposed`; the root's whole module
+    // tree is asked together instead.
+    let layout = |extra: &str, checks: &str| {
+        TempRepo::create_files(&[
+            ("Cargo.toml", package_manifest(extra)),
+            ("src/lib.rs", GATE.to_string()),
+            (
+                "tests/gate/main.rs",
+                "#[path = \"../../other/h.rs\"]\nmod h;\n".to_string(),
+            ),
+            ("other/h.rs", DIRECT_GATE_TEST.to_string()),
+            ("checks/gate.rs", checks.to_string()),
+        ])?
+        .predicate()
+    };
+    let finding = layout(SHADOWING_ENTRY, "#[test]\nfn z() {}\n")?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "a file only a shadowed root loads is not evidence: {finding:?}"
+    );
+    // Control: the built explicit target loads the same file.
+    let also_loaded = layout(SHADOWING_ENTRY, "#[path = \"../other/h.rs\"]\nmod h;\n")?;
+    assert!(
+        !also_loaded.related_tests.is_empty()
+            && also_loaded
+                .related_tests
+                .iter()
+                .all(|test| test.miss.is_none()),
+        "a built loader keeps the file related and placed: {also_loaded:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn path_target_that_a_built_target_loads_stays_related() -> Result<(), String> {
+    // Controls for #19642. Without the shadowing entry the root is built and
+    // loads the file.
+    let built_root = shadowed_path_target_case("", "#[test]\nfn z() {}\n")?;
+    assert_ne!(
+        built_root.class,
+        ExposureClass::NoStaticPath,
+        "an unshadowed root keeps its #[path] target related: {built_root:?}"
+    );
+    assert!(
+        !built_root.related_tests.is_empty(),
+        "the #[path] target's test is related: {built_root:?}"
+    );
+    // The built explicit target loads the file as well as the shadowed root.
+    let also_loaded = shadowed_path_target_case(
+        SHADOWING_ENTRY,
+        "#[path = \"../tests/gate/data/h.rs\"]\nmod h;\n",
+    )?;
+    assert!(
+        !also_loaded.related_tests.is_empty(),
+        "a built loader keeps the file related: {also_loaded:?}"
+    );
+    Ok(())
+}
+
+/// The predicate finding for a package that builds `checks/gate.rs` as its
+/// only test target, plus `files` (#19651).
+fn unbuilt_declarer_case(files: &[(&str, &str)]) -> Result<Finding, String> {
+    let mut all = vec![
+        (
+            "Cargo.toml",
+            package_manifest("\n[[test]]\nname = \"gate\"\npath = \"checks/gate.rs\"\n"),
+        ),
+        ("src/lib.rs", GATE.to_string()),
+        ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+    ];
+    all.extend(
+        files
+            .iter()
+            .map(|(path, text)| (*path, (*text).to_string())),
+    );
+    TempRepo::create_files(&all)?.predicate()
+}
+
+const COMMON_INNER_TESTS: &str = "use assertion_helper_credit::gate;\n\n#[test]\nfn boundary4() {\n    assert_eq!(gate(10), true);\n    assert_eq!(gate(9), false);\n}\n";
+
+#[test]
+fn a_test_file_declared_only_by_an_unbuilt_module_does_not_expose() -> Result<(), String> {
+    // #19651: cargo 1.100.0 builds the lib and checks/gate.rs only. Nothing
+    // declares tests/common/mod.rs, so its `mod inner;` loads nothing and
+    // boundary4 never runs. A stray `mod common;` in a file no target
+    // builds spares nothing either.
+    let cases: [&[(&str, &str)]; 3] = [
+        &[
+            ("tests/common/mod.rs", "mod inner;\n"),
+            ("tests/common/inner.rs", COMMON_INNER_TESTS),
+        ],
+        // An unrelated `mod.rs` literal names no particular declarer.
+        &[
+            ("tests/common/mod.rs", "mod inner;\n"),
+            ("tests/common/inner.rs", COMMON_INNER_TESTS),
+            ("notes/paths.rs", "const P: &str = \"other/mod.rs\";\n"),
+        ],
+        &[
+            ("notes/stray.rs", "mod common;\n"),
+            ("tests/common/mod.rs", COMMON_INNER_TESTS),
+        ],
+    ];
+    for files in cases {
+        let finding = unbuilt_declarer_case(files)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "the only declarer is never built: {files:?} {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_file_declared_through_a_built_chain_still_exposes() -> Result<(), String> {
+    // Controls for #19651: boundary4 stays related once a built target
+    // declares the chain, through a `#[path]` module or nested `mod`s.
+    let cases: [&[(&str, &str)]; 3] = [
+        &[
+            (
+                "checks/gate.rs",
+                "#[path = \"../tests/common/mod.rs\"]\nmod common;\n",
+            ),
+            ("tests/common/mod.rs", "mod inner;\n"),
+            ("tests/common/inner.rs", COMMON_INNER_TESTS),
+        ],
+        &[
+            ("src/lib.rs", &format!("{GATE}#[cfg(test)]\nmod common;\n")),
+            ("src/common/mod.rs", "mod inner;\n"),
+            (
+                "src/common/inner.rs",
+                "use crate::gate;\n\n#[test]\nfn boundary4() {\n    assert_eq!(gate(10), true);\n    assert_eq!(gate(9), false);\n}\n",
+            ),
+        ],
+        &[
+            ("src/lib.rs", &format!("{GATE}#[cfg(test)]\nmod outer;\n")),
+            ("src/outer.rs", "mod middle;\n"),
+            ("src/outer/middle.rs", "mod inner;\n"),
+            (
+                "src/outer/middle/inner.rs",
+                "use crate::gate;\n\n#[test]\nfn boundary4() {\n    assert_eq!(gate(10), true);\n    assert_eq!(gate(9), false);\n}\n",
+            ),
+        ],
+    ];
+    for files in cases {
+        let finding = unbuilt_declarer_case(files)?;
+        assert!(
+            finding
+                .related_tests
+                .iter()
+                .any(|test| test.name == "boundary4"),
+            "a built chain declares the test file, so it stays related: {files:?} {finding:?}"
+        );
+    }
     Ok(())
 }
 

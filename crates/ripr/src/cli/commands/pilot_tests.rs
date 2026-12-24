@@ -387,6 +387,7 @@ fn pilot_parses_root_out_mode_max_seams_quiet_and_timeout() {
             timeout_explicit: true,
             quiet: true,
             format: PilotStdoutFormat::Human,
+            unbounded_seam_limits: false,
         })
     );
 }
@@ -521,6 +522,7 @@ fn pilot_deadline_extension_keeps_the_running_analysis() {
             Ok(analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,

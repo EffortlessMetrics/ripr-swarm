@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_public_method_helper_reach/input
 config: <cwd>/fixtures/python_public_method_helper_reach/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed (1 through a test link ripr could not confirm), 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it), 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
 
 Changed file(s) by language: python = 1
 
@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names no concrete missing check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
   File: reach/gauge.py:6
   Language: python
   Language status: preview

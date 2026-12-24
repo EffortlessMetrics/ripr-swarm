@@ -86,7 +86,7 @@ const GET_GAP_TOOL_DESCRIPTION: &str = "Return one item's complete bounded analy
 
 const GET_TOP_LIMITATION_TOOL_DESCRIPTION: &str = "Return the earliest committed producer limitation blocking a safe repair route for one item: kind, stage, reason, recovery, retryable and the stronger claim that stays prohibited. An item with none returns kind no_limitation_established, never null. Reads stored facts, with no analysis rerun. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable. Same document: ripr://gap/{canonical_id}/limitation.";
 
-const PREPARE_REPAIR_TOOL_DESCRIPTION: &str = "When the agent intends to repair an item from ripr_list_gaps and its readiness gates are established, create (or replay, for the same snapshot, item and root) one bounded in-memory repair transaction. A gate that is not established returns isError with repair_packet_ready: false, the reason, a next step and attempt: null; it never guesses a missing field. It never edits source, never launches a process, and never executes verification or mutation commands; the external client's approval and sandbox policy remains authoritative. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable.";
+const PREPARE_REPAIR_TOOL_DESCRIPTION: &str = "For a ready item from ripr_list_gaps, create (or replay, for the same snapshot, item and root) one bounded in-memory repair transaction. Refusal returns isError, repair_packet_ready: false, attempt: null and a next step (possibly a CLI start); it never guesses a missing field. It never edits source, never launches a process; the external client's approval and sandbox policy remains authoritative. Failures: item_not_found, stale_snapshot, no_snapshot, workspace_unavailable.";
 
 const GET_REPAIR_ATTEMPT_TOOL_DESCRIPTION: &str = "Read one repair attempt by its attempt identity (from ripr_prepare_repair or the durable store) before acting on it: state, snapshot and seam binding, artifact digests, and typed command routes when the retained packet carries valid ones. A display string is never execution authority. Failures: attempt_not_found (also for superseded entries past the 64-entry session bound), attempt_invalid, and the superseded state with the current snapshot identity for a stale binding. Same document: ripr://repair-attempt/{attempt_id}.";
 
@@ -639,7 +639,13 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         text(item.get("class")),
         identity(item.pointer("/location/file")),
         number(item.pointer("/location/line")),
-        text(item.pointer("/causal_attribution/owner")),
+        // #19768: a preview finding has no causal attribution; its probe
+        // owner is the same function name.
+        text(
+            item.pointer("/causal_attribution/owner")
+                .filter(|owner| owner.is_string())
+                .or_else(|| item.pointer("/changed_behavior/owner"))
+        ),
     )];
     lines.push(format!(
         "canonical_id: {}; snapshot_id: {}",
@@ -995,10 +1001,18 @@ pub(super) fn tool_failure(
     schema_version: &str,
 ) -> Result<Value, String> {
     let document = failure.document(schema_version);
+    // The detail is a clause without a final stop in most producers; close it
+    // so the text reads as two sentences rather than "...this session
+    // Recovery: ..." (#19449).
+    let stop = if failure.detail.is_empty() || failure.detail.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
     Ok(json!({
         "content": [{
             "type": "text",
-            "text": format!("{}: {} Recovery: {}", failure.code, failure.detail, failure.recovery),
+            "text": format!("{}: {}{stop} Recovery: {}", failure.code, failure.detail, failure.recovery),
         }],
         "structuredContent": document,
         "isError": true,
@@ -1936,6 +1950,30 @@ fn refresh_output_schema() -> Value {
                         "properties": { "owner_opt_outs": owner_opt_outs_schema() }
                     },
                     "last_known_good": { "type": ["object", "null"] },
+                    "since_previous": {
+                        "type": "object",
+                        "properties": {
+                            "previous_snapshot_id": { "type": "string" },
+                            "previous_base": { "type": ["string", "null"] },
+                            "previous_source": { "type": "string", "enum": ["committed", "worktree"] },
+                            "comparable": { "type": "boolean" },
+                            "identical": { "type": "boolean" },
+                            "added": { "type": "array", "items": { "type": "string" } },
+                            "added_total": { "type": "integer", "minimum": 0 },
+                            "removed": { "type": "array", "items": { "type": "string" } },
+                            "removed_total": { "type": "integer", "minimum": 0 },
+                            "class_changed": { "type": "array", "items": { "type": "object" } },
+                            "class_changed_total": { "type": "integer", "minimum": 0 },
+                            "related_tests_changed": { "type": "array", "items": { "type": "object" } },
+                            "related_tests_changed_total": { "type": "integer", "minimum": 0 },
+                            "unchanged": { "type": "integer", "minimum": 0 },
+                            "unchanged_with_static_limitation": { "type": "array", "items": { "type": "object" } },
+                            "unchanged_with_static_limitation_total": { "type": "integer", "minimum": 0 },
+                            "note": { "type": "string" }
+                        },
+                        "required": ["previous_snapshot_id", "previous_base", "previous_source", "comparable", "identical", "added", "added_total", "removed", "removed_total", "class_changed", "class_changed_total", "related_tests_changed", "related_tests_changed_total", "unchanged", "unchanged_with_static_limitation", "unchanged_with_static_limitation_total", "note"],
+                        "additionalProperties": false
+                    },
                     "claim_boundary": { "type": "string" },
                     "limitations": {
                         "type": "array",
@@ -2165,7 +2203,22 @@ fn repair_packet_output_schema() -> Value {
                     "repair_packet_ready": { "type": "boolean" },
                     "ineligibility": { "type": "object" },
                     "finding_guidance": { "type": "object" },
-                    "next": { "type": "object" },
+                    "next": {
+                        "type": "object",
+                        "properties": {
+                            "cli_repair_route": {
+                                "type": "object",
+                                "properties": {
+                                    "command": { "type": "string" },
+                                    "run_from": { "const": "the repository root" },
+                                    "gap_id": { "type": "string" },
+                                    "base": { "type": "string" },
+                                    "phase": { "const": "before" }
+                                },
+                                "required": ["command", "run_from", "gap_id", "base", "phase"]
+                            }
+                        }
+                    },
                     "recovery": { "type": "string" },
                     "item": { "type": "object" },
                     "attempt": { "type": ["object", "null"] },

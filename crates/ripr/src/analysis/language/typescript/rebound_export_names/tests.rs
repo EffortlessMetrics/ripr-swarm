@@ -1,6 +1,4 @@
-use super::*;
-
-fn rebound(source: &str) -> Vec<String> {
+fn rebound(source: &str) -> super::ModuleReboundExports {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(
         &allocator,
@@ -11,9 +9,11 @@ fn rebound(source: &str) -> Vec<String> {
     )
     .parse();
     assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
-    rebound_export_names(&parsed.program.body)
-        .into_iter()
-        .collect()
+    super::module_rebound_exports(&parsed.program.body)
+}
+
+fn slot_names(source: &str) -> Vec<String> {
+    rebound(source).slots.into_iter().collect()
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn a_slot_bound_to_its_own_name_is_not_rebound() {
         "exports.price = flat;\nmodule.exports = { price };\n",
         "module.exports = { price };\nexports['price'] = flat;\n",
     ] {
-        assert!(rebound(source).is_empty(), "{source}");
+        assert!(slot_names(source).is_empty(), "{source}");
     }
 }
 
@@ -68,24 +68,51 @@ fn a_slot_bound_to_another_value_is_rebound() {
         "module.exports = { price };\nmodule.exports.price = flat;\n",
         // A runtime specifier beside a type-only one still counts.
         "export { type Rate as cost, flat as price };\n",
+        // A compound inner assignment yields the slot's existing value, not
+        // its right side (#19408): `||=` keeps `flat`, `+=` adds to it.
+        "exports.cost = flat;\nexports.price = (exports.cost ||= price);\n",
+        "exports.cost = flat;\nexports.price = exports.cost ??= price;\n",
+        "exports.cost = flat;\nexports.price = (exports.cost += price);\n",
     ] {
-        let names = rebound(source);
+        let names = slot_names(source);
         assert!(names.contains(&price[0]), "{source}: {names:?}");
     }
-    // An ES local still exported under another name stays reachable through
-    // that alias, so its own name is left to the existing rules (#19408).
+    let dual_alias = rebound("export { price as raw, flat as price };\n");
     assert_eq!(
-        rebound("export { price as raw, flat as price };\n"),
-        ["raw"]
-    );
-    // Only the slots written with another value are named.
-    assert_eq!(
-        rebound("module.exports = { price: flat, raw: price, flat };\n"),
+        dual_alias
+            .slots
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         ["price", "raw"]
     );
     assert_eq!(
-        rebound("exports.price = exports.cost = flat;\n"),
+        dual_alias
+            .aliased_locals
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["flat", "price"]
+    );
+    // Only the slots written with another value are named.
+    assert_eq!(
+        slot_names("module.exports = { price: flat, raw: price, flat };\n"),
+        ["price", "raw"]
+    );
+    assert_eq!(
+        slot_names("exports.price = exports.cost = flat;\n"),
         ["cost", "price"]
+    );
+    // A plain inner assignment still hands its right side to every target.
+    assert_eq!(
+        slot_names("exports.price = exports.cost = price;\n"),
+        ["cost"]
+    );
+    // The compound write itself is not a plain store, so only the outer slot
+    // is named.
+    assert_eq!(
+        slot_names("exports.price = (exports.cost ||= price);\n"),
+        ["price"]
     );
 }
 
@@ -104,9 +131,9 @@ fn writes_outside_the_known_export_shapes_are_ignored() {
         "exports[key] = flat;\n",
     ] {
         assert!(
-            rebound(source).is_empty(),
+            slot_names(source).is_empty(),
             "{source}: {:?}",
-            rebound(source)
+            slot_names(source)
         );
     }
 }

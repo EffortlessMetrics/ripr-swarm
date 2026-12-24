@@ -41,6 +41,12 @@ use crate::output::python_repair_card::{
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Suppressed-finding preview lines when an explicit `--suppression-policy`
+/// ran (#13185). Further entries keep an exact omitted count.
+pub(super) const MAX_SUPPRESSED_PREVIEW_LINES: usize = 5;
+/// Policy-warning preview lines for the same explicit policy run (#13185).
+pub(super) const MAX_POLICY_WARNING_LINES: usize = 3;
+
 /// Gap lines printed when there are few gaps, before the explicit `+N more` line.
 pub(super) const MIN_GAP_LINES: usize = 5;
 /// Hard ceiling on printed gap lines, however large the diff (#13081). Sized so
@@ -166,8 +172,15 @@ fn render_report(
             repairable: startable,
         },
     );
+    push_suppression_policy_disclosure(&mut out, output);
     out.push_str(&incomplete_lines);
+    out.push_str(&preview_python_nested_agent_lines(output));
     out.push_str(&requested_scope_note_line(output));
+    // #19556: changed files outside a nested --root, on stdout too.
+    if let Some(changes) = output.outside_root_changes.as_ref() {
+        out.push_str(&super::terminal_safe(changes.agent_line()));
+        out.push('\n');
+    }
     let unanalyzed = render_unanalyzed_changes(&mut out, output);
     // The first printed row, which is the first gap unless that gap is a
     // predicate folded into its field row (#14713).
@@ -257,6 +270,9 @@ fn render_report(
 
     let mut tests: Vec<TestRef> = Vec::new();
     let budget = gap_line_budget(rows.len());
+    // #19717: a gap row names its owner, once per run of rows on one owner,
+    // so an agent reading only this output knows which function to test.
+    let mut last_owner: Option<String> = None;
     for finding in rows.iter().take(budget) {
         let test_ref = finding
             .headline_related_test()
@@ -264,6 +280,7 @@ fn render_report(
         out.push_str(&gap_line(&output.root, finding, test_ref, true));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_once(&mut out, finding, &mut last_owner);
         // #17795: the producer's suggested test and verify command, the
         // manual route human output prints for the same finding.
         if let Some(line) = place_line(finding, &output.root) {
@@ -292,6 +309,19 @@ fn render_report(
 /// `--path`, `--exclude` or a configured pattern. The requested scope was
 /// analyzed in full, so this is a note, not a limitation, and a run with no
 /// such files prints nothing.
+/// #13761: nested Python package facts for a not-enabled Python advisory.
+fn preview_python_nested_agent_lines(output: &CheckOutput) -> String {
+    output
+        .preview_language_advisories
+        .iter()
+        .find(|advisory| advisory.language == "python" && !advisory.enabled)
+        .and_then(|advisory| {
+            crate::output::nested_python_preview::disclosure_from_advisory(advisory, &output.root)
+        })
+        .map(|disclosure| disclosure.agent_lines())
+        .unwrap_or_default()
+}
+
 fn requested_scope_note_line(output: &CheckOutput) -> String {
     let Some(outcome) = output.analysis_outcome.as_ref() else {
         return String::new();
@@ -778,6 +808,23 @@ fn owner_line(finding: &Finding) -> Option<String> {
     (!name.is_empty()).then(|| format!("owner={}", field(name)))
 }
 
+/// Print `owner=` for `finding` unless the row directly before it had the same
+/// owner: consecutive findings on one owner print one `owner=` line, not one
+/// per row. The comparison uses the producer's full owner id (`path::name`),
+/// so a same-named function in another file, or a row with no owner in
+/// between, still gets its own line.
+fn push_owner_once(out: &mut String, finding: &Finding, last_owner: &mut Option<String>) {
+    let owner = finding.probe.owner.as_ref().map(|owner| owner.0.clone());
+    if owner.is_some()
+        && owner != *last_owner
+        && let Some(line) = owner_line(finding)
+    {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    *last_owner = owner;
+}
+
 /// `before=TEXT`: the changed expression as it read on the base side, when the
 /// producer recorded one that differs from the head expression in the record.
 fn before_line(finding: &Finding) -> Option<String> {
@@ -868,12 +915,14 @@ fn render_open_limited(
         "open=a static limit leaves reach unconfirmed, but a related test asserts too weakly to notice the change; not a confirmed gap, and tests may still help\n",
     );
     let mut tests: Vec<TestRef> = Vec::new();
+    let mut last_owner: Option<String> = None;
     for finding in open.iter().take(MIN_GAP_LINES) {
         let test_ref = triage::weak_assertion_row(finding)
             .map(|test| intern_test(&mut tests, &output.root, test));
         out.push_str(&gap_line(&output.root, finding, test_ref, false));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_once(&mut out, finding, &mut last_owner);
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
@@ -970,14 +1019,7 @@ fn render_limited_records(
         out.push_str(&row);
         out.push('\n');
         push_stage_rows(&mut out, finding);
-        if !with_missing
-            && let Some(line) = owner_line(finding)
-            && last_owner.as_deref() != Some(line.as_str())
-        {
-            out.push_str(&line);
-            out.push('\n');
-            last_owner = Some(line);
-        }
+        push_owner_once(&mut out, finding, &mut last_owner);
         // #17795: the producer's suggested test and verify command, the
         // manual route human output prints for the same finding.
         if let Some(line) = place_line(finding, &output.root) {
@@ -1116,6 +1158,69 @@ struct HeaderCounts {
     unconfirmed: usize,
     /// A guided repair start the agent can run now (`repairable=1`).
     repairable: bool,
+}
+
+/// Bounded explicit-policy disclosure (#13185): the path that ran,
+/// reconciled counts, a few suppressed selectors, and expired/unmatched
+/// warnings. Emits nothing without `CheckOutput.suppression`, so default
+/// bytes stay unchanged.
+fn push_suppression_policy_disclosure(out: &mut String, output: &CheckOutput) {
+    let Some(suppression) = &output.suppression else {
+        return;
+    };
+    let original = output.findings.len();
+    let suppressed = suppression.suppressed.len();
+    let withheld = output.withheld_finding_ids();
+    let considered = output
+        .findings
+        .iter()
+        .filter(|finding| !withheld.contains(finding.id.as_str()))
+        .count();
+    let mut line = format!(
+        "policy={}|original={original}|considered={considered}|suppressed={suppressed}",
+        field(&suppression.policy_path),
+    );
+    let opt_out_only = output
+        .owner_opt_outs
+        .iter()
+        .filter(|opt_out| {
+            !suppression
+                .suppressed
+                .iter()
+                .any(|entry| entry.finding_id == opt_out.finding_id)
+        })
+        .count();
+    if opt_out_only > 0 {
+        line.push_str(&format!("|opt_out={opt_out_only}"));
+    }
+    out.push_str(&line);
+    out.push('\n');
+    for entry in suppression
+        .suppressed
+        .iter()
+        .take(MAX_SUPPRESSED_PREVIEW_LINES)
+    {
+        out.push_str(&format!(
+            "suppressed={}|selector={}\n",
+            field(&entry.finding_id),
+            field(&entry.selector),
+        ));
+    }
+    if suppression.suppressed.len() > MAX_SUPPRESSED_PREVIEW_LINES {
+        out.push_str(&format!(
+            "+{} more suppressed findings; `--format json` lists all\n",
+            suppression.suppressed.len() - MAX_SUPPRESSED_PREVIEW_LINES
+        ));
+    }
+    for warning in suppression.warnings.iter().take(MAX_POLICY_WARNING_LINES) {
+        out.push_str(&format!("policy_warning={}\n", field(warning)));
+    }
+    if suppression.warnings.len() > MAX_POLICY_WARNING_LINES {
+        out.push_str(&format!(
+            "+{} more policy warnings; `--format json` lists all\n",
+            suppression.warnings.len() - MAX_POLICY_WARNING_LINES
+        ));
+    }
 }
 
 fn header_line(output: &CheckOutput, considered: &[&Finding], counts: HeaderCounts) -> String {

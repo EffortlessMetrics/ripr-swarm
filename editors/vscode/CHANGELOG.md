@@ -70,6 +70,25 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- Start or Continue Repair and Copy Repair Packet at Cursor say why the line
+  has no repair instead of only "no repair gap". If a finding is there, they
+  point at its hover and Quick Fix. If the actionable profile hides the line's
+  findings, they name `ripr.diagnosticProfile`. If the file has unsaved
+  changes, they ask for a save
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
+- After a save, the `ripr: spots deferred` tooltip and Show Status say how
+  many findings the actionable profile hides, and name the
+  `ripr.diagnosticProfile` setting. Before this, the count appeared only after
+  Refresh Full Analysis
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
+- When a run completes but some findings name a static analysis limit, the
+  status bar reads `ripr: static limit` in the default colour
+  instead of a yellow `ripr: limited` warning, and Show Status no longer says
+  to refresh for full evidence. A refresh re-derives the same limit
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
 - After a save, the status bar no longer turns yellow `ripr: limited`. Saves
   always defer the spot inventory to stay fast, so that warning was the normal
   state. The status now reads `ripr: spots deferred` in the default colour,
@@ -111,6 +130,14 @@ shows through its diagnostics and commands, are in the
   agent loop command is available". A double-quoted span is accepted only on
   Windows, only in the server's exact form, and never with `$`, a backtick,
   `%`, a line break or a typographic quote inside it (#2769).
+
+- `ripr.check.mode`, `ripr.includeUnchangedTests`, `ripr.seamDiagnostics` and
+  `ripr.diagnosticProfile` default to `inherit`, which uses `ripr.toml`. The
+  Settings editor can now save every concrete choice, including `draft`, on,
+  and `actionable`. Before, it dropped a choice equal to the old default, so an
+  opposing `ripr.toml` value stayed in force while the setting showed the
+  user's choice. `true` and `false` in `settings.json` keep their meaning
+  ([#15930](https://github.com/EffortlessMetrics/ripr-swarm/issues/15930)).
 
 - Show `$(warning) ripr: language off` and name the language when changed
   files of a language whose adapter is not enabled were skipped, instead of

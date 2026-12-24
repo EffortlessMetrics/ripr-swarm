@@ -79,7 +79,7 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         // here.
         "diff-refusal",
         &[producer(
-            "crates/ripr/src/cli/commands.rs",
+            "crates/ripr/src/cli/commands/diff.rs",
             "const DIFF_REFUSAL_SCHEMA_VERSION: &str = \"",
             1,
         )],
@@ -100,6 +100,18 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         &[producer(
             "crates/ripr/src/cli/rerun.rs",
             "const TARGETED_RERUN_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // The plan-only receipt `cargo xtask readiness-rehearsal --sha <rev>
+        // --plan --json` prints. The 1.0 receipt shares the kind and the Rust
+        // model but has no published schema, so only the plan version is
+        // registered here.
+        "readiness-rehearsal-plan",
+        &[producer(
+            "xtask/src/readiness_snapshot/model.rs",
+            "pub(crate) const REHEARSAL_PLAN_SCHEMA_VERSION: &str = \"",
             1,
         )],
     ),
@@ -420,6 +432,27 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         &[producer(
             "crates/ripr/src/output/repo_seams.rs",
             "pub(crate) const REPO_SEAMS_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr check --format repo-exposure-json`, the `repo-exposure.json`
+        // that `ripr pilot` writes, and the refusal form.
+        "repo-exposure",
+        &[producer(
+            "crates/ripr/src/output/repo_exposure.rs",
+            "pub(crate) const REPO_EXPOSURE_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr reports gap-ledger` from records, a repo-exposure ledger or
+        // check output, the ledger `ripr first-pr` writes, and the blocked
+        // forms.
+        "gap-decision-ledger",
+        &[producer(
+            "crates/ripr/src/output/gap_decision_ledger.rs",
+            "const SCHEMA_VERSION: &str = \"",
             1,
         )],
     ),
@@ -1168,6 +1201,29 @@ const CONTRACTS: &[VerificationContract] = &[
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["required_discriminator.kind", "expected_sink.kind"],
     },
+    // `ripr check --format repo-exposure-json` and `ripr pilot`'s
+    // `repo-exposure.json` (#17458, #17932). The fixture is a real capture
+    // with a portable root; the producer-byte authority is
+    // `repo_exposure_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-exposure.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-exposure.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["metrics.headline_eligible", "seams[].evidence_record"],
+    },
+    // `ripr reports gap-ledger` and the ledger `ripr first-pr` writes
+    // (#17458). The fixture is a real capture with a portable root; the
+    // producer-byte authority is `gap_decision_ledger_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/gap-decision-ledger.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/gap-decision-ledger.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["inputs.source_kind", "records[].projection_eligibility"],
+    },
 ];
 
 /// Counts reported by the corpus-derived producer pass (#3919).
@@ -1824,6 +1880,21 @@ fn supported_numeric_input(value: &ExactValue, remaining: &mut usize) -> bool {
 const MAX_SCHEMA_DEPTH: usize = 128;
 const MAX_SCHEMA_STEPS: usize = 50_000;
 const MAX_INPUT_NODES: usize = crate::exact_schema_json::MAX_JSON_NODES;
+/// Evaluation steps allowed per input node once a document outgrows
+/// [`MAX_SCHEMA_STEPS`] (#19520). The fixed budget stops a runaway schema; it
+/// should not refuse a large valid document. The committed producer corpora
+/// and a 2,000-seam `repo-seams` inventory use about 12 steps a node, so 32
+/// leaves headroom, and [`MAX_INPUT_NODES`] keeps the total bounded
+/// (3.2 million steps at most).
+const SCHEMA_STEPS_PER_INPUT_NODE: usize = 32;
+
+/// The evaluation budget for a document of `input_nodes` nodes: the fixed
+/// floor for ordinary documents, growing with size for large ones, so a schema
+/// that does more than [`SCHEMA_STEPS_PER_INPUT_NODE`] steps a node still runs
+/// out on any input.
+fn schema_steps_for_input(input_nodes: usize) -> usize {
+    MAX_SCHEMA_STEPS.max(input_nodes.saturating_mul(SCHEMA_STEPS_PER_INPUT_NODE))
+}
 
 /// Reference state for the numeric-bounds preflight. Recursion that descends
 /// into the instance (through `properties`, `items`, `additionalProperties` or
@@ -2105,7 +2176,7 @@ pub(crate) fn validate_exact_value_against_schema(
         return;
     }
     let mut budget = ValidationBudget {
-        remaining: MAX_SCHEMA_STEPS,
+        remaining: schema_steps_for_input(MAX_INPUT_NODES - input_remaining),
         depth: 0,
         exhausted: false,
     };
@@ -2915,6 +2986,9 @@ fn compact_json(value: &Value) -> String {
 }
 
 #[cfg(test)]
+mod large_document_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3562,7 +3636,12 @@ mod tests {
 
     #[test]
     fn evaluation_budget_exhaustion_cannot_be_inverted() -> Result<(), String> {
-        let schema = parse_exact_text(r#"{"not":{"items":{}}}"#)?;
+        // #19520: the budget grows with the input, so the schema does more
+        // than `SCHEMA_STEPS_PER_INPUT_NODE` steps for every item.
+        let schema = parse_exact_text(&format!(
+            r#"{{"not":{{"items":{{"allOf":[{}{{}}]}}}}}}"#,
+            "{},".repeat(2 * SCHEMA_STEPS_PER_INPUT_NODE)
+        ))?;
         let input = format!("[{}1]", "1,".repeat(MAX_SCHEMA_STEPS));
         let value = parse_exact_text(&input)?;
         let mut violations = Vec::new();
@@ -4364,6 +4443,48 @@ mod tests {
         );
 
         assert!(violations.is_empty(), "{violations:#?}");
+        Ok(())
+    }
+
+    #[test]
+    fn review_comments_receipt_identity_is_a_nonempty_string_or_null() -> Result<(), String> {
+        // #19023: a run whose files are not the head commit offers no reusable
+        // identity, so `run_receipt.reusable_cache_identity` may be `null`.
+        // It is still required, and never empty or another type.
+        let root = repo_root()?;
+        let schema = read_json(root.join("schemas/ripr/review-comments.schema.json"))?;
+        let fixture =
+            read_json(root.join("tests/fixtures/verification/ripr/review-comments.valid.json"))?;
+        assert!(fixture["run_receipt"]["reusable_cache_identity"].is_string());
+        let check = |value: &Value| {
+            let mut violations = Vec::new();
+            validate_value_against_schema(
+                value,
+                &schema,
+                &schema,
+                "review comments receipt identity".to_string(),
+                &mut violations,
+            );
+            violations
+        };
+        assert!(check(&fixture).is_empty(), "{:#?}", check(&fixture));
+        let mut unbound = fixture.clone();
+        unbound["run_receipt"]["reusable_cache_identity"] = Value::Null;
+        unbound["run_receipt"]["limitations"] = serde_json::json!([{
+            "category": "worktree_differs_from_head",
+            "repair_route": "check out the head commit, then rerun review-comments",
+        }]);
+        assert!(check(&unbound).is_empty(), "{:#?}", check(&unbound));
+        for bad in [serde_json::json!(""), serde_json::json!(5)] {
+            let mut broken = fixture.clone();
+            broken["run_receipt"]["reusable_cache_identity"] = bad;
+            assert!(!check(&broken).is_empty());
+        }
+        let mut missing = fixture.clone();
+        if let Some(receipt) = missing["run_receipt"].as_object_mut() {
+            receipt.remove("reusable_cache_identity");
+        }
+        assert!(!check(&missing).is_empty());
         Ok(())
     }
 

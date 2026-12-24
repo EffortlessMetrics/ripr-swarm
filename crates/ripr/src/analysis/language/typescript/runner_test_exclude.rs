@@ -48,7 +48,7 @@
 //!
 //! A file that matches any configured pattern stays a test.
 
-use super::bounded_read::read_config_capped;
+use super::bounded_read::{config_regular_file_present, read_config_capped};
 use super::discovery::is_name_only_test_file;
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
@@ -302,10 +302,10 @@ fn dir_jest(root: &Path, dir: &str) -> DirJest {
     let mut configs: Vec<Option<Vec<String>>> = Vec::new();
     for extension in JEST_CONFIG_EXTENSIONS {
         let path = base.join(format!("jest.config.{extension}"));
-        if !path.is_file() {
+        if !config_regular_file_present(root, &path) {
             continue;
         }
-        let Ok(text) = read_config_capped(&path) else {
+        let Ok(text) = read_config_capped(root, &path) else {
             return DirJest::Refused;
         };
         configs.push(if extension == "json" {
@@ -318,8 +318,8 @@ fn dir_jest(root: &Path, dir: &str) -> DirJest {
     }
     let manifest = base.join("package.json");
     let mut runs_jest = false;
-    if manifest.is_file() {
-        let Some(value) = read_config_capped(&manifest)
+    if config_regular_file_present(root, &manifest) {
+        let Some(value) = read_config_capped(root, &manifest)
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         else {

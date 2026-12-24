@@ -589,3 +589,56 @@ fn signed_literal_clamps_fail_closed() {
     }
     assert!(!coarse("assert max(f(2), -g(1)) == 1", false));
 }
+
+/// #19496 row 1: sets (and dicts) order by subset, not totally, so
+/// `sorted(..)` keeps a reordered list of set displays in its new order and
+/// the assertion sees the reorder. `set(..)` and `assertCountEqual` still
+/// compare by membership and hide it.
+#[test]
+fn sorted_does_not_hide_a_reorder_of_set_displays() {
+    let sets = super::EditShape::of(Some("return [{1}, {2}]"), "return [{2}, {1}]");
+    assert!(sets.reorder_only && !sets.sort_hides_reorder);
+    assert!(!coarse_with("assert sorted(f(0)) == [{1}, {2}]", sets));
+    let dicts = super::EditShape::of(Some("return [{'a': 1}, n]"), "return [n, {'a': 1}]");
+    assert!(dicts.reorder_only && !dicts.sort_hides_reorder);
+    // A brace inside a string element is text, not a display.
+    let text = super::EditShape::of(Some("return ['{a}', 'b']"), "return ['b', '{a}']");
+    assert_eq!(text.sort_hides_reorder, text.reorder_only);
+    // A set nested in a tuple element still orders by subset.
+    let nested = super::EditShape::of(Some("return [({1}, 2), n]"), "return [n, ({1}, 2)]");
+    assert!(nested.reorder_only && !nested.sort_hides_reorder);
+    // Should stay weak: a set display that is an operand yields a bool,
+    // which sorts totally, so `sorted(..)` still hides the reorder.
+    for (old, new) in [
+        ("return [1 in {1}, 0]", "return [0, 1 in {1}]"),
+        (
+            "return [flag, name in {'a', 'b'}]",
+            "return [name in {'a', 'b'}, flag]",
+        ),
+        ("return [{1} == s, 0]", "return [0, {1} == s]"),
+        ("return [not {}, 0]", "return [0, not {}]"),
+        ("return [{1} < s, 0]", "return [0, {1} < s]"),
+    ] {
+        let shape = super::EditShape::of(Some(old), new);
+        assert!(shape.reorder_only && shape.sort_hides_reorder, "{old}");
+        assert!(
+            coarse_with("assert sorted(f(0)) == [0, True]", shape),
+            "{old}"
+        );
+    }
+    // Control: plain elements still sort alike.
+    let plain = super::EditShape::of(Some("return [n, 1]"), "return [1, n]");
+    assert!(plain.sort_hides_reorder);
+    assert!(coarse_with("assert sorted(f(2)) == [1, 2]", plain));
+}
+
+/// #19496 row 5: a case edit inside a `%` format string changes a format
+/// spec (`%s` to `%S` raises), not the case of the result.
+#[test]
+fn a_case_edit_beside_a_percent_operator_is_not_hidden_by_a_folder() {
+    let format = super::EditShape::of(Some("return '%s-a' % x"), "return '%S-A' % x");
+    assert!(!format.case_only);
+    assert!(!coarse_with("assert f(0).lower() == '0-a'", format));
+    // Control: the same literal returned without `%` is plain text.
+    assert!(super::EditShape::of(Some("return '%s-a'"), "return '%S-A'").case_only);
+}

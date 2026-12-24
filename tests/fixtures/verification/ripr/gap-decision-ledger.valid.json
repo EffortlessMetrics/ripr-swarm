@@ -1,0 +1,199 @@
+{
+  "schema_version": "0.1",
+  "tool": "ripr",
+  "kind": "gap_decision_ledger",
+  "status": "advisory",
+  "root": "/workspace/repo",
+  "generated_at": "unix_ms:1797444974199",
+  "inputs": {
+    "source_kind": "check_output",
+    "records": "/workspace/repo/check.json"
+  },
+  "input_root": ".",
+  "check_output_provenance": {
+    "mode": "fast",
+    "root": ".",
+    "source_root_raw": ".",
+    "source_subject": {
+      "digest_algorithm": "sha256",
+      "files": [
+        {
+          "digest": "sha256:a251adff5a97137f8c0d44d8e8e8c7da1294cdbf27498eda53d4d2e13376e2fb",
+          "path": "src/clamp.js"
+        },
+        {
+          "digest": "sha256:708d57902521424833997ccb7ba6f62da3367fa08b7d6c9581530a531b73517b",
+          "path": "tests/clamp.test.js"
+        }
+      ]
+    },
+    "source_subject_unavailable": null
+  },
+  "summary": {
+    "records_total": 1,
+    "repairable_total": 1,
+    "static_limitation_total": 0,
+    "no_action_total": 0,
+    "missing_artifact_total": 0,
+    "unknown_total": 0,
+    "projection_pr_comment_eligible": 1,
+    "projection_gate_candidate": 0,
+    "projection_agent_packet_eligible": 1,
+    "ripr_zero_target_count": 0,
+    "ripr_plus_target_count": 0,
+    "preview_ineligible_total": 1,
+    "receipt_improved_total": 0,
+    "receipt_unchanged_after_attempt_total": 0,
+    "missing_output_contract_total": 0
+  },
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {
+      "claim_boundary": "Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim.",
+      "counts": {
+        "candidate_line_count": 1,
+        "changed_file_count": 1,
+        "changed_line_count": 2,
+        "finding_count": 1,
+        "probe_count": 1
+      },
+      "identity": {
+        "base_revision": null,
+        "config_identity": "fnv1a64:4fbb9720aa6abe91",
+        "git_candidate_subject": null,
+        "input_identity": "sha256:5dfcf6ce6d36499989a133e4c2cb846faf288dad589bd6f3d8633bc2a60aa60b",
+        "repository_identity": null,
+        "root_identity": null,
+        "snapshot_identity": null
+      },
+      "kind": "complete_with_findings",
+      "limitations": [],
+      "schema_version": "0.1"
+    }
+  },
+  "source_subject": {
+    "digest_algorithm": "sha256",
+    "files": [
+      {
+        "path": "src/clamp.js",
+        "digest": "sha256:a251adff5a97137f8c0d44d8e8e8c7da1294cdbf27498eda53d4d2e13376e2fb"
+      },
+      {
+        "path": "tests/clamp.test.js",
+        "digest": "sha256:708d57902521424833997ccb7ba6f62da3367fa08b7d6c9581530a531b73517b"
+      }
+    ]
+  },
+  "records": [
+    {
+      "anchor": {
+        "dedupe_fingerprint": "gap:typescript:typescript_preview:8540d4f5",
+        "file": "src/clamp.js",
+        "line": 2,
+        "owner": "clamp"
+      },
+      "authority_boundary": "preview_advisory_only",
+      "canonical_gap_id": "gap:typescript:typescript_preview:8540d4f5",
+      "evidence_class": "predicate_boundary",
+      "evidence_ids": [
+        "probe:src_clamp.js:typescript_preview:8540d4f5",
+        "gap:typescript:typescript_preview:8540d4f5"
+      ],
+      "gap_id": "gap:pr:gap:typescript:typescript_preview:8540d4f5",
+      "gap_state": "actionable",
+      "kind": "MissingBoundaryAssertion",
+      "language": "javascript",
+      "language_status": "preview",
+      "policy_state": "new",
+      "projection_eligibility": {
+        "agent_packet": {
+          "eligible": true,
+          "reason": "bounded_repair_route"
+        },
+        "ci_summary": {
+          "eligible": true,
+          "reason": "pr_local_gap_record"
+        },
+        "gate_candidate": {
+          "eligible": false,
+          "reason": "policy_target_not_supplied"
+        },
+        "lsp_diagnostic": {
+          "eligible": true,
+          "reason": "local_file_scope"
+        },
+        "pr_comment": {
+          "eligible": true,
+          "reason": "stable_anchor_and_repair_route"
+        },
+        "report_packet": {
+          "eligible": true,
+          "reason": "all_gap_records_are_reportable"
+        },
+        "ripr_plus_count": {
+          "eligible": false,
+          "reason": "pr_local_not_repo_scoped"
+        },
+        "ripr_zero_count": {
+          "eligible": false,
+          "reason": "pr_local_not_repo_scoped"
+        }
+      },
+      "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:8540d4f5 --verify-command 'npx --no-install vitest run tests/clamp.test.js' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-8540d4f5.json",
+      "regeneration_commands": [
+        "ripr check --root /workspace/repo --json > target/ripr/reports/after-check.json"
+      ],
+      "repair_route": {
+        "assertion_shape": "expect(clamp(0, 0, 10)).toBe(expected)",
+        "changed_behavior": "predicate changed at src/clamp.js:2: `if (value <= lo) return lo - 1;`",
+        "missing_discriminator": "value == lo",
+        "related_test": "tests/clamp.test.js::clamps low",
+        "route_kind": "AddBoundaryAssertion",
+        "stop_conditions": [
+          "Stop if the TypeScript preview packet loses repair_packet_ready=true.",
+          "Stop if the verification command cannot run from this workspace.",
+          "Stop if the repair appears to require a production-code edit."
+        ],
+        "target_file": "tests/clamp.test.js",
+        "target_line": 4
+      },
+      "repairability": "repairable",
+      "scope": "pr_local",
+      "source_currentness": "candidate_current",
+      "static_limit_detail": "TypeScript repair packets are preview advisory evidence.",
+      "static_limit_kind": "typescript_preview",
+      "static_limits": [
+        {
+          "detail": "Do not edit production code unless the focused proof exposes a real product defect.",
+          "kind": "typescript_preview_limit"
+        },
+        {
+          "detail": "Do not broaden the change beyond this GapRecord and its repair route.",
+          "kind": "typescript_preview_limit"
+        },
+        {
+          "detail": "Do not treat static evidence as runtime mutation, coverage, or correctness proof.",
+          "kind": "typescript_preview_limit"
+        },
+        {
+          "detail": "Do not generate tests or call external providers from this packet.",
+          "kind": "typescript_preview_limit"
+        },
+        {
+          "detail": "Do not treat preview-language evidence as gate authority.",
+          "kind": "typescript_preview_limit"
+        }
+      ],
+      "typescript_package_root": ".",
+      "verification_commands": [
+        "npx --no-install vitest run tests/clamp.test.js"
+      ]
+    }
+  ],
+  "warnings": [],
+  "limits": [
+    "Advisory static gap decisions only.",
+    "Gate-decision artifacts remain the only configured pass/fail authority.",
+    "This report does not rerun analysis, execute mutation tests, edit source, generate tests, call providers, publish comments, or change default CI blocking."
+  ]
+}

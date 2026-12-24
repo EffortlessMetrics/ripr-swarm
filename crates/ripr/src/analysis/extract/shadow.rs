@@ -65,6 +65,35 @@ impl ShadowAuthority<'_> {
             } => fact_body_shadows_callee_at_line(nested_fn_names, let_bindings, callee, body_line),
         }
     }
+
+    /// Combined defeat for one call site with a known byte offset in the
+    /// stored body text.
+    pub(crate) fn body_shadows_call_at(
+        self,
+        masked_body: &str,
+        callee: &str,
+        call_offset: usize,
+        call_body_line: usize,
+    ) -> bool {
+        match self {
+            Self::LexicalMaskedBody => {
+                test_body_defines_callee_fn(masked_body, callee)
+                    || test_body_scoped_shadow_at_line(masked_body, callee)
+                    || test_body_let_shadow_line(masked_body, callee)
+                        .is_some_and(|shadow_after| call_offset >= shadow_after)
+            }
+            Self::ParserBodyFacts {
+                nested_fn_names,
+                let_bindings,
+            } => fact_body_shadows_call_site(
+                nested_fn_names,
+                let_bindings,
+                callee,
+                call_offset,
+                call_body_line,
+            ),
+        }
+    }
 }
 
 /// Parser-fact twin of [`test_body_defines_callee_fn`] (#3727 Slice A): a
@@ -76,11 +105,9 @@ pub(crate) fn fact_body_defines_callee_fn(nested_fn_names: &[String], callee: &s
 }
 
 /// Parser-fact twin of [`test_body_let_shadow_line`] (#3727 Slice A): the
-/// body-relative line of the FIRST binding whose pattern names `callee`,
-/// positional like the lexical scanner — a binding defeats uses at and
-/// after its own line. `let_bindings` carries one entry per whole-word
-/// pattern name (sorted by line, then name), so the earliest matching
-/// entry is the scanner's first shadow.
+/// earliest byte offset in the body immediately after a `let` statement's
+/// `;` that binds `callee`. Legacy facts with `shadow_after_offset == 0`
+/// are not returned here.
 pub(crate) fn fact_body_let_shadow_line(
     let_bindings: &[LetBindingFact],
     callee: &str,
@@ -90,9 +117,42 @@ pub(crate) fn fact_body_let_shadow_line(
     }
     let_bindings
         .iter()
+        .filter(|binding| binding.name == callee && binding.shadow_after_offset > 0)
+        .map(|binding| binding.shadow_after_offset as usize)
+        .min()
+}
+
+/// Whether a `let` binding of `callee` shadows a call at `call_offset` in
+/// the same stored body text. Falls back to line-only legacy facts when no
+/// offset is recorded.
+pub(crate) fn fact_body_shadows_call_site(
+    nested_fn_names: &[String],
+    let_bindings: &[LetBindingFact],
+    callee: &str,
+    call_offset: usize,
+    call_body_line: usize,
+) -> bool {
+    if fact_body_defines_callee_fn(nested_fn_names, callee) {
+        return true;
+    }
+    let matching: Vec<_> = let_bindings
+        .iter()
         .filter(|binding| binding.name == callee)
+        .collect();
+    let offset_shadows = matching
+        .iter()
+        .filter_map(|binding| {
+            (binding.shadow_after_offset > 0).then_some(binding.shadow_after_offset as usize)
+        })
+        .min();
+    if let Some(after) = offset_shadows {
+        return call_offset >= after;
+    }
+    matching
+        .iter()
         .map(|binding| binding.line)
         .min()
+        .is_some_and(|line| call_body_line >= line)
 }
 
 /// Parser-fact twin of [`body_shadows_callee_at_line`] (#3727 Slice A).
@@ -102,20 +162,72 @@ pub(crate) fn fact_body_shadows_callee_at_line(
     callee: &str,
     body_line: usize,
 ) -> bool {
-    fact_body_defines_callee_fn(nested_fn_names, callee)
-        || fact_body_let_shadow_line(let_bindings, callee).is_some_and(|shadow| shadow <= body_line)
+    if fact_body_defines_callee_fn(nested_fn_names, callee) {
+        return true;
+    }
+    let bindings: Vec<_> = let_bindings
+        .iter()
+        .filter(|binding| binding.name == callee)
+        .collect();
+    let Some(line) = bindings.iter().map(|binding| binding.line).min() else {
+        return false;
+    };
+    if bindings
+        .iter()
+        .any(|binding| binding.shadow_after_offset > 0)
+    {
+        body_line > line
+    } else {
+        body_line >= line
+    }
+}
+
+/// Byte offset in `body` of a direct `callee(` on `body_line`, preferring
+/// a match within `call_text` when present.
+pub(crate) fn direct_call_start_offset_in_body(
+    body: &str,
+    body_line: usize,
+    callee: &str,
+    call_text: &str,
+) -> Option<usize> {
+    if callee.is_empty() {
+        return None;
+    }
+    let mut line_start = 0usize;
+    for (index, line) in body.split_inclusive('\n').enumerate() {
+        if index == body_line {
+            let trimmed = line.trim_end_matches('\n');
+            let needle = format!("{callee}(");
+            let mut search = 0usize;
+            while let Some(relative) = trimmed[search..].find(&needle) {
+                let at = search + relative;
+                let direct = match trimmed[..at].chars().next_back() {
+                    None => true,
+                    Some(before) => {
+                        !before.is_ascii_alphanumeric()
+                            && before != '_'
+                            && before != '.'
+                            && before != ':'
+                    }
+                };
+                if direct && (call_text.is_empty() || call_text.contains(&trimmed[at..])) {
+                    return Some(line_start + at);
+                }
+                search = at + needle.len();
+            }
+            return None;
+        }
+        line_start += line.len();
+    }
+    None
 }
 
 /// Whole-word identifier extraction over one binding pattern's text
-/// (#3727 Slice A): maximal runs of the exact character class the shared
-/// [`pattern_contains_word`] matches against (ASCII alphanumeric plus
-/// underscore). For ASCII pattern text — all realistic Rust patterns —
-/// `extract_pattern_words(pattern).contains(callee)` is equivalent to
-/// `pattern_contains_word(pattern, callee)`, so the fact-derived and
-/// lexical decisions stay scanner-equivalent by construction. Residual
-/// (documented): the byte-level scanner can see whole-word shapes in
-/// non-ASCII identifier spellings this ASCII vocabulary does not tokenize;
-/// such spellings never produce a matching fact name.
+/// (#3727 Slice A): maximal runs of ASCII alphanumeric characters plus
+/// underscore, delimited by any other character. Residual (documented): the
+/// byte-level scanner can see whole-word shapes in non-ASCII identifier
+/// spellings this ASCII vocabulary does not tokenize; such spellings never
+/// produce a matching fact name.
 pub(crate) fn extract_pattern_words(pattern: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -147,22 +259,17 @@ pub(crate) fn extract_pattern_words(pattern: &str) -> Vec<String> {
 /// inside comments or string literals never defeats a real call (#3728
 /// round-3 review, coderabbit + devin).
 ///
-/// A `let` binding only shadows uses at or after its own line, so the caller
-/// defeats a captured call only when this shadow precedes it. `CallFact`
-/// carries no column, so a call on the shadow's own line — e.g. a binding
-/// initializer `let x = x(..)`, which resolves in the preceding scope — is
-/// indistinguishable from a post-binding call on the same line and is
-/// conservatively defeated (#3728 review; under-credit only,
-/// column-precise attribution rides the same #3727 follow-up).
-/// Nested-block bindings still defeat following calls in this
-/// whole-body approximation (under-credit only: relations may be dropped,
-/// never fabricated); full lexical scopes are the parser-backed follow-up
-/// tracked on #3727.
+/// The earliest byte offset in `body` immediately after a `let` statement's
+/// closing `;` whose pattern binds `callee`. Calls in the initializer are
+/// strictly before this offset and are not shadowed. Nested-block bindings
+/// still defeat later calls in this whole-body approximation (under-credit
+/// only); full lexical scopes remain #3727 follow-up.
 pub(crate) fn test_body_let_shadow_line(body: &str, callee: &str) -> Option<usize> {
     if callee.is_empty() {
         return None;
     }
     let mut search = 0usize;
+    let mut earliest: Option<usize> = None;
     while let Some(offset) = body[search..].find("let ") {
         let start = search + offset;
         search = start + 4;
@@ -172,15 +279,6 @@ pub(crate) fn test_body_let_shadow_line(body: &str, callee: &str) -> Option<usiz
         if !before_ok {
             continue;
         }
-        // The binding pattern runs from the `let` to the initializer's
-        // `=` (depth zero): `let mut x = ..`,
-        // `let ref x = ..`, `let x: T = ..`, and
-        // `let (a, x) = ..` are all covered by the pattern region. A
-        // depth-zero `;` first means this declaration has no initializer
-        // (`let flag;`): the scan must stop there rather than borrow a
-        // LATER binding's `=`, which would move the reported shadow line
-        // earlier and defeat calls between the two declarations
-        // (#3728 round-5 review, devin).
         let region = &body[start + "let ".len()..];
         let bytes = region.as_bytes();
         let mut depth = 0isize;
@@ -213,17 +311,48 @@ pub(crate) fn test_body_let_shadow_line(body: &str, callee: &str) -> Option<usiz
         let Some(pattern_end) = pattern_end else {
             continue;
         };
-        // Whole-word containment only: a binding whose name merely BEGINS
-        // with the callee (`let try_parse_summary_result = ..`) is a
-        // different binding, not a shadow (#3714 round-2 review,
-        // coderabbit).
         let pattern = region[..pattern_end].trim();
-        if pattern_contains_word(pattern, callee) {
-            let body_line = body[..start].bytes().filter(|byte| *byte == b'\n').count();
-            return Some(body_line);
+        if !crate::analysis::syntax::ra::let_pattern_binding_names(pattern)
+            .iter()
+            .any(|name| name == callee)
+        {
+            continue;
         }
+        let initializer = &region[pattern_end + 1..];
+        let init_bytes = initializer.as_bytes();
+        depth = 0;
+        in_string = false;
+        escaped = false;
+        let mut stmt_end = None;
+        for (offset, byte) in init_bytes.iter().enumerate() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if *byte == b'\\' {
+                    escaped = true;
+                } else if *byte == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => in_string = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b';' if depth == 0 => {
+                    stmt_end = Some(offset);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(stmt_end) = stmt_end else {
+            continue;
+        };
+        let shadow_after = start + "let ".len() + pattern_end + 1 + stmt_end + 1;
+        earliest = Some(earliest.map_or(shadow_after, |current| current.min(shadow_after)));
     }
-    None
+    earliest
 }
 
 /// #3714 round-1 review (devin hC): a same-named local definition in the
@@ -276,8 +405,474 @@ pub(crate) fn test_body_defines_callee_fn(body: &str, callee: &str) -> bool {
 /// the body-relative line of the use (call site or match scrutinee).
 /// Callers pass a comment-and-string-masked body.
 pub(crate) fn body_shadows_callee_at_line(body: &str, callee: &str, body_line: usize) -> bool {
-    test_body_defines_callee_fn(body, callee)
-        || test_body_let_shadow_line(body, callee).is_some_and(|shadow| shadow <= body_line)
+    if test_body_defines_callee_fn(body, callee) {
+        return true;
+    }
+    if test_body_scoped_shadow_at_line(body, callee) {
+        return true;
+    }
+    let Some(shadow_after) = test_body_let_shadow_line(body, callee) else {
+        return false;
+    };
+    let semicolon_line = body[..shadow_after.saturating_sub(1)]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count();
+    body_line > semicolon_line
+}
+
+/// Binding patterns inside one match arm, after the `if` guard is removed.
+fn match_arm_pattern_region(pre_arrow: &str) -> &str {
+    let bytes = pre_arrow.as_bytes();
+    let mut depth = 0i32;
+    for index in 0..bytes.len() {
+        if depth == 0 && bytes[index] == b'i' && pre_arrow[index..].starts_with("if ") {
+            let before_ok = index == 0
+                || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+            if before_ok {
+                return pre_arrow[..index].trim();
+            }
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+    }
+    pre_arrow.trim()
+}
+
+/// Within one arm's pattern slice, keep tuple/struct binding names that a
+/// plain `rsplit` on `,` would drop (#14508 review, #19494 depth floor).
+fn arm_pattern_before_arrow(text: &str) -> &str {
+    let mut depth = 0i32;
+    let mut cut = 0usize;
+    for (index, byte) in text.bytes().enumerate() {
+        match byte {
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            b'(' | b'[' => depth += 1,
+            b'{' => {
+                if depth == 0 {
+                    cut = index + 1;
+                }
+                depth += 1;
+            }
+            b',' | b';' if depth == 0 => cut = index + 1,
+            _ => {}
+        }
+    }
+    text[cut..].trim()
+}
+
+fn find_top_level_fat_arrow(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    for index in 0..bytes.len().saturating_sub(1) {
+        if depth == 0 && bytes[index] == b'=' && bytes[index + 1] == b'>' {
+            return Some(index);
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn consume_match_arm_body(text: &str) -> usize {
+    let leading = text.len() - text.trim_start().len();
+    let body = &text[leading..];
+    if body.is_empty() {
+        return leading;
+    }
+    let bytes = body.as_bytes();
+    if bytes[0] == b'{' {
+        let mut depth = 0usize;
+        for (index, byte) in bytes.iter().enumerate() {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return leading + index + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        return leading + body.len();
+    }
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' => paren += 1,
+            b')' => paren = (paren - 1).max(0),
+            b'[' => bracket += 1,
+            b']' => bracket = (bracket - 1).max(0),
+            b'{' => brace += 1,
+            b'}' => {
+                if paren == 0 && bracket == 0 && brace == 0 {
+                    return leading + index;
+                }
+                brace = (brace - 1).max(0);
+            }
+            b',' if paren == 0 && bracket == 0 && brace == 0 => return leading + index,
+            _ => {}
+        }
+    }
+    leading + body.len()
+}
+
+fn match_arm_bindings_shadow_callee(arms: &str, callee: &str) -> bool {
+    let bytes = arms.as_bytes();
+    let mut pos = 0usize;
+    while pos < arms.len() {
+        while pos < arms.len() && (bytes[pos].is_ascii_whitespace() || bytes[pos] == b',') {
+            pos += 1;
+        }
+        if pos >= arms.len() || bytes[pos] == b'}' {
+            break;
+        }
+        let arm_start = pos;
+        let Some(arrow) = find_top_level_fat_arrow(&arms[pos..]) else {
+            break;
+        };
+        let pre_arrow = &arms[arm_start..arm_start + arrow];
+        let pattern = arm_pattern_before_arrow(match_arm_pattern_region(pre_arrow));
+        if pattern_contains_word(pattern, callee) {
+            return true;
+        }
+        pos = arm_start + arrow + 2;
+        pos += consume_match_arm_body(&arms[pos..]);
+    }
+    false
+}
+
+/// Lexical fallback for the scoped binding forms the parser facts cover
+/// (#14508 review): a closure, `for`, match-arm, `if let`/`while let` or
+/// nested-fn parameter that names `callee`. The lexical path is a
+/// whole-body approximation like [`test_body_let_shadow_line`]: it withholds
+/// credit for the whole body rather than computing the binding's exact
+/// extent. That is the fail-closed direction (a genuine call after the scope
+/// may lose credit on a file the parser could not read), and it keeps the
+/// fallback from crediting a scoped binding as the owner.
+pub(crate) fn test_body_scoped_shadow_at_line(body: &str, callee: &str) -> bool {
+    if callee.is_empty() {
+        return false;
+    }
+    if for_loop_binding_shadows(body, callee) {
+        return true;
+    }
+    if let_keyword_binding_shadows(body, "if let ", callee)
+        || let_keyword_binding_shadows(body, "while let ", callee)
+    {
+        return true;
+    }
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find("match ") {
+        let open = search + offset;
+        let Some(brace) = body[open..].find('{') else {
+            break;
+        };
+        let arms = &body[open + brace + 1..];
+        if match_arm_bindings_shadow_callee(arms, callee) {
+            return true;
+        }
+        search = open + brace + 1;
+    }
+    if closure_binding_shadows(body, callee) {
+        return true;
+    }
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find("fn ") {
+        let start = search + offset;
+        search = start + 3;
+        let Some(params) = nested_fn_parameter_slice(body, start) else {
+            continue;
+        };
+        if pattern_contains_word(params, callee) {
+            return true;
+        }
+    }
+    false
+}
+
+fn identifier_boundary_before(body: &str, index: usize) -> bool {
+    if index == 0 {
+        return true;
+    }
+    let before = body.as_bytes()[index - 1];
+    !(before.is_ascii_alphanumeric() || before == b'_')
+}
+
+/// Parameter list of a nested `fn name(..)` item, not `run_fn` plus a later `(`.
+fn nested_fn_parameter_slice(body: &str, fn_keyword_start: usize) -> Option<&str> {
+    if !identifier_boundary_before(body, fn_keyword_start) {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    let mut cursor = fn_keyword_start + 3;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    let name_start = cursor;
+    while cursor < bytes.len() && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_') {
+        cursor += 1;
+    }
+    if cursor == name_start {
+        return None;
+    }
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    if bytes.get(cursor) == Some(&b'<') {
+        let mut angle = 0usize;
+        let mut closed = false;
+        for (offset, byte) in bytes[cursor..].iter().enumerate() {
+            match byte {
+                b'<' => angle += 1,
+                b'>' => {
+                    angle -= 1;
+                    if angle == 0 {
+                        cursor += offset + 1;
+                        closed = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !closed {
+            return None;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+    }
+    if bytes.get(cursor) != Some(&b'(') {
+        return None;
+    }
+    let open = cursor;
+    let mut depth = 0usize;
+    for (offset, byte) in bytes[open..].iter().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&body[open + 1..open + offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn for_loop_binding_shadows(body: &str, callee: &str) -> bool {
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find("for ") {
+        let start = search + offset;
+        if !identifier_boundary_before(body, start) {
+            search = start + 1;
+            continue;
+        }
+        let pattern_start = start + 4;
+        let Some(in_index) = find_for_in_separator(&body[pattern_start..]) else {
+            search = start + 4;
+            continue;
+        };
+        let pattern = body[pattern_start..pattern_start + in_index].trim();
+        if pattern_contains_word(pattern, callee) {
+            return true;
+        }
+        search = start + 4;
+    }
+    false
+}
+
+/// `for <pat> in` at delimiter depth zero; `impl Trait for Type` is not a loop.
+fn find_for_in_separator(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if depth == 0 {
+            if bytes[index] == b'{' || bytes[index] == b';' || bytes[index..].starts_with(b"where ")
+            {
+                return None;
+            }
+            if bytes[index] == b'i' && text[index..].starts_with("in ") {
+                let before_ok = index == 0
+                    || !(bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+                if before_ok {
+                    return Some(index);
+                }
+            }
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn let_keyword_binding_shadows(body: &str, keyword: &str, callee: &str) -> bool {
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find(keyword) {
+        let start = search + offset;
+        if !identifier_boundary_before(body, start) {
+            search = start + 1;
+            continue;
+        }
+        let pattern_start = start + keyword.len();
+        let Some((pattern, next)) = read_let_pattern_until_assign(&body[pattern_start..]) else {
+            search = start + keyword.len();
+            continue;
+        };
+        if pattern_contains_word(pattern, callee) {
+            return true;
+        }
+        search = pattern_start + next;
+    }
+    false
+}
+
+fn read_let_pattern_until_assign(text: &str) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if depth == 0 && bytes[index] == b';' {
+            return None;
+        }
+        if depth == 0 && bytes[index] == b'=' {
+            let doubled = bytes.get(index + 1) == Some(&b'=');
+            let arrow = bytes.get(index + 1) == Some(&b'>');
+            let le = bytes.get(index.saturating_sub(1)) == Some(&b'<');
+            let ne = bytes.get(index.saturating_sub(1)) == Some(&b'!');
+            if !doubled && !arrow && !le && !ne {
+                return Some((text[..index].trim(), index + 1));
+            }
+        }
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' => depth = (depth - 1).max(0),
+            b'}' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn closure_binding_shadows(body: &str, callee: &str) -> bool {
+    let bytes = body.as_bytes();
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find('|') {
+        let start = search + offset;
+        if bytes.get(start + 1) == Some(&b'|') {
+            search = start + 2;
+            continue;
+        }
+        if closure_pipe_opens_at(body, start) {
+            let Some(close) = find_closure_closing_pipe(body, start + 1) else {
+                break;
+            };
+            let params = &body[start + 1..close];
+            if closure_params_look_like_patterns(params) && pattern_contains_word(params, callee) {
+                return true;
+            }
+            search = close + 1;
+        } else {
+            search = start + 1;
+        }
+    }
+    false
+}
+
+fn closure_pipe_opens_at(body: &str, pipe_index: usize) -> bool {
+    if !pipe_follows_expression_boundary(body, pipe_index) {
+        return false;
+    }
+    let Some(close) = find_closure_closing_pipe(body, pipe_index + 1) else {
+        return false;
+    };
+    closure_params_look_like_patterns(&body[pipe_index + 1..close])
+}
+
+fn pipe_follows_expression_boundary(body: &str, pipe_index: usize) -> bool {
+    let bytes = body.as_bytes();
+    let mut index = pipe_index;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    if index == 0 {
+        return true;
+    }
+    let byte = bytes[index - 1];
+    if matches!(
+        byte,
+        b'(' | b'['
+            | b'{'
+            | b','
+            | b';'
+            | b'='
+            | b':'
+            | b'!'
+            | b'+'
+            | b'-'
+            | b'*'
+            | b'/'
+            | b'%'
+            | b'&'
+            | b'^'
+            | b'<'
+            | b'>'
+            | b'?'
+    ) {
+        return true;
+    }
+    if byte == b'>' && index >= 2 && bytes[index - 2] == b'=' {
+        return true;
+    }
+    if let Some(word_start) = preceding_word_start(body, index) {
+        let word = &body[word_start..index];
+        return matches!(word, "move" | "async" | "return" | "break" | "const");
+    }
+    false
+}
+
+fn preceding_word_start(body: &str, end: usize) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut index = end;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    let word_end = index;
+    while index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_') {
+        index -= 1;
+    }
+    (word_end > index).then_some(index)
+}
+
+fn find_closure_closing_pipe(body: &str, from: usize) -> Option<usize> {
+    body[from..].find('|').map(|offset| from + offset)
+}
+
+fn closure_params_look_like_patterns(params: &str) -> bool {
+    !(params.contains(';') || params.contains('{') || params.contains('}'))
 }
 
 /// Whole-word containment: `word` delimited by non-identifier characters on

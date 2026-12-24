@@ -31,11 +31,13 @@ pub(crate) mod drop_in;
 mod harness_registry;
 mod includes;
 mod index;
+pub(crate) mod inert_attribute;
 mod invisible_owners;
 mod local_test_alias;
 mod macro_generated_owners;
 pub(in crate::analysis) use macro_generated_owners::{
-    macro_generated_owner, macro_generated_owner_before,
+    GeneratedOwnerChange, generated_owner_change, macro_generated_owner,
+    macro_generated_owner_before,
 };
 mod macro_generated_tests;
 pub(crate) mod macro_visibility;
@@ -68,13 +70,14 @@ pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {
     role_composition::compose_index_source_roles(index, root);
 }
 mod quickcheck_generator;
-mod rebound_assertion_roots;
+pub(crate) mod rebound_assertion_roots;
 mod renamed_import_calls;
 pub(crate) use quickcheck_generator::is_generator_subject;
 #[cfg(test)]
 mod quickcheck_generator_tests;
 mod test_helpers;
 mod test_styles;
+pub(crate) mod trybuild_pass;
 pub(crate) use test_styles::BUILT_IN_TEST_ATTRIBUTE_PATHS;
 
 use std::path::{Path, PathBuf};
@@ -161,6 +164,11 @@ pub fn build_index_with_test_harnesses(
     // edges decide which files belong to the library.
     index_phase("index_doctests", || {
         doctests::register_doctests(&mut index);
+        index.refresh_memberships()
+    })?;
+    index_phase("index_trybuild_pass", || {
+        index.trybuild_pass_limitations =
+            trybuild_pass::register_trybuild_pass_tests(&mut index, root)?;
         index.refresh_memberships()
     })?;
     // Helper crediting reads final roles, so it runs after every role
@@ -556,6 +564,11 @@ fn post_process_cached_index(
     // edges decide which files belong to the library.
     index_phase("index_doctests", || {
         doctests::register_doctests(&mut cached.index);
+        cached.index.refresh_memberships()
+    })?;
+    index_phase("index_trybuild_pass", || {
+        cached.index.trybuild_pass_limitations =
+            trybuild_pass::register_trybuild_pass_tests(&mut cached.index, root)?;
         cached.index.refresh_memberships()
     })?;
     // Helper crediting reads final roles, so it runs after every role

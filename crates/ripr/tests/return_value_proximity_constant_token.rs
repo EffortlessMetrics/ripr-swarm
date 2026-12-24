@@ -318,6 +318,26 @@ fn repo_seam_grip(owner_suffix: &str, smoke: &str) -> Result<String, String> {
 /// The repo-exposure `grip_class` of the one `return_value` seam whose owner
 /// ends with `owner_suffix`, over a one-file crate whose `src/lib.rs` is `lib`.
 fn repo_seam_grip_in(owner_suffix: &str, lib: &str) -> Result<String, String> {
+    let mut seams = repo_return_seams_in(owner_suffix, lib)?;
+    let seam = seams
+        .pop()
+        .ok_or_else(|| format!("no return_value seam for `{owner_suffix}`"))?;
+    if !seams.is_empty() {
+        return Err(format!("several return_value seams for `{owner_suffix}`"));
+    }
+    seam_grip(&seam)
+}
+
+fn seam_grip(seam: &Value) -> Result<String, String> {
+    seam["grip_class"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("seam without grip_class: {seam}"))
+}
+
+/// Every repo-exposure `return_value` seam whose owner ends with
+/// `owner_suffix`, over a one-file crate whose `src/lib.rs` is `lib`.
+fn repo_return_seams_in(owner_suffix: &str, lib: &str) -> Result<Vec<Value>, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
@@ -332,22 +352,22 @@ fn repo_seam_grip_in(owner_suffix: &str, lib: &str) -> Result<String, String> {
     let seams = report["seams"]
         .as_array()
         .ok_or_else(|| format!("missing seams in {report}"))?;
-    let mut matching = seams.iter().filter(|seam| {
-        seam["kind"] == "return_value"
-            && seam["owner"]
-                .as_str()
-                .is_some_and(|owner| owner.ends_with(owner_suffix))
-    });
-    let seam = matching
-        .next()
-        .ok_or_else(|| format!("no return_value seam for `{owner_suffix}`: {report}"))?;
-    if matching.next().is_some() {
-        return Err(format!("several return_value seams for `{owner_suffix}`"));
+    let matching: Vec<Value> = seams
+        .iter()
+        .filter(|seam| {
+            seam["kind"] == "return_value"
+                && seam["owner"]
+                    .as_str()
+                    .is_some_and(|owner| owner.ends_with(owner_suffix))
+        })
+        .cloned()
+        .collect();
+    if matching.is_empty() {
+        return Err(format!(
+            "no return_value seam for `{owner_suffix}`: {report}"
+        ));
     }
-    seam["grip_class"]
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| format!("seam without grip_class: {seam}"))
+    Ok(matching)
 }
 
 /// #19151: repo mode agrees with `check`. `mib_constant` shares the file and
@@ -478,4 +498,273 @@ fn a_two_character_constant_name_is_read_like_a_longer_one() -> Result<(), Strin
         "reachable_unrevealed" => Ok(()),
         other => Err(format!("expected reachable_unrevealed, found {other}")),
     }
+}
+
+/// A `Size::mib` crate whose proximity-only test compares with the constant
+/// through `assertion`, and whose only owner-calling test asserts nothing.
+fn mib_with_proximity_assertion(assertion: &str) -> String {
+    format!(
+        "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {{\n    pub const fn mib(n: u64) -> Size {{\n        Size(n * MIB)\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn mib_constant() {{\n        let units = [1u64, 2];\n        {assertion}\n    }}\n\n    #[test]\n    fn smoke() {{\n        let _ = Size::mib(2);\n    }}\n}}\n"
+    )
+}
+
+/// #19539: an assertion macro written with a path or another delimiter keeps
+/// its diagnostic out of the compared operands. The `Size` in the message is
+/// not a name the assertion shares with the seam, so the proximity-only
+/// assertion is withheld exactly as the bare spelling is.
+#[test]
+fn a_path_or_bracket_written_assertion_macro_does_not_grip_the_repo_seam() -> Result<(), String> {
+    let spellings = [
+        "std::assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+        "core::assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+        "::std::assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+        "assert_eq![units.len() as u64 * MIB, 2_097_152, \"Size conversion\"];",
+        "assert_eq!{units.len() as u64 * MIB, 2_097_152, \"Size conversion\"}",
+        "std::assert_eq![units.len() as u64 * MIB, 2_097_152, \"Size conversion\"];",
+        "std::debug_assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+    ];
+    for assertion in spellings {
+        let grip = repo_seam_grip_in("Size::mib", &mib_with_proximity_assertion(assertion))?;
+        if grip != "reachable_unrevealed" {
+            return Err(format!(
+                "{assertion} read {grip}, want reachable_unrevealed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// #19539 review: a constant named only in the message or format arguments is
+/// still the constant tie. The operands share nothing with the owner, so a
+/// message that names `MIB` must not carry the grip. A non-constant name in the
+/// message (`Size`) is not a tie either.
+#[test]
+fn a_constant_named_only_in_the_message_does_not_grip_the_repo_seam() -> Result<(), String> {
+    let spellings = [
+        "assert_eq!(units.len(), 2, \"MIB units\");",
+        "std::assert_eq!(units.len(), 2, \"MIB units\");",
+        "assert_eq![units.len(), 2, \"MIB units\"];",
+        "assert_eq!{units.len(), 2, \"MIB units\"}",
+        "std::assert_eq!(units.len(), 2, \"{}\", MIB);",
+        "std::assert!(units.len() > 0, \"MIB units\");",
+        "core::assert_ne!(units.len(), 0, \"MIB\");",
+        "std::assert_eq!(units.len(), 2, \"Size MIB\");",
+    ];
+    for assertion in spellings {
+        let grip = repo_seam_grip_in("Size::mib", &mib_with_proximity_assertion(assertion))?;
+        if grip != "reachable_unrevealed" {
+            return Err(format!(
+                "{assertion} read {grip}, want reachable_unrevealed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Control: a path-written assertion whose operands name the owner's own type
+/// (the shared non-constant `Size`) is an operand tie, not a diagnostic, and
+/// keeps the earlier repo reading.
+#[test]
+fn a_path_written_assertion_operand_naming_the_owner_type_keeps_its_credit() -> Result<(), String> {
+    let assertion = "std::assert_eq!(Size(units.len() as u64 * MIB).0, 2_097_152, \"conversion\");";
+    let grip = repo_seam_grip_in("Size::mib", &mib_with_proximity_assertion(assertion))?;
+    if grip == "reachable_unrevealed" {
+        return Err(format!("operand naming `Size` was withheld: {grip}"));
+    }
+    Ok(())
+}
+
+/// Control: a path-written assertion in a test that calls the owner and
+/// compares its result still grips the seam.
+#[test]
+fn a_path_written_assertion_observing_the_owner_keeps_the_repo_grip() -> Result<(), String> {
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {\n    pub const fn mib(n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn mib_constant() {\n        std::assert_eq!(Size::mib(2).0, 2 * MIB, \"Size conversion\");\n    }\n}\n";
+    match repo_seam_grip_in("Size::mib", lib)?.as_str() {
+        "strongly_gripped" => Ok(()),
+        other => Err(format!("expected strongly_gripped, found {other}")),
+    }
+}
+
+/// #19539: an inherent `Size::from` that shares its name with another type's
+/// trait method is reached by name only, so the rule is not stood down for it.
+#[test]
+fn an_inherent_method_sharing_a_name_with_an_unrelated_trait_method_does_not_grip_the_repo_seam()
+-> Result<(), String> {
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\npub struct Other(pub u64);\n\nimpl From<u64> for Other {\n    fn from(n: u64) -> Other {\n        Other(n)\n    }\n}\n\nimpl Size {\n    pub const fn from(n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn mib_constant() {\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }\n\n    #[test]\n    fn smoke() {\n        let _ = Size::from(2);\n    }\n}\n";
+    let grips = repo_return_seams_in("Size::from", lib)?
+        .iter()
+        .map(seam_grip)
+        .collect::<Result<Vec<_>, _>>()?;
+    if grips != ["reachable_unrevealed"] {
+        return Err(format!(
+            "Size::from read {grips:?}, want reachable_unrevealed"
+        ));
+    }
+    Ok(())
+}
+
+/// The `grip_class` of each `Size::from` seam in `lib`, keyed by whether the
+/// seam's owner is the `From<u32>` trait impl or the inherent method.
+fn from_seam_grips(lib: &str) -> Result<(String, String), String> {
+    let seams = repo_return_seams_in("Size::from", lib)?;
+    let grip_of = |trait_impl: bool| -> Result<String, String> {
+        let mut matching = seams.iter().filter(|seam| {
+            seam["owner"]
+                .as_str()
+                .is_some_and(|owner| owner.contains("From<u32> for Size") == trait_impl)
+        });
+        let seam = matching
+            .next()
+            .ok_or_else(|| format!("no Size::from seam (trait impl: {trait_impl}): {seams:?}"))?;
+        if matching.next().is_some() {
+            return Err(format!(
+                "several Size::from seams (trait impl: {trait_impl})"
+            ));
+        }
+        seam_grip(seam)
+    };
+    Ok((grip_of(true)?, grip_of(false)?))
+}
+
+/// #19539: an inherent `Size::from` is never dispatchable by its own name, even
+/// when `Size` also implements `From`: `.into()` runs the trait impl only. The
+/// trait impl keeps its grip through the conversion; the inherent method, whose
+/// only test reaches it by name through the trait call, reads
+/// `reachable_unrevealed`.
+#[test]
+fn an_inherent_method_is_not_dispatched_by_the_trait_impl_of_its_type() -> Result<(), String> {
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl From<u32> for Size {\n    fn from(n: u32) -> Size {\n        Size(n as u64 * MIB)\n    }\n}\n\nimpl Size {\n    pub const fn from(n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn smoke() {\n        let _ = Size::from(1u64);\n    }\n\n    #[test]\n    fn via_into() {\n        let s: Size = 2u32.into();\n        assert_eq!(s.0, 2 * MIB);\n    }\n}\n";
+    let (trait_impl, inherent) = from_seam_grips(lib)?;
+    if (trait_impl.as_str(), inherent.as_str()) != ("strongly_gripped", "reachable_unrevealed") {
+        return Err(format!(
+            "trait impl {trait_impl}, inherent {inherent}; want strongly_gripped, reachable_unrevealed"
+        ));
+    }
+    Ok(())
+}
+
+/// Control: a test that calls the inherent `Size::from(2)` directly and asserts
+/// on it keeps that seam's grip.
+#[test]
+fn an_inherent_method_called_directly_with_an_assertion_keeps_the_repo_grip() -> Result<(), String>
+{
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl From<u32> for Size {\n    fn from(n: u32) -> Size {\n        Size(n as u64 * MIB)\n    }\n}\n\nimpl Size {\n    pub const fn from(n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn direct() {\n        let s = Size::from(2u64);\n        assert_eq!(s.0, 2 * MIB);\n    }\n\n    #[test]\n    fn via_into() {\n        let s: Size = 2u32.into();\n        assert_eq!(s.0, 2 * MIB);\n    }\n}\n";
+    let (_, inherent) = from_seam_grips(lib)?;
+    if inherent != "strongly_gripped" {
+        return Err(format!("inherent Size::from read {inherent}"));
+    }
+    Ok(())
+}
+
+/// #19539: a same-named trait method that calls an unrelated `u64::add`
+/// does not stand the constant-name rule down for an inherent `Size::add`;
+/// the bare-name graph cannot tell that caller from one that reaches the
+/// owner, so neither is read as reaching it (RIPR-SPEC-0094 known limit).
+#[test]
+fn an_unrelated_same_named_trait_method_does_not_keep_the_repo_grip() -> Result<(), String> {
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\npub struct Meters(pub u64);\n\nimpl Size {\n    pub fn add(&self, n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\nimpl std::ops::Add for Meters {\n    type Output = Meters;\n    fn add(self, other: Meters) -> Meters {\n        Meters(u64::add(self.0, other.0))\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn smoke() {\n        let _ = Size(1).add(2);\n    }\n\n    #[test]\n    fn mib_constant() {\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }\n}\n";
+    match repo_seam_grip_in("Size::add", lib)?.as_str() {
+        "strongly_gripped" => Err("an unrelated u64::add caller kept the grip".to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// #19539 on the `ripr check` path: the same operand reading serves return
+/// value confirmation, so a path-written assertion that states the owner's
+/// result stays exposed, and one that only compares a constant stays below it.
+#[test]
+fn a_path_written_assertion_is_read_by_its_operands_on_the_check_path() -> Result<(), String> {
+    for smoke in [
+        "std::assert_eq!(Size::mib(2).is_at_least_mib(), true, \"Size conversion\");",
+        "core::assert_eq!(true, Size::mib(2).is_at_least_mib(), \"Size conversion\");",
+    ] {
+        let class = classification(&is_at_least_finding(smoke)?).to_string();
+        if class != "exposed" {
+            return Err(format!("{smoke} read {class}, want exposed"));
+        }
+    }
+    for smoke in [
+        "let _ = Size::mib(2).is_at_least_mib();\n        std::assert_eq!(1 + 1, 2, \"MIB Size is_at_least_mib\");",
+        "let _ = Size::mib(2).is_at_least_mib();\n        assert_eq![0, 0, \"Size self MIB\"];",
+        // Discriminating: the result is bound to `r` and compared with the
+        // literal; the message `self` is not an operand and credits nothing.
+        "let r = Size::mib(2).is_at_least_mib();\n        std::assert_eq!(r, true, \"self\");",
+    ] {
+        let finding = is_at_least_finding(smoke)?;
+        if classification(&finding) == "exposed" {
+            return Err(format!(
+                "a message-only name confirmed ({smoke}): {finding}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The repo `grip_class` of the inherent `Size::add` seam beside `extra`
+/// items, with only the `smoke` test calling it and `mib_constant` sharing the
+/// constant name (#19631).
+fn size_add_grip_beside(extra: &str) -> Result<String, String> {
+    let lib = format!(
+        "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\npub struct Meters(pub u64);\n\nimpl Size {{\n    pub fn add(&self, n: u64) -> Size {{\n        Size(self.0 + n * MIB)\n    }}\n}}\n\n{extra}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn smoke() {{\n        let _ = Size(1).add(2);\n    }}\n\n    #[test]\n    fn mib_constant() {{\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }}\n}}\n"
+    );
+    let mut seams = repo_return_seams_in("Size::add", &lib)?;
+    seams.retain(|seam| {
+        seam["owner"]
+            .as_str()
+            .is_some_and(|owner| owner.contains("impl Size::add"))
+    });
+    match seams.as_slice() {
+        [seam] => seam_grip(seam),
+        _ => Err(format!("want one inherent Size::add seam: {seams:?}")),
+    }
+}
+
+/// #19631: an unrelated trait method that calls only another type's `add`
+/// (`u64::add`, or `Meters::add` where `Meters` has its own inherent `add`)
+/// cannot run the inherent `Size::add`, so it does not stand the
+/// constant-name rule down and `mib_constant` grips nothing.
+#[test]
+fn a_trait_method_calling_only_another_types_function_does_not_keep_the_repo_grip()
+-> Result<(), String> {
+    for extra in [
+        "use std::ops::Add;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(u64::add(self.0, other.0))\n    }\n}",
+        "impl Meters {\n    pub fn add(&self, n: u64) -> Meters {\n        Meters(self.0 + n)\n    }\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters::add(&self, other.0)\n    }\n}",
+    ] {
+        let grip = size_add_grip_beside(extra)?;
+        if grip == "strongly_gripped" {
+            return Err(format!("an unrelated `add` caller kept the grip:\n{extra}"));
+        }
+    }
+    Ok(())
+}
+
+/// #19631 controls: a trait method whose `add` call may run `Size::add` keeps
+/// the stand-down, so the earlier grip stays. A method call, `Size::add` or
+/// `Self::add` on the owner's type, an alias of the owner's type (also one
+/// named like a type whose inherent `add` sits in another module), a type
+/// with no inherent `add`, a same-named function that calls `add` again or a
+/// helper of the owner, a path to the owner not called in place, a helper of
+/// the owner passed as a function, and a macro in the caller each keep it.
+#[test]
+fn a_trait_method_that_may_reach_the_owner_keeps_the_repo_grip() -> Result<(), String> {
+    for extra in [
+        "impl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(Size(self.0).add(other.0).0)\n    }\n}",
+        "impl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(Size::add(&Size(self.0), other.0).0)\n    }\n}",
+        "impl std::ops::Mul<u64> for Size {\n    type Output = Size;\n    fn mul(self, n: u64) -> Size {\n        Self::add(&self, n)\n    }\n}",
+        "pub type Other = Size;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(Other::add(&Size(self.0), other.0).0)\n    }\n}",
+        "impl Meters {\n    pub fn add(&self, n: u64) -> Meters {\n        Meters(Size(self.0).add(n).0)\n    }\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters::add(&self, other.0)\n    }\n}",
+        "pub mod other {\n    pub struct Meters(pub u64);\n    impl Meters {\n        pub fn add(&self, n: u64) -> u64 {\n            self.0 + n\n        }\n    }\n}\n\npub mod b {\n    use super::Size as Meters;\n    pub struct W(pub u64);\n    impl std::ops::Mul for W {\n        type Output = W;\n        fn mul(self, o: W) -> W {\n            W(Meters::add(&Meters(self.0), o.0).0)\n        }\n    }\n}",
+        "pub trait Plus {\n    fn add(self, o: u64) -> u64;\n}\n\npub fn helper(n: u64) -> u64 {\n    Size(1).add(n).0\n}\n\nimpl Plus for u64 {\n    fn add(self, o: u64) -> u64 {\n        helper(o)\n    }\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(u64::add(self.0, other.0))\n    }\n}",
+        "use std::ops::Add;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        let f = Size::add;\n        let r = f(&Size(self.0), other.0);\n        Meters(u64::add(r.0, other.0))\n    }\n}",
+        "use std::ops::Add;\n\npub fn scale(x: u64) -> u64 {\n    Size(x).add(1).0\n}\n\npub fn apply(f: fn(u64) -> u64, x: u64) -> u64 {\n    f(x)\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        let _ = u64::add(1, other.0);\n        Meters(apply(scale, self.0))\n    }\n}",
+        "use std::ops::Add;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        println!(\"{}\", other.0);\n        Meters(u64::add(self.0, other.0))\n    }\n}",
+    ] {
+        let grip = size_add_grip_beside(extra)?;
+        if grip != "strongly_gripped" {
+            return Err(format!(
+                "read {grip}, want the stand-down's strongly_gripped:\n{extra}"
+            ));
+        }
+    }
+    Ok(())
 }

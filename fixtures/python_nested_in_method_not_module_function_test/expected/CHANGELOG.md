@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_nested_in_method_not_module_function_test (4)
+
+Reason:
+RIPR-SPEC-0026: refresh the no-repair-start wording for the current merged base (#18804)
+
+Command:
+`cargo xtask goldens bless python_nested_in_method_not_module_function_test --reason "..."`
+
+Updated:
+- `expected/human.txt`
