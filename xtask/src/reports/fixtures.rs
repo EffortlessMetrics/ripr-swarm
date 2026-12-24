@@ -4753,7 +4753,9 @@ mod tests {
         fs::write(expected.join("human.txt"), golden).map_err(|error| error.to_string())?;
         fs::write(run.actual_dir.join("human.txt"), actual).map_err(|error| error.to_string())?;
         let applied = apply_bless_outputs_for_host(&expected, &run, "py", reason, false)?;
-        let entry = applied.log_entry.ok_or("a changed golden records an entry")?;
+        let entry = applied
+            .log_entry
+            .ok_or("a changed golden records an entry")?;
         Ok((dir, entry))
     }
 
@@ -4857,7 +4859,9 @@ mod tests {
             fs::read_to_string(expected.join("human.txt")).map_err(|error| error.to_string())?,
             current
         );
-        let entry = applied.log_entry.ok_or("a changed golden records an entry")?;
+        let entry = applied
+            .log_entry
+            .ok_or("a changed golden records an entry")?;
         let changelog = fs::read_to_string(entry).map_err(|error| error.to_string())?;
         assert!(changelog.contains("- `expected/human.txt`"), "{changelog}");
         fs::remove_dir_all(dir).map_err(|error| error.to_string())

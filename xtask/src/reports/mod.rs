@@ -137,9 +137,9 @@ pub(crate) use fixtures::{
     FIXTURE_BINARY_ISOLATE_ENV, GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics,
     first_line_difference, fixture_cache_dir, fixture_contract_violations,
     golden_assistant_loop_health_contract_violations_at, golden_drift_semantics, golden_drift_type,
-    goldens_check_failure_message, json_string_values_for_key,
-    normalize_golden_text, parse_reason, ripr_perl_fixture_binary, run_fixture,
-    run_fixture_outputs, validate_bless_reason, variant_test,
+    goldens_check_failure_message, json_string_values_for_key, normalize_golden_text, parse_reason,
+    ripr_perl_fixture_binary, run_fixture, run_fixture_outputs, validate_bless_reason,
+    variant_test,
 };
 pub(crate) use fixtures::{
     FixtureCheckFormat, PrecommitGoldens, fixture_dirs, fixtures, fixtures_with_args, golden_drift,

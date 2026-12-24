@@ -6592,6 +6592,22 @@ fn should_scan_static_language_path_combines_candidate_check_and_allowlist() {
         &allowlist,
         "fixtures/boundary_gap/expected/output.bin"
     ));
+    // Bless records hold reviewer-written reasons, not product output: the
+    // legacy log and a per-bless entry (#20594) are both skipped, while a
+    // golden beside them is scanned.
+    for record in [
+        "fixtures/boundary_gap/expected/CHANGELOG.md",
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+    ] {
+        assert!(
+            !should_scan_static_language_path(&allowlist, record),
+            "{record}"
+        );
+    }
+    assert!(should_scan_static_language_path(
+        &allowlist,
+        "fixtures/boundary_gap/expected/human.txt"
+    ));
 
     // Editor-extension source is part of the static-language policy surface.
     assert!(should_scan_static_language_path(
