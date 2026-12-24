@@ -640,7 +640,7 @@ fn select_output_format(
 /// badge, or repo formats" wording left out.
 fn suppression_policy_format_refusal(format: OutputFormat) -> String {
     format!(
-        "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt) and to sarif and sarif-compact; \
+        "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt, agent) and to sarif and sarif-compact; \
          --format {} does not apply it. Drop the flag, or pick one of those formats",
         format.primary_cli_name()
     )
@@ -854,10 +854,7 @@ pub(super) fn machine_refusal_document(
 /// `repo_scope_oversized` document, and every other failure gets the typed
 /// refusal (#14499 review: the guard runs first for every JSON format).
 fn check_json_refusal(envelope_input: &CheckInput, error: &CoreError) -> Result<String, String> {
-    match output::limited_check::render_diff_scope_limited_check_json(
-        envelope_input,
-        &error.to_string(),
-    ) {
+    match output::limited_check::render_diff_scope_limited_check_json(envelope_input, error) {
         Ok(Some(rendered)) => Ok(rendered),
         Ok(None) => output::limited_check::render_check_failure_json(envelope_input, error),
         Err(render) => Err(render),
@@ -1242,6 +1239,7 @@ fn check_inner(
                 | OutputFormat::JsonCompact
                 | OutputFormat::Github
                 | OutputFormat::MissedTxt
+                | OutputFormat::Agent
                 | OutputFormat::Sarif
                 | OutputFormat::SarifCompact
         )
@@ -1544,6 +1542,20 @@ fn check_inner(
         && let Some(warning) = skipped_closer_config_warning(start, &input.root)
     {
         eprintln!("{}", terminal_safe(warning));
+    }
+    // #17531: the walk may also climb past a closer project of a language
+    // this root does not analyze; name it and its `--root` spelling.
+    if candidate_tree.is_none()
+        && let Some(start) = implicit_invocation.as_deref()
+        && let Ok(analysis_root) = std::fs::canonicalize(&input.root)
+        && let Some(note) = closer_project::skipped_closer_project_note(
+            start,
+            &analysis_root,
+            config.languages().enabled(),
+            closer_project::analyzes_at,
+        )
+    {
+        eprintln!("{}", terminal_safe(note));
     }
     apply_to_check_input(&mut input, &config, explicit);
     // Post-config-merge snapshot: mode may now come from ripr.toml.
@@ -2982,6 +2994,9 @@ fn last_commit_fallback_notes(disclosures: Vec<String>) -> Vec<String> {
     notes.extend(disclosures);
     notes
 }
+
+#[path = "check_closer_project.rs"]
+mod closer_project;
 
 #[cfg(test)]
 #[path = "check_argv_refusal_tests.rs"]

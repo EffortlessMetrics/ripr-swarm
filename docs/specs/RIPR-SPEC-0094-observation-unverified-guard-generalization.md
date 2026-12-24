@@ -436,6 +436,18 @@ is decided by its arguments; any other free or module-path call
 (`setup()`, `fixtures::stocked()`, or an associated function of a non-std
 type such as `TestBed::with_inventory()`) may return the receiver and carries.
 
+A whole-record equality of an immutable `let actual = finish(..);`
+can rule out a carrier when the same-file helper's entire body constructs a
+record of literal fields and the other compared operand constructs the same
+record from literals. The record must resolve to a declaration with derived
+value equality. The helper takes no arguments or one bare receiver-type value.
+Intervening standalone standard assertions cannot rebind the immutable receipt.
+Each receives its own observation decision. A confirmed sibling supplies its
+own credit, while the fixed receipt's row records `observation_unconfirmed`.
+A state-dependent result or expected operand, an intervening write, custom
+equality, or unresolved call leaves the existing carrier reading in effect
+(#18454).
+
 State can also reach a non-reading observer through a later test action. When
 the test calls a `&mut self` method of the self type, other than the owner,
 that reads a written field (`inv.reorder()` turning `low_stock` into log
@@ -528,7 +540,14 @@ cannot be resolved or its writes cannot be bounded, an equality whose operands a
 aliases, `h` in `let h = s.history();`) does not confirm; a whole receiver
 (`assert_eq!(s, expected)` with `s` built by the self type), a free-call
 result, an unknown binding or an inline format capture keeps the Part C
-reading. The result is `weakly_exposed`, not `exposed`; a missed projection
+reading. An alias is the `let` in scope at the assertion, so a shadowed name
+reads its last value, and a name in a tuple `let` reads its own element when
+both sides are plain tuples of one length. One free call counts as a
+projection (#19159): the workspace's only function of that name, whose body is
+just a member chain on the receiver it borrows
+(`fn history_of(s: &Store) -> Vec<Event> { s.history().to_vec() }`), whose
+return type does not name the self type, and which reads no field the callee
+is known to write. The result is `weakly_exposed`, not `exposed`; a missed projection
 credit is the intended direction (`rust_effect_receiver_*` fixtures and
 honesty-corpus cases).
 
@@ -735,7 +754,35 @@ expression matches any test input with the same digits. Such a token
 confirms observation only in an assertion that calls the owner, as
 `tax(subtotal)` does for `fn tax(subtotal: i64)`. In
 `assert_eq!(subtotal(3, 100), 300)` the words `subtotal` and `100` are
-coincidence for a changed `subtotal * 8 / 100` in `tax`. Field names,
+coincidence for a changed `subtotal * 8 / 100` in `tax`. A float literal
+is one value: a digit run of the changed expression found inside a float
+literal of the assertion (`100` in `100.25`) confirms only when that literal
+equals, by value, a number the changed or removed expression spells
+(`100.5`, `100.5f64`, `100.50`, `"100.5ms"`; `105.0` for a changed
+`105 as f64`; the widened value for a changed `100.1f32 as f64`). So `100.0`
+changed to `100.5` is not confirmed by a pin of `100.25` (#20083). A
+spelling with no readable value is matched as text. When the changed float
+literal is every version's returned value, a pin of any other float is
+blind: the changed line is the diff's one replaced line in the owner (no
+other line added or removed there, so no earlier exit was removed), the
+owner is declared `-> f64` or `-> f32`, and the literal is either its only
+exit (the whole tail, with no other return and no `?`) or the result of an
+arm of the `match` that is the owner's whole body (the same pattern and
+guard in both versions, and only literals, paths and negated literals in
+the match, so no call or operator can reach the owner again through
+another arm). The owner file, and every line the diff removes from it,
+holds only attributes that rewrite no function body (`inline`, `must_use`,
+lint levels, docs, `derive`, `cfg`, `test` and the other built-in
+attributes listed in `attributes_inert`), since an attribute macro on the
+owner, its `impl` block or an enclosing inline module may rewrite the
+result. Then an `assert_eq!` of the bare
+owner call against a float literal equal, at the owner's width, to neither
+the old nor the new literal fails on both versions, or passes on both when
+the call takes another arm. For the arm, the call must be spelled bare
+(`rate(0)`, not `dbl::rate(0)` or `x.rate(0)`), the test must not shadow or
+import another function of the owner's name, and `assert_eq!` must not be
+rebound. Neither the owner-return pin nor the arm selection
+confirms it (#20124). Field names,
 called functions, methods and constants in the changed expression confirm
 as before. The constructed field's own name confirms even when it is also a
 parameter (`storage` in the shorthand `HirLet { storage }`), and an
@@ -862,6 +909,10 @@ caller-walk tests in `classifier/evidence.rs` (including the six-hop bound),
 `return_path_gate_reads_the_tail_past_a_comment`, the
 `owner_name_collision_helper_keeps_credit` control,
 `numeric_literal_token_confirms_only_in_an_assertion_calling_the_owner`,
+`a_pin_that_shares_only_a_digit_run_with_a_float_literal_is_not_exposed` with
+its controls and the `rust_float_pin_digit_run_not_credited` fixture,
+`a_pin_of_a_float_neither_version_returns_is_not_exposed` with its controls
+and the `rust_float_neither_version_pin_not_credited` fixture,
 `self_computed_expected_value_is_weak_and_unconfirmed`, the
 `owner_parameter_token_coincidence`, `self_computed_expected_value` and
 `self_computed_expected_helper` fixtures registered in the honesty corpus, and the
@@ -1051,6 +1102,39 @@ Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs` through
 `fixtures/return_value_discarded_shared_field_name` (must stay
 `weakly_exposed`) and `fixtures/return_value_bound_shared_field_name_control`
 (must stay `exposed`).
+
+### A struct update that sets the changed field (#18807)
+
+The same rule covers a `field_construction` probe on a field of the record
+literal the owner returns, since the test sees that field only through the
+call's value. Two parts of the compared operands never connect to the owner:
+
+- the base of a struct update that sets every changed field itself (`..p` in
+  `Point { lift: 1, ..p }` for `lift: 0` changed to `lift: 1`), because the
+  update takes from `p` only the fields it does not name. The base must hand
+  over one value's fields as they are: a local, or a call or method chain whose
+  arguments are all literals (`origin_shift(3)`, `p.clone()`). A base that
+  computes fields itself (`Point { x: p.lift, ..p }`) may copy the changed
+  field into a kept one, so it is read as before;
+- the parameters of a closure called on the spot, and the reads of them in its
+  body (`(|p: Point| p.lift)(..)` reads the parameter, not the test's `p`),
+  when no argument makes a call outside a cut base. A call-bearing argument
+  may reach the owner through a helper (`Point::default()` in
+  `fixtures/rust_field_construction_closure_operand_custom_default`, which
+  keeps `exposed`), so its closure keeps the existing reading.
+
+So `assert_eq!((|p: Point| p.lift)(Point { lift: 1, ..p }), 1)` and
+`assert_eq!(Point { lift: 1, ..p }.lift, 1)` read `weakly_exposed` for both
+probes, while `(|p: Point| p.lift)(p)`, `(|| p.lift)()` and an operand that
+also reads `p.lift` keep `exposed`. An update that does not name every changed
+field keeps today's reading. Text the parser cannot read is left as it is.
+
+Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs`, and the
+honesty-corpus fixtures
+`fixtures/field_construction_struct_update_overrides_changed_field` (must stay
+`weakly_exposed`) and
+`fixtures/field_construction_struct_update_closure_reads_owner_control` (must
+stay `exposed`).
 
 ## Repo-scope owner-value masking (#15071)
 
@@ -1722,3 +1806,22 @@ readings (`rust_repo_proximity_constant_token_path_written_macro_withheld`,
 the control `rust_repo_proximity_constant_token_own_trait_impl_conversion_grips`,
 which pins the trait impl `strongly_gripped` and the inherent seam
 `reachable_unrevealed`).
+
+A differently named trait method on the name path no longer stands the rule
+down for a free or inherent owner when its text shows no way to run that owner
+(#19631): every function of that name calls or mentions no other name on the
+path (a helper passed as `apply(scale, x)` counts), invokes
+no macro and holds no `use`, `type` or `as`, and mentions the owner's name only
+in calls `T::name(..)` where `T` is neither the owner's type nor `Self`, and is
+a primitive type (`u64::add(..)` in `impl Mul for Meters`) or a type with its
+own inherent function of that name declared in the caller's module
+(`Meters::add(..)`, which wins over any trait method). No workspace function of
+the owner's name may call that name again or any name on the path. A method
+call (`Size(n).add(..)`), `Size::add(..)` or `Self::add(..)` on the owner's
+type, an alias of it, a same-named type whose inherent function sits in another
+module, a type with no inherent function of the name, a path not called in
+place (`let f = Size::add;`), a module path, a same-named function that leads
+back to the owner, or a macro in the caller keeps the stand-down. A
+module-level alias that shadows a primitive name (`use Size as u64`) is not
+read; that is a known limit. The honesty corpus pins the reading
+(`rust_repo_proximity_constant_token_other_type_trait_caller_withheld`).

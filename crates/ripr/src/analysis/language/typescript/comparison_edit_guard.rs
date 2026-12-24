@@ -476,8 +476,15 @@ pub(crate) fn ts_continued_operand_comparison_edit_at(
 impl ComparisonEdit {
     /// A whole returned relational comparison on each side. Restrict both
     /// bounds to exact decimal integers before relying on the numeric model.
+    ///
+    /// #19511: a return written without a semicolon ends at the line break,
+    /// so the comparison is read as [`Position::ContinuedOperand`], which
+    /// admits the end of the line. That alone cannot rule out a next line
+    /// that continues the expression (`|| qty < 0`); the only caller,
+    /// `direct_comparison::witness`, pins the parsed return statement to this
+    /// one line before it relies on the edit.
     pub(super) fn returned(old: &str, new: &str) -> Option<Self> {
-        let edit = ts_operand_comparison_edit(old, new)?;
+        let edit = comparison_edit_in(old, new, Position::ContinuedOperand)?;
         for (line, text, (operator, _)) in [
             (old, &edit.old_text, edit.old),
             (new, &edit.new_text, edit.new),
@@ -493,7 +500,7 @@ impl ComparisonEdit {
                 .trim_start()
                 .strip_prefix(['<', '>'])?;
             let bound = bound.strip_prefix('=').unwrap_or(bound).trim();
-            let value = boundary_input::integer_literal(bound.strip_prefix('-').unwrap_or(bound))?;
+            let value = boundary_input::integer_literal(bound)?;
             if !boundary_input::is_safe_number_integer(value) {
                 return None;
             }

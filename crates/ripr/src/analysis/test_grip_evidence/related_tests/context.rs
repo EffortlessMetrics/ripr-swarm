@@ -860,6 +860,12 @@ impl<'a> CompactGripContext<'a> {
         })
     }
 
+    /// Whether the type-mention table was built in this pass.
+    #[cfg(test)]
+    pub(in crate::analysis::test_grip_evidence) fn type_mentions_built(&self) -> bool {
+        self.type_mentions.get().is_some()
+    }
+
     /// Which owners something could run without a test naming them, from
     /// one workspace scan shared by every seam that needs it.
     pub(in crate::analysis::test_grip_evidence) fn unseen_reach_names(

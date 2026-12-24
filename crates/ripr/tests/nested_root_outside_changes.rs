@@ -333,6 +333,35 @@ fn root_with_findings_prints_the_stderr_note_and_keeps_json_stdout_valid() -> Re
     Ok(())
 }
 
+/// #19556: agent stdout carries the fact too, as one `scope=` record, so an
+/// agent that reads stdout alone sees that part of the diff was left out.
+#[test]
+fn agent_stdout_names_the_outside_files_with_a_scope_record() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.edit_outer()?;
+    let sub = fixture.top.join("sub");
+    // Unchanged root: the outside files are the only changes.
+    let stdout = fixture.check_from(&sub, &["--format", "agent"])?;
+    assert!(
+        stdout.contains(
+            "\nscope=outside_root_only|outside_root=1|files=src/lib.rs|rerun=ripr check --root "
+        ),
+        "{stdout}"
+    );
+    // A changed root: the result covers part of the diff.
+    fixture.edit_inner()?;
+    let stdout = fixture.check_from(&sub, &["--format", "agent"])?;
+    assert!(
+        stdout.contains("\nscope=partial|outside_root=1|files=src/lib.rs|rerun=ripr check --root "),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("\nscope=").count(), 1, "{stdout}");
+    // Run from the top level, nothing is outside the root.
+    let stdout = fixture.check_from(&fixture.top, &["--format", "agent"])?;
+    assert!(!stdout.contains("\nscope="), "{stdout}");
+    Ok(())
+}
+
 #[test]
 fn root_with_findings_and_no_outside_changes_has_no_scope_note() -> Result<(), String> {
     let fixture = Fixture::create()?;

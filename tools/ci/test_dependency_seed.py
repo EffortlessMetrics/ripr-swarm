@@ -1440,6 +1440,18 @@ class NativeCargoFreshness(unittest.TestCase):
         # This class is required by its Rust integration test. Missing Cargo is
         # a failure, never a skipped test or a stand-in freshness claim.
         self.assertIsNotNone(shutil.which("cargo"), "native Cargo is required for dependency freshness")
+        # The probe runs in a temporary directory that the repository's
+        # rust-toolchain.toml does not govern, so resolve the pinned cargo and
+        # rustc here and use that one pair for every build (#20010).
+        channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+        self.assertIsNotNone(shutil.which("rustup"), "rustup is required to resolve the pinned toolchain")
+        def pinned(tool):
+            found = subprocess.run(["rustup", "which", "--toolchain", channel, tool], cwd=ROOT,
+                                   capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(found.returncode, 0, f"pinned toolchain {channel} has no {tool}: {found.stderr}")
+            return Path(found.stdout.strip()).resolve()
+        pinned_cargo, pinned_rustc = pinned("cargo"), pinned("rustc")
+        self.assertEqual(pinned_cargo.parent, pinned_rustc.parent, "cargo and rustc must come from one toolchain")
         lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
         versions = {}
         for name in ("itoa", "proc-macro2", "unicode-ident"):
@@ -1455,11 +1467,12 @@ class NativeCargoFreshness(unittest.TestCase):
             target = root / "target"
             environment = SEED.clean_environment({**os.environ, "CARGO_TARGET_DIR": str(target),
                                                    "CARGO_BUILD_BUILD_DIR": str(target),
-                                                   "CARGO_BUILD_JOBS": "1", "CARGO_PROFILE_DEV_DEBUG": "0"})
+                                                   "CARGO_BUILD_JOBS": "1", "CARGO_PROFILE_DEV_DEBUG": "0",
+                                                   "RUSTC": str(pinned_rustc), "RUSTUP_TOOLCHAIN": channel})
             def cargo(*args):
                 self.assertEqual(environment.get("CARGO_HOME"), str(home))
                 self.assertTrue((home / "registry/cache").is_dir(), "seed private home before every Cargo invocation")
-                result = subprocess.run(["cargo", *args], cwd=root, env=environment,
+                result = subprocess.run([str(pinned_cargo), *args], cwd=root, env=environment,
                                         capture_output=True, check=False, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
                 return result.stdout
@@ -1494,7 +1507,7 @@ class NativeCargoFreshness(unittest.TestCase):
                 self.assertFalse((home / "registry/src").exists())
             fresh_home()
             environment["CARGO_HOME"] = str(home)
-            self.assertTrue(cargo("--version").startswith(b"cargo 1.100.0 "))
+            self.assertTrue(cargo("--version").startswith(f"cargo {channel} ".encode()))
             cargo("generate-lockfile", "--offline")
             first = root / "first.jsonl"
             first.write_bytes(cargo("build", "--locked", "--offline", "--message-format=json-render-diagnostics"))

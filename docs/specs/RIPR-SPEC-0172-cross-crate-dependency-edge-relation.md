@@ -240,7 +240,13 @@ share one rule in `analysis/classify/call_identity.rs`:
   sibling `fn r#render` is a rival of the changed owner `render` in the
   rival count, the related-test candidate index and the helper-transfer
   uniqueness check. A test whose `use` imports that sibling is not credited
-  with a call of the owner, and a test importing the owner keeps it;
+  with a call of the owner, and a test importing the owner keeps it. These
+  further places that count or refuse on a same-named function read it the
+  same way (#19605): a raw sibling in the test file's own module, beside a
+  renaming import, in a masked-cast pointer pin, in a returned binding, and
+  in a tuple-match arm read directly or through a derived value withholds
+  credit as a plain sibling does. A sibling a `macro_rules!` body defines and
+  the method rival check are not covered;
 - the owner-return pin resolves the asserted call operand itself; another
   call in the same test that names the owner lends it nothing;
 - a call settles on the owner only when its path matches the owner and
@@ -275,6 +281,38 @@ are two packages whose same-named `fn`s are no rivals of each other, and
 so one workspace's test never relates to the other's owner. Reading the
 nested workspace from the repository root gives the same relation as reading
 it with `--root w2`.
+
+An associated function or method shares its name and its type's name with
+another impl in another module (`a::C::check` and `b::C::check`, #19641).
+A test whose every call of the name is spelled `path::C::check(..)` is not
+related to the owner `a::C::check` through a direct call when each path
+resolves, through the anchors above, to the module of such a rival impl.
+Examples are `demo::b::C::check(..)` from an integration test and
+`crate::b::C::check(..)` from a unit test. The test keeps a name-only
+relation. A path that resolves to a module re-exporting the owner's type
+(`pub use super::a::C;` in `b`) is not a rival's module, so it keeps the
+direct relation, as do a bare `C::check` (even when a `use` binds `C`), a
+method call, and an unanchored or unreadable path. Only an impl in the owner's
+own package and crate is a rival, so a same-named module in another workspace
+package does not count. A package with any `#[path]` remap keeps the relation,
+because a remapped file may not sit at the module path its layout spells.
+A call through a module that re-exports the owner's type also supplies the
+owner's boundary input, as the owner's own path does (#19763): the module's
+top-level `pub use` must bind the type unrenamed and resolve to the module
+that holds the owner's `impl`. A module that re-exports the rival's type, and
+any package with a `#[path]` remap, keep the boundary input withheld.
+A rival's method that only forwards to the owner is read as the owner's own
+path is (#19948): `super::a::C::check(qty)` as the whole body of
+`b::C::check(qty)` takes the same input and gives the same answer. The body
+must be that one tail call, on the method's own parameters, unchanged and in
+order. Its path must name the owner, or one free `fn` of the same form, by
+`crate`, `self`, `super` or a name the module binds exactly once. Every item
+on the way must be ungated, not generic and unique, and the rival's method
+plainly `pub`. Any other body keeps the credit withheld, also when it spells a
+call of the owner: the call may name another item, sit in a branch or closure
+that never runs, take another input, or have its result dropped. A forward
+through a closure, a function pointer, a trait, a branch or a `cfg`
+alternative is a real one that this form does not read.
 
 ## Non-Goals
 

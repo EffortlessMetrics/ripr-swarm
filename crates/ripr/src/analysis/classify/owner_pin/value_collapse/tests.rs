@@ -1,4 +1,31 @@
-use super::changed_part_may_collapse;
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
+
+use super::{bare_owner_call, change_may_collapse_unproven, changed_part_may_collapse};
+use crate::analysis::classify::owner_file_keeps_integer_names;
+use crate::analysis::facts::compose_fixture_source_roles;
+use crate::analysis::rust_index::{FunctionSummary, RustIndex};
+use crate::analysis::test_grip_evidence::PointerReturnChange;
+use std::path::{Path, PathBuf};
+
+fn index_for(source: &str) -> RustIndex {
+    let path = PathBuf::from("src/lib.rs");
+    let facts = crate::analysis::rust_index::summarize_file(path.clone(), source.to_string());
+    let mut index = RustIndex::default();
+    index.package_names.insert("demo".to_string());
+    index.extend_functions(facts.functions.iter().cloned());
+    index.insert_file_only(path, facts);
+    compose_fixture_source_roles(&mut index, Path::new(""));
+    index
+}
+
+fn delay_ms_owner(source: &str) -> Result<FunctionSummary, String> {
+    index_for(source)
+        .functions()
+        .iter()
+        .find(|function| function.name == "delay_ms")
+        .cloned()
+        .ok_or_else(|| "delay_ms indexed".to_string())
+}
 
 #[test]
 fn a_collapsing_step_around_the_changed_part_is_found() {
@@ -46,6 +73,73 @@ fn a_collapsing_step_around_the_changed_part_is_found() {
 }
 
 #[test]
+fn rebound_integer_name_makes_saturating_collapse_unproven() -> Result<(), String> {
+    let source = "#[allow(non_camel_case_types)]\ntype u64 = u8;\n\npub fn delay_ms(n: u64) -> u64 {\n    200u8.saturating_add(n + 1).max(10)\n}\n";
+    let index = index_for(source);
+    let owner = delay_ms_owner(source)?;
+    let before = "    200u8.saturating_add(n).max(10)";
+    let after = "    200u8.saturating_add(n + 1).max(10)";
+    assert!(changed_part_may_collapse(after, before));
+    assert!(change_may_collapse_unproven(
+        &owner,
+        after,
+        Some(before),
+        &index
+    ));
+    let comparison =
+        PointerReturnChange::new(&owner, Some(before), after, false).ok_or("comparison builds")?;
+    assert!(
+        !comparison.folds_both_versions(),
+        "rebound spelling must not claim a trustworthy both-versions fold"
+    );
+    Ok(())
+}
+
+#[test]
+fn clean_integer_names_still_trust_the_both_versions_comparison() -> Result<(), String> {
+    let source = "pub fn delay_ms(n: u32) -> u32 {\n    200u32.saturating_add(n + 1).max(10)\n}\n";
+    let index = index_for(source);
+    let owner = delay_ms_owner(source)?;
+    let before = "    200u32.saturating_add(n).max(10)";
+    let after = "    200u32.saturating_add(n + 1).max(10)";
+    let comparison =
+        PointerReturnChange::new(&owner, Some(before), after, true).ok_or("comparison builds")?;
+    assert!(comparison.folds_both_versions());
+    assert!(!change_may_collapse_unproven(
+        &owner,
+        after,
+        Some(before),
+        &index
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_glob_import_beyond_the_parent_refuses_the_both_versions_comparison() -> Result<(), String> {
+    let source = "use std::collections::*;\n\npub fn delay_ms(n: u32) -> u32 {\n    200u32.saturating_add(n + 1).max(10)\n}\n";
+    let index = index_for(source);
+    let owner = delay_ms_owner(source)?;
+    let before = "    200u32.saturating_add(n).max(10)";
+    let after = "    200u32.saturating_add(n + 1).max(10)";
+    assert!(
+        !owner_file_keeps_integer_names(&owner, &index),
+        "foreign glob import must refuse trusted integer names"
+    );
+    assert!(changed_part_may_collapse(after, before));
+    let integer_names_trusted = owner_file_keeps_integer_names(&owner, &index);
+    let comparison = PointerReturnChange::new(&owner, Some(before), after, integer_names_trusted)
+        .ok_or("comparison builds")?;
+    assert!(!comparison.folds_both_versions());
+    assert!(change_may_collapse_unproven(
+        &owner,
+        after,
+        Some(before),
+        &index
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_change_beside_or_outside_a_collapsing_step_is_not() {
     for (expression, before) in [
         ("lookup(key + 2).unwrap()", "lookup(key + 1).unwrap()"),
@@ -78,5 +172,29 @@ fn a_change_beside_or_outside_a_collapsing_step_is_not() {
             !changed_part_may_collapse(expression, before),
             "{expression}"
         );
+    }
+}
+
+#[test]
+fn a_bare_owner_call_is_read_only_when_a_path_alone_precedes_the_name() {
+    for (operand, call) in [
+        ("delay_ms(0)", Some("delay_ms(0)")),
+        (" krate::delay_ms(0) ", Some("delay_ms(0)")),
+        (
+            "crate::retry::delay_ms(0).unwrap()",
+            Some("delay_ms(0).unwrap()"),
+        ),
+        ("delay_ms (0)", Some("delay_ms (0)")),
+        // A receiver, a wrapper, a borrow, a parenthesis or another name.
+        ("policy(1).delay_ms(0)", None),
+        ("wrap(delay_ms(0))", None),
+        ("&delay_ms(0)", None),
+        ("(delay_ms(0))", None),
+        ("my_delay_ms(0)", None),
+        ("other::my_delay_ms(0)", None),
+        ("delay_ms", None),
+        ("-delay_ms(0)", None),
+    ] {
+        assert_eq!(bare_owner_call(operand, "delay_ms"), call, "{operand}");
     }
 }

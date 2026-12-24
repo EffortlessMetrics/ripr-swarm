@@ -1624,6 +1624,7 @@ pub(super) fn mark_implicit_reach_by_conftest(
             reach_conftests.contains(&conftest) || is_unreadable_conftest(&conftest)
         }) {
             test.constant_rebinding.implicit_reach = true;
+            test.constant_rebinding.setup_reach = true;
         }
     }
 }

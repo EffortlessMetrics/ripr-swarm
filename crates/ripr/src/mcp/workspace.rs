@@ -614,6 +614,8 @@ pub(crate) struct Snapshot {
     /// existed carry `None`; their card reads fail closed with
     /// `no_snapshot` instead of silently missing the card surface.
     pub(crate) card_producers: Option<super::repair_card::SnapshotCardProducers>,
+    /// The committed check input for the separate, on-demand CLI gap route.
+    pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
     pub(crate) budget: DiagnosticBudget,
     pub(crate) selection: DiagnosticBudgetResult,
     /// The producer's RIPR-SPEC-0112 working-tree facts bound at commit time
@@ -847,6 +849,7 @@ impl Snapshot {
             withheld,
             findings: output.findings.clone(),
             card_producers: None,
+            gap_repair_output: None,
             budget,
             selection,
             scope,
@@ -2884,6 +2887,12 @@ pub(crate) fn run_check_cancellable(
         // as the findings (#6825 review), so one committed snapshot cannot
         // disagree with itself across the two producers.
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
+        if output.findings.iter().any(|finding| {
+            finding.language == Some(crate::domain::LanguageId::Python)
+                && finding.canonical_gap.is_some()
+        }) {
+            snapshot.gap_repair_output = Some(output);
+        }
         Ok(snapshot)
     };
     use crate::analysis::cancellation::{
@@ -3271,17 +3280,14 @@ fn check_failure(
         // A kind with no typed route of its own: the retry is only honest when
         // the failure is not one that the same call reproduces. These arms
         // run only for the untyped `analysis_failed` family, so a typed
-        // refusal keeps its own recovery. Both read the producing owner's
-        // verdict from the innermost error text through that owner's own
-        // predicate: a text contract, not a typed kind, and no second probe.
+        // refusal keeps its own recovery. The diff guard carries typed facts through wrappers;
+        // the shallow-history diagnosis still uses the loader's text contract.
         //
         // The named diff-scope guard is deterministic for this base: the same
         // call hits the same limit. Every `diff_scope_oversized` limit is
         // parsed as a positive integer, so the only lever besides a nearer
         // base is a higher limit.
-        (crate::core_error::ANALYSIS_FAILED_IDENTITY, _)
-            if crate::analysis::is_diff_scope_oversized(&root_cause_text(error)) =>
-        {
+        (crate::core_error::ANALYSIS_FAILED_IDENTITY, _) if error.is_diff_scope_oversized() => {
             format!(
                 "do not retry the same ripr_refresh, it fails the same way; call ripr_refresh with a nearer `base`, a commit on HEAD's history after the current merge base (the comparison already starts at the merge base, so passing it changes nothing), for example {}, or, when no nearer commit narrows the diff enough, restart the server with a higher value in the environment variable the detail names",
                 retry(Some("<nearer-ref>"))

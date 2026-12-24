@@ -42,11 +42,52 @@
 //! elements inside a display an `in` comparison owns whose old side cannot be
 //! paired withholds credit the same way.
 //!
+//! A plain `@property` getter that tests `self.<attr>` (`return self.status_code
+//! in (301, 302)`; #15490) reads the attribute from the instance a test
+//! constructs. The class stores one `__init__` parameter in the attribute and
+//! nowhere else; a test that reads the property of `Cls(<literal>)` places
+//! that literal on the attribute. An altered member no such construction
+//! passes is the missing discriminator, which also lifts the getter's
+//! `decorator_indirection` limit so the finding reads `weakly_exposed`; when
+//! every altered member is passed, or any gate fails, nothing changes. The
+//! limit stays when any construction argument is not a literal, when a test of
+//! a related file reads the property on a receiver the rule did not read (a
+//! fixture or helper), or when the class or its module builds the class
+//! elsewhere (`cls(...)`, `type(self)(...)`).
+//!
+//! A computed subject (`value % 100 in (11, 12, 13)`; #18094) engages when
+//! the expression is arithmetic (`+ - * // %`, unary minus, a call) and names
+//! an owner parameter; one that reads several parameters withholds credit too.
+//! Integer arithmetic of that parameter with
+//! integer literals (`p % N`, `p // N`, `p + N`, `p - N`, `p * N`, `abs(p)`,
+//! nested) is evaluated with Python semantics (floor division and modulo, so
+//! a negative input floors); a row hits an altered member only when its
+//! literal input evaluates through the expression to that member. An integer
+//! spelling is exact; a float spelling places only an integral value of at
+//! most 2^53 whose evaluation stays within it. Any other
+//! expression of the parameter (`len(p)`, `p ** 2`, a divisor of zero, a
+//! constant name) places no input, so every altered member is missing and
+//! credit is withheld, with a reason that ripr could not evaluate the operand.
+//! The parameter must be unrebound before the
+//! comparison: a normalization or any other rebinding places no input.
+//!
+//! A subject that is a local bound once, before the comparison, to a read of
+//! the process environment (`os.environ.get(...)`, `os.getenv(...)`,
+//! `os.environ[...]`, optionally followed by a method chain, and nothing
+//! else on the right-hand side) takes its value from the environment. No call
+//! row is placed on it: the rule withholds credit and names an altered member
+//! no related test spells as a literal (`unplaced_gap`, #17643). A right-hand
+//! side that can select another value (a conditional, `or`, an operator) does
+//! not engage the rule.
+//!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
-//! a subject that is not a parameter or one of the transforms above (an
+//! a subject that is not a parameter, an environment-read local, one of the
+//! transforms above or an arithmetic expression of no owner parameter (an
 //! alias, `self.attr`, `cfg["key"]`), a source that does not parse, and a
 //! `match` arm.
+
+mod unplaced_subject;
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -56,7 +97,7 @@ use super::boundary::{
 };
 use super::discriminators::python_string_literal_value;
 use super::guard_activation::{leading_whitespace, owner_binding_lines};
-use super::module_constants::{mentions_identifier, visit_exprs_in_statements};
+use super::module_constants::{mentions_identifier, visit_exprs_in_statements, walk_expr};
 use super::related_tests::PythonRelatedCandidate;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, text_for_range};
@@ -101,16 +142,27 @@ impl Member {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Transform {
     Identity,
+    /// Arithmetic or a call over one parameter (`p % 100`, #18094); see
+    /// `Site::arith`.
+    Computed,
     Lower,
     Upper,
     Strip,
     Str,
+    /// `self.<attr>` in a plain `@property` getter (#15490): read through
+    /// `property_read`, never placed by a call row.
+    SelfAttribute,
 }
 
 /// One `<subject> in|not in <literal display>` comparison in a parsed source.
 #[derive(Clone, Debug)]
 struct Site {
+    /// For a computed subject, the names it reads joined by `,` until
+    /// `resolve_computed` picks the owner parameter among them.
     parameter: String,
+    /// A computed subject's integer arithmetic; None when the expression is
+    /// not that shape (it then places no input).
+    arith: Option<Arith>,
     /// The subject as written, whitespace removed (`val.lower()`).
     subject: String,
     transform: Transform,
@@ -122,6 +174,144 @@ struct Site {
     display: (usize, usize),
     /// 1-based first and last line of the display.
     display_lines: (usize, usize),
+}
+
+/// Integer arithmetic over names and integer literals, as Python evaluates it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Arith {
+    Name(String),
+    Literal(i128),
+    Negate(Box<Arith>),
+    Abs(Box<Arith>),
+    Binary(ArithOp, Box<Arith>, Box<Arith>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArithOp {
+    Add,
+    Sub,
+    Mul,
+    FloorDiv,
+    Mod,
+}
+
+impl Arith {
+    /// The value for `parameter = input`, or None when any other name is
+    /// read, the divisor is zero, the result overflows or a step exceeds
+    /// `bound` in magnitude.
+    fn eval(&self, parameter: &str, input: i128, bound: i128) -> Option<i128> {
+        let value = match self {
+            Arith::Name(name) => (name == parameter).then_some(input),
+            Arith::Literal(value) => Some(*value),
+            Arith::Negate(inner) => inner.eval(parameter, input, bound)?.checked_neg(),
+            Arith::Abs(inner) => inner.eval(parameter, input, bound)?.checked_abs(),
+            Arith::Binary(op, left, right) => {
+                let (left, right) = (
+                    left.eval(parameter, input, bound)?,
+                    right.eval(parameter, input, bound)?,
+                );
+                match op {
+                    ArithOp::Add => left.checked_add(right),
+                    ArithOp::Sub => left.checked_sub(right),
+                    ArithOp::Mul => left.checked_mul(right),
+                    // Python floors toward negative infinity: the remainder
+                    // takes the divisor's sign.
+                    ArithOp::FloorDiv => {
+                        let quotient = left.checked_div(right)?;
+                        let remainder = left.checked_rem(right)?;
+                        if remainder != 0 && (remainder < 0) != (right < 0) {
+                            quotient.checked_sub(1)
+                        } else {
+                            Some(quotient)
+                        }
+                    }
+                    ArithOp::Mod => {
+                        let remainder = left.checked_rem(right)?;
+                        if remainder != 0 && (remainder < 0) != (right < 0) {
+                            remainder.checked_add(right)
+                        } else {
+                            Some(remainder)
+                        }
+                    }
+                }
+            }
+        };
+        // A step past `bound` is not exact in the input's own type (a float
+        // input rounds above 2^53), so it places nothing.
+        value.filter(|value| value.unsigned_abs() <= bound.unsigned_abs())
+    }
+
+    /// Whether every name this arithmetic reads is `parameter`.
+    fn reads_only(&self, parameter: &str) -> bool {
+        match self {
+            Arith::Name(name) => name == parameter,
+            Arith::Literal(_) => true,
+            Arith::Negate(inner) | Arith::Abs(inner) => inner.reads_only(parameter),
+            Arith::Binary(_, left, right) => {
+                left.reads_only(parameter) && right.reads_only(parameter)
+            }
+        }
+    }
+}
+
+fn parse_arith(expr: &Expr) -> Option<Arith> {
+    match expr {
+        Expr::Name(name) => Some(Arith::Name(name.id.to_string())),
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::Int(number) => number.to_string().parse().ok().map(Arith::Literal),
+            _ => None,
+        },
+        Expr::UnaryOp(unary) => {
+            let inner = parse_arith(&unary.operand)?;
+            match unary.op {
+                ast::UnaryOp::USub => Some(Arith::Negate(Box::new(inner))),
+                ast::UnaryOp::UAdd => Some(inner),
+                _ => None,
+            }
+        }
+        Expr::Call(call) => match (call.func.as_ref(), call.args.as_slice(), &call.keywords[..]) {
+            (Expr::Name(function), [argument], []) if function.id.as_str() == "abs" => {
+                Some(Arith::Abs(Box::new(parse_arith(argument)?)))
+            }
+            _ => None,
+        },
+        Expr::BinOp(binary) => {
+            let op = match binary.op {
+                ast::Operator::Add => ArithOp::Add,
+                ast::Operator::Sub => ArithOp::Sub,
+                ast::Operator::Mult => ArithOp::Mul,
+                ast::Operator::FloorDiv => ArithOp::FloorDiv,
+                ast::Operator::Mod => ArithOp::Mod,
+                _ => return None,
+            };
+            Some(Arith::Binary(
+                op,
+                Box::new(parse_arith(&binary.left)?),
+                Box::new(parse_arith(&binary.right)?),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The variable names a computed subject reads (callee names excluded),
+/// sorted and deduplicated.
+fn read_names(expr: &Expr) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut callees: Vec<String> = Vec::new();
+    walk_expr(expr, &mut |inner| match inner {
+        Expr::Name(name) => names.push(name.id.to_string()),
+        Expr::Call(call) => {
+            if let Expr::Name(function) = call.func.as_ref() {
+                callees.push(function.id.to_string());
+            }
+        }
+        _ => {}
+    });
+    names.retain(|name| !callees.contains(name));
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// A case normalization the owner applies to the subject before the line.
@@ -174,10 +364,12 @@ impl Revision {
 /// Evidence that a changed literal-collection membership comparison is not
 /// discriminated by any strong related call input. The rule only withholds
 /// `exposed`; it never credits. None when the change is not that shape or
-/// when every altered member is hit.
+/// when every altered member is hit. `property_tests` are the workspace tests
+/// that bound a `self.<attr>` property getter's construction evidence (#15490);
+/// without them that shape is not engaged.
 #[allow(
     clippy::too_many_arguments,
-    reason = "file sites, paired lines, owner and oracle inputs"
+    reason = "file sites, paired lines, owner and oracle inputs, plus the workspace tests that bound a property getter's construction evidence"
 )]
 pub(super) fn python_membership_member_gap(
     sites: &MembershipSites,
@@ -186,6 +378,7 @@ pub(super) fn python_membership_member_gap(
     changed_line: usize,
     line_text: &str,
     old_line_text: &str,
+    property_tests: Option<&[super::PythonTest]>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
@@ -212,6 +405,7 @@ pub(super) fn python_membership_member_gap(
             owner_source,
             (&old, new),
             false,
+            property_tests,
             related_candidates,
             focus,
         );
@@ -237,6 +431,7 @@ pub(super) fn python_membership_member_gap(
         owner_source,
         (old, new),
         extra_edit,
+        property_tests,
         related_candidates,
         focus,
     )
@@ -309,6 +504,7 @@ pub(super) fn python_membership_deleted_gap(
             new_source,
             (old, new),
             false,
+            None,
             related_candidates,
             focus,
         ),
@@ -353,16 +549,60 @@ fn member_gap(
     owner_source: &str,
     (old, new): (&Site, &Site),
     extra_edit: bool,
+    property_tests: Option<&[super::PythonTest]>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
+    if new.transform == Transform::SelfAttribute {
+        return property_member_gap(
+            owner,
+            owner_source,
+            (old, new),
+            extra_edit,
+            property_tests?,
+            related_candidates,
+        );
+    }
+    let (old_resolved, new_resolved);
+    let (old, new) = if new.transform == Transform::Computed {
+        let parameter = match computed_parameter(owner, new) {
+            ComputedParameter::None => return None,
+            ComputedParameter::One(parameter) => parameter,
+            // Several parameters feed the operand: the rule cannot place an
+            // input on it, so credit is withheld.
+            ComputedParameter::Several => {
+                let readable = readable_altered(&old.members, &new.members);
+                return Some(unevaluable_gap(new, readable.first()));
+            }
+        };
+        old_resolved = Site {
+            parameter: parameter.clone(),
+            ..old.clone()
+        };
+        new_resolved = Site {
+            parameter,
+            ..new.clone()
+        };
+        (&old_resolved, &new_resolved)
+    } else {
+        (old, new)
+    };
     let subject = new.parameter.as_str();
     if !owner
         .parameters
         .iter()
         .any(|parameter| parameter.name == subject)
     {
-        return None;
+        // #17643: a local read once from the process environment takes the
+        // value a test sets with `monkeypatch.setenv` or
+        // `mock.patch.dict(os.environ, ...)`, which no call row carries.
+        let read =
+            unplaced_subject::environment_read(owner, owner_source, new.lines.0 - 1, subject)?;
+        let altered = altered_members(&old.members, &new.members)?;
+        if owner.term_facts.runs_beyond_test_calls() {
+            return None;
+        }
+        return unplaced_subject::environment_gap(owner, new, &altered, &read, related_candidates);
     }
     let unreadable = old
         .members
@@ -380,6 +620,17 @@ fn member_gap(
                 "a member of the collection is not a scalar literal static evidence reads, so no test input is placed on the altered members"
             },
         ));
+    }
+    if new.transform == Transform::Computed
+        && !new
+            .arith
+            .as_ref()
+            .is_some_and(|arith| arith.reads_only(subject))
+    {
+        // An operand the rule cannot evaluate (`len(p)`, `p ** 2`, a module
+        // constant): no input is placed, so credit is withheld (#18094).
+        let readable = readable_altered(&old.members, &new.members);
+        return Some(unevaluable_gap(new, readable.first()));
     }
     let altered = altered_members(&old.members, &new.members)?;
     let rebinding = subject_rebinding(owner, owner_source, new.lines.0 - 1, subject)?;
@@ -408,10 +659,15 @@ fn member_gap(
         .filter_map(|fact| fact.value.split_once(" = ").map(|(_, value)| value))
         .collect();
     let mut reason = format!(
-        "The edit changes `{} {}` for {} only, and no strong related test call passes `{subject}` such a value",
+        "The edit changes `{} {}` for {} only, and no strong related test call passes `{subject}` {}",
         subject_text(new),
         if new.negated { "not in" } else { "in" },
         shown.join(", "),
+        if new.transform == Transform::Computed {
+            "a value that evaluates to it"
+        } else {
+            "such a value"
+        },
     );
     if rebinding == Rebinding::Unmodelled {
         reason.push_str(&format!(
@@ -429,7 +685,15 @@ fn member_gap(
     if gaps {
         reason.push_str("; some strong related call is not read");
     }
-    reason.push_str(&format!(". Add a test case that passes {}", first.text));
+    if new.transform == Transform::Computed {
+        reason.push_str(&format!(
+            ". Add a test case that passes a `{subject}` for which `{}` equals {}",
+            subject_text(new),
+            first.text
+        ));
+    } else {
+        reason.push_str(&format!(". Add a test case that passes {}", first.text));
+    }
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
         observed_calls: Default::default(),
@@ -437,6 +701,202 @@ fn member_gap(
         observed_values,
         reason,
     })
+}
+
+/// `self.<attr>`, the attribute name of a direct instance attribute read.
+fn self_attribute(expr: &Expr) -> Option<&str> {
+    let Expr::Attribute(attribute) = expr else {
+        return None;
+    };
+    matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self")
+        .then_some(attribute.attr.as_str())
+}
+
+/// Evidence for a changed membership over `self.<attr>` inside a plain
+/// `@property` getter (#15490), when the test reads the property of an
+/// instance it constructs with literal arguments. The attribute is the
+/// constructor parameter the class stores once; a construction hits an
+/// altered member when its literal argument equals that member and the old
+/// and new membership results differ. Only a gap is returned: with every
+/// altered member hit the existing verdict stands. None whenever the owner is
+/// not a plain builtin property, no test relates by reading it, or the
+/// attribute is not the one constructor argument.
+fn property_member_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    (old, new): (&Site, &Site),
+    extra_edit: bool,
+    all_tests: &[super::PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonBoundaryEvidence> {
+    let attr = new.parameter.strip_prefix("self.")?;
+    let changed = owner_source.lines().nth(new.lines.0.checked_sub(1)?)?;
+    if !super::property_read::is_property_owner(owner)
+        || !super::property_read::owner_declares_plain_property(owner, owner_source, changed)
+    {
+        return None;
+    }
+    // The reads the rule saw must be every read of the property in the
+    // related test files, and the class must be built nowhere else.
+    if !super::property_read::property_constructions_complete(
+        owner,
+        owner_source,
+        all_tests,
+        related_candidates,
+    ) {
+        return None;
+    }
+    let constructions =
+        super::property_read::property_read_constructions(owner, related_candidates)?;
+    let parameter = super::property_read::constructor_parameter(owner, owner_source, attr)?;
+    // A construction argument static evidence does not read (a constant, a
+    // `**` expansion) may carry any altered member: the getter keeps its
+    // limit rather than naming a gap.
+    let passed: Vec<Option<Scalar>> = constructions
+        .iter()
+        .map(|construction| construction.literal_for(&parameter).and_then(scalar))
+        .collect();
+    if passed.iter().any(Option::is_none) {
+        return None;
+    }
+    let unreadable = old
+        .members
+        .iter()
+        .chain(&new.members)
+        .any(|member| member.value.is_none());
+    if unreadable || extra_edit {
+        let readable = readable_altered(&old.members, &new.members);
+        return Some(forced_gap(
+            new,
+            readable.first(),
+            if extra_edit {
+                "the changed line also edits code outside the collection, so no input reading can establish the edit is observed"
+            } else {
+                "a member of the collection is not a scalar literal static evidence reads, so no test input is placed on the altered members"
+            },
+        ));
+    }
+    let altered = altered_members(&old.members, &new.members)?;
+    let holds = |side: &Site, value: &Scalar| {
+        side.members
+            .iter()
+            .any(|member| member.value.as_ref() == Some(value))
+    };
+    let unhit: Vec<&Member> = altered
+        .iter()
+        .filter(|member| {
+            !passed.iter().flatten().any(|value| {
+                member.value.as_ref() == Some(value) && holds(old, value) != holds(new, value)
+            })
+        })
+        .collect();
+    let first = unhit.first()?;
+    let shown: Vec<&str> = unhit.iter().map(|member| member.text.as_str()).collect();
+    Some(PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        discriminator: Some(format!("{} == {}", subject_text(new), first.text)),
+        observed_values: Vec::new(),
+        reason: format!(
+            "The edit changes `{} {}` for {} only, and no related test constructs `{}` with `{}` such a value before reading `{}`. Add a test case that constructs `{}` with {} and reads `{}`",
+            subject_text(new),
+            if new.negated { "not in" } else { "in" },
+            shown.join(", "),
+            owner.class_path,
+            parameter.name(),
+            owner.name,
+            owner.class_path,
+            first.text,
+            owner.name,
+        ),
+    })
+}
+
+/// A gap for a plain `@property` getter that membership-tests `self.<attr>`
+/// (#15490). Its discriminator names `self.<attr>`; every other shape is
+/// `python_membership_member_gap`'s.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the membership inputs plus the workspace tests that bound the construction evidence"
+)]
+pub(super) fn python_property_member_gap(
+    sites: &MembershipSites,
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    line_text: &str,
+    old_line_text: &str,
+    all_tests: &[super::PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
+    python_membership_member_gap(
+        sites,
+        owner,
+        owner_source,
+        changed_line,
+        line_text,
+        old_line_text,
+        Some(all_tests),
+        related_candidates,
+        focus,
+    )
+    .filter(|evidence| {
+        evidence
+            .discriminator
+            .as_deref()
+            .is_some_and(|text| text.starts_with("self."))
+    })
+}
+
+/// The owner parameters a computed subject reads.
+enum ComputedParameter {
+    None,
+    One(String),
+    Several,
+}
+
+fn computed_parameter(owner: &PythonOwner, site: &Site) -> ComputedParameter {
+    let mut readable = site.parameter.split(',').filter(|name| {
+        owner
+            .parameters
+            .iter()
+            .any(|parameter| parameter.name == *name)
+    });
+    let Some(first) = readable.next() else {
+        return ComputedParameter::None;
+    };
+    if readable.next().is_some() {
+        ComputedParameter::Several
+    } else {
+        ComputedParameter::One(first.to_string())
+    }
+}
+
+/// The gap for a computed operand the rule cannot evaluate: it names the
+/// altered member without claiming an input evaluates to it.
+fn unevaluable_gap(site: &Site, first: Option<&Member>) -> PythonBoundaryEvidence {
+    let subject = subject_text(site);
+    let operator = if site.negated { "not in" } else { "in" };
+    let reach = first.map_or_else(
+        || "any of the altered members".to_string(),
+        |member| member.text.clone(),
+    );
+    PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        discriminator: first.map(|member| format!("{subject} == {}", member.text)),
+        observed_values: Vec::new(),
+        reason: format!(
+            "The edit changes the members of a literal `{subject} {operator}` collection, and ripr cannot evaluate `{subject}` for the tested inputs, so it cannot tell whether any reaches {reach}{}",
+            first
+                .map(|member| format!(
+                    ". Add a test case for which `{subject}` equals {}",
+                    member.text
+                ))
+                .unwrap_or_default()
+        ),
+    }
 }
 
 /// A gap that withholds `exposed` without reading rows, naming `first` as
@@ -600,7 +1060,34 @@ fn site(text: &SourceText<'_>, compare: &ast::ExprCompare) -> Option<Site> {
             }
         })
         .collect::<Vec<_>>();
-    let (parameter, transform) = subject(&compare.left)?;
+    let (parameter, transform, arith) = match subject(&compare.left) {
+        Some((parameter, transform)) => (parameter, transform, None),
+        // Not a parameter name: only `property_member_gap` reads it.
+        None if self_attribute(&compare.left).is_some() => (
+            format!("self.{}", self_attribute(&compare.left)?),
+            Transform::SelfAttribute,
+            None,
+        ),
+        None => {
+            // #18094: arithmetic or a call over parameters, not a transform
+            // above. The owner parameter is resolved in `member_gap`.
+            if !matches!(
+                compare.left.as_ref(),
+                Expr::BinOp(_) | Expr::UnaryOp(_) | Expr::Call(_)
+            ) {
+                return None;
+            }
+            let names = read_names(&compare.left);
+            if names.is_empty() {
+                return None;
+            }
+            (
+                names.join(","),
+                Transform::Computed,
+                parse_arith(&compare.left),
+            )
+        }
+    };
     let range = compare.range();
     let subject_source: String = text_for_range(text, compare.left.range())
         .chars()
@@ -608,6 +1095,7 @@ fn site(text: &SourceText<'_>, compare: &ast::ExprCompare) -> Option<Site> {
         .collect();
     Some(Site {
         parameter,
+        arith,
         subject: subject_source,
         transform,
         negated,
@@ -871,6 +1359,23 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
     let Some(value) = scalar(&binding.value) else {
         return false;
     };
+    let value = if new.transform == Transform::Computed {
+        // The row input must reach the comparison unchanged, and evaluate
+        // through the expression to the value that is compared.
+        let (Rebinding::Never, Scalar::Number(text), Some(arith)) = (rebinding, &value, &new.arith)
+        else {
+            return false;
+        };
+        let Some((input, bound)) = exact_input(&binding.value, text) else {
+            return false;
+        };
+        let Some(computed) = arith.eval(&new.parameter, input, bound) else {
+            return false;
+        };
+        Scalar::Number(computed.to_string())
+    } else {
+        value
+    };
     match rebinding {
         Rebinding::Never => {}
         Rebinding::Unmodelled => return false,
@@ -893,7 +1398,7 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
             _ => {}
         },
     }
-    if new.transform != Transform::Identity {
+    if !matches!(new.transform, Transform::Identity | Transform::Computed) {
         // The comparison transforms the parameter itself: only a string the
         // transform leaves unchanged is placed.
         let Scalar::Text(content) = &value else {
@@ -909,6 +1414,22 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
             .any(|m| m.value.as_ref() == Some(&value))
     };
     member.value.as_ref() == Some(&value) && holds(old) != holds(new)
+}
+
+/// The integer a call input places and the magnitude every evaluation step
+/// must stay within. An integer spelling is exact; a float spelling counts
+/// only when integral and at most 2^53 (every integer up to there is a
+/// double), and then its arithmetic must stay within 2^53 too.
+fn exact_input(raw: &str, canonical: &str) -> Option<(i128, i128)> {
+    const FLOAT_EXACT: i128 = 1 << 53;
+    let input = canonical.parse::<i128>().ok()?;
+    let raw = raw.trim();
+    if !raw.contains('.') {
+        return Some((input, i128::MAX));
+    }
+    let float = raw.parse::<f64>().ok()?;
+    (float.is_finite() && float.fract() == 0.0 && input.abs() <= FLOAT_EXACT)
+        .then_some((input, FLOAT_EXACT))
 }
 
 /// Whether `transform` maps the ASCII string `content` to itself.
@@ -928,6 +1449,8 @@ fn leaves_unchanged(transform: Transform, content: &str) -> bool {
             };
             !content.starts_with(space) && !content.ends_with(space)
         }
+        Transform::SelfAttribute => false,
+        Transform::Computed => false,
     }
 }
 

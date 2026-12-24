@@ -758,10 +758,20 @@ mod tests {
 }
 ";
 
+/// [`MACRO_OWNER`] with an assertion that does not pin the generated
+/// function's return.
+fn weak_macro_owner() -> Result<String, String> {
+    let lib = MACRO_OWNER.replace("assert_eq!(add_five(1), 6);", "assert!(add_five(1) > 0);");
+    if lib == MACRO_OWNER {
+        return Err("premise: the weak control changes the assertion".to_string());
+    }
+    Ok(lib)
+}
+
 #[test]
 fn an_owner_generated_by_an_item_macro_is_a_limit_not_a_gap() -> Result<(), String> {
     withheld(
-        MACRO_OWNER,
+        &weak_macro_owner()?,
         "def_add!(add_five, 5);",
         "def_add!(add_five, 2 + 3);",
         "item macro",
@@ -796,12 +806,36 @@ fn generated_owner_advice(lib: &str, before: &str, after: &str) -> Result<String
         .ok_or_else(|| "premise: a withheld finding carries advice".to_string())
 }
 
-/// #9478: an invocation whose same-file definition fits the bounded
-/// expansion names the generated function in its advice, and stays withheld.
+/// #9478 (RIPR-SPEC-0197 generated owners): a one-line edit of an
+/// invocation whose same-file definition fits the bounded expansion is read
+/// as the edit of the generated function's tail, and the exact assertion on
+/// its return credits it through the owner-return pin.
+#[test]
+fn an_expandable_owner_macro_edit_pinned_exactly_is_credited() -> Result<(), String> {
+    let findings = edited(
+        MACRO_OWNER,
+        "def_add!(add_five, 5);",
+        "def_add!(add_five, 2 + 3);",
+    )?;
+    if findings.is_empty()
+        || findings
+            .iter()
+            .any(|finding| finding.class != ExposureClass::Exposed)
+    {
+        return Err(format!(
+            "expected the invocation edit credited, got {:?}",
+            summary(&findings)
+        ));
+    }
+    Ok(())
+}
+
+/// #9478: without an assertion that pins the generated function's return,
+/// the expanded owner stays withheld and its advice says ripr read it.
 #[test]
 fn an_expandable_item_macro_owner_stays_withheld_and_says_it_was_read() -> Result<(), String> {
     let advice = generated_owner_advice(
-        MACRO_OWNER,
+        &weak_macro_owner()?,
         "def_add!(add_five, 5);",
         "def_add!(add_five, 2 + 3);",
     )?;
@@ -840,6 +874,49 @@ fn an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice() -> 
                 "{label}: expected the unexpanded advice, got {advice}"
             ));
         }
+    }
+    Ok(())
+}
+
+/// #9478: shapes where the generated-owner reading must not credit the
+/// invocation edit: the assertion does not pin the generated function's
+/// return, or the asserted call reaches another function.
+#[test]
+fn generated_owner_edits_without_a_discriminating_pin_are_not_credited() -> Result<(), String> {
+    let assertion = "assert_eq!(add_five(1), 6);";
+    let tests_open = "mod tests {\n    use super::*;\n";
+    let invocation = "def_add!(add_five, 5);";
+    let cases = [
+        (
+            "masked by a zero product",
+            MACRO_OWNER.replace(assertion, "assert_eq!(add_five(1) * 0, 0);"),
+        ),
+        (
+            "a test-module fn shadows the owner",
+            MACRO_OWNER.replace(
+                tests_open,
+                "mod tests {\n    use super::*;\n\n    fn add_five(x: u32) -> u32 {\n        x + 5\n    }\n",
+            ),
+        ),
+        (
+            "a test-module invocation generates a twin",
+            MACRO_OWNER.replace(
+                tests_open,
+                "mod tests {\n    use super::*;\n\n    def_add!(add_five, 5);\n",
+            ),
+        ),
+        (
+            "the test pins another generated owner",
+            MACRO_OWNER
+                .replace(invocation, "def_add!(add_five, 5);\ndef_add!(add_six, 6);")
+                .replace(assertion, "let _ = add_five(1);\n        assert_eq!(add_six(1), 7);"),
+        ),
+    ];
+    for (label, lib) in cases {
+        if lib == MACRO_OWNER {
+            return Err(format!("premise: the {label} control changes the source"));
+        }
+        not_credited(&lib, invocation, "def_add!(add_five, 2 + 3);", label)?;
     }
     Ok(())
 }
@@ -1733,6 +1810,105 @@ mod tests {{
 
 const BLANKET_BEFORE: &str = "            return \"-0.0\".to_string();";
 const BLANKET_AFTER: &str = "            return String::from(\"-0.0\");";
+
+/// Blanket `impl<T: Render> ToText for &T` with a trait default on `ToText`,
+/// plus a method-less concrete `impl ToText for f64` (#19033 item 1).
+fn blanket_ref_with_method_less_rival(tests: &str) -> String {
+    format!(
+        "pub trait Render {{
+    fn render(&self) -> String;
+}}
+
+pub trait ToText {{
+    fn to_text(&self) -> String {{
+        String::new()
+    }}
+}}
+
+impl<T: Render> ToText for &T {{
+    fn to_text(&self) -> String {{
+        self.render()
+    }}
+}}
+
+impl ToText
+    for f64 {{}}
+
+impl Render for f64 {{
+    fn render(&self) -> String {{
+        if *self == 0.0 && self.is_sign_negative() {{
+            return \"-0.0\".to_string();
+        }}
+        format!(\"{{self:?}}\")
+    }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+{tests}}}
+"
+    )
+}
+
+#[test]
+fn a_method_less_concrete_entry_impl_keeps_the_blanket_gap() -> Result<(), String> {
+    let lib = blanket_ref_with_method_less_rival(
+        "    #[test]
+    fn pins_text() {
+        assert_eq!(1.0f64.to_text(), \"1.0\");
+    }
+",
+    );
+    keeps_gap(
+        &lib,
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "method-less concrete ToText rival",
+    )
+}
+
+#[test]
+fn a_blanket_call_only_in_an_uncalled_test_helper_keeps_the_gap() -> Result<(), String> {
+    let lib = blanket(
+        "    #[test]
+    fn no_executable_to_text() {
+        fn helper() -> String {
+            (-0.0f64).to_text()
+        }
+        assert_eq!(1 + 1, 2);
+    }
+",
+    );
+    keeps_gap(
+        &lib,
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "uncalled nested helper with blanket call",
+    )
+}
+
+#[test]
+fn a_blanket_call_in_test_body_beside_a_nested_helper_still_withholds() -> Result<(), String> {
+    let lib = blanket(
+        "    #[test]
+    fn negative_zero_keeps_its_sign() {
+        fn helper() -> String {
+            (-0.0f64).to_text()
+        }
+        assert_eq!((-0.0f64).to_text(), \"-0.0\");
+        let _ = helper;
+    }
+",
+    );
+    withheld(
+        &lib,
+        BLANKET_BEFORE,
+        BLANKET_AFTER,
+        "executable blanket call beside nested helper",
+    )
+}
 
 #[test]
 fn a_blanket_impl_hop_the_pin_cannot_read_is_a_limit_not_a_gap() -> Result<(), String> {

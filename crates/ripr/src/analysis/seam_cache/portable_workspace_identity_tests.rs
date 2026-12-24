@@ -3,18 +3,26 @@
 use super::{PortableKeyInputs, portable_workspace_identity};
 use crate::config::RustLanguageConfig;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn scratch(name: &str) -> Result<PathBuf, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
-    let allocation = ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "ripr-portable-identity-{name}-{}-{allocation}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    Ok(path)
+/// A scratch directory removed when the test drops it, so a later run never
+/// reads a tree left behind under a reused process id.
+struct Scratch(tempfile::TempDir);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn scratch(name: &str) -> Result<Scratch, String> {
+    tempfile::Builder::new()
+        .prefix(&format!("ripr-portable-identity-{name}-"))
+        .tempdir()
+        .map(Scratch)
+        .map_err(|error| error.to_string())
 }
 
 fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
@@ -234,8 +242,8 @@ fn producer_fold_equals_the_standalone_identity() -> Result<(), String> {
     )?;
     write(&outside, "sibling/Cargo.toml", MANIFEST)?;
     for (name, root, present) in [
-        ("plain", &plain, true),
-        ("outside member", &checkout, false),
+        ("plain", &*plain, true),
+        ("outside member", checkout.as_path(), false),
     ] {
         let standalone = portable_workspace_identity(root, &config);
         assert_eq!(standalone.is_some(), present, "{name}");
@@ -358,6 +366,222 @@ fn a_parent_found_only_through_a_link_withholds_the_identity() -> Result<(), Str
     // of the temp directory supply one, so only assert the contrast when not.
     if !crate::analysis::workspace::root_depends_on_ancestor_cargo_inputs(&real) {
         assert!(identity(&real).is_some());
+    }
+    Ok(())
+}
+
+/// #19616: a path that leaves the root brings sources the identity never
+/// hashes, so each such shape withholds it; the same shapes kept inside the
+/// root keep it.
+#[test]
+fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
+    const WITH_DEPENDENCY: &str = "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\n";
+    for (name, relative, text, kept) in [
+        (
+            "in-root path dependency",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"crates/h\" }}\n"),
+            true,
+        ),
+        (
+            "in-root dependency spelled through ..",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"crates/../crates/h\" }}\n"),
+            true,
+        ),
+        (
+            "path dependency outside",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"../helper\" }}\n"),
+            false,
+        ),
+        (
+            "backslash path dependency outside",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = '..\\helper' }}\n"),
+            false,
+        ),
+        (
+            "drive-letter path dependency",
+            "Cargo.toml",
+            // The drive letter is spliced in so the source spells no local path.
+            format!(
+                "{WITH_DEPENDENCY}h = {{ path = '{drive}:\\helper' }}\n",
+                drive = 'D'
+            ),
+            false,
+        ),
+        (
+            "drive-relative path dependency",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"d:helper\" }}\n"),
+            false,
+        ),
+        (
+            "absolute path dependency",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"/opt/helper\" }}\n"),
+            false,
+        ),
+        (
+            "target-specific dev-dependency outside",
+            "Cargo.toml",
+            format!(
+                "{ROOT_MANIFEST}\n[target.'cfg(unix)'.dev-dependencies]\nh = {{ path = \"../helper\" }}\n"
+            ),
+            false,
+        ),
+        (
+            "patch outside",
+            "Cargo.toml",
+            format!("{ROOT_MANIFEST}\n[patch.crates-io]\nserde = {{ path = \"../serde\" }}\n"),
+            false,
+        ),
+        (
+            "library target outside",
+            "Cargo.toml",
+            format!("{ROOT_MANIFEST}\n[lib]\npath = \"../shared/lib.rs\"\n"),
+            false,
+        ),
+        (
+            "build script outside",
+            "Cargo.toml",
+            ROOT_MANIFEST.replace(
+                "edition = \"2024\"\n",
+                "edition = \"2024\"\nbuild = \"../build.rs\"\n",
+            ),
+            false,
+        ),
+        (
+            "nested member climbing out",
+            "crates/m/Cargo.toml",
+            format!("{MANIFEST}\n[dependencies]\nh = {{ path = \"../../../helper\" }}\n"),
+            false,
+        ),
+        (
+            "nested member pointing at a sibling",
+            "crates/m/Cargo.toml",
+            format!("{MANIFEST}\n[dependencies]\nh = {{ path = \"../h\" }}\n"),
+            true,
+        ),
+        (
+            "unparseable nested manifest",
+            "crates/m/Cargo.toml",
+            "[package\n".to_string(),
+            false,
+        ),
+        (
+            "configuration path override outside",
+            ".cargo/config.toml",
+            "paths = [\"../helper\"]\n".to_string(),
+            false,
+        ),
+        (
+            "configuration source directory outside",
+            ".cargo/config.toml",
+            "[source.vendored]\ndirectory = \"../vendor\"\n".to_string(),
+            false,
+        ),
+        (
+            "configuration local registry outside",
+            ".cargo/config.toml",
+            "[source.local]\nlocal-registry = \"../registry\"\n".to_string(),
+            false,
+        ),
+        (
+            "configuration local registry inside",
+            ".cargo/config.toml",
+            "[source.local]\nlocal-registry = \"registry\"\n".to_string(),
+            true,
+        ),
+        (
+            "configuration file URL registry index",
+            ".cargo/config.toml",
+            "[registries.mine]\nindex = \"file:///srv/index\"\n".to_string(),
+            false,
+        ),
+        (
+            "configuration remote registry index",
+            ".cargo/config.toml",
+            "[registries.mine]\nindex = \"sparse+https://example.com/index/\"\n".to_string(),
+            true,
+        ),
+        (
+            "configuration include table inside (an included file is not read)",
+            ".cargo/config.toml",
+            "include = [{ path = \"../shared.toml\" }]\n".to_string(),
+            false,
+        ),
+        (
+            "configuration include table outside",
+            ".cargo/config.toml",
+            "include = [{ path = \"../../shared.toml\", optional = true }]\n".to_string(),
+            false,
+        ),
+        (
+            "nested member naming an outside workspace",
+            "crates/m/Cargo.toml",
+            MANIFEST.replace(
+                "edition = \"2024\"\n",
+                "edition = \"2024\"\nworkspace = \"../../../elsewhere\"\n",
+            ),
+            false,
+        ),
+        (
+            "build script array with one outside",
+            "Cargo.toml",
+            ROOT_MANIFEST.replace(
+                "edition = \"2024\"\n",
+                "edition = \"2024\"\nbuild = [\"build.rs\", \"../gen.rs\"]\n",
+            ),
+            false,
+        ),
+        (
+            "configuration include outside",
+            ".cargo/config.toml",
+            "include = [\"../../shared.toml\"]\n".to_string(),
+            false,
+        ),
+        (
+            "configuration include inside (an included file is not read)",
+            ".cargo/config.toml",
+            "include = [\"extra.toml\", \"../shared.toml\"]\n".to_string(),
+            false,
+        ),
+    ] {
+        let root = scratch("outside-path")?;
+        write_tree(&root)?;
+        assert!(identity(&root).is_some(), "{name}: control");
+        write(&root, relative, &text)?;
+        assert_eq!(identity(&root).is_some(), kept, "{name}");
+    }
+    Ok(())
+}
+
+/// #19616: a file reached through an in-root `include` is neither scanned nor
+/// hashed, so the `include` withholds the identity whatever that file holds:
+/// an outside source directory, or bytes that change between checkouts.
+#[test]
+fn an_included_configuration_file_never_carries_the_identity() -> Result<(), String> {
+    let include = "include = [\"extra.toml\"]\n";
+    for (name, extra) in [
+        (
+            "included file naming an outside source directory",
+            "[source.vendored]\ndirectory = \"../../vendor\"\n",
+        ),
+        ("included file with in-root bytes", "[build]\njobs = 2\n"),
+        ("included file with changed bytes", "[build]\njobs = 4\n"),
+    ] {
+        let root = scratch("included-file")?;
+        write_tree(&root)?;
+        assert!(identity(&root).is_some(), "{name}: control");
+        write(&root, ".cargo/extra.toml", extra)?;
+        assert!(
+            identity(&root).is_some(),
+            "{name}: an unreferenced file is not read"
+        );
+        write(&root, ".cargo/config.toml", include)?;
+        assert_eq!(identity(&root), None, "{name}");
     }
     Ok(())
 }

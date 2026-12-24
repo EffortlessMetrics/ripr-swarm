@@ -70,30 +70,55 @@ fn index_with(fns: Vec<FunctionSummary>, tests: Vec<TestFact>) -> RustIndex {
     index_with_source(fns, tests, String::new())
 }
 
+fn file_facts(path: PathBuf, source: String, functions: Vec<FunctionSummary>) -> FileFacts {
+    FileFacts {
+        path: path.clone(),
+        functions,
+        tests: Vec::new(),
+        returns: Vec::new(),
+        literals: Vec::new(),
+        probe_shapes: Vec::new(),
+        used_lexical_fallback: false,
+        module_declarations: Vec::new(),
+        unresolved_property_macros: Vec::new(),
+        verus_guard_facts: Vec::new(),
+        role_provenance: Default::default(),
+        source: source.into(),
+        item_scopes: None,
+        macro_candidates: None,
+        external_docs: None,
+        constant_syntax: None,
+    }
+}
+
 fn index_with_source(fns: Vec<FunctionSummary>, tests: Vec<TestFact>, source: String) -> RustIndex {
     let functions = fns.clone();
     let mut files: BTreeMap<std::path::PathBuf, FileFacts> = BTreeMap::new();
     let path = PathBuf::from("src/lib.rs");
+    files.insert(path.clone(), file_facts(path, source, fns));
+    RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files,
+        tests,
+        functions,
+        workspace_authority: None,
+        ..Default::default()
+    })
+}
+
+fn index_with_extra_source(
+    fns: Vec<FunctionSummary>,
+    tests: Vec<TestFact>,
+    lib_source: String,
+    extra_path: PathBuf,
+    extra_source: String,
+) -> RustIndex {
+    let functions = fns.clone();
+    let mut files: BTreeMap<std::path::PathBuf, FileFacts> = BTreeMap::new();
+    let lib = PathBuf::from("src/lib.rs");
+    files.insert(lib.clone(), file_facts(lib, lib_source, fns));
     files.insert(
-        path.clone(),
-        FileFacts {
-            path,
-            functions: fns,
-            tests: Vec::new(),
-            returns: Vec::new(),
-            literals: Vec::new(),
-            probe_shapes: Vec::new(),
-            used_lexical_fallback: false,
-            module_declarations: Vec::new(),
-            unresolved_property_macros: Vec::new(),
-            verus_guard_facts: Vec::new(),
-            role_provenance: Default::default(),
-            source: source.into(),
-            item_scopes: None,
-            macro_candidates: None,
-            external_docs: None,
-            constant_syntax: None,
-        },
+        extra_path.clone(),
+        file_facts(extra_path, extra_source, Vec::new()),
     );
     RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
         files,
@@ -2015,7 +2040,7 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
     // #6297: `from_str` has no path to `seconds`, so a test calling only
     // it and a constructor cannot run the owner; a wrapper, an unindexed
     // lower-case call, or an owner behind `Display::fmt` (reached through
-    // `format!` with no call fact) may.
+    // `format!` with no call fact, #20090: when the test can run it) may.
     let plain = index_with(
         vec![
             make_fn("seconds", vec![]),
@@ -2118,11 +2143,260 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
                 &make_test("t", Vec::new())
             )
     );
+    // #20090: an owner behind `Display::fmt` runs only when the test can run
+    // that `fmt`. A test that names no impl self type and calls nothing does
+    // not; one that formats a `Unit` may.
     assert!(
-        TransitiveReachIndex::new(&trait_only)
+        !TransitiveReachIndex::new(&trait_only)
             .owner_reach("seconds")
             .test_may_reach(&make_test("t", Vec::new()))
     );
+    let mut formats_unit = make_test("t", Vec::new());
+    formats_unit.body = "let u = Unit(3);\nlet _ = format!(\"{}\", u);"
+        .to_string()
+        .into();
+    assert!(
+        TransitiveReachIndex::new(&trait_only)
+            .owner_reach("seconds")
+            .test_may_reach(&formats_unit)
+    );
+}
+
+#[test]
+fn unindexed_call_reaches_only_a_trait_reachable_owner() {
+    // #17469: std code (`iter`, `sum`, a derived `default`) never names an
+    // inherent crate function, so an unindexed call may run the owner only
+    // when a trait method leads to it.
+    let mut eb = make_fn("eb", vec![]);
+    eb.item.container = FunctionContainer::Inherent {
+        self_ty: "Size".to_string(),
+    };
+    let inherent = index_with(vec![eb.clone()], Vec::new());
+    let inherent_reach = TransitiveReachIndex::new(&inherent);
+    let reach = inherent_reach.owner_reach("eb");
+    assert!(!reach.test_may_reach(&make_test("t", vec!["iter", "default", "to_string"])));
+    assert!(reach.test_may_reach(&make_test("t", vec!["eb"])));
+
+    let mut sum = make_fn("sum", vec!["eb"]);
+    sum.item.container = FunctionContainer::TraitImpl {
+        trait_path: "iter::Sum<Size>".to_string(),
+        self_ty: "Size".to_string(),
+        impl_generics: None,
+    };
+    let via_trait = index_with(vec![eb, sum], Vec::new());
+    assert!(
+        TransitiveReachIndex::new(&via_trait)
+            .owner_reach("eb")
+            .test_may_reach(&make_test("t", vec!["iter"]))
+    );
+}
+
+fn legacy_named_caller_accepts_call(
+    owner_name: &str,
+    reaching: &std::collections::HashSet<&str>,
+    call: &CallFact,
+    test: &TestFact,
+) -> bool {
+    let name = call.name.as_str();
+    (name == owner_name || reaching.contains(name))
+        && !super::is_macro_call(name)
+        && !super::test_call_is_own_fn_declaration(test, call)
+}
+
+fn legacy_may_reach_accepts_call(
+    owner_name: &str,
+    reaching: &std::collections::HashSet<&str>,
+    call: &CallFact,
+    test: &TestFact,
+    production_indexed: bool,
+    trait_dispatch_reachable: bool,
+    callee_is_indexed_test: bool,
+) -> bool {
+    let name = call.name.as_str();
+    !super::is_macro_call(name)
+        && !super::test_call_is_own_fn_declaration(test, call)
+        && (name == owner_name
+            || reaching.contains(name)
+            || (!production_indexed
+                && name.starts_with(|character: char| {
+                    character.is_ascii_lowercase() || character == '_'
+                })
+                && (trait_dispatch_reachable || callee_is_indexed_test)))
+}
+
+fn legacy_named_owner_path_accepts_call(
+    owner_name: &str,
+    reaching: &std::collections::HashSet<&str>,
+    call: &CallFact,
+    test: &TestFact,
+) -> bool {
+    let name = call.name.as_str();
+    !super::is_macro_call(name)
+        && !super::test_call_is_own_fn_declaration(test, call)
+        && (name == owner_name || reaching.contains(name))
+}
+
+#[test]
+fn reach_kind_taxonomy_matches_legacy_call_predicates() {
+    use super::reach_kind::{
+        ReachKind, reach_kind_counts_for_may_reach, reach_kind_counts_for_named_caller_ranking,
+        reach_kind_counts_for_named_owner_path, reach_kind_for_test_call,
+    };
+
+    let owner = "compute";
+    let mut reaching = std::collections::HashSet::new();
+    reaching.insert("wrapper");
+
+    let test = make_test("t1", Vec::new());
+    let cases = [
+        CallFact {
+            line: 1,
+            name: owner.to_string(),
+            text: "compute()".into(),
+        },
+        CallFact {
+            line: 2,
+            name: "wrapper".to_string(),
+            text: "wrapper()".into(),
+        },
+        CallFact {
+            line: 3,
+            name: "from_str".to_string(),
+            text: "from_str()".into(),
+        },
+        CallFact {
+            line: 4,
+            name: "parse".to_string(),
+            text: "parse()".into(),
+        },
+        CallFact {
+            line: 5,
+            name: "assert_eq!".to_string(),
+            text: "assert_eq!(1, 1)".into(),
+        },
+        CallFact {
+            line: 6,
+            name: "t1".to_string(),
+            text: "fn t1() {".into(),
+        },
+        CallFact {
+            line: 7,
+            name: "Ok".to_string(),
+            text: "Ok(())".into(),
+        },
+    ];
+
+    for call in &cases {
+        for trait_dispatch_reachable in [false, true] {
+            for callee_is_indexed_test in [false, true] {
+                let production_indexed = call.name != "parse" && call.name != "Ok";
+                let kind = reach_kind_for_test_call(owner, &reaching, call, &test, |name| {
+                    production_indexed && name != "parse"
+                });
+                assert_eq!(
+                    reach_kind_counts_for_named_caller_ranking(kind),
+                    legacy_named_caller_accepts_call(owner, &reaching, call, &test),
+                    "named-caller parity for {}",
+                    call.name
+                );
+                assert_eq!(
+                    reach_kind_counts_for_may_reach(
+                        kind,
+                        trait_dispatch_reachable,
+                        callee_is_indexed_test
+                    ),
+                    legacy_may_reach_accepts_call(
+                        owner,
+                        &reaching,
+                        call,
+                        &test,
+                        production_indexed && call.name != "parse",
+                        trait_dispatch_reachable,
+                        callee_is_indexed_test
+                    ),
+                    "may-reach parity for {}",
+                    call.name
+                );
+                assert_eq!(
+                    reach_kind_counts_for_named_owner_path(kind),
+                    legacy_named_owner_path_accepts_call(owner, &reaching, call, &test),
+                    "named-path parity for {}",
+                    call.name
+                );
+            }
+        }
+    }
+
+    assert_eq!(
+        reach_kind_for_test_call(owner, &reaching, &cases[0], &test, |_| true),
+        ReachKind::DirectOwner
+    );
+    assert_eq!(
+        reach_kind_for_test_call(owner, &reaching, &cases[3], &test, |_| false),
+        ReachKind::UnindexedLowercaseOrUnderscore
+    );
+    assert!(!reach_kind_counts_for_named_caller_ranking(
+        ReachKind::UnindexedLowercaseOrUnderscore
+    ));
+    assert!(reach_kind_counts_for_may_reach(
+        ReachKind::UnindexedLowercaseOrUnderscore,
+        true,
+        false
+    ));
+}
+
+#[test]
+fn reach_kind_owner_callers_and_may_reach_disagree_on_unindexed_calls() {
+    let plain = index_with(
+        vec![
+            make_fn("seconds", vec![]),
+            make_fn("seconds_bridge", vec!["seconds"]),
+            make_fn("from_str", vec![]),
+        ],
+        Vec::new(),
+    );
+    let plain_index = TransitiveReachIndex::new(&plain);
+    let callers = plain_index.owner_callers("seconds");
+    let reach = plain_index.owner_reach("seconds");
+    let wrapper = make_test("wrapper_test", vec!["seconds_bridge"]);
+    assert!(callers.test_calls_owner_or_caller(&wrapper));
+    assert!(reach.test_may_reach(&wrapper));
+    let direct = make_test("direct_test", vec!["seconds"]);
+    assert!(callers.test_calls_owner_or_caller(&direct));
+    assert!(reach.test_may_reach(&direct));
+    let unindexed = make_test("unindexed_test", vec!["to_string"]);
+    assert!(!callers.test_calls_owner_or_caller(&unindexed));
+    assert!(reach.test_may_reach(&unindexed));
+    let unrelated_indexed = make_test("other_test", vec!["from_str"]);
+    assert!(!callers.test_calls_owner_or_caller(&unrelated_indexed));
+    assert!(!reach.test_may_reach(&unrelated_indexed));
+
+    let macro_test = make_test("macro_test", vec!["assert_eq!"]);
+    assert!(!callers.test_calls_owner_or_caller(&macro_test));
+    assert!(!reach.test_may_reach(&macro_test));
+
+    let mut own = make_test("from_str_fortnight", vec!["from_str"]);
+    own.calls.push(CallFact {
+        line: 1,
+        name: "from_str_fortnight".to_string(),
+        text: "fn from_str_fortnight() {".into(),
+    });
+    assert!(!callers.test_calls_owner_or_caller(&own));
+    assert!(!reach.test_may_reach(&own));
+
+    let inherent = index_with(
+        vec![{
+            let mut eb = make_fn("eb", vec![]);
+            eb.item.container = FunctionContainer::Inherent {
+                self_ty: "Size".to_string(),
+            };
+            eb
+        }],
+        Vec::new(),
+    );
+    let inherent_index = TransitiveReachIndex::new(&inherent);
+    let inherent_reach = inherent_index.owner_reach("eb");
+    assert!(!inherent_reach.test_may_reach(&make_test("t", vec!["iter"])));
 }
 
 #[test]
@@ -2950,4 +3224,239 @@ case!(not_a_test);
 fn real() {}
 ";
     assert!(generated_test_sites(Path::new("src/lib.rs"), source).is_empty());
+}
+
+fn blanket_to_text_functions() -> Vec<FunctionSummary> {
+    let mut blanket = make_fn_with_body("to_text", vec!["render"], "self.render()".into());
+    blanket.id = SymbolId("src/lib.rs::impl <T: Render> ToText for &T::to_text".into());
+    blanket.item.has_self_param = true;
+    blanket.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
+        trait_path: "ToText".into(),
+        self_ty: "&T".into(),
+        impl_generics: Some("<T: Render>".into()),
+    };
+    let mut owner = make_fn_with_body("render", vec![], String::new());
+    owner.id = SymbolId("src/lib.rs::impl Render for f64::render".into());
+    owner.item.has_self_param = true;
+    let mut render_trait = make_fn("render", vec![]);
+    render_trait.id = SymbolId("src/lib.rs::render".into());
+    render_trait.item.container = crate::analysis::facts::FunctionContainer::Trait {
+        trait_name: "Render".into(),
+    };
+    render_trait.item.has_self_param = true;
+    let mut to_text_trait = make_fn("to_text", vec![]);
+    to_text_trait.id = SymbolId("src/lib.rs::to_text".into());
+    to_text_trait.item.container = crate::analysis::facts::FunctionContainer::Trait {
+        trait_name: "ToText".into(),
+    };
+    to_text_trait.item.has_self_param = true;
+    vec![blanket, owner, render_trait, to_text_trait]
+}
+
+fn blanket_to_text_index(source: &str, tests: TestFact) -> RustIndex {
+    index_with_source(blanket_to_text_functions(), vec![tests], source.to_string())
+}
+
+fn render_owner(index: &RustIndex) -> Result<&FunctionSummary, String> {
+    index
+        .functions()
+        .iter()
+        .find(|function| function.name == "render")
+        .ok_or_else(|| "premise: render owner in index".to_string())
+}
+
+fn to_text_entry(index: &RustIndex) -> Result<&FunctionSummary, String> {
+    index
+        .functions()
+        .iter()
+        .find(|function| function.name == "to_text")
+        .ok_or_else(|| "premise: to_text entry in index".to_string())
+}
+
+fn first_test(index: &RustIndex) -> Result<&TestFact, String> {
+    index
+        .tests()
+        .iter()
+        .next()
+        .ok_or_else(|| "premise: one indexed test".to_string())
+}
+
+#[test]
+fn trait_impl_header_scan_does_not_panic_on_unicode_impl_substring() -> Result<(), String> {
+    let masked = "fn less() -> bool { let implémentation = 1 < 2; implémentation }";
+    let headers = trait_impl_headers_in_source(masked);
+    if !headers.is_empty() {
+        return Err(format!("expected no trait impl headers, got {headers:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn trait_impl_header_scan_skips_impl_suffix_identifiers_and_reads_multiline_for()
+-> Result<(), String> {
+    let masked = "fn impl_foo() {}\nimpl ToText\n    for f64 {}\n";
+    let headers = trait_impl_headers_in_source(masked);
+    if headers.len() != 1 {
+        return Err(format!("expected one trait impl header, got {headers:?}"));
+    }
+    if headers[0] != "impl ToText for f64" {
+        return Err(format!("unexpected header {:?}", headers[0]));
+    }
+    if !concrete_entry_trait_impl_in_index(
+        &index_with_source(vec![], vec![], masked.to_string()),
+        "ToText",
+    ) {
+        return Err("multiline concrete ToText impl should be a rival".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_concrete_entry_trait_impl_in_another_indexed_file_blocks_the_blanket() -> Result<(), String> {
+    let lib = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String { String::new() } }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let rival = "impl ToText for f64 {}\n";
+    let tests = make_test_at(
+        "t",
+        "tests/it.rs",
+        1,
+        vec!["assert_eq!(1.0f64.to_text(), \"\")"],
+    );
+    let index = index_with_extra_source(
+        blanket_to_text_functions(),
+        vec![tests],
+        lib.to_string(),
+        PathBuf::from("src/rival.rs"),
+        rival.to_string(),
+    );
+    let owner = render_owner(&index)?;
+    let entry = to_text_entry(&index)?;
+    if blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter(), &index) {
+        return Err(
+            "method-less concrete rival in another file must refuse blanket reach".to_string(),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_concrete_impl_of_the_entry_trait_is_a_rival_to_the_blanket() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String { String::new() } }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl ToText for f64 {}\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let tests = make_test_at(
+        "t",
+        "tests/it.rs",
+        1,
+        vec!["assert_eq!(1.0f64.to_text(), \"\")"],
+    );
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let entry = to_text_entry(&index)?;
+    if blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter(), &index) {
+        return Err("method-less concrete impl must refuse blanket reach".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_inside_an_uncalled_test_helper_is_not_blanket_reach() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String; }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let mut tests = make_test_at("t", "src/lib.rs", 1, vec![]);
+    tests.body =
+        "{\nfn helper() -> String { (-0.0f64).to_text() }\nassert_eq!(1 + 1, 2);\n}".into();
+    tests.calls.push(CallFact {
+        line: 1,
+        name: "to_text".to_string(),
+        text: "(-0.0f64).to_text()".into(),
+    });
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let test = first_test(&index)?;
+    if test_reaches_trait_owner_through_blanket_impl(test, owner, &index) {
+        return Err("nested helper call must not establish blanket reach".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_direct_blanket_call_beside_a_nested_helper_still_establishes_reach() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String; }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let mut tests = make_test_at("t", "src/lib.rs", 1, vec![]);
+    tests.body = "{\nfn helper() -> String { (-0.0f64).to_text() }\nassert_eq!((-0.0f64).to_text(), \"-0.0\");\n}"
+        .into();
+    tests.calls.push(CallFact {
+        line: 2,
+        name: "to_text".to_string(),
+        text: "(-0.0f64).to_text()".into(),
+    });
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let test = first_test(&index)?;
+    if !test_reaches_trait_owner_through_blanket_impl(test, owner, &index) {
+        return Err("executable blanket call beside nested helper must still reach".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn fmt_dispatch_types_follow_use_and_type_aliases() {
+    // #20090: a test that names an alias of the impl type formats it too.
+    let types = with_type_aliases(
+        vec!["Version".to_string()],
+        &[
+            "mod a { use super::Version as V; }",
+            "mod b { use crate::{Other, Version as W}; }",
+            "pub type X<'a> = &'a crate::Version;",
+            "type Y = X<'static>;",
+            "type Z = Vec<Version>; use super::Versions as Q;",
+        ],
+    );
+    assert_eq!(types, ["Version", "V", "W", "X", "Y"]);
+}
+
+#[test]
+fn a_capitalized_name_outside_the_prelude_may_hold_a_dispatch_value() {
+    // #20090 review: consts, statics, glob-imported variants and type paths.
+    for body in [
+        "assert_eq!(\"x\", format!(\"{}\", BIG));",
+        "assert_eq!(\"x\", format!(\"{BIG}\"));",
+        "assert_eq!(\"high\", format!(\"{}\", High));",
+        "let c = Config::default(); let _ = format!(\"{}\", c);",
+    ] {
+        assert!(super::names_capitalized_item(body), "{body}");
+    }
+    for body in [
+        "assert_eq!(\"5\", format!(\"{}\", 5));",
+        "let v: Option<u8> = Some(5); assert_eq!(v, None);",
+        "let s = String::from(\"x\"); assert!(s.len() > 0);",
+    ] {
+        assert!(!super::names_capitalized_item(body), "{body}");
+    }
+}
+
+#[test]
+fn every_const_or_static_item_name_may_hold_a_dispatch_value() {
+    // #20090 review: a lowercase `static big_one: Version` is a value name
+    // that the capitalized-name rule does not see.
+    let types = super::with_value_item_names(
+        vec!["Version".to_string()],
+        &[
+            "#[allow(non_upper_case_globals)] static big_one: Version = Version { major: 2 };",
+            "const small: super::Version = Version { major: 1 }; static mut cell: u8 = 0;",
+            "const fn make() -> u8 { 0 } const _: () = (); fn f(s: &'static str) {}",
+            "let x = <T as Trait>::CONST; impl Trait for T { const LIMIT: u8 = 3; }",
+        ],
+    );
+    assert_eq!(types, ["Version", "big_one", "small", "cell", "LIMIT"]);
 }

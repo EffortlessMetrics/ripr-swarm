@@ -285,6 +285,41 @@ impl MemberCrates {
         self.test_import_names(test_file, owner_root, false)
     }
 
+    /// Whether the crate identifiers `names` an import root may use name only
+    /// the package that owns `owner_file` (#5334): its manifest is readable,
+    /// sets no `[lib] name` apart from the normalised package name, and no
+    /// dependency table (dependencies, dev-, build- and `[target.*]` ones)
+    /// holds a key equal to one of `names`, which a `package =` rename could
+    /// bind to another crate. Fail closed on anything unreadable.
+    pub(crate) fn import_names_are_plain(
+        &self,
+        owner_file: &Path,
+        names: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let root = lexical(root);
+        let owner_file = lexical(&root.join(owner_file));
+        let Some(directory) = owner_file.parent() else {
+            return false;
+        };
+        // Both the analysed snapshot and the working tree must leave the
+        // root plain: a committed-source run reads the first, cargo the second.
+        [true, false].into_iter().all(|snapshot| {
+            let Some((package, _)) = nearest_package_snapshot(&root, directory, snapshot) else {
+                return false;
+            };
+            let Some(package_name) = package.name() else {
+                return false;
+            };
+            package.library_identifier().as_deref() == Some(normalized(package_name).as_str())
+                && all_dependency_tables(&package.manifest)
+                    .iter()
+                    .all(|table| table.keys().all(|key| !names.contains(&normalized(key))))
+        })
+    }
+
     /// Rustdoc examples bind imports using the same manifest snapshot that
     /// admitted the example. Keep those answers apart from ordinary test imports.
     pub(crate) fn test_import_names(
@@ -629,6 +664,58 @@ impl MemberCrates {
                 && name != Some(stem)
                 && path.is_none_or(|path| lexical(&package.directory.join(path)) != file_abs)
         })
+    }
+
+    /// Whether `file` (root-relative, `tests/<name>/main.rs`) is an
+    /// integration test target Cargo discovers and runs through libtest
+    /// (#19985). Discovery follows the rules of the flat `tests/<name>.rs`
+    /// form ([`Self::is_plainly_built_test_root`]); on top of those, no target
+    /// table of any kind may place its `path` on the file, because a table
+    /// under another name (`harness = false`, `test = false`,
+    /// `required-features`) then replaces the discovered target. A `path`
+    /// that is not plain text answers no. The caller checks that the flat
+    /// twin does not exist.
+    pub(crate) fn is_plainly_built_main_rs_test_root(&self, file: &Path) -> bool {
+        if file.file_name().is_none_or(|name| name != "main.rs") {
+            return false;
+        }
+        let Some(directory) = file.parent() else {
+            return false;
+        };
+        let (Some(tests), Some(name)) = (
+            directory.parent(),
+            directory.file_name().and_then(|name| name.to_str()),
+        ) else {
+            return false;
+        };
+        if !self.is_plainly_built_test_root(&tests.join(format!("{name}.rs"))) {
+            return false;
+        }
+        let Some(root) = self.root.as_deref().and_then(snapshot_root) else {
+            return false;
+        };
+        let Some(package_directory) = tests.parent() else {
+            return false;
+        };
+        let package_directory = lexical(&root.join(package_directory));
+        let Some((package, _)) = nearest_package_snapshot(&root, &package_directory, true) else {
+            return false;
+        };
+        let file_abs = lexical(&root.join(file));
+        let leaves_the_file = |target: &toml::Value| {
+            target.get("path").is_none_or(|path| {
+                path.as_str()
+                    .is_some_and(|path| lexical(&package.directory.join(path)) != file_abs)
+            })
+        };
+        package.manifest.get("lib").is_none_or(leaves_the_file)
+            && ["bin", "test", "bench", "example"].iter().all(|kind| {
+                package.manifest.get(*kind).is_none_or(|targets| {
+                    targets
+                        .as_array()
+                        .is_some_and(|targets| targets.iter().all(leaves_the_file))
+                })
+            })
     }
 
     /// Whether `file` (root-relative) and every directory between the analysis
@@ -1107,15 +1194,14 @@ impl MemberCrates {
 }
 
 /// Every manifest the tree listing finds under `read_root`, read through the
-/// committed-source overlay, by root-relative directory (#17464). `None`
+/// committed-source overlay, by root-relative directory (#17464). The listing is root-relative, so
+/// no root spelling is compared (#19665). `None`
 /// when the listing is incomplete (a symlink, a committed manifest missing
 /// on disk, the entry limit) or a manifest cannot be read or parsed; a
 /// manifest absent at the analyzed commit is left out.
 fn read_tree_manifests(read_root: &Path) -> Option<TreeManifests> {
-    let canonical = lexical(read_root);
     let mut manifests = Vec::new();
-    for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
-        let relative = below_root(&directory, &canonical)?.to_path_buf();
+    for relative in crate::analysis::workspace::target_manifest_directories(read_root)? {
         match read_manifest(read_root, &read_root.join(&relative), true) {
             Ok(Some(text)) => manifests.push((relative, text.parse::<toml::Table>().ok()?)),
             Ok(None) => {}
@@ -1131,10 +1217,13 @@ fn read_tree_manifests(read_root: &Path) -> Option<TreeManifests> {
 /// or malformed manifest leaves the inventory unknown. Library paths may
 /// leave their declaring package, unlike the binary paths certified above.
 fn selected_library_roots(read_root: &Path) -> Option<BTreeSet<PathBuf>> {
+    // Roots are spelled from `read_root` itself, as every consumer compares
+    // them against `lexical(read_root)` (#19665).
     let root = lexical(read_root);
     let mut roots = BTreeSet::new();
-    for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
-        let relative = below_root(&directory, &root)?.join("Cargo.toml");
+    for relative_directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
+        let directory = root.join(&relative_directory);
+        let relative = relative_directory.join("Cargo.toml");
         let Some(bytes) =
             crate::analysis::committed_source::read_source_bytes(read_root, &relative).ok()?
         else {

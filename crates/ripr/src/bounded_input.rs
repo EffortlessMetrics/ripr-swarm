@@ -285,6 +285,13 @@ pub(crate) fn read_repository_file_bytes(path: impl AsRef<Path>) -> std::io::Res
     read_reader_with_size_hint(file, MAX_CLI_INPUT_BYTES, metadata.len())
 }
 
+/// Whether `path` names a regular file without following symlinks. A symlink,
+/// FIFO or other non-regular path in an artifact index tree is not credited as
+/// present the way a receipts-directory scan treats directory entries.
+pub(crate) fn repository_artifact_leaf_is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
 /// Decode bytes that open with a UTF-16 byte-order mark. The outer `None`
 /// means there is no such mark; the inner `None` means the mark is there but
 /// the rest is not complete UTF-16 (an odd byte count or an unpaired

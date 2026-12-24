@@ -73,8 +73,12 @@ Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH]
                              [--out-md PATH]
 
 Plan options:
-  --root PATH                 Workspace root label. Defaults to current
-                              directory.
+  --root PATH                 Workspace root: shown in the plan and the base of
+                              the default and relative --out / --out-md paths.
+                              Defaults to the current directory, then walks up
+                              to the enclosing workspace or package, or the git
+                              top level; `--root .` pins this directory. Inputs
+                              are read as typed from the current directory.
   --pr-guidance PATH          PR guidance JSON from `ripr review-comments`.
   --existing-comments PATH    Optional existing RIPR comment metadata.
   --mode MODE                 off, plan, or inline. Defaults to off.
@@ -97,7 +101,7 @@ Plan options:
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
+create/update/keep/delete/resolve/skip/blocked operations for a later explicit
 publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.

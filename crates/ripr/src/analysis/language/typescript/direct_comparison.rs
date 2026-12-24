@@ -181,15 +181,11 @@ fn direct_argument(
             return None;
         }
         let raw = source.get(arg.span().start as usize..arg.span().end as usize)?;
-        let value = boundary_input::integer_literal(raw.strip_prefix('-').unwrap_or(raw))?;
+        let value = boundary_input::integer_literal(raw)?;
         if !boundary_input::is_safe_number_integer(value) {
             return None;
         }
-        Some((
-            if raw.starts_with('-') { -value } else { value },
-            expected.value,
-            line,
-        ))
+        Some((value, expected.value, line))
     })
     .ok()?
 }
@@ -210,7 +206,10 @@ fn exact_owner_file(root: &Path, test: &Path, source: &str, owner: &Path) -> boo
     if base == owner {
         return true;
     }
-    if base.extension().is_some() || base != owner.with_extension("") {
+    // #19511: the specifier names the owner without its source suffix, so a
+    // dotted module (`../src/price.rules` for `price.rules.ts`) keeps its
+    // last dot component; only the owner's own suffix is set aside.
+    if base != owner.with_extension("") {
         return false;
     }
     // Treat a directory, symlink or unreadable sibling as ambiguous. Check
@@ -233,7 +232,12 @@ fn exact_owner_file(root: &Path, test: &Path, source: &str, owner: &Path) -> boo
             .iter()
             .chain(["json"].iter())
             .all(|ext| {
-                let sibling = base.with_extension(ext);
+                // Append to the whole stem: `with_extension` would turn
+                // `price.rules` into `price.js` and probe the wrong file.
+                let mut sibling = base.clone().into_os_string();
+                sibling.push(".");
+                sibling.push(ext);
+                let sibling = PathBuf::from(sibling);
                 sibling == owner || absent(&sibling)
             })
 }

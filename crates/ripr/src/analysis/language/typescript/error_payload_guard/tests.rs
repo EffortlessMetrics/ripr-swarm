@@ -3,7 +3,13 @@ use super::*;
 
 fn sole_site(source: &str) -> bool {
     ErrorChangeFacts::default()
-        .with_owner_source(Some(source), &["fn".to_string()], "throw new Error(\"x\");")
+        .with_owner_source(
+            Some(source),
+            &["fn".to_string()],
+            "throw new Error(\"x\");",
+            None,
+            None,
+        )
         .sole_throw_site
 }
 
@@ -41,7 +47,7 @@ fn sole_throw_site_must_be_the_changed_line() {
     let source = "function f() {\n  throw new Error(\"other\");\n}";
     let sole = |line: &str| {
         ErrorChangeFacts::default()
-            .with_owner_source(Some(source), &[], line)
+            .with_owner_source(Some(source), &[], line, None, None)
             .sole_throw_site
     };
     assert!(sole("throw new Error(\"other\");"));
@@ -639,18 +645,31 @@ fn rule_10_node_assert_payloads_under_the_message_guard() {
         &payload(Kind::AssertThrowsRegex, "/^Error: bl.nk$/"),
         &facts
     ));
-    assert!(error_payload_credits(
+    // A message object needs the owner read: no other site may throw the
+    // pinned message (#18868).
+    let owned = facts.clone().with_owner_source(
+        Some("async function f() {\n  throw new Error(\"blank\");\n}"),
+        &[],
+        r#"throw new Error("blank");"#,
+        None,
+        None,
+    );
+    assert!(!error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ message: "blank" }"#),
         &facts
     ));
+    assert!(error_payload_credits(
+        &payload(Kind::AssertRejectsObject, r#"{ message: "blank" }"#),
+        &owned
+    ));
     assert!(!error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ message: "other" }"#),
-        &facts
+        &owned
     ));
     // A quoted `message` key reads the same as a bare one.
     assert!(error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ "message": "blank" }"#),
-        &facts
+        &owned
     ));
     // `node:assert` tests the regex against `String(err)`: a regex
     // without the `Error: ` prefix matches neither version.
@@ -739,7 +758,13 @@ fn pinnable_generic_error_message_needs_a_literal_the_old_side_cannot_satisfy() 
     };
     let pin = |old: Option<&str>, new: &str| {
         ErrorChangeFacts::read(old, new)
-            .with_owner_source(Some(&source(new)), &["a".to_string(), "b".to_string()], new)
+            .with_owner_source(
+                Some(&source(new)),
+                &["a".to_string(), "b".to_string()],
+                new,
+                None,
+                None,
+            )
             .pinnable_generic_error_message()
             .map(str::to_string)
     };
@@ -808,6 +833,91 @@ fn removed_line_may_throw_flags_throws_rejections_and_calls() {
         "",
     ] {
         assert!(!removed_line_may_throw(line), "{line}");
+    }
+}
+
+#[test]
+fn a_one_line_exported_owner_lets_a_message_object_credit_the_changed_throw() {
+    use TypeScriptErrorPayloadKind as Kind;
+    let owner = "function parse() { throw new Error('new'); }";
+    let changed = "export function parse() { throw new Error('new'); }";
+    let facts = ErrorChangeFacts::read(
+        Some("export function parse() { throw new Error('old'); }"),
+        changed,
+    )
+    .with_owner_source(Some(owner), &[], changed, Some(1), Some(1));
+    let pinned_new = payload(Kind::AssertThrowsObject, "{ message: 'new' }");
+    let pinned_old = payload(Kind::AssertThrowsObject, "{ message: 'old' }");
+    assert!(error_payload_credits(&pinned_new, &facts));
+    assert!(error_payload_credits(&pinned_old, &facts));
+}
+
+#[test]
+fn a_one_line_export_with_two_throws_on_the_changed_line_stays_uncredited() {
+    use TypeScriptErrorPayloadKind as Kind;
+    let owner = "function parse(a) { if (a) throw new Error('old'); throw new Error('new'); }";
+    let changed =
+        "export function parse(a) { if (a) throw new Error('old'); throw new Error('new'); }";
+    let facts = ErrorChangeFacts::read(
+        Some("export function parse(a) { if (a) throw new Error('old'); throw new Error('old'); }"),
+        changed,
+    )
+    .with_owner_source(Some(owner), &[], changed, Some(1), Some(1));
+    let pinned_old = payload(Kind::AssertThrowsObject, "{ message: 'old' }");
+    assert!(!error_payload_credits(&pinned_old, &facts));
+}
+
+#[test]
+fn a_message_object_gets_no_credit_when_another_site_throws_the_pinned_message() {
+    use TypeScriptErrorPayloadKind as Kind;
+    // #18868: `parse('')` reaches the first, unchanged throw, which still
+    // throws the pinned old message on both versions.
+    let changed = "throw new TypeError('invalid media-type')";
+    let owner = |other: &str| {
+        format!(
+            "function parse (header) {{\n  if (header.length === 0) {{\n    {other}\n  }}\n  if (!header.includes('/')) {{\n    {changed}\n  }}\n  return header\n}}"
+        )
+    };
+    let facts = |other: &str| {
+        ErrorChangeFacts::read(Some("throw new TypeError('invalid media type')"), changed)
+            .with_owner_source(
+                Some(&owner(other)),
+                &["header".to_string()],
+                changed,
+                None,
+                None,
+            )
+    };
+    let pinned_old = payload(
+        Kind::AssertThrowsObject,
+        "{ message: 'invalid media type' }",
+    );
+    let pinned_new = payload(
+        Kind::AssertThrowsObject,
+        "{ message: 'invalid media-type' }",
+    );
+    let duplicate = facts("throw new TypeError('invalid media type')");
+    assert!(!error_payload_credits(&pinned_old, &duplicate));
+    // The new message is thrown nowhere else, so pinning it still separates.
+    assert!(error_payload_credits(&pinned_new, &duplicate));
+    // Another site with a different literal message cannot pass the test.
+    let distinct = facts("throw new TypeError('empty media type')");
+    assert!(error_payload_credits(&pinned_old, &distinct));
+    // A forwarded error or a message built at run time may be either one.
+    assert!(!error_payload_credits(&pinned_old, &facts("throw header")));
+    assert!(!error_payload_credits(
+        &pinned_new,
+        &facts("throw new TypeError(`invalid ${header}`)")
+    ));
+    for kind in [
+        Kind::AssertRejectsObject,
+        Kind::AvaThrowsObject,
+        Kind::AvaThrowsAsyncObject,
+    ] {
+        assert!(!error_payload_credits(
+            &payload(kind, "{ message: 'invalid media type' }"),
+            &duplicate
+        ));
     }
 }
 
@@ -906,4 +1016,105 @@ fn a_class_only_change_needs_the_same_other_tokens_and_built_in_classes() {
     ));
     // A pure addition has no old side.
     assert!(!ErrorChangeFacts::read(None, r#"throw new TypeError("x");"#).builtin_class_only);
+}
+
+#[test]
+fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
+    use super::super::{
+        OracleConfidence, OracleKind, OracleStrength, TypeScriptAssertion, TypeScriptErrorPayload,
+        TypeScriptErrorPayloadKind, TypeScriptImport, TypeScriptTest,
+        admission::TypeScriptAssertionAdmission,
+    };
+    use std::path::PathBuf;
+
+    let throws_local = |body: &str| TypeScriptTest {
+        name: "errors".into(),
+        local_name: "errors".into(),
+        describe_names: Vec::new(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 4,
+        body_text: body.into(),
+        assertion_admission: TypeScriptAssertionAdmission::Recognized,
+        assertions: vec![TypeScriptAssertion {
+            matcher: "throws".into(),
+            argument_count: 2,
+            line: 5,
+            oracle_kind: OracleKind::ExactErrorVariant,
+            oracle_strength: OracleStrength::Strong,
+            mock_payload: None,
+            error_payload: Some(TypeScriptErrorPayload {
+                expected: "{ message: 'x' }".into(),
+                kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+            }),
+            observed_start: None,
+            observed_expression: Some("bad".into()),
+            expected_value_or_variant: Some("{ message: 'x' }".into()),
+            has_dynamic_matcher_arg: false,
+            dynamic_expected_text: None,
+            oracle_confidence: OracleConfidence::High,
+            rendered_call: None,
+            loose_number_expected: false,
+            loose_literal_pin: false,
+            expected_object_const: None,
+            compares_reference_identity: false,
+        }],
+        reach_body_text: None,
+        type_only_import_locals: Default::default(),
+        mocks_in_file: Default::default(),
+        unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
+        scope_bindings: Default::default(),
+        identity_helpers_in_file: Default::default(),
+        default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
+        written_locals_in_file: Default::default(),
+        member_replacements_in_file: Default::default(),
+        function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
+        dynamic_load_specifiers_in_file: Default::default(),
+        mock_factories_in_file: Default::default(),
+        mock_spread_sources_in_file: Default::default(),
+        conditional_registration: None,
+        factory_call_line: None,
+        setup_hook_bodies: Vec::new(),
+        imports_in_file: vec![TypeScriptImport {
+            source: "../index.js".into(),
+            imported: Some("parseStrict".into()),
+            local: "parseStrict".into(),
+            namespace: false,
+        }]
+        .into(),
+    };
+
+    assert!(!test_error_payload_callback_mismatch_owner(
+        &throws_local(concat!(
+            "parse('a')\n",
+            "const bad = () =>\n",
+            "  parse('')\n",
+            "assert.throws(bad, { message: 'x' })"
+        )),
+        "parse",
+        &[],
+    ));
+    assert!(test_error_payload_callback_mismatch_owner(
+        &throws_local(concat!(
+            "parse('a')\n",
+            "const bad = () => parseStrict('')\n",
+            "assert.throws(bad, { message: 'x' })"
+        )),
+        "parse",
+        &[],
+    ));
+    // `runInFile` is not an import, so the file may route it to the owner.
+    assert!(!test_error_payload_callback_mismatch_owner(
+        &throws_local(concat!(
+            "parse('a')\n",
+            "const bad = () => runInFile('')\n",
+            "assert.throws(bad, { message: 'x' })"
+        )),
+        "parse",
+        &[],
+    ));
 }

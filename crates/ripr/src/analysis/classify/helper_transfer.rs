@@ -40,6 +40,8 @@ mod helper_borne_tests;
 pub(in crate::analysis) use helper_borne::{
     helper_typed_parameters, hosting_helper_for_call, receivers_are_entry_type_for_call,
 };
+mod assoc_hop;
+pub(in crate::analysis::classify) use assoc_hop::call_spells_type_path;
 mod audited_macro_roots;
 mod macro_argument;
 mod own_crate_test_hop;
@@ -48,6 +50,8 @@ mod returned_ledger;
 pub(crate) use returned_ledger::{ReturnedLedger, returned_ledger};
 #[cfg(test)]
 mod asserting_entry_tests;
+#[cfg(test)]
+mod closure_shadow_tests;
 mod field_projection;
 #[cfg(test)]
 mod method_hop_tests;
@@ -343,7 +347,8 @@ pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
     if tests_enter_uniqueness_stop(chain, index, stop_name, owner) {
         return Some(stop_name);
     }
-    let mut extras: Vec<&str> = direct_callers(stop_name, index)
+    let callee_id = owner.map(|function| &function.id);
+    let mut extras: Vec<&str> = direct_callers(stop_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
             !callee_is_unique(&caller.name, index)
@@ -482,7 +487,7 @@ fn tests_call_matching(
                                         let_bindings: &test.let_bindings,
                                     },
                                     name,
-                                    call.line,
+                                    call,
                                 ));
                         !free_shadowed && kind_matches(kind)
                     })
@@ -507,8 +512,8 @@ fn source_imports_foreign_entry_among(
     // Pure in the source, the name and the package names, and asked once per
     // (probe, helper chain, test), each time re-parsing the whole test file;
     // two files that were fast alone took 37 s together (#9086). Each
-    // classification worker scope (rayon `map_init` in the Rust language
-    // analysis, not one scope per run) computes each answer once.
+    // classification worker's scope (one per worker of the Rust language
+    // analysis, not one per run) computes each answer once.
     let query = format!(
         "{name}\0{}",
         package_names
@@ -551,23 +556,46 @@ fn local_binding_shadows(
     index: &RustIndex,
     subject: LocalBindingSubject<'_>,
     name: &str,
-    call_line: usize,
+    call: &crate::analysis::facts::CallFact,
 ) -> bool {
-    let body_line = call_line.saturating_sub(subject.start_line);
+    let body_line = call.line.saturating_sub(subject.start_line);
+    let call_offset = crate::analysis::extract::direct_call_start_offset_in_body(
+        subject.body,
+        body_line,
+        name,
+        call.text.as_ref(),
+    );
     let lexical = index
         .files()
         .get(subject.file)
         .is_some_and(|facts| facts.used_lexical_fallback);
-    if lexical {
-        let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
-        crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
-            .body_shadows_callee_at_line(&masked, name, body_line)
-    } else {
-        crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
-            nested_fn_names: subject.nested_fn_names,
-            let_bindings: subject.let_bindings,
+    match call_offset {
+        Some(offset) => {
+            if lexical {
+                let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
+                crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
+                    .body_shadows_call_at(&masked, name, offset, body_line)
+            } else {
+                crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
+                    nested_fn_names: subject.nested_fn_names,
+                    let_bindings: subject.let_bindings,
+                }
+                .body_shadows_call_at("", name, offset, body_line)
+            }
         }
-        .body_shadows_callee_at_line("", name, body_line)
+        None => {
+            if lexical {
+                let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
+                crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
+                    .body_shadows_callee_at_line(&masked, name, body_line)
+            } else {
+                crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
+                    nested_fn_names: subject.nested_fn_names,
+                    let_bindings: subject.let_bindings,
+                }
+                .body_shadows_callee_at_line("", name, body_line)
+            }
+        }
     }
 }
 
@@ -600,7 +628,7 @@ fn caller_invokes_named_entry(
                                 let_bindings: &caller.let_bindings,
                             },
                             stop_name,
-                            call.line,
+                            call,
                         ));
                 !free_shadowed && kind_is_workspace_entry(index, stop_name, kind)
             })
@@ -786,8 +814,15 @@ fn strip_trailing_generic_args(text: &str) -> Option<&str> {
 /// function in an unindexed file invisible and the name falsely
 /// unique).
 pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
+    callee_is_unique_in(&index.functions(), callee_name)
+}
+
+/// [`callee_is_unique`] over an already-read function slice (#15049).
+fn callee_is_unique_in(
+    functions: &crate::analysis::facts::FactSlice<'_, FunctionSummary>,
+    callee_name: &str,
+) -> bool {
     let name = unraw_identifier(callee_name);
-    let functions = index.functions();
     let mut definitions = functions
         .iter()
         .filter(|function| unraw_identifier(&function.name) == name);
@@ -798,6 +833,94 @@ pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
             .next()
             .is_some_and(|only| only.name == callee_name)
         && definitions.next().is_none()
+}
+
+/// The one function `callee_name` names for the production chain (#18829),
+/// or `None` when the name is ambiguous there.
+///
+/// Same-named definitions that live only in integration-test targets (plain
+/// files under `tests/`) are other entities: such a target compiles as its
+/// own crate, so its helper `comparator` can never be the private
+/// `fn comparator` of `src/`, and a production caller cannot name it either.
+/// When exactly one definition remains outside those targets and it is
+/// private to its crate, that definition is the only one a production caller
+/// can bind, so it is the chain's callee. A public definition stays
+/// ambiguous (a test target may import it under the same name), as does any
+/// unreadable placement: every other shape keeps [`callee_is_unique`].
+///
+/// Index order is file order, so the first function of the name can be the
+/// test target's helper (`crates/support/tests/api.rs` sorts before
+/// `src/lib.rs`). Every by-name lookup on the chain path therefore reads
+/// the callee through this function, never through a first match.
+pub(crate) fn production_chain_callee<'a>(
+    callee_name: &str,
+    index: &'a RustIndex,
+) -> Option<&'a FunctionSummary> {
+    production_chain_callee_in(&index.functions(), callee_name, index)
+}
+
+/// [`production_chain_callee`] over an already-read function slice, so a
+/// caller that also needs the slice reads the index once (#15049).
+fn production_chain_callee_in<'a>(
+    functions: &crate::analysis::facts::FactSlice<'a, FunctionSummary>,
+    callee_name: &str,
+    index: &RustIndex,
+) -> Option<&'a FunctionSummary> {
+    // A raw spelling declares the same Rust name (`r#weight` is `weight`), so
+    // either spelling competes here as it does in [`callee_is_unique`]. The
+    // chain resolves its callee by the recorded spelling, so the one
+    // definition must also carry `callee_name` as written.
+    let name = unraw_identifier(callee_name);
+    if name.is_empty() {
+        return None;
+    }
+    let mut named = functions
+        .iter()
+        .filter(|function| unraw_identifier(&function.name) == name);
+    let first = named.next()?;
+    if named.next().is_none() {
+        return (first.name == callee_name).then_some(first);
+    }
+    let mut outside_test_targets = functions.iter().filter(|function| {
+        unraw_identifier(&function.name) == name
+            && !super::call_identity::is_plain_integration_test_file(index, &function.file)
+    });
+    let (Some(only), None) = (outside_test_targets.next(), outside_test_targets.next()) else {
+        return None;
+    };
+    (only.name == callee_name && super::call_identity::owner_is_private_to_its_crate(index, only))
+        .then_some(only)
+}
+
+/// The callee a by-name lookup on the chain path reads: the production
+/// chain's one definition ([`production_chain_callee`]) when the name has
+/// one, otherwise the first function of the name. The fallback is the
+/// reading a name admitted by type alone (#19010,
+/// [`inherent_method_unique_for_type_name`]) had before #18829; it is never
+/// reached for a name admitted through [`production_chain_callee`].
+fn chain_lookup_callee<'a>(callee_name: &str, index: &'a RustIndex) -> Option<&'a FunctionSummary> {
+    let functions = index.functions();
+    production_chain_callee_in(&functions, callee_name, index).or_else(|| {
+        functions
+            .iter()
+            .find(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
+    })
+}
+
+/// Whether the chain may climb above `caller` by its name (#18829). The
+/// climb reads callers of `caller.name`; when that name is admitted only for
+/// its one private production definition ([`production_chain_callee`]),
+/// those are callers of that definition. A same-named function of an
+/// integration-test target is another entity, so climbing from it would
+/// splice the production function's callers above a hop they never reach.
+fn caller_is_its_names_chain_definition(caller: &FunctionSummary, index: &RustIndex) -> bool {
+    // The admitted definition is the one outside integration-test targets,
+    // so only a caller inside such a target can be another entity. The path
+    // check comes first and costs no indexed read (#15049 read budget).
+    !super::call_identity::is_plain_integration_test_file(index, &caller.file)
+        || production_chain_callee(&caller.name, index).is_none_or(|definition| {
+            definition.file == caller.file && definition.start_line == caller.start_line
+        })
 }
 
 /// [`callee_is_unique`] memoized for a fixed [`RustIndex`] within a run memo
@@ -829,6 +952,13 @@ fn inherent_self_type_of(function: &FunctionSummary) -> Option<&str> {
         FunctionContainer::Inherent { self_ty } if is_identifier(self_ty) => Some(self_ty),
         _ => None,
     }
+}
+
+/// The type a chain callee is typed by when the climb above it reads callers
+/// by that type (#19010): an inherent method's impl type, or (#5334) the type
+/// of an inherent associated function or of the one standard `FromStr` impl.
+fn chain_callee_type<'a>(function: &'a FunctionSummary, index: &RustIndex) -> Option<&'a str> {
+    inherent_self_type_of(function).or_else(|| assoc_hop::assoc_callee_type(function, index))
 }
 
 /// #19010: whether the inherent method `name` of `ty` is the one function of
@@ -864,19 +994,24 @@ pub(crate) fn inherent_entry_is_unique(entry: &FunctionSummary, index: &RustInde
             .is_some_and(|ty| inherent_method_unique_for_type_name(&entry.name, ty, index))
 }
 
-/// The functions that call `callee_name` directly. Recursion
-/// (`function.name == callee_name`) is excluded here and named by the
-/// resolver — a self-recursive helper is a bound, not a transfer.
+/// The functions that call `callee_name` directly. The callee itself
+/// (`exclude_caller_id`) is omitted when it self-calls; a distinct
+/// same-named forwarder is kept (#19605).
 pub(crate) fn direct_callers<'a>(
     callee_name: &str,
+    exclude_caller_id: Option<&crate::domain::SymbolId>,
     index: &'a RustIndex,
 ) -> Vec<&'a FunctionSummary> {
+    let plain = unraw_identifier(callee_name);
     index
         .functions()
         .iter()
         .filter(|function| {
-            unraw_identifier(&function.name) != unraw_identifier(callee_name)
-                && function.calls.iter().any(|call| call.name == callee_name)
+            exclude_caller_id.is_none_or(|id| function.id != *id)
+                && function
+                    .calls
+                    .iter()
+                    .any(|call| unraw_identifier(&call.name) == plain)
         })
         .collect()
 }
@@ -1051,10 +1186,7 @@ pub(crate) fn call_sites(
     let mut sites = Vec::new();
     // The unique callee the chain resolver already admitted by name;
     // a method callee additionally needs impl identity at the site.
-    let callee = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name);
+    let callee = chain_lookup_callee(callee_name, index);
     for call in &caller.calls {
         if call.name != callee_name {
             continue;
@@ -1064,6 +1196,22 @@ pub(crate) fn call_sites(
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
         if is_direct_call_site(&call.text, callee_name) {
+            // #19913: a bare call may name a local closure or binding, not the
+            // workspace function the chain resolves by name alone.
+            if local_binding_shadows(
+                index,
+                LocalBindingSubject {
+                    file: &caller.file,
+                    body: caller.body.as_str(),
+                    start_line: caller.start_line,
+                    nested_fn_names: &caller.nested_fn_names,
+                    let_bindings: &caller.let_bindings,
+                },
+                callee_name,
+                call,
+            ) {
+                continue;
+            }
             let arguments = direct_call_paren(&call.text, callee_name).and_then(|name_start| {
                 // `direct_call_paren` is where the callee name starts.
                 call_arguments(caller, call, name_start + callee_name.len())
@@ -1319,10 +1467,20 @@ fn resolve_chain_typed(
             "helper chain from `{callee_name}` exceeds the {MAX_HELPER_HOPS}-hop bound"
         ));
     }
-    let rival_named = !callee_is_unique(callee_name, index);
+    // #19010: a name other types' methods share is admitted for the typed
+    // method. #18829: a name whose other definitions live only in
+    // integration-test targets is admitted for its one private production
+    // definition. Either way `rival_named` stays true, so the bare-name
+    // macro-argument route below is not taken.
+    // One indexed read answers both uniqueness questions (#15049).
+    let functions = index.functions();
+    let rival_named = !callee_is_unique_in(&functions, callee_name);
     if rival_named
-        && !callee_type
-            .is_some_and(|ty| inherent_method_unique_for_type_name(callee_name, ty, index))
+        && !callee_type.is_some_and(|ty| {
+            inherent_method_unique_for_type_name(callee_name, ty, index)
+                || assoc_hop::assoc_callee_is_unique_for_type(callee_name, ty, index)
+        })
+        && production_chain_callee_in(&functions, callee_name, index).is_none()
     {
         return stopped(uniqueness_stop_edge(callee_name));
     }
@@ -1331,7 +1489,16 @@ fn resolve_chain_typed(
             "recursion through helper `{callee_name}` at the transfer bound"
         ));
     }
-    let callers = chain_callers(callee_name, index);
+    let mut callers = chain_callers(callee_name, index);
+    // #5334: a caller whose every call of the name provably names another
+    // entity (a method call, or a path through another type) is not a caller
+    // of the typed associated function.
+    if let Some(ty) = callee_type
+        && assoc_hop::assoc_callee_is_unique_for_type(callee_name, ty, index)
+    {
+        callers
+            .retain(|caller| !assoc_hop::caller_cannot_call_typed(caller, callee_name, ty, index));
+    }
     if callers.is_empty() && rival_named {
         // #19010: the macro-argument caller reads the bare name, which a
         // shared method name does not identify.
@@ -1340,7 +1507,17 @@ fn resolve_chain_typed(
     if callers.is_empty() {
         // #6614: a unique local-macro identifier argument is the only
         // caller edge; it carries reach, never a forwarded result.
+        // #18829: a function of an integration-test target cannot name a
+        // crate-private callee, so a macro argument of that name there is
+        // some other item of its own target, never this callee. Only a
+        // strictly unique name reaches here (`rival_named` stopped above).
         let Some((caller, call_text)) = macro_argument::macro_argument_caller(callee_name, index)
+            .filter(|(caller, _)| {
+                !(super::call_identity::is_plain_integration_test_file(index, &caller.file)
+                    && production_chain_callee(callee_name, index).is_some_and(|callee| {
+                        super::call_identity::owner_is_private_to_its_crate(index, callee)
+                    }))
+            })
         else {
             return stopped(format!("no static caller found for helper `{callee_name}`"));
         };
@@ -1446,12 +1623,14 @@ fn resolve_multi_caller(
             visited,
         );
         let mut entries: Vec<&FunctionSummary> = vec![caller];
-        let above = if chain.hops.is_empty() {
+        let above = if !caller_is_its_names_chain_definition(caller, index) {
+            Vec::new()
+        } else if chain.hops.is_empty() {
             let mut next_visited = visited.to_vec();
             next_visited.push(callee_name.to_string());
             resolve_chain_typed(
                 &caller.name,
-                inherent_self_type_of(caller),
+                chain_callee_type(caller, index),
                 index,
                 workspace_complete,
                 &next_visited,
@@ -1519,6 +1698,62 @@ fn resolve_multi_caller(
     }
 }
 
+/// #15932 / #5334: whether the chain walk ignores a plain integration test's
+/// call of a name that is a lone private production function (a test helper
+/// sharing it never enters that function), and whether the rule changed a
+/// decision during the current walk.
+#[derive(Clone, Copy)]
+struct PrivateEntryRule {
+    enabled: bool,
+    fired: bool,
+}
+
+thread_local! {
+    static PRIVATE_ENTRY_RULE: std::cell::Cell<PrivateEntryRule> =
+        const { std::cell::Cell::new(PrivateEntryRule { enabled: true, fired: false }) };
+}
+
+/// [`resolve_chain`] that also reports whether the private-entry rule
+/// (#15932) changed which caller a test reaches. The rule may let a chain
+/// progress to a real relation; when none results, the caller re-reads the
+/// chain with [`resolve_chain_without_private_rule`] so the finding is
+/// exactly the reading the rule-free walk gives.
+pub(crate) fn resolve_chain_noting_private_rule(
+    callee_name: &str,
+    index: &RustIndex,
+    workspace_complete: bool,
+) -> (HelperChain, bool) {
+    let before = PRIVATE_ENTRY_RULE.with(std::cell::Cell::get);
+    PRIVATE_ENTRY_RULE.with(|rule| {
+        rule.set(PrivateEntryRule {
+            enabled: true,
+            fired: false,
+        });
+    });
+    let chain = resolve_chain(callee_name, index, workspace_complete, &[]);
+    let fired = PRIVATE_ENTRY_RULE.with(|rule| rule.get().fired);
+    PRIVATE_ENTRY_RULE.with(|rule| rule.set(before));
+    (chain, fired)
+}
+
+/// [`resolve_chain`] with the private-entry rule off.
+pub(crate) fn resolve_chain_without_private_rule(
+    callee_name: &str,
+    index: &RustIndex,
+    workspace_complete: bool,
+) -> HelperChain {
+    let before = PRIVATE_ENTRY_RULE.with(std::cell::Cell::get);
+    PRIVATE_ENTRY_RULE.with(|rule| {
+        rule.set(PrivateEntryRule {
+            enabled: false,
+            fired: false,
+        });
+    });
+    let chain = resolve_chain(callee_name, index, workspace_complete, &[]);
+    PRIVATE_ENTRY_RULE.with(|rule| rule.set(before));
+    chain
+}
+
 /// Whether any test in the index calls one of `entries` (by call-fact name; a
 /// same-named method call counts, which only makes the caller look reached).
 /// An inherent method entry whose name other types' methods share counts only
@@ -1529,11 +1764,51 @@ fn tests_call_any(index: &RustIndex, entries: &[&FunctionSummary]) -> bool {
     entries.iter().any(|entry| {
         let by_receiver_type =
             !callee_is_unique_cached(&entry.name, index) && inherent_entry_is_unique(entry, index);
+        // #5334: an associated function without a receiver is entered as the
+        // spelled path `Type::name(..)`, which no receiver reader types.
+        let assoc_type =
+            inherent_self_type_of(entry).filter(|_| !entry.item.has_self_param && by_receiver_type);
+        // #15932: an integration test cannot name a function its crate does
+        // not export, so its call of that name (a test helper that shares it)
+        // never enters a private production entry. Only a lone production definition: several
+        // same-named ones keep the abstention that names them all.
+        let private_entry = super::call_identity::owner_is_private_to_its_crate(index, entry)
+            && index
+                .functions()
+                .iter()
+                .filter(|other| {
+                    other.name == entry.name
+                        && !super::call_identity::is_plain_integration_test_file(index, &other.file)
+                })
+                .count()
+                == 1;
+        let ignore_private_calls =
+            private_entry && PRIVATE_ENTRY_RULE.with(|rule| rule.get().enabled);
         index.tests().iter().any(|test| {
+            if ignore_private_calls && super::call_identity::is_plain_integration_test(index, test)
+            {
+                // The rule changes a decision only when this call would have
+                // matched; the caller then keeps the unmodified reading when
+                // no relation results ([`resolve_chain_noting_private_rule`]).
+                if test.calls.iter().any(|call| call.name == entry.name) {
+                    PRIVATE_ENTRY_RULE.with(|rule| {
+                        rule.set(PrivateEntryRule {
+                            fired: true,
+                            ..rule.get()
+                        });
+                    });
+                }
+                return false;
+            }
             test.calls.iter().any(|call| {
                 call.name == entry.name
-                    && (!by_receiver_type
-                        || receivers_are_entry_type_for_call(index, test, entry, call))
+                    && match assoc_type {
+                        Some(ty) => assoc_hop::call_spells_type_path(&call.text, &entry.name, ty),
+                        None => {
+                            !by_receiver_type
+                                || receivers_are_entry_type_for_call(index, test, entry, call)
+                        }
+                    }
             })
         })
     })
@@ -1558,7 +1833,10 @@ fn chain_through_caller(
     // qualified and `self.` routes below read the callee by name alone, so a
     // same-named method of another type could satisfy them.
     if callee_type.is_some() && !callee_is_unique(callee_name, index) {
-        if let Some(hop) = method_hop(caller, callee_name, callee_type, index) {
+        if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
+            .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
+            .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+        {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
         return stopped(format!(
@@ -1570,7 +1848,10 @@ fn chain_through_caller(
         // #9329: not a direct free call. A receiver call of a unique
         // inherent method on the caller's own typed parameter is the one
         // other shape that binds.
-        if let Some(hop) = method_hop(caller, callee_name, callee_type, index) {
+        if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
+            .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
+            .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+        {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
         // #8999: a call spelled through an own-crate module path that
@@ -1666,10 +1947,7 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
     let Some(caller_package) = super::related_tests::package_prefix(&caller.file) else {
         return false;
     };
-    index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name)
+    chain_lookup_callee(callee_name, index)
         .and_then(|callee| super::related_tests::package_prefix(&callee.file))
         .is_some_and(|callee_package| callee_package != caller_package)
 }
@@ -1690,24 +1968,23 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// crate (`pricing::discount(..)` beside the workspace `discount`) is not a
 /// caller either, so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
-    let callee = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name);
+    let callee_plain = unraw_identifier(callee_name);
+    let callee = chain_lookup_callee(callee_name, index);
+    let callee_id = callee.map(|function| &function.id);
     let callee_is_free = callee.is_some_and(|function| {
         function.item.container == crate::analysis::facts::FunctionContainer::Free
     });
     let callee_is_crate_private = std::cell::OnceCell::new();
     // One pass over the tests, taken only when a free callee has a caller.
     let tests_by_site = std::cell::OnceCell::new();
-    direct_callers(callee_name, index)
+    direct_callers(callee_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
             !callee_is_free
                 || caller
                     .calls
                     .iter()
-                    .filter(|call| call.name == callee_name)
+                    .filter(|call| unraw_identifier(&call.name) == callee_plain)
                     .any(|call| !mentions_only_as_receiver_call(&call.text, callee_name))
         })
         .filter(|caller| {
@@ -1866,7 +2143,10 @@ pub(crate) fn test_calls_method_entry(
 /// method), and a function whose container is not established cannot be
 /// placed. So any workspace function of this name that is not a free, local
 /// or inherent function refuses too.
-fn inherent_entry_type_is_unambiguous(index: &RustIndex, entry: &FunctionSummary) -> bool {
+pub(super) fn inherent_entry_type_is_unambiguous(
+    index: &RustIndex,
+    entry: &FunctionSummary,
+) -> bool {
     use crate::analysis::facts::FunctionContainer;
     let Some(entry_type) = impl_self_type(entry) else {
         return false;
@@ -2323,13 +2603,22 @@ fn extend_chain(
     let HelperChain {
         mut hops,
         stop_above,
-    } = resolve_chain_typed(
-        &caller.name,
-        inherent_self_type_of(caller),
-        index,
-        workspace_complete,
-        &next_visited,
-    );
+    } = if caller_is_its_names_chain_definition(caller, index) {
+        resolve_chain_typed(
+            &caller.name,
+            chain_callee_type(caller, index),
+            index,
+            workspace_complete,
+            &next_visited,
+        )
+    } else {
+        // The name is admitted for another definition; this caller keeps the
+        // uniqueness stop it had before that admission.
+        HelperChain {
+            hops: Vec::new(),
+            stop_above: Some(uniqueness_stop_edge(&caller.name)),
+        }
+    };
     // #18342: nothing spells a `Display`/`Debug` `fmt`, so the name-based
     // chain stops at it. The one production function that formats the
     // impl's type in the same file is the edge above it, carried as reach
@@ -3659,11 +3948,7 @@ fn callee_declared_beside_caller(
     caller: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    let Some(callee) = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name)
-    else {
+    let Some(callee) = chain_lookup_callee(callee_name, index) else {
         return false;
     };
     // A callee in another file has no `fn <name>` on that line of the caller's
@@ -3863,11 +4148,7 @@ fn owner_and_hops_return_builtin_integers(
         })
     };
     // Uniqueness of each name is the identity check's, which callers AND in.
-    index
-        .functions()
-        .iter()
-        .find(|function| function.name == owner_name)
-        .is_some_and(integer_return)
+    chain_lookup_callee(owner_name, index).is_some_and(integer_return)
         && hops.iter().all(|hop| integer_return(&hop.caller))
 }
 

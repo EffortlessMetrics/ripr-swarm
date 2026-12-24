@@ -538,6 +538,59 @@ fn the_agent_loop_runs_alone_with_step() -> Result<(), String> {
     Ok(())
 }
 
+/// A FIFO at `pilot-summary.json` must not block the agent-loop `--step` path.
+#[cfg(unix)]
+#[test]
+fn pilot_summary_fifo_does_not_block_ci_packet_agent_loop_step() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ci-packet-fifo-{}-{}",
+        std::process::id(),
+        line!()
+    ));
+    fs::create_dir_all(root.join("target/ripr/pilot")).map_err(|err| err.to_string())?;
+    let summary = root.join("target/ripr/pilot/pilot-summary.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&summary)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    fs::create_dir_all(root.join("target/ripr/workflow")).map_err(|err| err.to_string())?;
+    fs::write(root.join(WORKFLOW_AGENT_BRIEF_ARTIFACT), "brief").map_err(|err| err.to_string())?;
+    let root_for_cleanup = root.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut run = PacketRun {
+            root,
+            exe: PathBuf::from("ripr"),
+            settings: CiSettings::default(),
+            only: args(&["Generate RIPR agent loop artifacts"]),
+            seen: Vec::new(),
+            top_seam: None,
+            failed: Vec::new(),
+            gate_blocked: false,
+            quiet: false,
+            recorded: Some(std::cell::RefCell::new(Vec::new())),
+        };
+        run.all_stages();
+        let _ = tx.send(run.recorded.take().map(std::cell::RefCell::into_inner));
+    });
+    let commands = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("ci-packet agent loop blocked on fifo summary: {err}"))?
+        .unwrap_or_default();
+    assert!(
+        !commands
+            .iter()
+            .any(|line| line.starts_with("ripr agent start --root . --seam-id")),
+        "{commands:?}"
+    );
+    let _ = fs::remove_dir_all(&root_for_cleanup);
+    Ok(())
+}
+
 /// A real child that exits `code` for `agent start`, so the stage's exit
 /// handling (not the recorded seam) is what the tests exercise.
 #[cfg(unix)]
@@ -1242,5 +1295,91 @@ fn missing_base_with_an_awkward_branch_name_is_shell_escaped() -> Result<(), Str
         !message.contains("origin '+refs/heads/feat/it's:"),
         "unescaped apostrophe: {message}"
     );
+    Ok(())
+}
+
+/// The PR-guidance step's commands for a pull request whose base/head
+/// report is `report`, recorded over the full packet's inputs.
+fn recorded_pr_guidance_with_report(report: &Value) -> Result<Vec<String>, String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ci-packet-preview-route-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|err| err.to_string())?
+            .as_nanos()
+    ));
+    for input in EVERY_OPTIONAL_INPUT {
+        let path = root.join(input);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        fs::write(&path, "{\"comments\":[]}").map_err(|err| err.to_string())?;
+    }
+    fs::write(root.join(COMMENTS_JSON), report.to_string()).map_err(|err| err.to_string())?;
+    let (commands, failed) = recorded_commands(&root, full_packet_settings());
+    let _ = fs::remove_dir_all(&root);
+    assert!(failed.is_empty(), "{failed:?}");
+    let start = commands
+        .iter()
+        .position(|line| line.starts_with("ripr review-comments "))
+        .ok_or("no review-comments command was recorded")?;
+    let end = commands
+        .iter()
+        .position(|line| line.starts_with("ripr pr-comments plan "))
+        .ok_or("no inline-comment plan was recorded")?;
+    Ok(commands[start..end].to_vec())
+}
+
+fn base_head_report(changed_production_files: &[&str], warning: &str) -> Value {
+    serde_json::json!({
+        "analysis_scope": {"changed_production_files": changed_production_files},
+        "comments": [],
+        "warnings": [{"kind": "other", "message": warning}],
+    })
+}
+
+const SEAM_ROUTE: &str = "ripr review-comments --root . --base origin/main --head HEAD --check-output target/ripr/pr/check.json --out target/ripr/review/comments.json";
+
+/// #17926: a pull request that changed only preview-language files gets
+/// its review comments from its own `check --base` result through the
+/// gap-ledger route, written apart from the repository gap ledger.
+#[test]
+fn preview_only_pull_request_takes_the_gap_ledger_route() -> Result<(), String> {
+    let report = base_head_report(
+        &[],
+        "preview_language_findings_not_projected: the base/head review-comments path is seam-scoped (Rust); ...",
+    );
+    assert!(preview_only_seam_report(&report));
+    assert_eq!(
+        recorded_pr_guidance_with_report(&report)?,
+        [
+            SEAM_ROUTE,
+            "ripr reports gap-ledger --root . --check-output target/ripr/pr/check.json --out target/ripr/pr/gap-decision-ledger.json --out-md target/ripr/pr/gap-decision-ledger.md",
+            "ripr review-comments --root . --base origin/main --head HEAD --gap-ledger target/ripr/pr/gap-decision-ledger.json --out target/ripr/review/comments.json",
+        ]
+    );
+    Ok(())
+}
+
+/// A pull request that also changed Rust keeps the base/head report, and
+/// a report without the producer's warning is never rerouted.
+#[test]
+fn rust_or_unwarned_pull_requests_keep_the_base_head_route() -> Result<(), String> {
+    let warning = format!(
+        "{}: the base/head review-comments path is seam-scoped (Rust); ...",
+        crate::output::review_comments::digest::PREVIEW_NOT_PROJECTED
+    );
+    let mixed = base_head_report(&["src/lib.rs"], &warning);
+    let unwarned = base_head_report(&[], "No seams matched the requested scope");
+    let quoted = base_head_report(&[], &format!("see {warning}"));
+    for report in [&mixed, &unwarned, &quoted] {
+        assert!(!preview_only_seam_report(report), "{report}");
+        assert_eq!(recorded_pr_guidance_with_report(report)?, [SEAM_ROUTE]);
+    }
+    // A report with no scope cannot show it had no Rust to judge.
+    let mut unscoped = base_head_report(&[], &warning);
+    unscoped["analysis_scope"] = Value::Null;
+    assert!(!preview_only_seam_report(&unscoped));
     Ok(())
 }

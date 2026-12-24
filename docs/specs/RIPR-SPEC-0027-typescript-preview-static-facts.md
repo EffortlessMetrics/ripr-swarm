@@ -544,6 +544,14 @@ operands to the same value. Predicates without a comparable boundary (such as
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
 
+A changed return names the missing check `return value == <expression>`. An
+expression whose top-level operator binds no tighter than `==` (comparison,
+equality, bitwise, logical, nullish, conditional, assignment, arrow, comma,
+`in` or `instanceof`) is wrapped in one pair of parentheses, so the check reads
+as the returned expression (`return value == (min <= v && v <= max)`) rather
+than a regrouped one (#18993). The first line of a multi-line return, which
+ends in an operator, keeps its text.
+
 The named boundary is the comparison the edit changed (#10399). On a compound
 condition (`a > b || c >= d`) the adapter compares parser-owned tokens of the old and new line and reads
 the boundary from the one condition-level comparison whose tokens differ,
@@ -565,6 +573,11 @@ whole-side and verbatim-line gates need the source line's statement context and
 line identity, so a fact stays available on a compound line whose single
 comparison sits next to the statement opening (`if (total > 100 && ready) {`)
 and refuses on narrowed text alone or on a line holding several comparisons.
+When the comparison opens a continuation line, the operand must also start
+there in the owner's parsed expression. For example, `return base +` followed
+by `a > 60` compares the sum. A test calling a recursive owner can also reach
+the comparison with different inputs inside that call. An off-boundary argument
+written in the test supplies no missing boundary case for such an owner (#18223).
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
@@ -643,6 +656,28 @@ the other constant, when another line of the file was also edited
 (a changed branch result can make both versions return alike), and for a loose
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).
+
+A test can also observe a changed comparison through a mutable argument
+(#18988). A synchronous, directly imported function with plain parameters
+must start with the changed guard and return its first argument. All edits
+in the file must be aligned replacements, with only one in this owner.
+The test must have one positive `toEqual` or `toStrictEqual` check.
+
+- At offset zero, changing `offset < 0` to `offset <= 0` can throw before
+  filling a fresh `Uint8Array`. The remaining upper bound must allow the
+  write. Literal writes must produce exactly the bytes the same test
+  checks on that buffer with `Uint8Array.of`.
+- Changing `now > state.ms` to `now >= state.ms` can select a different
+  set of assignments. A literal call or a destructured row of a local
+  literal table must reach equality. Only safe integer values, direct
+  assignments to existing data properties and simple field increments
+  are supported. The old result must match every expected field for
+  every row, and the new result must differ at the boundary.
+
+An unrelated buffer, a computed field, a spread, a table mutation or a
+second edit in the owner receives no additional credit. Only the proven
+assertion loses its unresolved dynamic argument limitation.
+`crates/ripr/tests/typescript_argument_boundary.rs` checks both cases.
 
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):

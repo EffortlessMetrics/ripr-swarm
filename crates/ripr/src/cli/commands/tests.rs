@@ -285,6 +285,7 @@ fn evidence_health_parses_default_and_full_option_surface() {
         parse_evidence_health_options(&args(&[])),
         Ok(EvidenceHealthOptions {
             root: PathBuf::from("."),
+            root_explicit: false,
             out: PathBuf::from("target/ripr/reports/evidence-health.json"),
             out_md: PathBuf::from("target/ripr/reports/evidence-health.md"),
             mutation_calibration: None,
@@ -308,6 +309,7 @@ fn evidence_health_parses_default_and_full_option_surface() {
         ])),
         Ok(EvidenceHealthOptions {
             root: PathBuf::from("repo"),
+            root_explicit: true,
             out: PathBuf::from("health.json"),
             out_md: PathBuf::from("health.md"),
             mutation_calibration: Some(PathBuf::from(
@@ -465,6 +467,7 @@ fn policy_readiness_parses_option_surface() {
         ])),
         Ok(PolicyReadinessOptions {
             root: ".".to_string(),
+            root_explicit: true,
             gate_decision: Some(PathBuf::from("target/ripr/reports/gate-decision.json")),
             baseline_delta: Some(PathBuf::from(
                 "target/ripr/reports/baseline-debt-delta.json"
@@ -484,6 +487,17 @@ fn policy_readiness_parses_option_surface() {
             out: PathBuf::from("target/ripr/reports/policy-readiness.json"),
             out_md: PathBuf::from("target/ripr/reports/policy-readiness.md"),
         })
+    );
+}
+#[test]
+fn policy_readiness_without_root_is_not_explicit() {
+    assert_eq!(
+        parse_policy_readiness_options(&args(&["--out", "r.json"])).map(|options| (
+            options.root,
+            options.root_explicit,
+            options.out
+        )),
+        Ok((".".to_string(), false, PathBuf::from("r.json")))
     );
 }
 #[test]
@@ -515,6 +529,7 @@ fn policy_operations_parses_option_surface() {
         ])),
         Ok(PolicyOperationsOptions {
             root: ".".to_string(),
+            root_explicit: true,
             policy_readiness: Some(PathBuf::from("target/ripr/reports/policy-readiness.json")),
             waiver_aging: Some(PathBuf::from("target/ripr/reports/waiver-aging.json")),
             suppression_health: Some(PathBuf::from("target/ripr/reports/suppression-health.json")),
@@ -663,6 +678,7 @@ fn policy_history_parses_option_surface() {
         ])),
         Ok(PolicyHistoryOptions {
             root: ".".to_string(),
+            root_explicit: true,
             current: PathBuf::from("target/ripr/reports/policy-operations.json"),
             history: Some(PathBuf::from(".ripr/policy-history.jsonl")),
             commit: Some("HEAD".to_string()),
@@ -699,6 +715,7 @@ fn policy_history_parses_option_surface() {
         ])),
         Ok(PolicyHistoryOptions {
             root: ".".to_string(),
+            root_explicit: false,
             current: PathBuf::from("ops.json"),
             history: None,
             commit: None,
@@ -708,38 +725,42 @@ fn policy_history_parses_option_surface() {
             out_jsonl: Some(PathBuf::from(".ripr/policy-history.jsonl")),
         })
     );
+    // The output-naming-input refusal runs after the handler anchors the
+    // outputs to the resolved root (#18181), so it is a separate step here.
+    let refuse_after_parse = |argv: &[&str]| {
+        parse_policy_history_options(&args(argv))
+            .and_then(|options| refuse_policy_history_output_naming_input(&options))
+    };
     assert_eq!(
-        parse_policy_history_options(&args(&[
+        refuse_after_parse(&[
             "--current",
             "ops.json",
             "--out",
             "policy-history.json",
             "--out-jsonl",
             "policy-history.json",
-        ])),
+        ]),
         Err(
             "policy history --out-jsonl must not be the same path as --out, --out-md, or --current"
                 .to_string()
         )
     );
     assert_eq!(
-        parse_policy_history_options(&args(&[
+        refuse_after_parse(&[
             "--current",
             "ops.json",
             "--out",
             "./policy-history.json",
             "--out-jsonl",
             "policy-history.json",
-        ])),
+        ]),
         Err(
             "policy history --out-jsonl must not be the same path as --out, --out-md, or --current"
                 .to_string()
         )
     );
     assert_eq!(
-        parse_policy_history_options(&args(
-            &["--current", "ops.json", "--out-jsonl", "ops.json",]
-        )),
+        refuse_after_parse(&["--current", "ops.json", "--out-jsonl", "ops.json",]),
         Err(
             "policy history --out-jsonl must not be the same path as --out, --out-md, or --current"
                 .to_string()
@@ -777,6 +798,7 @@ fn policy_promotion_parses_option_surface() {
         ])),
         Ok(PolicyPromotionOptions {
             root: ".".to_string(),
+            root_explicit: true,
             target_mode: "baseline-check".to_string(),
             operations: PathBuf::from("target/ripr/reports/policy-operations.json"),
             history: Some(PathBuf::from("target/ripr/reports/policy-history.json")),
@@ -793,6 +815,7 @@ fn policy_promotion_parses_option_surface() {
         ])),
         Ok(PolicyPromotionOptions {
             root: ".".to_string(),
+            root_explicit: false,
             target_mode: "visible-only".to_string(),
             operations: PathBuf::from("target/ripr/reports/policy-operations.json"),
             history: None,
@@ -820,6 +843,7 @@ fn policy_preview_promotion_parses_option_surface() {
         ])),
         Ok(PolicyPreviewPromotionOptions {
             root: ".".to_string(),
+            root_explicit: true,
             language: "typescript".to_string(),
             candidate_class: "boundary_gap".to_string(),
             evidence: Some(PathBuf::from(
@@ -842,6 +866,7 @@ fn policy_preview_promotion_parses_option_surface() {
         ])),
         Ok(PolicyPreviewPromotionOptions {
             root: ".".to_string(),
+            root_explicit: false,
             language: "python".to_string(),
             candidate_class: "boundary_gap".to_string(),
             evidence: None,
@@ -867,6 +892,7 @@ fn policy_waiver_aging_parses_option_surface() {
         ])),
         Ok(PolicyWaiverAgingOptions {
             root: ".".to_string(),
+            root_explicit: true,
             ledger: Some(PathBuf::from("target/ripr/reports/pr-evidence-ledger.json")),
             history: Some(PathBuf::from(".ripr/pr-evidence-ledger.jsonl")),
             out: PathBuf::from("target/ripr/reports/waiver-aging.json"),
@@ -900,6 +926,7 @@ fn policy_suppression_health_parses_option_surface() {
         ])),
         Ok(PolicySuppressionHealthOptions {
             root: PathBuf::from("."),
+            root_explicit: true,
             manifest: PathBuf::from(".ripr/suppressions.toml"),
             manifest_explicit: true,
             out: PathBuf::from("target/ripr/reports/suppression-health.json"),
@@ -1991,6 +2018,7 @@ fn pr_comments_plan_parses_option_surface() {
         ])),
         Ok(PrCommentsPlanOptions {
             root: ".".to_string(),
+            root_explicit: true,
             pr_guidance: Some(PathBuf::from("target/ripr/review/comments.json")),
             existing_comments: Some(PathBuf::from("target/ripr/review/existing-comments.json")),
             mode: output::pr_inline_comment_publish_plan::CommentMode::Inline,
@@ -2611,7 +2639,7 @@ fn typescript_preview_receipt_command_parses_as_receipt_write() -> Result<(), St
     assert_eq!(
         options.out,
         Some(PathBuf::from(
-            "target/ripr/receipts/gap-typescript-typescript_preview-2396aec1.json"
+            "target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A2396aec1.json"
         ))
     );
     Ok(())
@@ -4060,7 +4088,11 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
 
     // Workflow hardening: the job token is not persisted into the
     // checkout that PR-controlled code runs in.
-    assert!(workflow.contains("          fetch-depth: 0\n          persist-credentials: false #"));
+    assert!(workflow.contains("          persist-credentials: false #"));
+    // #17925: the checkout holds one commit; the install step's
+    // `fetch-base` input has the action fetch only the base branch.
+    assert!(!workflow.contains("fetch-depth"));
+    assert!(workflow.contains("          install-only: true\n          fetch-base: true # "));
     // Checked-in files under target/ripr and target/ci are removed before
     // any RIPR step, so gate inputs read "when present" come only from
     // this run. The analysis cache is restored outside the checkout, so
@@ -4150,7 +4182,7 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
     assert!(existing_comments.contains("gh api --paginate --slurp"));
     assert!(existing_comments.contains("pulls/$PR_NUMBER/comments"));
     // The command's default output is the file the packet's plan reads.
-    assert!(include_str!("pr_comments_github.rs").contains(
+    assert!(include_str!("pr/comments_github.rs").contains(
         "const DEFAULT_EXISTING_OUT: &str = \"target/ripr/review/existing-comments.json\";"
     ));
     // The capture runs before the guidance exists, so it cannot wait on it.

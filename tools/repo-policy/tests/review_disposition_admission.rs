@@ -727,7 +727,7 @@ fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
 fn issue_15980_negated_blocker_phrase_is_not_a_blocker() -> Result<(), String> {
     let head = "a".repeat(40);
     let at = "2026-11-21T21:52:20Z";
-    let cases: [(&str, bool); 200] = [
+    let cases: [(&str, bool); 210] = [
         // The strip-exercising witness: this admits only because the strip ran.
         (
             "SOURCE_REVIEW_READY\nNo source blocker found. The old hosted result predates \
@@ -1452,6 +1452,18 @@ fn issue_15980_negated_blocker_phrase_is_not_a_blocker() -> Result<(), String> {
             "SOURCE_REVIEW_READY\nIt still fails when no string value carries the missing root",
             true,
         ),
+        // #17158: a standalone bare defect line refuses for every subject in
+        // the still list, not only tests, build and ci.
+        ("SOURCE_REVIEW_READY\nThe lane fails.", false),
+        ("SOURCE_REVIEW_READY\nThe check fails.", false),
+        ("SOURCE_REVIEW_READY\nThe job failed.", false),
+        ("SOURCE_REVIEW_READY\nThe suite is broken.", false),
+        ("SOURCE_REVIEW_READY\nThe pipeline is red.", false),
+        ("SOURCE_REVIEW_READY\nThe gate is incomplete.", false),
+        ("SOURCE_REVIEW_READY\nTests are failing.", false),
+        ("SOURCE_REVIEW_READY\nThe lane is not yet green.", false),
+        ("SOURCE_REVIEW_READY\nThe check has not passed.", false),
+        ("REVIEW_READY\nThe run fails.", false),
         // Standalone defect lines: the subject-anchored still-fails form now
         // covers probe/fixture/golden/mutant/assertion.
         ("SOURCE_REVIEW_READY\nThe probe still fails.", false),

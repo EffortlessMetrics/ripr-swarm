@@ -8,6 +8,36 @@ use super::*;
 use rustpython_parser::ast::Mod;
 use rustpython_parser::{Mode, parse};
 
+#[test]
+fn outside_names_keep_headers_and_interleaved_module_code() -> Result<(), String> {
+    let source = r#"from before import ignored
+@decorator
+def test_first(arg: Hint = default):
+    hidden()
+outside()
+import between
+class Suite:
+    async def test_method(self):
+        hidden_method()
+    def helper(self):
+        kept()
+from after import ignored_again
+tail = f"{visible}"
+"#;
+    let rustpython_parser::ast::Mod::Module(module) =
+        source_facts::parse_module_result(std::path::Path::new("test_spans.py"), source)?
+    else {
+        return Err("expected a Python module".to_string());
+    };
+    let names = constant_arithmetic::names_outside_tests(source, &module.body)
+        .ok_or("expected readable names")?;
+    assert_eq!(
+        names.join(" "),
+        "Hint Suite arg decorator default helper kept outside self tail visible"
+    );
+    Ok(())
+}
+
 /// Classifies `line` of `old_source` changed to `new_line`, with the
 /// new-side source the diff path passes, against one test file.
 fn classify_edit(
@@ -499,6 +529,87 @@ fn an_owner_call_the_owner_module_runs_at_import_keeps_the_exposed_verdict() -> 
     ] {
         let finding = classify_edit(source, 2, "    return round(days / 30.4)", test_source)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{source}");
+    }
+    Ok(())
+}
+
+/// A function of the owner's module that calls the owner back reaches the
+/// changed line with an input no test row spells (#19538): `months(1)` is 0
+/// under both divisors and returns `default_months()`, which returns
+/// `months(137)`, 4 before the edit and 5 after it. The test separates the
+/// versions, so the rows `months(1)` shows do not decide the edit.
+#[test]
+fn a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict() -> Result<(), String> {
+    const REENTERED: &str = "def months(days):\n    n = round(days / 30.5)\n    if n == 0:\n        return default_months()\n    return n\n\n\ndef default_months():\n    return months(137)\n";
+    let finding = classify_edit(
+        REENTERED,
+        2,
+        "    n = round(days / 30.4)",
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(1) == 4\n",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    assert!(
+        !finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value.contains("evaluate differently")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    // Control: the same owner with no caller in its module is demoted, so
+    // the verdict above comes from the re-entry gate.
+    let control = classify_edit(
+        "def months(days):\n    n = round(days / 30.5)\n    if n == 0:\n        return 0\n    return n\n",
+        2,
+        "    n = round(days / 30.4)",
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(1) == 0\n",
+    )?;
+    assert_eq!(control.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+/// Only a call back through a function the owner itself calls is a
+/// re-entry (#19538 review). The owner `count` calls `fallback()`; a
+/// fallback that reaches another object's `count` method
+/// (`"a-b".count("-")`, `text.count(sep)`, `[1][0].count(1)`), names
+/// `count(` in a comment, docstring or f-string text outside a field, or a
+/// caller the owner never reaches (`total()`, a helper whose own tests the
+/// caller scans read) leaves `count(0)`, 0 under both versions, at
+/// `weakly_exposed`. A fallback that calls the owner back, bare, through
+/// the module's own import, in an f-string field or two calls deep keeps
+/// `exposed`.
+#[test]
+fn only_a_call_back_from_a_function_the_owner_calls_keeps_exposed() -> Result<(), String> {
+    const OWNER: &str = "def count(groups):\n    n = groups * 2\n    if n == 0:\n        return fallback()\n    return n\n";
+    const TEST: &str =
+        "from src.lib import count\n\n\ndef test_count():\n    assert count(0) == 1\n";
+    let classify = |siblings: &str| {
+        classify_edit(&format!("{OWNER}{siblings}"), 2, "    n = groups * 3", TEST)
+    };
+    let unrelated = classify(
+        "\n\ndef fallback():\n    \"\"\"Unlike count(groups), counts dashes.\"\"\"\n    # count(1) is not called here\n    label = f\"{1} accounts, {{count(1)}}\"\n    return \"a-b\".count(\"-\") + split_count(label, \" \")\n\n\ndef split_count(text, sep):\n    return text.count(sep) + [1][0].count(1)\n\n\ndef total():\n    return count(4)\n",
+    )?;
+    assert_eq!(
+        unrelated.class,
+        ExposureClass::WeaklyExposed,
+        "{:?}",
+        unrelated.activation.missing_discriminators
+    );
+    for reentry in [
+        "\n\ndef fallback():\n    return count(4)\n",
+        "\n\nimport src.lib\n\n\ndef fallback():\n    return src.lib.count(4)\n",
+        "\n\nfrom src import lib as here\n\n\ndef fallback():\n    return here.count(4)\n",
+        "\n\ndef fallback():\n    return int(f\"{count(4)}\")\n",
+        "\n\ndef fallback():\n    return deeper()\n\n\ndef deeper():\n    return count(4)\n",
+    ] {
+        let finding = classify(reentry)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{reentry}");
     }
     Ok(())
 }

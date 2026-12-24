@@ -4,6 +4,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { copiedProjectPytestCommand } from './projectPytest';
 import {
   cockpitUnavailableMessage,
   interpretCockpitObjectResponse,
@@ -26,14 +27,14 @@ import type {
   RiprSuggestedAssertionTarget,
   RiprTargetedTestBriefTarget,
   RiprAgentLoopCommandTarget,
-  RiprActionableGapQueueStatus,
-  RiprActionableGapQueueState,
   RiprLanguageClient,
   RiprSetupStatus,
   RiprStatusContext,
   RiprReceiptArtifactStatus
 } from './client';
+import type { RiprActionableGapQueueState, RiprActionableGapQueueStatus } from './gapQueue';
 import { blockedRepairStart, REPAIR_START_ACTION_NAME, type BlockedRepairStart } from './repairStart';
+import { repairUnavailableMessage } from './repairUnavailableMessage';
 
 export interface AgentHandoffHost {
   readonly runtime: RiprClientRuntime;
@@ -749,6 +750,19 @@ function startRepairActionDescription(command: vscode.Command): string | undefin
   }
 }
 
+/**
+ * What Start Current Repair says when it found no repair to start and opened
+ * the spot's closest related test instead (#18817).
+ */
+function relatedTestFallbackMessage(command: vscode.Command): string {
+  const first = command.arguments?.[0] as { test_name?: unknown } | undefined;
+  const testName = typeof first?.test_name === 'string' && first.test_name.trim() !== ''
+    ? first.test_name.trim()
+    : undefined;
+  return `ripr has no repair to start for this spot, so it opened the closest related test${testName ? `, ${testName}` : ''}. `
+    + 'Check whether that test runs the changed code before adding a test.';
+}
+
 /** One ripr finding the palette `Copy Context` can copy from the cursor line. */
 interface CursorFindingChoice extends vscode.QuickPickItem {
   target: RiprContextTarget;
@@ -1067,7 +1081,13 @@ export class AgentHandoffController {
           return;
         }
       }
-      this.host.runtime.showInformationMessage('No current ripr repair gap is available near the active selection.');
+      this.host.runtime.showInformationMessage(repairUnavailableMessage(
+        vscode.languages.getDiagnostics(editor.document.uri),
+        editor.selection.active.line,
+        'start',
+        'No current ripr repair gap is available near the active selection.',
+        editor.document.isDirty
+      ));
       return;
     }
 
@@ -1129,10 +1149,17 @@ export class AgentHandoffController {
     if (!selected) {
       return;
     }
-    await vscode.commands.executeCommand(
+    const result = await vscode.commands.executeCommand<unknown>(
       selected.command.command,
       ...(selected.command.arguments ?? [])
     );
+    if (candidates.length === 1 && selected.command.command === 'ripr.openRelatedTest' && result === true) {
+      // #18817: with no repair packet here the only candidate is the related
+      // test. Opening it without a word read as a jump to an unrelated file
+      // (semver: an activation_unknown spot opened `test_wildcard`). A
+      // refused open has already said why, so it gets no note.
+      this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
+    }
   }
 
   /**
@@ -1231,7 +1258,10 @@ export class AgentHandoffController {
     }
 
     const generation = this.host.getStartGeneration();
-    const command = validatedAgentLoopCommand(target, await workspaceRedirectRoots(this.host.getWorkspaceRoot()));
+    const roots = await workspaceRedirectRoots(this.host.getWorkspaceRoot());
+    const command = target.label === 'gap_project_verify'
+      ? await copiedProjectPytestCommand(target, roots)
+      : validatedAgentLoopCommand(target, roots);
     if (!this.host.actionRootStillCurrent(generation, uriFromTarget(target), (checkTarget) => this.host.copyActionRootBlocker(checkTarget))) {
       return;
     }
