@@ -37,7 +37,9 @@ Verdicts:
 
 Measured 2026-11-15 on main `60114de3`; the two Rust unary rows were
 re-measured 2026-11-16 with the #14815 change, and the Rust forced-condition
-row was re-measured 2026-11-20 with the #14816 change.
+row was re-measured 2026-11-20 with the #14816 change. The TypeScript
+module-constant and default-parameter rows were re-measured 2026-12-24 on main
+`b0f68c80`.
 Python tests import names explicitly (`from fx.core import f`). ripr's probe
 family is in parentheses.
 
@@ -57,11 +59,11 @@ family is in parentheses.
 | Update (`t++` → `t--`) | n/a | n/a | UpdateOperator | n/a | n/a | partial (predicate) |
 | Unary minus removed (`-a` → `a`) | UnaryOperator | `-a` → `+a` | UnaryOperator (`-a` → `+a`) | yes² (return_value) | yes (return_value) | yes (return_value) |
 | Bitwise (`a & b` → `a \| b`) | BinaryOperator | `&` ↔ `\|` | none | unknown² | yes (return_value) | yes (return_value) |
-| Module constant (`LIMIT = 100` → `101`) | none | number +1 | none | unknown | unknown | false gap |
+| Module constant (`LIMIT = 100` → `101`) | none | number +1 | none | unknown | unknown | unknown |
 | Number literal in an expression (`x * 3` → `x * 4`) | none | number +1 | none | yes (return_value) | yes (return_value) | yes (return_value) |
 | Boolean literal returned (`true` → `false`) | FnValue | `True` ↔ `False` | BooleanLiteral | yes⁸ (return_value) | yes (return_value) | yes (return_value) |
 | String literal returned (`"hello"` → `""`) | FnValue | string mutation | StringLiteral | yes (return_value) | yes (return_value) | yes (return_value) |
-| Default parameter value (`n=3` → `n=4`) | n/a | number +1 | none | n/a | yes (predicate) | unknown |
+| Default parameter value (`n=3` → `n=4`) | n/a | number +1 | none | n/a | yes (predicate) | yes (predicate) |
 | Body replaced with a default value (`0`, `None`, `undefined`) | FnValue | none | BlockStatement | yes (return_value) | partial (return_value) | yes (return_value) |
 | Collection emptied (`vec![1, 2]` → `vec![]`) | FnValue | none | ArrayDeclaration | yes⁸ (return_value) | yes (return_value) | yes (return_value) |
 | Call statement deleted (`v.push(x + 1);` removed) | FnValue on the callee³ | none | BlockStatement³ | yes (call_deletion) | partial (side_effect) | yes (side_effect) |
@@ -127,7 +129,7 @@ the mutmut 3.3.1 source (`mutmut/node_mutation.py`).
 | --- | --- | --- | --- | --- | --- |
 | Rust | 17 | 7 | 7 | 0 | 31 |
 | Python | 28 | 4 | 1 | 0 | 33 |
-| TypeScript | 22 | 10 | 1 | 1 | 34 |
+| TypeScript | 23 | 10 | 1 | 0 | 34 |
 
 ## Where ripr falls short, by language
 
@@ -146,23 +148,24 @@ A condition forced to `true`/`false` gets credit for reaching the change only
 when its single-line `if` condition is the owner's sole edit, and an exact
 pin there still reads `weakly_exposed` (#14816).
 
-**Python.** A changed module constant reads `static_unknown` with the
-`missing_import_graph` limit even though the test calls the function that
-reads it, unless the test pins a literal result the constant feeds
+**Python.** A changed numeric module constant reads `static_unknown` with the
+`missing_import_graph` limit even when a test pins the result of the function
+that reads it
 ([#12950](https://github.com/EffortlessMetrics/ripr-swarm/issues/12950)). A
+string constant differs: a pinned result that the function builds from it
+(returned alone, in an f-string or by `+`) reads `exposed`. A
 deleted call statement and a body replaced with `None` stay `weakly_exposed`
 even under a test that pins them.
 
-**TypeScript.** Module constants read `no_static_path`
-([#12950](https://github.com/EffortlessMetrics/ripr-swarm/issues/12950),
-[#8568](https://github.com/EffortlessMetrics/ripr-swarm/issues/8568)). Relational
+**TypeScript.** A changed module constant reads `static_unknown` under a test
+that pins the result of the function reading it, although a test that only calls
+that function can read `weakly_exposed`
+([#12950](https://github.com/EffortlessMetrics/ripr-swarm/issues/12950)). Relational
 flips, ternaries, loop bounds, `break`/`continue`, `++`/`--`, forced
 conditions, arithmetic in a local binding and optional chaining stay
 `weakly_exposed` under a pinning test
 ([#11034](https://github.com/EffortlessMetrics/ripr-swarm/issues/11034),
-[#9874](https://github.com/EffortlessMetrics/ripr-swarm/issues/9874)). A
-default-parameter change reads `infection_unknown`
-([#14817](https://github.com/EffortlessMetrics/ripr-swarm/issues/14817)).
+[#9874](https://github.com/EffortlessMetrics/ripr-swarm/issues/9874)).
 
 **All three.** Deleting an error guard (`if x < 0 { return Err(..) }`) stays
 partial, and so do branch-value changes in ternaries.

@@ -14,6 +14,10 @@ typechecker or test runner, and do not make generated CI blocking.
 | TypeScript and JavaScript | preview | enabled when TypeScript or JavaScript project markers are detected and `ripr.toml` sets no `enabled` list ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, and visible static limits for `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`. |
 | Python | preview static facts, plus a scoped repair-routing lane (tier in the registry projection below) | enabled when Python project markers are detected, `ripr.toml` sets no `enabled` list, and the binary includes `lang-python` ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, RIPR-stage evidence, selected repair-class missing discriminators, fail-closed static limits, and bounded repair cards/packets for selected pytest/unittest routes. |
 
+Name Python test files `test_*.py` or `*_test.py`. For a test in another file,
+such as `tests/checks.py`, ripr may list it as related and still read the
+finding `static_unknown`.
+
 ## Capability Registry Projection
 
 The block below is generated from the capability registry (`ripr capabilities
@@ -139,13 +143,22 @@ layout without probing the shell's PATH. If your shell has no `python`, see
 
 Exposure classes keep RIPR's conservative vocabulary: `exposed`,
 `weakly_exposed`, `reachable_unrevealed`, `no_static_path`,
-`infection_unknown`, `propagation_unknown`, and `static_unknown`.
+`infection_unknown`, `propagation_unknown`, and `static_unknown`. The default
+human screen uses short labels such as `weak`, `no path` and `unclear`;
+`--format human-full` and JSON use these names.
 
 ## Interpret Static Limits
 
 A static limit marks where syntax-first analysis sees a shape but cannot infer
-runtime behavior. It is context on a finding, not a verdict, and does not erase
-a useful related test or strong oracle. See [Static limits](STATIC_LIMITS.md).
+runtime behavior. It is context on a finding, not a verdict about your tests.
+See [Static limits](STATIC_LIMITS.md).
+
+In Python, a finding that carries one of the limits below reads `static_unknown`:
+ripr cannot tell, which does not mean a test is missing. Another strong test can
+settle the finding, but a `decorator_indirection` limit from a custom decorator
+on the changed function holds even when a test asserts the exact value. In
+TypeScript and JavaScript a limit can sit beside another class, such as
+`weakly_exposed`.
 
 | Static limit | How to read it |
 | --- | --- |
@@ -194,10 +207,16 @@ refused files appear as named limitations, never silent skips.
 
 | Format | Rust repo | TypeScript repo | Python repo |
 | --- | --- | --- | --- |
-| `repo-exposure-json` / `repo-exposure-md` / `repo-sarif` | full | seams: none rendered; `typescript_diff_first` limitation | seams: none rendered; `python_diff_first` limitation |
+| `repo-exposure-json` / `repo-exposure-md` | full | seams: none rendered; `typescript_diff_first` limitation | seams: none rendered; `python_diff_first` limitation |
+| `repo-sarif` | full | seams: none rendered and **no limitation yet**; see below | seams: none rendered and **no limitation yet**; see below |
 | `repo-seams-json` / `repo-seams-md` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; evidence via repo analysis result |
 | `repo-badge-json` / `repo-badge-shields` | full | `limited` (`preview_skipped: ["typescript"]`) when no Rust seam is analyzed; Rust verdict kept on a mixed root | `limited` (`preview_skipped: ["python"]`) when no Rust seam is analyzed; Rust verdict kept on a mixed root; capped/partial runs never badge-eligible |
 | `agent-seam-packets-json` | full | seams: none rendered; evidence via repo analysis result | seams: none rendered; evidence via repo analysis result |
+
+`repo-sarif` does not yet carry the `*_diff_first` limitation: on a TypeScript or
+Python project it can report `run_status: "complete"` with empty `results`. Do
+not read or upload that as a clean result; use `repo-exposure-json` to see the
+limitation, and `ripr check` for preview findings.
 
 `review-comments` projects only seam-backed findings, so a Python or TypeScript
 diff yields `comments: 0` even when `ripr check` finds evidence. Render preview
