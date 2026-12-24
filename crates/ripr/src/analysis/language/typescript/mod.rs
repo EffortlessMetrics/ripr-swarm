@@ -279,6 +279,7 @@ mod repo;
 #[cfg(test)]
 mod repo_tests;
 mod returned_closure_count;
+mod returned_literal_pin_guard;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
@@ -411,6 +412,7 @@ pub(crate) use parse::*;
 pub(crate) use paths::*;
 pub(crate) use probe_shape::*;
 pub(crate) use related_tests::*;
+pub(crate) use returned_literal_pin_guard::*;
 pub(crate) use returned_state_guard::*;
 pub(crate) use returned_value_witness::*;
 pub(crate) use rounding_mode_guard::*;
@@ -1980,6 +1982,10 @@ impl TypeScriptAdapter {
                                 .clone_from(&removed_throw_candidates);
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.changed_paths = changed_files
+                                .iter()
+                                .map(|changed| changed.path.clone())
+                                .collect();
                             context
                         });
                         classify_resolved_owner(

@@ -6518,7 +6518,7 @@ fn quoted_plain_string(value: &str) -> bool {
 /// complete static import: `Some(true)` for `import <clause> from '<path>'`
 /// with only an optional `;` after the specifier, `Some(false)` for any
 /// other shape, and `None` while the specifier has not appeared yet.
-fn closed_import_statement(statement: &str) -> Option<bool> {
+pub(super) fn closed_import_statement(statement: &str) -> Option<bool> {
     let rest = statement.trim().strip_prefix("import")?;
     let Some(open) = rest.find(['\'', '"']) else {
         // Still gathering a multi-line clause, unless it already holds code.
@@ -10971,6 +10971,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// imports the owner (#18359): the `missing` line a `no_static_path`
     /// finding reads as unknown instead.
     pub(crate) computed_module_load: Option<String>,
+    /// Every path the diff changes (#18936). A related test in one of them
+    /// may be new or re-expected, so nothing says it held before the edit.
+    pub(crate) changed_paths: Vec<PathBuf>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
 }
 
@@ -11022,6 +11025,7 @@ pub(crate) fn owner_line_context<'a>(
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
+        changed_paths: Vec::new(),
         named_object_sites: Vec::new(),
     }
 }
@@ -12214,6 +12218,26 @@ fn classify_resolved_owner_once(
             || ts_dropped_additive_term(old, line_text).is_some()
             || ts_dropped_boolean_operand(old, line_text).is_some()
     });
+    // #18936: a return replaced by a literal every related assertion on the
+    // owner already expects; an assertion that held before holds after.
+    let returned_literal_expected = (strong_oracle_present
+        && context.single_line_replacement
+        && !context.cross_module_fan_in_limited
+        && pin_facts.is_empty()
+        && lookup_change.is_none())
+    .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
+    .flatten()
+    .filter(|change| {
+        ts_returned_literal_already_expected(
+            change,
+            owner,
+            related_candidates,
+            all_tests,
+            &context.changed_paths,
+            alias_map,
+            workspace_root,
+        )
+    });
     let returned_expression_unexercised = strong_oracle_present
         && !shape_has_its_own_rule
         && ts_returned_expression_unexercised(
@@ -12296,6 +12320,7 @@ fn classify_resolved_owner_once(
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
         && assigned_field_unreturned.is_none()
+        && returned_literal_expected.is_none()
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
@@ -12590,6 +12615,11 @@ fn classify_resolved_owner_once(
             format!(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
                 owner.name
+            )
+        } else if let Some(change) = &returned_literal_expected {
+            format!(
+                "{} Add a case whose input the replaced expression gives another result, and expect that result.",
+                ts_returned_literal_already_expected_line(&owner.name, change)
             )
         } else if returned_expression_unexercised {
             // RIPR-SPEC-0246 rule 11: when the same-outcome inputs are a
@@ -13204,6 +13234,10 @@ fn classify_resolved_owner_once(
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
         && !input_not_shown
+        // #18936: the changed line's own discriminator (`return value ==
+        // true`) is what every assertion already checks; requesting it again
+        // would be a repair that passes on both versions.
+        && returned_literal_expected.is_none()
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -13547,6 +13581,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
+    } else if returned_literal_expected.is_some() {
+        "TypeScript preview adapter: strong oracle found but every exact assertion expects the literal the changed return now yields; no related test expects a result the edit changes.".to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
