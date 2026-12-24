@@ -357,12 +357,13 @@ mod tests {
     fn a_conditional_attribute_is_judged_by_what_it_applies() -> Result<(), String> {
         let kept = "/// read by the conditional derive\n#[cfg_attr(feature = \"cli\", derive(Parser))]\nstruct A;\n";
         assert_eq!(blanked(kept)?, kept);
-        let kept_macro = "/// read by the conditional macro\n#[cfg_attr(test, allow(dead_code), describe)]\nfn b() {}\n";
+        let kept_macro =
+            "/// read by the conditional macro\n#[cfg_attr(test, inline, describe)]\nfn b() {}\n";
         assert_eq!(blanked(kept_macro)?, kept_macro);
-        let blind = "/// nothing reads this\n#[cfg_attr(test, allow(dead_code), derive(Debug, Clone))]\nstruct C;\n";
+        let blind = "/// nothing reads this\n#[cfg_attr(test, must_use, derive(Debug, Clone))]\nstruct C;\n";
         assert_eq!(
             blanked(blind)?,
-            "\n#[cfg_attr(test, allow(dead_code), derive(Debug, Clone))]\nstruct C;\n"
+            "\n#[cfg_attr(test, must_use, derive(Debug, Clone))]\nstruct C;\n"
         );
         let nested =
             "/// read two levels down\n#[cfg_attr(a, cfg_attr(b, derive(Schema)))]\nstruct D;\n";
