@@ -191,6 +191,28 @@ fn a_condition_the_rule_cannot_read_keeps_its_seam_reading() -> Result<(), Strin
     )
 }
 
+/// A suite with no boundary row keeps its missing boundary value even when
+/// a comment spells a boundary call another operand decides: the rule
+/// replaces a credited row and nothing else.
+#[test]
+fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(), String> {
+    expect_grip(
+        &[
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "// cut(100, true)\n    assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);",
+            ),
+            (
+                "flag || price >= 100",
+                "price >= 100",
+                "assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);",
+            ),
+        ],
+        "weakly_gripped",
+    )
+}
+
 /// The #20206 fixture is the pair the issue reports: `check` reads the
 /// boundary unresolved there, so the seam reading the repair route consults
 /// must not call the comparison's boundary held.

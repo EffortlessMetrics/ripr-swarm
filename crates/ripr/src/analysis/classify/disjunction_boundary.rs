@@ -147,12 +147,19 @@ pub(in crate::analysis) fn boundary_no_call_decides(
 /// expression; the answer is the guard list (`` `member = false` ``) when
 /// every call of the owner is read in full and none holds the guards on the
 /// boundary value.
+///
+/// Like the `check` reading, it stands in for a credited boundary row and
+/// nothing else: `related_arguments(at)` gives the argument at position
+/// `at` of each owner call in the seam's related tests, and unless one of
+/// them is the boundary value the suite keeps its missing boundary value,
+/// whatever a comment or production code passes.
 pub(in crate::analysis) fn seam_boundary_no_call_decides(
     line_text: &str,
     comparison: &str,
     line: usize,
     owner: &FunctionSummary,
     index: &RustIndex,
+    related_arguments: &dyn Fn(usize) -> Vec<String>,
 ) -> Option<String> {
     let predicate = line_text.trim().strip_prefix("if ")?.strip_suffix('{')?;
     let disjunction = parse(predicate.trim())?;
@@ -162,6 +169,16 @@ pub(in crate::analysis) fn seam_boundary_no_call_decides(
         disjunction.left, disjunction.operator, disjunction.right
     );
     if squash(comparison) != own {
+        return None;
+    }
+    let parameters = super::activation::function_parameters(owner);
+    let (compared, boundary) = disjunction.compared(&parameters)?;
+    let boundary_value = decimal(boundary)?;
+    let compared_at = parameters.iter().position(|name| name == compared)?;
+    if !related_arguments(compared_at)
+        .iter()
+        .any(|argument| decimal(argument.trim()) == Some(boundary_value))
+    {
         return None;
     }
     no_call_decides(&disjunction, predicate, line, owner, index).map(|(guards, _)| guards)

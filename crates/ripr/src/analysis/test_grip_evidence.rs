@@ -5231,13 +5231,26 @@ fn guarded_boundary_unheld(
     else {
         // #20231: a comparison joined by `||` to bool parameters is on its
         // boundary only for a call that makes every other operand false.
-        // Read under the same whole-workspace conditions as `check`.
+        // Read under the same whole-workspace conditions as `check`, and
+        // like it only in place of a boundary row of the related tests: a
+        // suite with no such row keeps its missing boundary value,
+        // whatever a comment or production code passes.
+        let related_arguments = |at: usize| {
+            tests
+                .iter()
+                .flat_map(|indexed| indexed.test.calls.iter())
+                .filter(|call| call.name == owner_fn.name)
+                .filter_map(|call| call_arguments(&call.text, &owner_fn.name))
+                .filter_map(|arguments| arguments.get(at).cloned())
+                .collect::<Vec<_>>()
+        };
         return super::classify::seam_boundary_no_call_decides(
             line_text,
             seam.expression(),
             line,
             owner_fn,
             index,
+            &related_arguments,
         );
     };
     let describe = guards

@@ -1175,7 +1175,9 @@ below. Then:
   views use applies the same rule to the comparison's own seam (#20231): a
   seam has no old operator, so either direction of the boundary is read,
   and a boundary row that another operand decides no longer counts as a
-  test that notices the boundary there either. Like every reading, it sees only indexed files: a test target in a
+  test that notices the boundary there either. It acts only when a related
+  test call passes the boundary value; a suite with no such call keeps its
+  missing boundary value. Like every reading, it sees only indexed files: a test target in a
   file the workspace walk leaves out (a generated file, a configured
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another
