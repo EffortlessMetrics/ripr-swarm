@@ -544,3 +544,14 @@ Command:
 
 Updated:
 - `expected/github.txt`
+
+## Pending — typescript_rejects_literal_equality (43)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_rejects_literal_equality --reason "..."`
+
+Updated:
+- `expected/github.txt`

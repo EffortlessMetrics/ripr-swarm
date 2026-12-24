@@ -347,3 +347,14 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_assertion_helper_wrong_field (28)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_wrong_field --reason "..."`
+
+Updated:
+- `expected/github.txt`

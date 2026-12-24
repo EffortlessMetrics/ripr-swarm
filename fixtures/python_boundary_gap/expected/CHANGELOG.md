@@ -902,3 +902,14 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_boundary_gap (44)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless python_boundary_gap --reason "..."`
+
+Updated:
+- `expected/github.txt`

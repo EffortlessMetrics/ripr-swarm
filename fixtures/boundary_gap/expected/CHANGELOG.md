@@ -2236,3 +2236,14 @@ Command:
 
 Updated:
 - `expected/github.txt`
+
+## Pending — boundary_gap (45)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/github.txt`

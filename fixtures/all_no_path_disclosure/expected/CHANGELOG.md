@@ -752,3 +752,14 @@ Command:
 
 Updated:
 - `expected/github.txt`
+
+## Pending — all_no_path_disclosure (46)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless all_no_path_disclosure --reason "..."`
+
+Updated:
+- `expected/github.txt`

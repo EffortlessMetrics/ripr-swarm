@@ -616,3 +616,14 @@ Command:
 
 Updated:
 - `expected/github.txt`
+
+## Pending — helper_chain_one_hop (49)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless helper_chain_one_hop --reason "..."`
+
+Updated:
+- `expected/github.txt`

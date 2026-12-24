@@ -58,7 +58,7 @@ Evidence
   - related test test/index.test.js:6 parse rejects an empty header uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })
 
 Weakness
-  - The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit
+  - The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. No related test input is statically seen to get past the early exit, so no assertion is seen to observe the changed line. Add a test input that gets past the early exit
 
 JavaScript preview card (advisory)
   card version: typescript_preview_card.v1

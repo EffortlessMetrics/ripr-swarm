@@ -53,12 +53,12 @@ Evidence
   - infection unknown: JavaScript preview adapter does not yet model infection
   - propagation unknown: JavaScript preview adapter does not yet model propagation
   - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator weak: JavaScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON
+  - discriminator weak: JavaScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line. Add a test that passes text that is not JSON
   - local flow reaches constructed field: result = null (line 7)
   - related test test/safe.test.js:6 parses valid json uses strong exact value oracle: assert.deepStrictEqual(...)
 
 Weakness
-  - The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON
+  - The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line. Add a test that passes text that is not JSON
   - missing discriminator result == null: changed JavaScript field/object value at line 7 lacks a concrete preview discriminator
 
 JavaScript preview card (advisory)

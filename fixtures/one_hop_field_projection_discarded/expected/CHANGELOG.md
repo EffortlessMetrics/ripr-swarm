@@ -348,3 +348,14 @@ Command:
 
 Updated:
 - `expected/github.txt`
+
+## Pending — one_hop_field_projection_discarded (28)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless one_hop_field_projection_discarded --reason "..."`
+
+Updated:
+- `expected/github.txt`
