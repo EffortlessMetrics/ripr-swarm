@@ -35,3 +35,4 @@ dmypy.json
 
 # hatch-vcs
 src/*/_version.py
+/target
