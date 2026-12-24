@@ -260,16 +260,17 @@ While such a binding is in scope the boundary binding of the same name is
 hidden: an assertion there pairs with no boundary call through that name.
 
 The binding hides only when what it is given is literal data on the same
-line: numbers, `true`/`false`, names with a capital first letter
-(constructors and constants), field labels and method names, with no macro
-call. `let (got, _n) = (true, 1);`, `for got in [true] {` and
+line: numbers, `true`/`false`, `Some`/`None`/`Ok`/`Err`, a struct literal
+with its field labels and path, and nothing else (no call, method, macro,
+range or other name). `let (got, _n) = (true, 1);`, `for got in [true] {` and
 `let P { got } = P { got: true };` hide; `let (got, _n) = (over(10), 1);`,
-`for got in [got] {` and `let W(got) = W(helper());` may carry the boundary
+`for got in [got] {` and `let (got, _n) = (LIMIT, 1);` may carry the boundary
 result into the new binding and read as before. A closure parameter hides in
 two forms: the closure is bound by a plain `let` and every other mention of
 its name in the test is a call with literal-data arguments
 (`let f = |got: bool| ..; f(true);`), or it is passed to a method of literal
-data (`[true].iter().for_each(|got| ..)`).
+data, whose method names are then allowed, with the statement on one line
+(`[true].iter().for_each(|got| ..)`).
 
 Scopes: a pattern `let` hides for the rest of its block; a `for`, `if let` or
 `while let` inside its body, which is the first `{` outside the brackets

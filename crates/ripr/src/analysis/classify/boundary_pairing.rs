@@ -1793,6 +1793,7 @@ fn boundary_bound_locals(
     // Braces it has open there. Only a write inside one of its blocks is
     // read: `got = got` at the top is a named format argument.
     let mut tail_braces = 0i32;
+    let mut tail_pending = String::new();
     for (offset, original_line) in test.body.lines().enumerate() {
         let line_number = test.start_line + offset;
         if line_number > before.line + before.tail_lines {
@@ -1802,6 +1803,8 @@ fn boundary_bound_locals(
         if line_number > before.line {
             // A later line of the observation's own text: its writes count,
             // its braces and bindings do not.
+            // Read apart from `pending`: what the first line left there
+            // is still read at the end of the scan, as before.
             for ch in masked_line.chars() {
                 if tail_open <= 0 {
                     break;
@@ -1810,26 +1813,26 @@ fn boundary_bound_locals(
                     '(' | '[' => tail_open += 1,
                     ')' | ']' => tail_open -= 1,
                     '{' => tail_braces += 1,
-                    '}' => {
-                        // A block's last write without a `;`.
-                        void_mutated_bound_names(&pending, depth, &mut last, &mutable);
-                        pending.clear();
-                        tail_braces -= 1;
-                    }
-                    ';' if tail_braces > 0 => {
-                        void_mutated_bound_names(&pending, depth, &mut last, &mutable);
-                        pending.clear();
+                    '}' | ';' if tail_braces > 0 => {
+                        // A statement of one of its blocks, or a block's
+                        // last write without a `;`.
+                        void_mutated_bound_names(&tail_pending, depth, &mut last, &mutable);
+                        tail_pending.clear();
+                        if ch == '}' {
+                            tail_braces -= 1;
+                        }
                         continue;
                     }
+                    '}' => tail_braces -= 1,
                     _ => {}
                 }
                 if tail_braces > 0 {
-                    pending.push(ch);
+                    tail_pending.push(ch);
                 } else {
-                    pending.clear();
+                    tail_pending.clear();
                 }
             }
-            pending.push('\n');
+            tail_pending.push('\n');
             continue;
         }
         // A helper may share its line with an earlier reassignment or a

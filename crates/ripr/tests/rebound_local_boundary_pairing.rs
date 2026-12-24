@@ -253,6 +253,49 @@ fn a_rebinding_that_has_ended_does_not_cost_the_boundary_binding_its_pairing() -
             "let got = over(10);",
             "assert_eq!(got, true);",
         ],
+        // The new binding is given the boundary result again.
+        &[
+            "let got = over(10);",
+            "let (got, _n) = (over(10), 1);",
+            "assert_eq!(got, true);",
+        ],
+        &[
+            "let got = over(10);",
+            "let (got, _n) = (got, 1);",
+            "assert_eq!(got, true);",
+        ],
+        &[
+            "let got = over(10);",
+            "let (_a, got) = ([0u8; 2], over(10));",
+            "assert_eq!(got, true);",
+        ],
+        &[
+            "let got = over(10);",
+            "for got in [got] {",
+            "    assert_eq!(got, true);",
+            "}",
+        ],
+        &[
+            "let got = over(10);",
+            "let f = |got: bool| assert_eq!(got, true);",
+            "f(over(10));",
+        ],
+        &[
+            "let got = over(10);",
+            "let _ = got;",
+            "let (got, _n) = (true, 1);",
+            "let _ = got;",
+            "/* again */ let got = over(10);",
+            "assert_eq!(got, true);",
+        ],
+        // A wrapped assertion that binds its own local below.
+        &[
+            "let mut got = over(10);",
+            "assert_eq!(",
+            "    got,",
+            "    { let mut got = false; got = true; got }",
+            ");",
+        ],
         // A field name in a pattern binds nothing.
         &[
             "struct P {",

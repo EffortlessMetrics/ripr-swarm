@@ -277,23 +277,32 @@ pub(super) fn tail_is_plain(masked: &str) -> bool {
             .any(|(_, word)| matches!(*word, "let" | "for" | "fn" | "match")))
 }
 
-/// Whether `text` is literal data: numbers, `true`/`false`, constructors
-/// and constants (a capital first letter), the path segments before them,
-/// field labels and method names.
-/// Such a value cannot hold the result of a call the test made, so a name
-/// bound to it is not the boundary binding in another form
-/// (`let (got, _n) = (over(10), 1);` and `(got, 1)` are, and stay as read).
-fn is_literal_data(text: &str) -> bool {
+/// Whether `text` is literal data: numbers, `true`/`false`, `Some`, `None`,
+/// `Ok`, `Err`, a struct literal's name (a capital first letter before
+/// `{`), path segments and field labels; with `methods`, method names too
+/// (`[true].iter().for_each(`). Such a value does not hold the result of a
+/// call the test made, so a name bound to it is not the boundary binding in
+/// another form (`let (got, _n) = (over(10), 1);` and `(got, 1)` are, and
+/// stay as read).
+fn is_literal_data(text: &str, methods: bool) -> bool {
     let bytes = text.as_bytes();
-    !text.contains('!')
+    !text.trim().is_empty()
+        && !text.contains('!')
         && words(text).iter().all(|(at, word)| {
             let after = text[at + word.len()..].trim_start();
+            let after_dot = text[..*at].ends_with('.') && !text[..*at].ends_with("..");
             *word == "_"
                 || matches!(*word, "true" | "false")
-                || word.starts_with(|ch: char| ch.is_ascii_digit() || ch.is_uppercase())
-                || after.starts_with(':')
-                || at.checked_sub(1).and_then(|dot| bytes.get(dot)) == Some(&b'.')
+                || word.starts_with(|ch: char| ch.is_ascii_digit())
+                || matches!(*word, "Some" | "None" | "Ok" | "Err")
+                || (word.starts_with(char::is_uppercase) && after.starts_with(['{', ':']))
+                || (after.starts_with(':') && !after.starts_with("::<"))
+                || (methods && after_dot)
         })
+        && (methods
+            || !bytes
+                .windows(2)
+                .any(|pair| pair[0] == b'.' && pair[1] == b'.'))
 }
 
 /// Whether every use of the closure `name` in the masked test body is its
@@ -327,11 +336,26 @@ fn called_with_literal_data(body: &str, name: &str) -> bool {
         }) else {
             return false;
         };
-        if !is_literal_data(&arguments[..end]) {
+        if !is_literal_data(&arguments[..end], false) {
             return false;
         }
     }
     defined
+}
+
+/// The header text before the body's `{`: the first brace outside
+/// parentheses and square brackets. `None` when the body opens on a later
+/// line.
+fn before_body(header: &str) -> Option<&str> {
+    let mut open = 0u32;
+    header.char_indices().find_map(|(at, ch)| {
+        match ch {
+            '(' | '[' => open += 1,
+            ')' | ']' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        (ch == '{' && open == 0).then(|| &header[..at])
+    })
 }
 
 /// A plain `let name = ..` at the start of `text`. `let m::W(got) = ..` is
@@ -388,11 +412,12 @@ pub(super) fn binders(masked: &str, body: &str) -> Vec<Binder> {
                     *at == leading || masked[..*at].trim_end().ends_with([';', '{', '}', ']']);
                 let value = &rest[end + 1..];
                 let value = if statement {
-                    value.split_once(';').map(|(value, _)| value)
+                    crate::analysis::value_resolution::top_level_semicolon(value)
+                        .and_then(|end| value.get(..end))
                 } else {
-                    value.rsplit_once('{').map(|(value, _)| value)
+                    before_body(value)
                 };
-                if !value.is_some_and(is_literal_data) {
+                if !value.is_some_and(|value| is_literal_data(value, false)) {
                     continue;
                 }
                 found.push(Binder {
@@ -412,8 +437,10 @@ pub(super) fn binders(masked: &str, body: &str) -> Vec<Binder> {
                     continue;
                 };
                 let pattern = &masked[after..end];
-                let items = masked[end + 2..].rsplit_once('{').map(|(items, _)| items);
-                if pattern.contains([';', '<']) || !items.is_some_and(is_literal_data) {
+                let items = before_body(&masked[end + 2..]);
+                if pattern.contains([';', '<'])
+                    || !items.is_some_and(|items| is_literal_data(items, false))
+                {
                     continue;
                 }
                 found.push(Binder {
@@ -441,10 +468,12 @@ pub(super) fn binders(masked: &str, body: &str) -> Vec<Binder> {
         }
         let before = masked[..open].trim_end();
         let before = before.strip_suffix("move").map_or(before, str::trim_end);
-        let statement = before
-            .rfind([';', '{', '}'])
-            .map_or(before, |start| &before[start + 1..])
-            .trim_start();
+        // The whole line up to the closure: a statement that starts
+        // earlier, on this line or a line above, is not read.
+        let statement = before.trim_start();
+        if statement.starts_with('.') || statement.contains([';', '{', '}']) {
+            continue;
+        }
         // What the parameters are given is known in two forms: a closure
         // bound by a plain `let` and only ever called with literal data,
         // and one passed to a method of literal data
@@ -453,7 +482,7 @@ pub(super) fn binders(masked: &str, body: &str) -> Vec<Binder> {
             plain_let(&format!("{bound}="))
                 .is_some_and(|name| called_with_literal_data(body, &name))
         } else {
-            statement.ends_with('(') && statement.contains('.') && is_literal_data(statement)
+            statement.ends_with('(') && statement.contains('.') && is_literal_data(statement, true)
         };
         if !given_literal_data {
             continue;
