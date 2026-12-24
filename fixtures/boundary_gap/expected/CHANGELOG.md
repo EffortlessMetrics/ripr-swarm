@@ -1,5 +1,12 @@
 # Golden Output Changes
 
+## Pending - agent brief next commands are single plain commands (#20656)
+
+`editor-agent-loop/agent-brief.json` drops the `mkdir -p ... &&` prefix from
+`next.inspect_packet`, `next.before_snapshot_command` and
+`next.after_snapshot_command`, which cmd.exe and Windows PowerShell could not
+run. Each `ripr check` command and redirect target is otherwise unchanged.
+
 ## Pending — corpus cache generation 1.254 for agent target-file name indexing (#19135)
 
 The #19135 seam-cache bump advances classified corpus generation from 1.253 to
