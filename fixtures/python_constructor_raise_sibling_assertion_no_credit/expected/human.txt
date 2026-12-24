@@ -9,6 +9,18 @@ Changed file(s) by language: python = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Start here:
   State: preview language, advisory only
@@ -30,9 +42,11 @@ Start here:
   Test node: tests/test_config.py::test_invalid
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_raise_sibling_assertion_no_credit/input && python -m pytest tests/test_config.py::test_invalid)
   Verify confidence: high
-  Next step — Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching "retries must not be negative"`
+  Next step — Python preview: an argument of the class build is computed before the constructor
+    runs, so the related test's exception assertion is not shown to reach the constructor; compute
+    that argument before the `pytest.raises` block and pass it in as a plain name, then check
+    `raises ValueError matching "retries must not be negative"`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `__init__`
     - infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError("retries must not be negative")`
     - 6 more detail line(s) in --format human-full
@@ -41,19 +55,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_constructor_raise_sibling_assertion_no_credit/input --diff <cwd>/fixtures/python_constructor_raise_sibling_assertion_no_credit/diff.patch --mode fast probe:src_config.py:python_preview:v1-de993d83
   ripr context --root <cwd>/fixtures/python_constructor_raise_sibling_assertion_no_credit/input --diff <cwd>/fixtures/python_constructor_raise_sibling_assertion_no_credit/diff.patch --mode fast --at probe:src_config.py:python_preview:v1-de993d83
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/config.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
-  Evidence terms:
-    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
-      propagation = changed effect reaches output; observation = related test/assertion evidence;
-      assertion = a test assertion tells intended from wrong behavior
-    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
-      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
-    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
-      both can rest on a test link ripr could not confirm; the reach stage says which;
-      no test path = no test path found; unclear = analysis limited, not a verdict;
-      found = listed for review; suppressed by your settings = hidden by your suppression policy;
-      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

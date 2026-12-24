@@ -23,3 +23,14 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_constructor_raise_sibling_assertion_no_credit (3)
+
+Reason:
+RIPR-SPEC-0028: #20225 the card and next step name the code that runs before the class build
+
+Command:
+`cargo xtask goldens bless python_constructor_raise_sibling_assertion_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

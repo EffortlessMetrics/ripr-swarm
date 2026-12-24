@@ -40,7 +40,8 @@ Start here:
   Suggested test file: tests/test_config.py
   Suggested test: test_negative
   Test node: tests/test_config.py::test_negative
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_raise_with_item_no_credit/input && python -m pytest tests/test_config.py::test_negative) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_raise_with_item_no_credit/input && python -m pytest tests/test_config.py::test_negative)
+  Verify confidence: high
   Next step — Python preview: another item on the `with` line runs before the body, so the related
     test's exception assertion is not shown to reach the constructor; move that item out of the
     `with` header so only `pytest.raises` stays on it, then check `raises ValueError matching
