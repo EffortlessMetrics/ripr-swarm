@@ -202,3 +202,39 @@ fn a_statement_before_the_exit_may_raise_into_a_resuming_handler() -> Result<(),
     )?);
     Ok(())
 }
+
+#[test]
+fn entering_the_opening_exit_must_not_raise_either() -> Result<(), String> {
+    // #20211 review: each of these can raise before the exit runs, into a
+    // handler or manager that resumes.
+    assert!(!leaves(
+        "try:\n    return missing\nexcept NameError:\n    pass"
+    )?);
+    assert!(!leaves(
+        "try:\n    pytest.skip(**1)\nexcept TypeError:\n    pass"
+    )?);
+    assert!(!leaves(
+        "try:\n    for a, b in [1]:\n        return\nexcept TypeError:\n    pass"
+    )?);
+    assert!(!leaves(
+        "with contextlib.suppress(TypeError) as (a, b):\n    return"
+    )?);
+    assert!(!leaves(
+        "with contextlib.suppress(ValueError), make():\n    return"
+    )?);
+    // A literal `return`, a named literal argument, a plain loop name and a
+    // plain manager name still leave.
+    assert!(leaves(
+        "try:\n    return None\nexcept NameError:\n    pass"
+    )?);
+    assert!(leaves(
+        "try:\n    pytest.skip(reason='x')\nexcept TypeError:\n    pass"
+    )?);
+    assert!(leaves(
+        "try:\n    for a in [1]:\n        return\nexcept TypeError:\n    pass"
+    )?);
+    assert!(leaves(
+        "with contextlib.suppress(TypeError) as quiet:\n    return"
+    )?);
+    Ok(())
+}

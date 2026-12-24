@@ -142,6 +142,10 @@ fn a_branch_that_may_run_or_a_swallowed_skip_keeps_its_reading() -> Result<(), S
     for row in [
         "try:\n    int(\"x\")\n    pytest.fail(\"no raise\")\nexcept ValueError:\n    pass",
         "with contextlib.suppress(ValueError):\n    int(\"x\")\n    return",
+        "try:\n    return missing\nexcept NameError:\n    pass",
+        "try:\n    pytest.skip(**1)\nexcept TypeError:\n    pass",
+        "try:\n    for a, b in [1]:\n        return\nexcept TypeError:\n    pass",
+        "with contextlib.suppress(TypeError) as (a, b):\n    return",
     ] {
         assert_eq!(read(row, "")?, "exposed", "{row}");
     }

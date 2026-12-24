@@ -161,15 +161,27 @@ fn with_leaves(items: &[ast::WithItem], body: &[Stmt]) -> Option<Leave> {
     }
     // Another manager may swallow an exception raised before the `return`
     // (`contextlib.suppress(ValueError)` around `clamp(-1); return`), so
-    // only a `return` that opens the body leaves through it.
-    (opening_leave(body) == Some(Leave::Return)).then_some(Leave::Return)
+    // only a `return` that opens the body leaves through it. With a second
+    // manager or an unpacking target, entering the body can itself raise
+    // into the first manager, so only one manager bound to at most a plain
+    // name counts.
+    let [item] = items else {
+        return None;
+    };
+    (item
+        .optional_vars
+        .as_deref()
+        .is_none_or(|target| matches!(target, Expr::Name(_)))
+        && opening_leave(body) == Some(Leave::Return))
+    .then_some(Leave::Return)
 }
 
 /// How `stmts` leaves when its first statement leaves before anything can
-/// raise: a `return` of nothing, a literal or a name; a pytest outcome with
-/// literal arguments; a `raise`; or a literal `if`, a `while` on a true
-/// literal or a `for` over a non-empty literal whose own body opens that
-/// way. A handler or manager that resumes after an exception can then
+/// raise: a `return` of nothing or a literal; a pytest outcome with literal
+/// positional and named arguments; a `raise`; or a literal `if`, a `while`
+/// on a true literal or a `for` of one plain name over a non-empty literal
+/// whose own body opens that way. A name could be unbound and an unpacking
+/// target could fail, so neither counts. A handler or manager that resumes after an exception can then
 /// never run.
 fn opening_leave(stmts: &[Stmt]) -> Option<Leave> {
     match stmts.first()? {
@@ -177,7 +189,7 @@ fn opening_leave(stmts: &[Stmt]) -> Option<Leave> {
             if ret
                 .value
                 .as_deref()
-                .is_none_or(|value| matches!(value, Expr::Constant(_) | Expr::Name(_))) =>
+                .is_none_or(|value| matches!(value, Expr::Constant(_))) =>
         {
             Some(Leave::Return)
         }
@@ -185,10 +197,9 @@ fn opening_leave(stmts: &[Stmt]) -> Option<Leave> {
         Stmt::Expr(expr) => match expr.value.as_ref() {
             Expr::Call(call)
                 if call.args.iter().all(|arg| matches!(arg, Expr::Constant(_)))
-                    && call
-                        .keywords
-                        .iter()
-                        .all(|keyword| matches!(keyword.value, Expr::Constant(_))) =>
+                    && call.keywords.iter().all(|keyword| {
+                        keyword.arg.is_some() && matches!(keyword.value, Expr::Constant(_))
+                    }) =>
             {
                 match expr_full_name(call.func.as_ref())?.as_str() {
                     "pytest.skip" | "pytest.fail" | "pytest.xfail" => Some(Leave::Outcome),
@@ -206,7 +217,11 @@ fn opening_leave(stmts: &[Stmt]) -> Option<Leave> {
         {
             opening_leave(&stmt.body)
         }
-        Stmt::For(stmt) if iterates_something(&stmt.iter) && !exits_loop(&stmt.body, true) => {
+        Stmt::For(stmt)
+            if matches!(stmt.target.as_ref(), Expr::Name(_))
+                && iterates_something(&stmt.iter)
+                && !exits_loop(&stmt.body, true) =>
+        {
             opening_leave(&stmt.body)
         }
         _ => None,
