@@ -78,8 +78,7 @@ def products(bins):
     for group in build["non-test-binaries"].values():
         for row in group:
             paths.add(inside(target / row["path"]))
-    # Bind directory membership as well as contents; changed/new native
-    # dependencies in declared search paths invalidate the prepared product.
+    # Bind search directory membership to catch new native dependencies.
     for subdir in [*build["build-script-out-dirs"].values(), *build["linked-paths"]]:
         directory = inside(target / subdir)
         require(directory.is_dir() and not directory.is_symlink(), f"unsupported product directory: {directory}")
@@ -116,8 +115,7 @@ def fail(error):
 
 
 def snapshot(libraries):
-    # The graph and executable inventory belong to this exact Nextest build.
-    # Source fixtures remain in the clean checkout. All tests execute again.
+    # Bind the graph and executable inventory to this exact Nextest build.
     subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=True)
     require(not output("git", "ls-files", "--others", "--exclude-standard"), "untracked workspace inputs")
     nx = shutil.which("cargo-nextest")
@@ -144,8 +142,7 @@ def snapshot(libraries):
     return {"subject": subject(), "files": identities}
 
 
-# Pinned Nextest's Cargo request, including selection, lock and metadata format.
-# Unknown requests need a reviewed adapter. Never satisfy one from a prior capture.
+# Only accept the pinned Nextest selection, lock and metadata format.
 WORKSPACE_ARGS = ["--color=auto", "test", "--no-run", "--message-format",
                   "json-render-diagnostics", "--workspace", "--locked"]
 
@@ -183,9 +180,7 @@ def prepared_cli(units, manifest):
     return paths[0]
 
 
-# Workspace feature unification changes dependency features even if the CLI
-# target, profile, path and direct features all agree. Run the package selector
-# itself once and freeze its bytes before Nextest restores the workspace CLI.
+# Freeze the package CLI before workspace feature unification changes its dependencies.
 PACKAGE_ARGS = ["build", "--locked", "-p", "ripr", "--bin", "ripr", "--message-format=json-render-diagnostics"]
 
 
@@ -232,8 +227,7 @@ def produce():
     cargo = shutil.which("cargo")
     require(cargo, "missing Cargo")
     package_product = package_cli(cargo)
-    # Capture exactly the graph Nextest received, including its feature and
-    # platform choices. Preserve Cargo's exit status and native JSON stream.
+    # Preserve the exact graph, Cargo exit status and native JSON stream.
     with tempfile.TemporaryDirectory() as directory:
         shim = Path(directory) / "cargo"
         (Path(directory) / "expected").write_bytes(b"\0".join(map(os.fsencode, WORKSPACE_ARGS)) + b"\0")
@@ -283,8 +277,7 @@ esac
                     library_builds.append(msg["cfgs"])
                 if msg["reason"] == "compiler-artifact":
                     units.append({k:msg[k] for k in ("package_id", "target", "features", "profile", "fresh", "executable")})
-        # Feed the original compiler messages to main's dependency-seed and
-        # guide-help capture; preserving only target names would lose filenames.
+        # Dependency and Guide capture need original compiler messages including filenames.
         with (Path(directory) / "artifacts").open("rb") as captured:
             shutil.copyfileobj(captured, sys.stdout.buffer)
         require(units and all(type(row["fresh"]) is bool for row in units), "missing Cargo compiler artifact evidence")
@@ -335,14 +328,15 @@ def validate_product():
 def read(partition, operation):
     product = validate_product()
     if operation == "run":
-        # OverlayFS can change the apparent inode on the first hard link.
-        # Give the libtest a verified private inode before exec (#10168).
-        image = Path(json.loads(BINS.read_bytes())["rust-binaries"]["ripr"]["binary-path"])
-        require(not image.is_symlink(), "symlinked libtest")
-        with tempfile.TemporaryDirectory(dir=image.parent) as directory:
-            staged = Path(shutil.copy2(image, directory))
-            require(digest(staged) == product["files"][str(image)]["sha256"], "libtest copy mismatch")
-            staged.replace(image)
+        # Copy up both hard-link sources before exec to preserve inode identity (#10168, #3051).
+        tests = json.loads(BINS.read_bytes())["rust-binaries"]
+        for name in ("ripr", "xtask::bin/xtask"):
+            image = Path(tests[name]["binary-path"])
+            require(not image.is_symlink(), "symlinked test binary")
+            with tempfile.TemporaryDirectory(dir=image.parent) as directory:
+                staged = Path(shutil.copy2(image, directory))
+                require(digest(staged) == product["files"][str(image)]["sha256"], "test copy mismatch")
+                staged.replace(image)
     os.environ["RIPR_TEST_BINARY"] = str((ROOT / "ripr").resolve(strict=True))
     os.environ["RIPR_PACKED_CLI_SHA256"] = product["package_cli"]["sha256"]
     config = Path(f"target/nextest/ci/packed-partition-{partition}.toml")
