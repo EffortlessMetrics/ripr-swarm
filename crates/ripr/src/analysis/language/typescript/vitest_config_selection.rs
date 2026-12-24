@@ -7,9 +7,14 @@
 //! patterns match, relative to the config's directory. A file outside that
 //! selection is indexed for reach but its tests earn no credit.
 //!
-//! Bounded and withdraw-on-proof only. Only a file that imports `vitest` is
-//! weighed (the caller checks the parsed imports). The file keeps its
-//! reading unless all of this holds:
+//! Bounded and withdraw-on-proof only. A file that imports `vitest` is
+//! weighed (the caller checks the parsed imports). A file that loads no
+//! runner module at all is weighed only as a Vitest globals file: the
+//! config's `test.globals` is the literal `true`, and no `package.json`
+//! between the file and the analysis root names another test runner in
+//! its scripts, its dependency tables or a top-level config key (another
+//! runner may run a file Vitest leaves out). The file keeps its reading
+//! unless all of this holds:
 //!
 //! - the nearest directory at or above the file that holds a
 //!   `vitest.config.*` or `vite.config.*` holds exactly one config Vitest
@@ -94,6 +99,8 @@ pub(super) struct Selection {
     include: Option<Vec<String>>,
     /// `test.exclude`; empty when the config has none.
     exclude: Vec<String>,
+    /// `test.globals` is the literal `true`.
+    globals: bool,
 }
 
 /// Per-analysis reader: one config parse and one manifest read per directory.
@@ -103,17 +110,22 @@ pub(crate) struct VitestConfigSelection {
     /// `None` when the workspace's Vitest setup cannot be bounded.
     configs: Option<Vec<(String, Option<Selection>)>>,
     scripts: HashMap<PathBuf, Scripts>,
+    /// Whether the `package.json` of a directory names another test runner.
+    other_runners: HashMap<PathBuf, bool>,
 }
 
 impl VitestConfigSelection {
     /// The withdrawal condition for the tests of `relative`
     /// (workspace-relative test file), when the one Vitest config above it
-    /// provably leaves the file out.
+    /// provably leaves the file out. `imports_vitest` is false for a file
+    /// that loads no runner module: it is weighed only where Vitest
+    /// provides the globals and no other runner is named.
     pub(crate) fn unselected(
         &mut self,
         root: &Path,
         relative: &Path,
         sources: &HashMap<PathBuf, String>,
+        imports_vitest: bool,
     ) -> Option<&'static str> {
         let normalized = normalized_path(relative);
         if normalized
@@ -134,6 +146,9 @@ impl VitestConfigSelection {
             return None;
         }
         let selection = selection.as_ref()?;
+        if !imports_vitest && !selection.globals {
+            return None;
+        }
         let in_root = if directory.is_empty() {
             normalized.as_str()
         } else {
@@ -159,6 +174,16 @@ impl VitestConfigSelection {
                     started_beside_config = true;
                 }
                 Scripts::Plain | Scripts::Other => return None,
+            }
+            // A globals file names no runner of its own, so another runner
+            // named here may be the one that runs it.
+            if !imports_vitest
+                && *self
+                    .other_runners
+                    .entry(root.join(&manifest_directory))
+                    .or_insert_with_key(|directory| names_other_runner(root, directory))
+            {
+                return None;
             }
             if manifest_directory.is_empty() {
                 break;
@@ -339,6 +364,7 @@ pub(super) fn config_selection(file: &Path, source: &str) -> Option<Selection> {
             return test.is_none().then(|| Selection {
                 include: None,
                 exclude: Vec::new(),
+                globals: false,
             });
         };
         let include = match plain_property(test, "include", &REFUSED_TEST_KEYS)? {
@@ -349,7 +375,18 @@ pub(super) fn config_selection(file: &Path, source: &str) -> Option<Selection> {
             Some(value) => exclude_patterns(value)?,
             None => Vec::new(),
         };
-        Some(Selection { include, exclude })
+        let globals = match plain_property(test, "globals", &REFUSED_TEST_KEYS)? {
+            Some(value) => matches!(
+                value.get_inner_expression(),
+                Expression::BooleanLiteral(literal) if literal.value
+            ),
+            None => false,
+        };
+        Some(Selection {
+            include,
+            exclude,
+            globals,
+        })
     })
     .ok()
     .flatten()
@@ -507,6 +544,99 @@ pub(super) fn manifest_scripts(text: &str) -> Scripts {
     } else {
         Scripts::NoVitest
     }
+}
+
+/// Words that name another test runner in a script, a dependency name or a
+/// top-level manifest key. Matched as substrings, so the list only ever
+/// refuses more than it needs to.
+const OTHER_RUNNER_WORDS: [&str; 17] = [
+    "jest",
+    "mocha",
+    "ava",
+    "jasmine",
+    "tap",
+    "uvu",
+    "qunit",
+    "karma",
+    "playwright",
+    "cypress",
+    "wdio",
+    "webdriver",
+    "test-runner",
+    "--test",
+    "bun",
+    "deno",
+    "lab",
+];
+/// Manifest tables whose keys are package names.
+const DEPENDENCY_TABLES: [&str; 4] = [
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+];
+/// Top-level manifest keys that carry a runner's own configuration.
+const RUNNER_CONFIG_KEYS: [&str; 5] = ["jest", "mocha", "ava", "tap", "c8"];
+
+/// Whether a module specifier may be a test runner's own module. Any
+/// `<name>:test` built-in and any specifier holding a runner word counts.
+pub(crate) fn names_runner_module(specifier: &str) -> bool {
+    specifier.contains(":test")
+        || OTHER_RUNNER_WORDS
+            .iter()
+            .any(|word| specifier.contains(word))
+}
+
+fn names_other_runner(workspace_root: &Path, directory: &Path) -> bool {
+    let manifest = directory.join("package.json");
+    match read_config_capped(workspace_root, &manifest) {
+        Ok(text) => manifest_names_other_runner(&text),
+        Err(_) => config_regular_file_present(workspace_root, &manifest),
+    }
+}
+
+/// Whether a `package.json` names a test runner other than Vitest. An
+/// unreadable shape counts as naming one.
+pub(super) fn manifest_names_other_runner(text: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return true;
+    };
+    let Some(manifest) = value.as_object() else {
+        return true;
+    };
+    if RUNNER_CONFIG_KEYS
+        .iter()
+        .any(|key| manifest.contains_key(*key))
+    {
+        return true;
+    }
+    let names_runner = |text: &str| {
+        let text = text.replace("vitest", "");
+        OTHER_RUNNER_WORDS.iter().any(|word| text.contains(word))
+    };
+    if let Some(scripts) = manifest.get("scripts") {
+        let Some(scripts) = scripts.as_object() else {
+            return true;
+        };
+        for command in scripts.values() {
+            match command.as_str() {
+                Some(command) if !names_runner(command) => {}
+                _ => return true,
+            }
+        }
+    }
+    for table in DEPENDENCY_TABLES {
+        let Some(table) = manifest.get(table) else {
+            continue;
+        };
+        let Some(table) = table.as_object() else {
+            return true;
+        };
+        if table.keys().any(|name| names_runner(name)) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

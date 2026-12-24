@@ -1,0 +1,18 @@
+# Registers the Vitest globals-file selection reading (#17986) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_globals_file_the_config_leaves_out_earns_no_credit",
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_globals_file_another_runner_may_run_keeps_the_reading",
+]
+fixtures = [
+  "fixtures/typescript_vitest_globals_excluded_file",
+  "fixtures/typescript_vitest_globals_selected_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_vitest_globals_excluded_file",
+  "fixtures/typescript_vitest_globals_selected_control",
+]

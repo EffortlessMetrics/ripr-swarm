@@ -431,3 +431,104 @@ fn only_a_script_beside_the_config_withdraws() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #17986 slice four: a file that uses Vitest's globals imports no runner
+/// module. It is weighed only under a literal `globals: true`.
+#[test]
+fn a_globals_file_the_config_leaves_out_earns_no_credit() -> Result<(), String> {
+    for (test, test_file) in [
+        (
+            r#"{ globals: true, exclude: ["test/m.test.ts"] }"#,
+            "test/m.test.ts",
+        ),
+        (
+            r#"{ globals: true, include: ["test/**/*.spec.ts"] }"#,
+            "test/m.test.ts",
+        ),
+        // Vitest's default include does not name this file.
+        ("{ globals: true }", "test/m.ts"),
+    ] {
+        let reading = read(
+            &[
+                ("package.json", MANIFEST),
+                ("vitest.config.ts", &config(test)),
+            ],
+            test_file,
+            "",
+        )?;
+        assert_ne!(reading.class, "exposed", "{test} {test_file}");
+        assert!(reading.names_selection, "{test} {test_file}");
+    }
+    // The control: the same globals file where the config runs it.
+    let selected = read(
+        &[
+            ("package.json", MANIFEST),
+            (
+                "vitest.config.ts",
+                &config(r#"{ globals: true, exclude: ["test/other.test.ts"] }"#),
+            ),
+        ],
+        "test/m.test.ts",
+        "",
+    )?;
+    assert_eq!(selected.class, "exposed");
+    assert!(!selected.names_selection);
+    Ok(())
+}
+
+/// Another runner may run a file Vitest leaves out, and without literal
+/// `globals: true` Vitest is not known to be the runner of the file.
+#[test]
+fn a_globals_file_another_runner_may_run_keeps_the_reading() -> Result<(), String> {
+    let excluded = config(r#"{ globals: true, exclude: ["test/m.test.ts"] }"#);
+    for (why, manifest, config_text, header) in [
+        (
+            "another runner in a script",
+            r#"{"name":"probe","type":"module","scripts":{"test":"vitest run","legacy":"jest"}}"#,
+            excluded.as_str(),
+            "",
+        ),
+        (
+            "another runner in devDependencies",
+            r#"{"name":"probe","type":"module","scripts":{"test":"vitest run"},"devDependencies":{"jest":"^29.0.0"}}"#,
+            excluded.as_str(),
+            "",
+        ),
+        (
+            "a runner config key",
+            r#"{"name":"probe","type":"module","scripts":{"test":"vitest run"},"jest":{}}"#,
+            excluded.as_str(),
+            "",
+        ),
+        (
+            "no globals key",
+            MANIFEST,
+            r#"export default { test: { exclude: ["test/m.test.ts"] } };"#,
+            "",
+        ),
+        (
+            "globals off",
+            MANIFEST,
+            r#"export default { test: { globals: false, exclude: ["test/m.test.ts"] } };"#,
+            "",
+        ),
+        (
+            "the file loads another runner",
+            MANIFEST,
+            excluded.as_str(),
+            "import { it, expect } from \"@jest/globals\";\n",
+        ),
+    ] {
+        let reading = read(
+            &[
+                ("package.json", manifest),
+                ("vitest.config.ts", config_text),
+            ],
+            "test/m.test.ts",
+            header,
+        )?;
+        assert_eq!(reading.class, "exposed", "{why}");
+        assert!(!reading.names_selection, "{why}");
+    }
+    Ok(())
+}

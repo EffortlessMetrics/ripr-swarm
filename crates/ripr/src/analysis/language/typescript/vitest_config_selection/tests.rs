@@ -30,7 +30,25 @@ fn unselected_started_in(
             .scripts
             .insert(Path::new(ROOT).join(directory), Scripts::Plain);
     }
-    selection.unselected(Path::new(ROOT), Path::new(test), &sources(files))
+    selection.unselected(Path::new(ROOT), Path::new(test), &sources(files), true)
+}
+
+/// `unselected` for a file that loads no runner module, with a plain
+/// `vitest run` manifest beside a root config. `other_runner` says whether
+/// that manifest names another runner.
+fn unselected_globals_file(
+    files: &[(&str, &str)],
+    test: &str,
+    other_runner: bool,
+) -> Option<&'static str> {
+    let mut selection = VitestConfigSelection::default();
+    selection
+        .scripts
+        .insert(Path::new(ROOT).join(""), Scripts::Plain);
+    selection
+        .other_runners
+        .insert(Path::new(ROOT).join(""), other_runner);
+    selection.unselected(Path::new(ROOT), Path::new(test), &sources(files), false)
 }
 
 /// `unselected` with the plain script beside the config of the file: the
@@ -63,20 +81,23 @@ fn a_literal_config_is_read_and_anything_else_is_refused() {
                 "unit/**/*.spec.ts".to_string()
             ]),
             exclude: vec!["unit/slow/**".to_string()],
+            globals: false,
         })
     );
     assert_eq!(
         selection("export default { test: { globals: true } };\n"),
         Some(Selection {
             include: None,
-            exclude: Vec::new()
+            exclude: Vec::new(),
+            globals: true,
         })
     );
     assert_eq!(
         selection("export default { plugins: [] };\n"),
         Some(Selection {
             include: None,
-            exclude: Vec::new()
+            exclude: Vec::new(),
+            globals: false,
         })
     );
     for refused in [
@@ -126,6 +147,7 @@ fn a_file_is_selected_by_include_minus_exclude() {
     let default = Selection {
         include: None,
         exclude: vec!["test/m.test.ts".to_string(), "**/slow/**".to_string()],
+        globals: false,
     };
     for (file, selected) in [
         ("test/m.test.ts", false),
@@ -147,6 +169,7 @@ fn a_file_is_selected_by_include_minus_exclude() {
     let listed = Selection {
         include: Some(vec!["unit/**/*.test.ts".to_string()]),
         exclude: Vec::new(),
+        globals: false,
     };
     for (file, selected) in [
         ("unit/a.test.ts", true),
@@ -341,5 +364,106 @@ fn manifest_scripts_are_read_as_plain_other_or_absent() {
         "{\"scripts\":",
     ] {
         assert_eq!(manifest_scripts(other), Scripts::Other, "{other}");
+    }
+}
+
+/// #17986 slice four: a file that loads no runner module is weighed only
+/// where Vitest provides the globals and nothing names another runner.
+#[test]
+fn a_globals_file_is_weighed_only_under_literal_globals_and_no_other_runner() {
+    const GLOBALS_TEST: &str = "it(\"p\", () => {});\n";
+    let excluded = |test_options: &str| {
+        format!("export default {{ test: {{ {test_options} exclude: [\"test/m.test.js\"] }} }};\n")
+    };
+    let project = |config: &str| {
+        vec![
+            ("vitest.config.js".to_string(), config.to_string()),
+            ("test/m.test.js".to_string(), GLOBALS_TEST.to_string()),
+            ("test/n.test.js".to_string(), GLOBALS_TEST.to_string()),
+        ]
+    };
+    let weigh = |config: &str, test: &str, other_runner: bool| {
+        let files = project(config);
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(file, source)| (file.as_str(), source.as_str()))
+            .collect();
+        unselected_globals_file(&files, test, other_runner)
+    };
+    let globals = excluded("globals: true,");
+    assert_eq!(weigh(&globals, "test/m.test.js", false), Some(NOT_SELECTED));
+    // The selected sibling keeps its reading.
+    assert_eq!(weigh(&globals, "test/n.test.js", false), None);
+    // Another runner named in the manifest may run the file.
+    assert_eq!(weigh(&globals, "test/m.test.js", true), None);
+    // Without literal `globals: true` Vitest is not known to be the runner.
+    for not_globals in [
+        excluded(""),
+        excluded("globals: false,"),
+        excluded("globals: on,"),
+        excluded("globals: !0,"),
+    ] {
+        assert_eq!(
+            weigh(&not_globals, "test/m.test.js", false),
+            None,
+            "{not_globals}"
+        );
+    }
+    assert_eq!(selection(&excluded("globals: true, globals: true,")), None);
+}
+
+#[test]
+fn a_manifest_names_another_runner_by_script_dependency_or_key() {
+    for only_vitest in [
+        "{}",
+        r#"{"scripts":{"test":"vitest run","build":"tsc -p .","lint":"eslint ."}}"#,
+        r#"{"devDependencies":{"vitest":"^3.0.0","@vitest/coverage-v8":"^3.0.0","typescript":"^5.0.0"}}"#,
+        r#"{"scripts":{"test":"vitest"},"dependencies":{"react":"^19.0.0"}}"#,
+    ] {
+        assert!(!manifest_names_other_runner(only_vitest), "{only_vitest}");
+    }
+    for other in [
+        r#"{"scripts":{"test":"vitest run","test:legacy":"jest"}}"#,
+        r#"{"scripts":{"test":"vitest run","unit":"node --test"}}"#,
+        r#"{"scripts":{"test":"vitest run","unit":"mocha test"}}"#,
+        r#"{"scripts":{"test":"vitest run","unit":"bun test"}}"#,
+        r#"{"devDependencies":{"vitest":"^3.0.0","jest":"^29.0.0"}}"#,
+        r#"{"devDependencies":{"@jest/globals":"^29.0.0"}}"#,
+        r#"{"dependencies":{"ava":"^6.0.0"}}"#,
+        r#"{"peerDependencies":{"@playwright/test":"^1.0.0"}}"#,
+        r#"{"jest":{"testMatch":["**/*.test.js"]}}"#,
+        r#"{"mocha":{"spec":"test"}}"#,
+        r#"{"scripts":{"test":7}}"#,
+        r#"{"scripts":[]}"#,
+        r#"{"devDependencies":[]}"#,
+        "[]",
+        "{",
+    ] {
+        assert!(manifest_names_other_runner(other), "{other}");
+    }
+}
+
+#[test]
+fn a_runner_module_specifier_is_recognized() {
+    for runner in [
+        "node:test",
+        "bun:test",
+        "@jest/globals",
+        "mocha",
+        "ava",
+        "uvu/assert",
+        "@playwright/test",
+    ] {
+        assert!(names_runner_module(runner), "{runner}");
+    }
+    for other in [
+        "../src/calc",
+        "./helpers",
+        "react",
+        "@testing-library/react",
+        "chai",
+        "node:assert",
+    ] {
+        assert!(!names_runner_module(other), "{other}");
     }
 }

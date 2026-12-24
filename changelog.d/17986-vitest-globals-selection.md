@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test file that uses Vitest's globals (it imports no runner module, and the config sets `test.globals: true`) and that the project's Vitest config leaves out no longer earns `exposed` for the code it pins. The reading is kept when a `package.json` between the file and the root names another test runner in its scripts, dependencies or config keys, since that runner may run the file (#17986).
