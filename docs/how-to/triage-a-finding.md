@@ -23,8 +23,8 @@ ripr check --root . --json
 Once `.ripr/suppressions.toml` exists (step 4), add
 `--suppression-policy .ripr/suppressions.toml` for suppression-aware findings
 JSON; without that file the flag exits `2`.
-Badge-specific formats load the repository manifest and apply the same
-`finding_id` or path-glob (optionally `static_class`-narrowed) matching as
+Diff-scoped badge formats (`badge-*`) load the repository manifest and apply the
+same `finding_id` or path-glob (optionally `static_class`-narrowed) matching as
 `--suppression-policy`; prefer an exact finding id when the exception applies
 to one finding.
 
@@ -83,7 +83,7 @@ already supplies the discriminator.
 | ripr could not confirm that this assertion observes the changed behavior | `observation_unconfirmed` | This is an unknown, not a found miss: an assertion may already exist. Check by hand whether it observes the changed value before changing the test; if it does, treat it as an analyzer gap and file a follow-up. |
 | the preview adapter could not confirm that this assertion observes the changed behavior | `observation_unconfirmed` | The TypeScript and JavaScript form of the row above: the same unknown, not a found miss, with the reason named. Check by hand whether the assertion observes the changed behavior. |
 | no test input reaches `<boundary>` | `missing_input` | Add a case whose input is the boundary value named. |
-| no input this test passes was seen reaching (or entering, or selecting) `<value>` | `missing_input` | The TypeScript and JavaScript form of the row above, read from one test file's text. Check for an input ripr could not see, then add the case. |
+| no input this test passes was seen reaching (or entering) `<value>`, or selecting arm `<value> =>` | `missing_input` | The TypeScript and JavaScript form of the row above, read from one test file's text. Check for an input ripr could not see, then add the case. |
 | no assertion pins `<value>` | `missing_exact_assertion` | Assert the exact value named, such as the error variant or field. |
 
 ## 3. Choose fix, follow-up, or suppression
@@ -96,8 +96,9 @@ already supplies the discriminator.
   can name its owner and reason, and has a bounded review or expiry date.
 
 Do not suppress a finding merely to improve a badge. Suppressed findings remain
-in detailed reports; badges, and `ripr check` with `--suppression-policy`,
-count them as suppressed rather than as gaps.
+in detailed reports. `badge-json`, and `ripr check` with `--suppression-policy`,
+count them as suppressed rather than as gaps; the `repo-badge-*` gap counts do
+not apply `exposure_gap` entries.
 
 ## 4. Add a durable suppression
 
@@ -126,8 +127,8 @@ manifest parser rejects them. Preview-language entries also need
 language.
 
 The path-glob example in the example file applies to both explicit
-`--suppression-policy` findings runs and implicit badge suppression. For badge
-counts, a path-only entry may optionally use `static_class` to narrow the
+`--suppression-policy` findings runs and implicit `badge-*` suppression. For
+those badge counts, a path-only entry may optionally use `static_class` to narrow the
 matching exposure class. Exact `finding_id` entries remain supported and
 continue to identify one finding precisely.
 
@@ -155,12 +156,13 @@ suppressions.
 
 Run the same check mode used by the workflow or local review. For a findings
 format (such as the default, `--format json`, `github` or `sarif`), add
-`--suppression-policy .ripr/suppressions.toml`; badge formats load that file
-themselves and refuse the flag. In the default output, confirm that the finding
-is still listed under `Suppressed by policy` and has moved from the gap counts
-to the suppressed count; in JSON it carries `suppressed: true`. In a badge
-format, confirm the suppressed count. Revisit the exception before its `review_by` or
-`expires` date; an expired entry no longer applies and is reported as a
+`--suppression-policy .ripr/suppressions.toml`; badge formats refuse the flag.
+In the default output, confirm that the finding is still listed under
+`Suppressed by policy` and has moved from the gap counts to the suppressed
+count; in JSON it carries `suppressed: true`. In `badge-json`, which loads the
+file itself, confirm `suppressed_exposure_gaps`. Do not expect the
+`repo-badge-*` gap counts to change. Revisit the exception before its
+`review_by` or `expires` date; an expired entry no longer applies and is reported as a
 warning.
 
 For the full schema and policy-health field definitions, see the
