@@ -615,7 +615,7 @@ fn boundary_evidence_from_test_calls(
                             discriminator: discriminator.filter(|_| boundary_is_reachable),
                             observed_values: Vec::new(),
                             reason: format!(
-                                "no strong related test call to `{}` gets to the changed boundary of `{condition}`: an earlier condition decides the result for every input the tests pass",
+                                "no strong related test call to `{}` that static evidence can read gets to the changed boundary of `{condition}`: an earlier condition decides the result for each of them",
                                 owner.name
                             ),
                         });

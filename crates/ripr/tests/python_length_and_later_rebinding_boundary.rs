@@ -795,6 +795,15 @@ fn a_guard_the_reader_cannot_follow_keeps_the_rebound_answer() -> Result<(), Str
         let found = floor_edit(guards, &on)?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
     }
+    // The parameter hides the constant, and its default is no literal.
+    let hidden = "LIMIT = 9\n\n\ndef pick(value, floor=None, LIMIT=int(1)):\n    if value > LIMIT:\n        return None\n    if floor is not None and value <= floor:\n        value = floor\n        return \"low\"\n    return \"ok\"\n";
+    let found = finding(
+        hidden,
+        "    if floor is not None and value < floor:",
+        "    if floor is not None and value <= floor:",
+        &(asserts(&[("2, floor=2", "None")]).replace("\"None\"", "None") + UNREAD),
+    )?;
+    assert_eq!(class(&found), "weakly_exposed", "{}", missing(&found));
     // A test that replaces the function decides what the guard answers.
     let patched = format!(
         "def test_patched(monkeypatch):\n    monkeypatch.setattr(\"math.isfinite\", bool)\n    assert pick(2, floor=2) == \"<2\"\n\n\n{UNREAD}"

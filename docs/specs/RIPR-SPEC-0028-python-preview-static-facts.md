@@ -2215,8 +2215,8 @@ which an unchanged operand is false never get to the comparison, so they are
 neither witnesses nor observed values. The calls that do are placed like an
 unrebound parameter's. A call with a result that is not known, or a guard that holds and does not
 leave, is an unread call: it is no witness, and no missing input is named beside
-it. When every strong call is read and known not to get there, the boundary is
-missing. A missing boundary names the equal operands as the input to add only
+it. When every strong call the reader recognizes is read and known not to get
+there, the boundary is missing. A missing boundary names the equal operands as the input to add only
 when the edit keeps both operands and one of the calls would get to the
 comparison with them equal, because a guard may send exactly that input away.
 When no call is known to get there and one may, or when the edit's two comparisons agree

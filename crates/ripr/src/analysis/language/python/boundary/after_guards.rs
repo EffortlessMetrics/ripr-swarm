@@ -68,6 +68,7 @@ pub(super) fn split(
     let place = Place::find(function, owner, owner_source, line_text)?;
     let reads = Reads {
         source: owner_source,
+        owner,
         constants,
         math: place.math_is_imported(&module.body)
             && every_import_is_stdlib_math(owner_source)
@@ -289,6 +290,7 @@ impl<'a> Place<'a> {
 /// raising.
 struct Reads<'a> {
     source: &'a str,
+    owner: &'a PythonOwner,
     constants: &'a [PythonModuleConstant],
     /// `math` names the standard library's module here.
     math: bool,
@@ -353,8 +355,9 @@ impl Reads<'_> {
         }
     }
 
-    /// `math.isfinite(x)` and its siblings for a number literal, which is
-    /// always finite. A number too long to be exact is not read.
+    /// `math.isfinite(x)` and its siblings for a plain decimal number,
+    /// which is always finite here: an exponent (`1e999`) or a number of 16 or
+    /// more characters is not read.
     fn math_check(&self, call: &ast::ExprCall, row: &CallRow) -> Option<bool> {
         let (Expr::Attribute(function), [argument]) = (call.func.as_ref(), call.args.as_slice())
         else {
@@ -373,6 +376,16 @@ impl Reads<'_> {
         let literal = match operand {
             Expr::Name(name) => match row.bindings.get(name.id.as_str()) {
                 Some(binding) => binding.value.clone(),
+                // A parameter this call gives no literal hides a constant of
+                // the same name.
+                None if self
+                    .owner
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.name == name.id.as_str()) =>
+                {
+                    return None;
+                }
                 None => self
                     .constants
                     .iter()
