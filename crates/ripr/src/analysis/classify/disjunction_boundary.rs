@@ -138,6 +138,44 @@ pub(in crate::analysis) fn boundary_no_call_decides(
     if !flipped || old.guards != new.guards || old.left != new.left || old.right != new.right {
         return None;
     }
+    no_call_decides(&new, &probe.expression, probe.location.line, owner, index)
+        .map(|(_, reason)| reason)
+}
+
+/// #20231: the same reading for a whole-repo predicate seam, which has no
+/// old operator. `line_text` is the seam's source line and `comparison` its
+/// expression; the answer is the guard list (`` `member = false` ``) when
+/// every call of the owner is read in full and none holds the guards on the
+/// boundary value.
+pub(in crate::analysis) fn seam_boundary_no_call_decides(
+    line_text: &str,
+    comparison: &str,
+    line: usize,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<String> {
+    let predicate = line_text.trim().strip_prefix("if ")?.strip_suffix('{')?;
+    let disjunction = parse(predicate.trim())?;
+    let squash = |text: &str| text.split_whitespace().collect::<String>();
+    let own = format!(
+        "{}{}{}",
+        disjunction.left, disjunction.operator, disjunction.right
+    );
+    if squash(comparison) != own {
+        return None;
+    }
+    no_call_decides(&disjunction, predicate, line, owner, index).map(|(guards, _)| guards)
+}
+
+/// The guard list and the full reason when every call of `owner` is read in
+/// full and none makes the comparison of `new` decide at its boundary.
+fn no_call_decides(
+    new: &Disjunction,
+    expression: &str,
+    line: usize,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<(String, String)> {
     let parameters = super::activation::function_parameters(owner);
     let (compared, boundary) = new.compared(&parameters)?;
     let boundary_value = decimal(boundary)?;
@@ -157,7 +195,7 @@ pub(in crate::analysis) fn boundary_no_call_decides(
                 .map(|at| (at, *negated))
         })
         .collect::<Option<Vec<_>>>()?;
-    if !owner_reads_callers_values(probe, owner, index, &new, compared) {
+    if !owner_reads_callers_values(expression, line, owner, index, new, compared) {
         return None;
     }
     let mut definitions = 0usize;
@@ -242,10 +280,11 @@ pub(in crate::analysis) fn boundary_no_call_decides(
         .map(|(name, negated)| format!("`{name} = {negated}`"))
         .collect::<Vec<_>>()
         .join(" and ");
-    Some(format!(
+    let reason = format!(
         "the changed boundary `{} {} {}` decides the result only when {others}, and no call of `{}` with {others} passes `{compared}` at the boundary value `{boundary}`, so ripr cannot tell whether a test reaches it",
         new.left, new.operator, new.right, owner.name
-    ))
+    );
+    Some((others, reason))
 }
 
 /// One whole `use` statement on its line (`use app::{cut, other};`), with
@@ -347,7 +386,8 @@ fn attribute_path(source: &str) -> bool {
 /// decision, in a function without `self` whose body does not mention the
 /// condition's parameters before that line.
 fn owner_reads_callers_values(
-    probe: &Probe,
+    expression: &str,
+    line: usize,
     owner: &FunctionSummary,
     index: &RustIndex,
     disjunction: &Disjunction,
@@ -357,14 +397,13 @@ fn owner_reads_callers_values(
         return false;
     };
     let source: &str = &file.data().source;
-    let line = probe.location.line;
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     let opens_the_condition = source
         .lines()
         .nth(line.saturating_sub(1))
         .and_then(|text| text.trim().strip_prefix("if "))
         .and_then(|text| text.strip_suffix('{'))
-        .is_some_and(|text| squash(text) == squash(&probe.expression));
+        .is_some_and(|text| squash(text) == squash(expression));
     if !opens_the_condition || line <= owner.start_line {
         return false;
     }

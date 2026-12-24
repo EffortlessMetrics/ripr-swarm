@@ -5226,8 +5226,20 @@ fn guarded_boundary_unheld(
     let line = seam.display_line();
     let source = index.files().get(&owner_fn.file)?;
     let line_text = source.data().source.lines().nth(line.checked_sub(1)?)?;
-    let (guards, rebound) =
-        predicate_line_bool_guards(line_text, seam.expression(), owner_fn, line)?;
+    let Some((guards, rebound)) =
+        predicate_line_bool_guards(line_text, seam.expression(), owner_fn, line)
+    else {
+        // #20231: a comparison joined by `||` to bool parameters is on its
+        // boundary only for a call that makes every other operand false.
+        // Read under the same whole-workspace conditions as `check`.
+        return super::classify::seam_boundary_no_call_decides(
+            line_text,
+            seam.expression(),
+            line,
+            owner_fn,
+            index,
+        );
+    };
     let describe = guards
         .iter()
         .map(|(guard, value)| format!("`{guard} = {value}`"))

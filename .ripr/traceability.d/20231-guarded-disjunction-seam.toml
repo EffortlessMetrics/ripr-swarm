@@ -1,0 +1,9 @@
+# Registers the #20231 seam-side disjunction guard test under RIPR-SPEC-0001.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/guarded_disjunction_seam.rs::a_boundary_row_another_operand_decides_does_not_grip_the_seam",
+  "crates/ripr/tests/guarded_disjunction_seam.rs::a_boundary_row_the_comparison_decides_keeps_its_grip",
+  "crates/ripr/tests/guarded_disjunction_seam.rs::a_condition_the_rule_cannot_read_keeps_its_seam_reading",
+  "crates/ripr/tests/guarded_disjunction_seam.rs::the_shared_fixture_seam_is_not_gripped",
+]
