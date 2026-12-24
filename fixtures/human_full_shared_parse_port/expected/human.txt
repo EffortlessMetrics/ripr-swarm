@@ -6,6 +6,18 @@ Summary: 7 changed behaviors checked on 2 candidate lines: 0 appear noticed by t
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 7 changed behavior(s) checked, 7 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Start here:
   State: a test gap to inspect or repair
@@ -24,7 +36,6 @@ Start here:
     result where it is still observable or test the arm separately. If no related input selects the
     arm, add one and assert the exact value the arm produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach parse_port: parses_valid_port
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full
@@ -36,18 +47,6 @@ Next: drill into the top finding:
   no repair start offered: ripr found 8 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/human_full_shared_parse_port/input --at src/lib.rs:3 --kind match_arm
-  Evidence terms:
-    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
-      propagation = changed effect reaches output; observation = related test/assertion evidence;
-      assertion = a test assertion tells intended from wrong behavior
-    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
-      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
-    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
-      both can rest on a test link ripr could not confirm; the reach stage says which;
-      no test path = no test path found; unclear = analysis limited, not a verdict;
-      found = listed for review; suppressed by your settings = hidden by your suppression policy;
-      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Hidden:
   6 finding(s) omitted: 4 lower-priority, 2 base-side evidence (not candidate edit targets).
@@ -55,7 +54,7 @@ Hidden:
     - ./src/lib.rs:3 (weak, lower-priority candidate); kind: predicate; reason: Missing check value: p == 0
     - ./src/lib.rs:3 (weak, lower-priority candidate); kind: return_value; reason: No assertion was tied to the changed value
     - ./src/lib.rs (old line 3) (weak, base-side); kind: return_value; reason: same as above
-    - ./src/lib.rs:4 (weak, lower-priority candidate); kind: error_path; reason: No exact error variant discriminator was detected
+    - ./src/lib.rs:4 (weak, lower-priority candidate); kind: error_path; reason: No assertion on the exact error variant was detected
     - ./src/lib.rs:4 (weak, lower-priority candidate); kind: match_arm; reason: Arm selection not established: the changed match arm's input is computed inside the owner, so ripr cannot tell which arm a test's inputs select. A related test already asserts an…
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
