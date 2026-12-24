@@ -61,6 +61,7 @@ mod std_trait_rival;
 mod trait_receiver;
 pub(in crate::analysis::classify) mod tuple_receiver;
 mod typed_dependency_receiver;
+mod unwrapped_constructor;
 pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
@@ -8317,6 +8318,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             });
         }
         index.is_some_and(|index| {
+            // `Ty::ctor(..).unwrap()`: the declared `Option<Self>` or
+            // `Result<Self, _>` types the receiver, when the test file binds
+            // `Ty` to nothing else.
+            if let Some(ty) = ty.strip_prefix(unwrapped_constructor::REQUEST_PREFIX) {
+                return !root_rebinding::file_respells_type(index, &test.file, ty, test)
+                    && unwrapped_constructor::returns_wrapped_own_type(index, ty, name, owner);
+            }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
                     && free_fn_returns_tuple_element(index, name, impl_type, element);
@@ -9275,6 +9283,24 @@ fn literal_receiver_type(literal: &ast::Literal) -> Option<String> {
     }
 }
 
+/// Whether `expression` unwraps a constructor of `impl_type` whose declared
+/// return type yields that type.
+fn unwrapped_constructor_names_type(
+    expression: &ast::Expr,
+    call: &SyntaxNode,
+    impl_type: &str,
+    factory: &dyn Fn(&str, &str) -> bool,
+) -> bool {
+    unwrapped_constructor::unwrapped_constructor_call(expression).is_some_and(|(ty, name)| {
+        ty == impl_type
+            && !enclosing_fn_rebinds_type_name(call, impl_type)
+            && factory(
+                &format!("{}{ty}", unwrapped_constructor::REQUEST_PREFIX),
+                &name,
+            )
+    })
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
@@ -9332,16 +9358,20 @@ fn scoped_receiver_names_type(
             return param_typing.2 && literal_receiver_type(literal).as_deref() == Some(impl_type);
         }
         ast::Expr::MethodCallExpr(method_call) => {
-            return method_return_initializer_names_type(
-                method_call,
-                call,
-                impl_type,
-                unit_struct,
-                unit_variant,
-                factory,
-                param_typing,
-                method_return,
-            );
+            return unwrapped_constructor_names_type(&receiver, call, impl_type, factory)
+                || method_return_initializer_names_type(
+                    method_call,
+                    call,
+                    impl_type,
+                    unit_struct,
+                    unit_variant,
+                    factory,
+                    param_typing,
+                    method_return,
+                );
+        }
+        ast::Expr::TryExpr(_) => {
+            return unwrapped_constructor_names_type(&receiver, call, impl_type, factory);
         }
         ast::Expr::CallExpr(_) | ast::Expr::RecordExpr(_) => {}
         _ => return false,
@@ -11000,6 +11030,14 @@ fn visible_receiver_binding_names_type(
                         && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
                 return binding.initializer().is_some_and(|initializer| {
+                    if unwrapped_constructor_names_type(&initializer, call, impl_type, factory) {
+                        return !unwrapped_constructor::reassigned_between(
+                            list.syntax(),
+                            binding.syntax(),
+                            call,
+                            name,
+                        );
+                    }
                     if let ast::Expr::MethodCallExpr(method_call) = &initializer
                         && method_return_initializer_names_type(
                             method_call,
