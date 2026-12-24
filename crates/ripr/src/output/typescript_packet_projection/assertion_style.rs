@@ -132,6 +132,45 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
     }
 }
 
+/// Whether the related assertion waits for a rejected promise
+/// (`t.throwsAsync(..)`, `assert.rejects(..)`, `expect(p).rejects..`).
+///
+/// A synchronous throw check on such a call always fails: the call returns a
+/// promise and throws nothing.
+pub(super) fn is_rejection_assertion(text: &str) -> bool {
+    let text = text.trim_start();
+    let text = text.strip_prefix("await ").map_or(text, str::trim_start);
+    ["t.throwsAsync(", "assert.rejects(", "t.assert.rejects("]
+        .iter()
+        .any(|call| text.starts_with(call))
+        || (text.starts_with("expect(") && text.contains(").rejects."))
+}
+
+/// `shape` respelled for `style` in a test that waits for a rejection.
+/// Always awaited, because a rejection nobody waits for checks nothing. Only a
+/// throw shape changes; chai has no rejection form of its own and keeps the
+/// synchronous one.
+pub(super) fn respell_rejection(shape: &str, style: AssertionStyle) -> String {
+    let spelled = respell(shape, style);
+    let Some((value, Matcher::ToThrow, argument)) = matcher_parts(shape) else {
+        return spelled;
+    };
+    let renamed = match style {
+        AssertionStyle::NodeAssert => Some(("assert.throws(", "assert.rejects(")),
+        AssertionStyle::NodeTestContext => Some(("t.assert.throws(", "t.assert.rejects(")),
+        AssertionStyle::Ava => Some(("t.throws(", "t.throwsAsync(")),
+        AssertionStyle::Matcher => None,
+        AssertionStyle::Chai => return spelled,
+    };
+    renamed
+        .and_then(|(sync, waiting)| {
+            let rest = spelled.strip_prefix(sync)?;
+            Some(format!("await {waiting}{rest}"))
+        })
+        // The matcher's own spelling, or an argument `respell` left in it.
+        .unwrap_or_else(|| format!("await expect({value}).rejects.toThrow({argument})"))
+}
+
 /// The placeholder ripr writes where the reader fills in the expected value.
 const EXPECTED_PLACEHOLDER: &str = "expected";
 

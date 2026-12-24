@@ -2,7 +2,7 @@
 //! assertion style (#17346).
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
-use super::{respell, style_of_assertion};
+use super::{is_rejection_assertion, respell, respell_rejection, style_of_assertion};
 
 #[test]
 fn node_assert_spells_the_value_and_throw_shapes() {
@@ -222,5 +222,68 @@ fn the_expected_placeholder_is_spelled_in_the_tests_own_style() {
         (Chai, "expect(() => parse(-1)).to.throw(expected)"),
     ] {
         assert_eq!(respell(shape, style), spelled);
+    }
+}
+
+#[test]
+fn a_rejection_test_gets_the_form_that_waits_for_the_promise() {
+    let shape = "expect(parse(-1)).toThrow(TypeError)";
+    for (style, spelled) in [
+        (
+            Ava,
+            "await t.throwsAsync(() => parse(-1), { instanceOf: TypeError })",
+        ),
+        (
+            NodeAssert,
+            "await assert.rejects(() => parse(-1), TypeError)",
+        ),
+        (
+            NodeTestContext,
+            "await t.assert.rejects(() => parse(-1), TypeError)",
+        ),
+        (
+            Matcher,
+            "await expect(parse(-1)).rejects.toThrow(TypeError)",
+        ),
+        (Chai, "expect(() => parse(-1)).to.throw(TypeError)"),
+    ] {
+        assert_eq!(respell_rejection(shape, style), spelled);
+    }
+    assert_eq!(
+        respell_rejection("expect(async () => parse(-1)).toThrow()", Ava),
+        "await t.throwsAsync(async () => parse(-1))"
+    );
+    // An argument AVA cannot spell keeps the matcher, still waiting.
+    assert_eq!(
+        respell_rejection("expect(parse(-1)).toThrow('neg')", Ava),
+        "await expect(parse(-1)).rejects.toThrow('neg')"
+    );
+    // Only a throw shape waits for a rejection.
+    assert_eq!(
+        respell_rejection("expect(f(1)).toBe(expected)", Ava),
+        "t.is(f(1), expected)"
+    );
+}
+
+#[test]
+fn only_a_rejection_assertion_waits() {
+    for waited in [
+        "t.throwsAsync(...)",
+        "await t.throwsAsync(() => parse(-1), { message: \"neg\" })",
+        "assert.rejects(...)",
+        "await t.assert.rejects(parse(-1))",
+        "expect(...).rejects.toBe(...)",
+        "await expect(...).rejects.toThrow(\"neg\")",
+    ] {
+        assert!(is_rejection_assertion(waited), "{waited}");
+    }
+    for sync in [
+        "t.throws(() => parse(-1))",
+        "t.notThrowsAsync(...)",
+        "assert.throws(() => parse(-1), TypeError)",
+        "expect(...).toThrow()",
+        "await expect(parse(1)).resolves.toBe(1)",
+    ] {
+        assert!(!is_rejection_assertion(sync), "{sync}");
     }
 }

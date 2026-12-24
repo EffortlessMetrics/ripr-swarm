@@ -531,6 +531,20 @@ fn a_pinned_throw_packet_is_spelled_for_the_related_tests_library() -> Result<()
             "expect(() => parse(-1)).toThrow(\"neg\")",
             "expect(() => parse(-1)).toThrow(expected)",
         ),
+        // A promise never throws, so the synchronous form would always fail.
+        // These are the texts the analyzer renders for such assertions.
+        (
+            "t.throwsAsync(...)",
+            "await t.throwsAsync(() => parse(-1), expected)",
+        ),
+        (
+            "assert.rejects(...)",
+            "await assert.rejects(() => parse(-1), expected)",
+        ),
+        (
+            "expect(...).rejects.toBe(...)",
+            "await expect(() => parse(-1)).rejects.toThrow(expected)",
+        ),
     ] {
         let mut finding = bare_throw_finding("throws TypeError matching 'neg'");
         for line in finding.evidence.iter_mut() {

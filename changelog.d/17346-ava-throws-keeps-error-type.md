@@ -10,3 +10,9 @@
   at run time (`'a' + b`, a variable, an all-capitals constant) also keeps the
   original shape, because `assert.throws` reads a string there as its failure
   message (#17346).
+- A TypeScript repair suggestion for a test that waits for a rejection now
+  waits too: `await t.throwsAsync(...)` for AVA, `await assert.rejects(...)`
+  for `node:assert`. It used to print the synchronous form, which always fails
+  on a promise. A Jest or Vitest `.rejects` equality check gets
+  `await expect(...).rejects.toThrow(...)`; a bare `.rejects.toThrow()` still
+  gets the synchronous form (#17346).
