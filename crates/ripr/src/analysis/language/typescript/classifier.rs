@@ -12373,7 +12373,7 @@ fn classify_resolved_owner_once(
     // #19531: the generic "strong oracle, cannot tie it" limitation, kept only
     // when no change-specific limitation named a concrete reason.
     let mut generic_boundary_limitation: Option<String> = None;
-    let (class, reach_state, observe_state, discriminate_state, missing) = if related.is_empty()
+    let (class, mut reach_state, observe_state, discriminate_state, missing) = if related.is_empty()
         && is_private_member_owner(owner)
     {
         // #10440: a `#private` member cannot be named by a test, so an empty
@@ -13093,6 +13093,38 @@ fn classify_resolved_owner_once(
             });
         }
     }
+    // Enhanced registration establishes a test identity, not an execution
+    // witness. Its empty assertion set cannot lend credit to this ladder;
+    // retain an independent ordinary witness, otherwise disclose the limit.
+    // Keep every unrelated static limit, especially mocks and dynamic dispatch.
+    let effect_import_limit = static_limit.as_ref().is_some_and(|limit| {
+        limit.kind == StaticLimitKind::MissingImportGraph
+            && imported_symbol_call(line_text.trim(), &owner.imports).is_some_and(|import| {
+                import.source == "effect" || import.source.starts_with("effect/")
+            })
+    });
+    let effect_evidence = if !matches!(verdict.class, ExposureClass::Exposed)
+        && (static_limit.is_none() || effect_import_limit)
+    {
+        super::effect_evidence::assess(owner, related_candidates, alias_map, workspace_root)
+    } else {
+        None
+    };
+    if let Some(effect) = &effect_evidence {
+        if effect_import_limit {
+            static_limit = None;
+        }
+        verdict.class = effect.class.clone();
+        reach_state = effect.reach.clone();
+        verdict.observe_state = effect.observe.clone();
+        verdict.discriminate_state = effect.discriminate.clone();
+        verdict.missing = vec![effect.summary.clone()];
+        infection = Some(TsInfectionVerdict {
+            state: effect.infect.clone(),
+            shape: "effect_program",
+            summary: effect.summary.clone(),
+        });
+    }
     // #17065: after `default_applied` infection, promote to `exposed` when
     // value-aware evaluation shows the exact assertion tracks the old vs new
     // default on every omitting call read here.
@@ -13152,6 +13184,7 @@ fn classify_resolved_owner_once(
     } = verdict;
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
+        && effect_evidence.is_none()
         && !alias_gap_unknown
         && !ladder_unresolved_unknown
         && !ladder_entry_unknown
@@ -13225,6 +13258,7 @@ fn classify_resolved_owner_once(
     // an input that cannot tell the versions apart, so no target shape is
     // named and the repair packet stays withheld.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
+        && effect_evidence.is_none()
         && !recursive_boundary_unresolved
         && has_owner_call_evidence
         && static_limit.is_none()
@@ -13383,7 +13417,9 @@ fn classify_resolved_owner_once(
         }
     }
     let related_count = related.len();
-    let reach_summary = if named_object_site.is_some() {
+    let reach_summary = if let Some(effect) = &effect_evidence {
+        effect.summary.clone()
+    } else if named_object_site.is_some() {
         format!(
             "{} named-object reference(s) in test registrations point to `{}`. The analyzer linked {} indexed test title(s).",
             context.named_object_sites.len(),
@@ -13451,15 +13487,21 @@ fn classify_resolved_owner_once(
                 "TypeScript preview adapter does not yet model infection.",
             ),
         };
-        let propagate = StageEvidence::new(
-            StageState::Unknown,
-            Confidence::Low,
-            "TypeScript preview adapter does not yet model propagation.",
+        let propagate = effect_evidence.as_ref().map_or_else(
+            || {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    "TypeScript preview adapter does not yet model propagation.",
+                )
+            },
+            |effect| StageEvidence::new(effect.propagate.clone(), Confidence::Low, &effect.summary),
         );
         (infect, propagate)
     };
-    let observe_summary = if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank()
-    {
+    let observe_summary = if let Some(effect) = &effect_evidence {
+        effect.summary.clone()
+    } else if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() {
         "An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value."
             .to_string()
     } else {
@@ -13473,7 +13515,9 @@ fn classify_resolved_owner_once(
     // #19531: set only by the two strong-but-untied readings below whose
     // misses track the `exposed` rate on the Stryker corpus.
     let mut untied_strong_oracle: Option<&'static str> = None;
-    let discriminate_summary = if let Some(witness) = &loop_count_credit {
+    let discriminate_summary = if let Some(effect) = &effect_evidence {
+        effect.summary.clone()
+    } else if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
             witness.test_name, witness.before, witness.after, witness.input
@@ -13593,7 +13637,9 @@ fn classify_resolved_owner_once(
     let discriminate =
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
 
-    let recommended = if let Some(limit) = &static_limit {
+    let recommended = if let Some(effect) = &effect_evidence {
+        effect.recommendation.clone()
+    } else if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
         // import graph support"), which a user cannot do; the next step is
         // the limit's user-facing guidance from its shared owner, which says
@@ -13806,6 +13852,7 @@ fn classify_resolved_owner_once(
     // assertion with its input. Their indices follow the same candidate order
     // as the public rows. An assertion-site reference alone cannot do this.
     if related.len() > 1
+        && effect_evidence.is_none()
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
         && let Some(index) = predicate_activations
@@ -13926,6 +13973,9 @@ fn classify_resolved_owner_once(
     if let Some(limit) = &static_limit {
         evidence.extend(limit.evidence.iter().cloned());
     }
+    if let Some(effect) = &effect_evidence {
+        evidence.extend(effect.evidence.iter().cloned());
+    }
     // Emit additive named limitation evidence lines (RIPR-SPEC-0085 §PR4/PR6).
     // These lines are ADDITIVE — they do not change any existing field value.
     // `alias_gap` fires on the always-on alias-gap disclosure
@@ -14041,7 +14091,12 @@ fn classify_resolved_owner_once(
             observed_values: Vec::new(),
             missing_discriminators,
         },
-        stop_reasons: if named_member_reach_unknown {
+        stop_reasons: if effect_evidence
+            .as_ref()
+            .is_some_and(|effect| effect.execution == "unresolved")
+        {
+            vec![StopReason::GapEvidenceUnresolved]
+        } else if named_member_reach_unknown {
             vec![StopReason::TransitiveReachUnresolved]
         } else if infection_unknown_class {
             vec![StopReason::InfectionEvidenceUnknown]

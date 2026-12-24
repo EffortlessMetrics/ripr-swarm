@@ -205,6 +205,18 @@ pub(crate) struct TypeScriptBarrelReach {
     pub(crate) module: String,
 }
 
+/// Execution supplied by an import-resolved Effect test registration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum TypeScriptEffectTestExecution {
+    #[default]
+    Ordinary,
+    Effect,
+    /// `scoped` / `scopedLive` execute the returned Effect only in the v3 adapter.
+    LegacyScoped,
+    /// Known registration whose callback, verdict or Layer setup is not established.
+    Unresolved,
+}
+
 /// One syntactic `vi.mock` / `jest.mock` registration discovered in a file.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TypeScriptMockRegistration {
@@ -287,6 +299,10 @@ impl<'de> serde::Deserialize<'de> for TypeScriptMockRegistration {
 /// nested `describe(...)` blocks.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TypeScriptTest {
+    /// Whether the imported test harness runs the Effect returned by its callback.
+    /// Ordinary Vitest callbacks do not execute returned Effect values.
+    #[serde(default)]
+    pub(crate) effect_execution: TypeScriptEffectTestExecution,
     /// Qualified display name. Nested `describe(...)` names are joined with the
     /// local `test(...)` / `it(...)` name so user surfaces can show context.
     pub(crate) name: String,
