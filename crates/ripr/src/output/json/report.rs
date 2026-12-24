@@ -695,7 +695,12 @@ pub(crate) fn render_with_config(
                 why_owned = adv.unaudited_why(&output.language_runs);
                 &why_owned
             };
-            field(&mut out, 3, "why", why, false);
+            let nested =
+                crate::output::nested_python_preview::disclosure_from_advisory(adv, &output.root);
+            field(&mut out, 3, "why", why, nested.is_some());
+            if let Some(disclosure) = nested {
+                push_nested_python_preview_fields(&mut out, &disclosure);
+            }
             out.push_str("    }");
             if idx + 1 != advisories.len() {
                 out.push(',');
@@ -2013,6 +2018,33 @@ pub(super) fn related_test_json(
         }
     }
     out.push_str(&format!("{sp}}}"));
+}
+
+fn push_nested_python_preview_fields(
+    out: &mut String,
+    disclosure: &crate::output::nested_python_preview::NestedPythonDisclosure,
+) {
+    let has_changes = !disclosure.packages_with_changes.is_empty();
+    let has_suggested = disclosure.suggested_check_root.is_some();
+    array_field(
+        out,
+        3,
+        "nested_packages",
+        &disclosure.packages,
+        has_changes || has_suggested,
+    );
+    if has_changes {
+        array_field(
+            out,
+            3,
+            "nested_packages_with_changes",
+            &disclosure.packages_with_changes,
+            has_suggested,
+        );
+    }
+    if let Some(root) = disclosure.suggested_check_root.as_ref() {
+        field(out, 3, "suggested_check_root", root, false);
+    }
 }
 
 #[cfg(test)]

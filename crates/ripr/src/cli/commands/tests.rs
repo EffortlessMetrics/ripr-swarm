@@ -4178,7 +4178,7 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
     assert!(existing_comments.contains("gh api --paginate --slurp"));
     assert!(existing_comments.contains("pulls/$PR_NUMBER/comments"));
     // The command's default output is the file the packet's plan reads.
-    assert!(include_str!("pr_comments_github.rs").contains(
+    assert!(include_str!("pr/comments_github.rs").contains(
         "const DEFAULT_EXISTING_OUT: &str = \"target/ripr/review/existing-comments.json\";"
     ));
     // The capture runs before the guidance exists, so it cannot wait on it.

@@ -24,8 +24,8 @@ pub(crate) use slice_table::{
 
 use super::parse_clean_source_file;
 use super::ra::{
-    LineIndex, expect_test_receiver, is_expect_test_comparison, slice_macro_call_text, slice_text,
-    std_macro_root_is_unrebound,
+    LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
+    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -349,7 +349,11 @@ impl OwnerPinAssertions {
             && let Some(verdict) = tolerance.assertions.get(&tolerance_key)
         {
             if let Some(refusal) = &tolerance.refusal {
-                return Some(refusal.clone());
+                return Some(unsettled_binding(
+                    refusal,
+                    &tolerance.macros,
+                    ambiguous_macros,
+                ));
             }
             if facts.body != BodyFingerprint::of(body) {
                 return Some(AssertionContextRefusal::StaleSource);
@@ -364,7 +368,7 @@ impl OwnerPinAssertions {
                 && facts.comparison_clean
                 && matches!(refusal, AssertionContextRefusal::MacroOperandExit(_)))
         {
-            return Some(refusal.clone());
+            return Some(unsettled_binding(refusal, &facts.macros, ambiguous_macros));
         }
         let fingerprint = BodyFingerprint::of(body);
         let aliased = facts
@@ -2657,6 +2661,26 @@ fn json_root_may_be_rebound(node: &SyntaxNode) -> bool {
     json_namespace_rebound(node) || item_macro_names_root(node, &["serde_json"])
 }
 
+/// #20115: an always-failing statement is read from the macro names as
+/// spelled, so it stands only while every assertion macro the function uses
+/// is bound as written. When one of them may be rebound, the binding is the
+/// refusal: the statement may not fail at all under the other macro.
+fn unsettled_binding(
+    refusal: &AssertionContextRefusal,
+    used: &BTreeSet<String>,
+    ambiguous: &BTreeSet<String>,
+) -> AssertionContextRefusal {
+    match refusal {
+        AssertionContextRefusal::AlwaysFailingStatement(_) => {
+            used.intersection(ambiguous).next().map_or_else(
+                || refusal.clone(),
+                |name| AssertionContextRefusal::MacroBinding(name.clone()),
+            )
+        }
+        _ => refusal.clone(),
+    }
+}
+
 /// The crates whose export under `name` is a drop-in for the trusted macro.
 fn drop_in_crates(name: &str) -> &'static [&'static str] {
     match name {
@@ -4941,7 +4965,7 @@ pub(crate) fn debug_assert_eq_calls(source: &str) -> Vec<(usize, String)> {
 }
 
 pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, false, None)
+    owner_pin_assertions_with_matches(source, trusted, false, None, false)
 }
 
 /// [`owner_pin_assertions`] for a test file whose package enables
@@ -4960,7 +4984,7 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features)
+    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
 }
 
 fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -> bool {
@@ -5003,17 +5027,40 @@ fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -
             == BTreeSet::from(["assert", "matches"])
 }
 
+/// `whole_file` says `source` is a test file's text, with the tests its own
+/// macros write expanded in place: the only reading whose consumer proves a
+/// crate-qualified drop-in assertion against the file's bindings and the
+/// crate's manifests (#19683). A lone macro expansion, a property block or a
+/// doc example shows none of the file's imports, so a qualified drop-in stays
+/// refused there.
 fn owner_pin_assertions_with_matches(
     source: &str,
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    whole_file: bool,
 ) -> OwnerPinAssertions {
     let mut result = OwnerPinAssertions::default();
     let Some(parse) = parse_clean_source_file(source) else {
         return result;
     };
     result.parsed = true;
+    // A macro body is tokens, not calls: a drop-in path it writes is in no
+    // call list the consumer proves, and its expansion may land in a test
+    // body, so a file whose macro definitions name a drop-in crate admits
+    // no qualified drop-in at all.
+    let drop_ins = whole_file
+        && !parse.tree().syntax().descendants().any(|node| {
+            matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF)
+                && node.descendants_with_tokens().any(|token| {
+                    token.kind() == SyntaxKind::IDENT
+                        && token.as_token().is_some_and(|token| {
+                            let name = token.text();
+                            DROP_IN_ASSERTION_CRATES
+                                .contains(&name.strip_prefix("r#").unwrap_or(name))
+                        })
+                })
+        });
     let _extern_crate_scan = ExternCrateScan::enter();
     let _module_scan = scan_memo::ModuleScan::enter(
         super::native_host_items::is_native_host_test_build(default_features),
@@ -5132,7 +5179,10 @@ fn owner_pin_assertions_with_matches(
                 &empty_macros,
                 &json_uses,
                 LITERAL_NESTED_EXPANSIONS,
-                matches_context,
+                QualifiedPaths {
+                    matches: matches_context,
+                    drop_ins,
+                },
                 operand_try,
             ) {
                 if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
@@ -5195,7 +5245,10 @@ fn owner_pin_assertions_with_matches(
                     &empty_macros,
                     &json_uses,
                     &[COMPARISON_NESTED_MACROS, LITERAL_NESTED_EXPANSIONS].concat(),
-                    false,
+                    QualifiedPaths {
+                        matches: false,
+                        drop_ins,
+                    },
                     operand_try,
                 )
                 .is_none()
@@ -5233,6 +5286,16 @@ fn owner_pin_assertions_with_matches(
                                 ))
                             }),
                         refusal: Some(refusal.clone()),
+                        // #20115: the always-failing reading yields to a
+                        // macro that may be rebound, so it keeps the names.
+                        macros: if matches!(
+                            refusal,
+                            AssertionContextRefusal::AlwaysFailingStatement(_)
+                        ) {
+                            invoked_macro_names(function.syntax())
+                        } else {
+                            BTreeSet::new()
+                        },
                         tolerance,
                         ..FunctionAssertions::default()
                     },
@@ -8047,45 +8110,48 @@ pub(crate) fn unestablished_cfg_gates_of_fn(
     name: &str,
     line: usize,
 ) -> Option<BTreeSet<String>> {
-    // Classification asks this of the test's and the owner's file for every
-    // gated refusal, each time re-parsing the whole file (#13754). The answer
-    // is a pure function of the text, the name and the line, so a run scope
-    // computes each query once.
-    super::run_memo::memoize_with(
-        super::run_memo::Product::CfgGatesOfFn,
-        line,
-        name,
-        source,
-        || unestablished_cfg_gates_of_fn_uncached(source, name, line),
-    )
+    // Classification asks this for every refused test of a file and for the
+    // owner, so one parse answers for every function of the text: a file with
+    // a thousand related tests is not parsed a thousand times (#19968).
+    super::run_memo::memoize(super::run_memo::Product::CfgGatesOfFn, 0, source, || {
+        std::rc::Rc::new(cfg_gates_by_fn(source))
+    })
+    .get(name)?
+    .get(&line)?
+    .clone()
 }
 
-fn unestablished_cfg_gates_of_fn_uncached(
-    source: &str,
-    name: &str,
-    line: usize,
-) -> Option<BTreeSet<String>> {
+/// [`unestablished_cfg_gates_of_fn`] of every function in `source`, by name
+/// and `fn` line. Two functions of one name on one line read `None`: neither
+/// is found uniquely. A text that does not parse cleanly holds no function.
+fn cfg_gates_by_fn(source: &str) -> BTreeMap<String, BTreeMap<usize, Option<BTreeSet<String>>>> {
     #[cfg(test)]
     CFG_GATES_OF_FN_PARSES.with(|count| count.set(count.get() + 1));
-    let parse = parse_clean_source_file(source)?;
+    let mut by_fn: BTreeMap<String, BTreeMap<usize, Option<BTreeSet<String>>>> = BTreeMap::new();
+    let Some(parse) = parse_clean_source_file(source) else {
+        return by_fn;
+    };
     let lines = LineIndex::new(source);
-    let mut found = parse
+    for function in parse
         .tree()
         .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
-        .filter(|function| {
-            function
-                .name()
-                .is_some_and(|fn_name| fn_name.text() == name)
-                && function
-                    .fn_token()
-                    .is_some_and(|token| lines.line(token.text_range().start()) == line)
-        });
-    let function = found.next()?;
-    if found.next().is_some() {
-        return None;
+    {
+        let (Some(name), Some(token)) = (function.name(), function.fn_token()) else {
+            continue;
+        };
+        by_fn
+            .entry(name.text().to_string())
+            .or_default()
+            .entry(lines.line(token.text_range().start()))
+            .and_modify(|gates| *gates = None)
+            .or_insert_with(|| unestablished_cfg_gates_around(&function));
     }
+    by_fn
+}
+
+fn unestablished_cfg_gates_around(function: &ast::Fn) -> Option<BTreeSet<String>> {
     let mut gates = BTreeSet::new();
     for node in function.syntax().ancestors() {
         for attr in node.children().filter_map(ast::Attr::cast) {
@@ -9598,9 +9664,25 @@ fn has_escape(
         empty,
         json_uses,
         &[],
-        qualified_matches,
+        QualifiedPaths {
+            matches: qualified_matches,
+            drop_ins: false,
+        },
         OperandTry::MayLeave,
     )
+}
+
+/// Which qualified macro paths an escape scan reads as admitted.
+#[derive(Clone, Copy)]
+struct QualifiedPaths {
+    /// `std::matches!` / `core::matches!` inside a trusted macro's operands.
+    matches: bool,
+    /// A crate-qualified drop-in assertion (`pretty_assertions::assert_eq!`,
+    /// #19683) whose root the file leaves unrebound. Only the assertion
+    /// context scan sets this: its consumer proves every such call in the
+    /// file against the crate's manifests before any credit, as it does for
+    /// `std::assert_eq!`.
+    drop_ins: bool,
 }
 
 /// How a `?` in a trusted macro's operands may leave the scanned body.
@@ -9642,9 +9724,10 @@ fn has_escape_among(
     empty: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     plain_nested: &[&str],
-    qualified_matches: bool,
+    qualified: QualifiedPaths,
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
+    let qualified_matches = qualified.matches;
     body.descendants().find_map(|node| {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
@@ -9658,7 +9741,8 @@ fn has_escape_among(
                 .unwrap_or_default();
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
-                && !is_standard_qualified_macro(&path, &call, trusted))
+                && !is_standard_qualified_macro(&path, &call, trusted)
+                && !(qualified.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
                     && (!json_visible
                         || !call
@@ -10061,6 +10145,11 @@ fn names_candidate_assertion(path: &str) -> bool {
     let unrooted = path.strip_prefix("::").unwrap_or(&path);
     match unrooted.split_once("::") {
         Some(("std" | "core", leaf)) => STANDARD_ASSERTIONS.contains(&leaf),
+        // #19683: the drop-in crate's own `assert_eq!`/`assert_ne!`; the
+        // classify side checks its manifest for every such call in the file.
+        Some((root, leaf)) if DROP_IN_ASSERTION_CRATES.contains(&root) => {
+            matches!(leaf, "assert_eq" | "assert_ne")
+        }
         Some(_) => false,
         None => {
             STANDARD_ASSERTIONS.contains(&unrooted)
@@ -10081,6 +10170,27 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
         .next()
         .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
         && std_macro_root_is_unrebound(&path, call.syntax())
+}
+
+/// `pretty_assertions::assert_eq!` (or `assert_ne!`) under a root nothing in
+/// the file can rebind and with no glob import in the file (#19683). Only
+/// the file is read here: the assertion-context consumer checks that the
+/// crate name resolves to the registry package for every such call in the
+/// file, the same manifest authority a `use pretty_assertions::assert_eq;`
+/// import passes.
+fn is_qualified_drop_in_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
+    let path: String = path.split_whitespace().collect();
+    qualified_drop_in_root(&path).is_some()
+        && drop_in_assertion_leaf(&path).is_some_and(|leaf| trusted.contains(&leaf))
+        && assertion_root_binding_is_unrebound(&path, call.syntax())
+}
+
+/// The root of a path-qualified assertion whose crate exports a drop-in for
+/// the standard macro and needs a manifest check ([`DROP_IN_ASSERTION_CRATES`]:
+/// `pretty_assertions`). `std`/`core` roots have their own proof.
+pub(crate) fn qualified_drop_in_root(path: &str) -> Option<&str> {
+    let (root, _) = path.strip_prefix("::").unwrap_or(path).split_once("::")?;
+    DROP_IN_ASSERTION_CRATES.contains(&root).then_some(root)
 }
 
 /// `Ok` when the invocation runs on every execution of the test body;

@@ -602,11 +602,20 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 /// before `.rs` in a string (`#[path]`, `include!`), which may cross
 /// packages. A textual over-approximation: it only decides which files
 /// skip the walk, so a miss costs a walk and never a verdict.
+///
+/// It also holds the exact files each loaded file's module-tree scan
+/// resolves to (#19984): a name or stem alone no longer spares a file,
+/// because `mod strong;` inside an inline module and a literal
+/// `#[path = "Q/strong.rs"]` both name a different `strong.rs` than the
+/// one beside the declaring file.
 #[derive(Default)]
 struct MentionedModules {
     /// Per package, each declared module name and the files declaring it.
     declared: BTreeMap<Option<PathBuf>, BTreeMap<String, BTreeSet<PathBuf>>>,
     path_stems: BTreeSet<String>,
+    /// Resolved module-tree targets, by normalized target path, with the
+    /// files declaring them.
+    path_targets: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
 }
 
 impl MentionedModules {
@@ -618,15 +627,54 @@ impl MentionedModules {
                 .is_some_and(|names| names.contains_key(name))
     }
 
-    /// Whether a mention that a built file could make spares `name`: a path
-    /// stem, or a `mod name` in a file that is itself a target root or is
-    /// spared the same way. A mention only from files nothing mentions in
-    /// turn (`tests/common/mod.rs` with no `mod common;`, a stray
-    /// `notes/x.rs`) spares nothing (#19651): rustc never loads such a
-    /// declarer, so its `mod` text cannot keep a test file built. A cycle
+    /// Whether a mention that a built file could make spares the file at
+    /// `candidate`: some loaded file's module-tree scan resolves a module
+    /// edge to exactly that file, and the declaring file is itself a target
+    /// root or is spared the same way. A mention only from files nothing
+    /// mentions in turn (`tests/common/mod.rs` with no `mod common;`, a
+    /// stray `notes/x.rs`) spares nothing (#19651): rustc never loads such
+    /// a declarer, so its `mod` text cannot keep a test file built. A cycle
     /// spares nothing; the walk then decides, which costs a parse and never
     /// a verdict.
+    ///
+    /// The match is on the resolved target, not the declared name or the
+    /// literal's stem (#19984): `mod wrapper { #[path = "Q/strong.rs"] mod
+    /// strong; }` in `tests/real.rs` loads `tests/wrapper/Q/strong.rs`, so
+    /// it spares neither `tests/Q/strong.rs` nor an unloaded
+    /// `tests/N/strong.rs` that merely shares the stem.
     fn spared_by_reachable_mention(
+        &self,
+        root: &Path,
+        candidate: &Path,
+        manifests: &mut BTreeMap<PathBuf, bool>,
+        visiting: &mut BTreeSet<(Option<PathBuf>, String)>,
+    ) -> bool {
+        let candidate = PathBuf::from(workspace::normalize_path(candidate));
+        let Some(declarers) = self.path_targets.get(&candidate) else {
+            return false;
+        };
+        declarers.iter().any(|declarer| {
+            let Some(declarer_name) = non_root_module_name(root, declarer, manifests) else {
+                return true;
+            };
+            // Every `mod.rs` shares the stem `mod`, so a `"x/mod.rs"` literal
+            // names no particular declarer; the walk resolves real paths.
+            let stem = declarer.file_stem().and_then(|stem| stem.to_str());
+            stem.is_some_and(|stem| stem != "mod" && self.path_stems.contains(stem))
+                || self.declarer_is_reachable(
+                    root,
+                    &owning_manifest_dir(root, declarer, manifests),
+                    &declarer_name,
+                    manifests,
+                    visiting,
+                )
+        })
+    }
+
+    /// Whether a `mod name` mention of `name` comes from a file that is
+    /// itself a target root or is spared the same way (the #19651
+    /// reachable-declarer recursion, keyed by name as before).
+    fn declarer_is_reachable(
         &self,
         root: &Path,
         package: &Option<PathBuf>,
@@ -647,11 +695,9 @@ impl MentionedModules {
             let Some(declarer_name) = non_root_module_name(root, declarer, manifests) else {
                 return true;
             };
-            // Every `mod.rs` shares the stem `mod`, so a `"x/mod.rs"` literal
-            // names no particular declarer; the walk resolves real paths.
             let stem = declarer.file_stem().and_then(|stem| stem.to_str());
             stem.is_some_and(|stem| stem != "mod" && self.path_stems.contains(stem))
-                || self.spared_by_reachable_mention(
+                || self.declarer_is_reachable(
                     root,
                     &owning_manifest_dir(root, declarer, manifests),
                     &declarer_name,
@@ -774,8 +820,118 @@ fn mentioned_module_names<'a>(
                 .path_stems
                 .insert(String::from_utf8_lossy(&bytes[start..at]).into_owned());
         }
+        // The exact files this file's module edges resolve to (#19984), so
+        // the spare above can compare resolved targets instead of names.
+        let directory = path.parent().unwrap_or_else(|| Path::new(""));
+        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
+        // The directory this file's modules resolve below: its own
+        // directory, plus its stem when it is not a root or `mod.rs`
+        // (#19984; the landed scan carries the inline prefix on the edge,
+        // so the stem is the declaring file's contribution here).
+        let module_dir = match path.file_stem() {
+            Some(stem)
+                if path.file_name().is_some_and(|name| {
+                    name != "mod.rs" && name != "lib.rs" && name != "main.rs"
+                }) =>
+            {
+                directory.join(stem)
+            }
+            _ => directory.to_path_buf(),
+        };
+        let mut targets: Vec<PathBuf> = Vec::new();
+        for edge in &scan.edges {
+            use crate::analysis::syntax::RustModuleTreeEdge;
+            match edge {
+                RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::Include(target) => {
+                    targets.push(normalized_join(directory, target));
+                }
+                RustModuleTreeEdge::BlockPath {
+                    inline,
+                    path: target,
+                }
+                | RustModuleTreeEdge::InlinePath {
+                    inline,
+                    path: target,
+                } => {
+                    let mut base = module_dir.clone();
+                    for part in inline {
+                        base.push(part);
+                    }
+                    targets.push(normalized_join(&base, target));
+                }
+                RustModuleTreeEdge::Default { inline, name } => {
+                    let stem_dir = match path.file_stem() {
+                        Some(stem) if path.file_name().is_some_and(|n| n != "mod.rs") => {
+                            directory.join(stem)
+                        }
+                        _ => directory.to_path_buf(),
+                    };
+                    for base in [directory.to_path_buf(), stem_dir] {
+                        let mut dir = base;
+                        for part in inline {
+                            dir.push(part);
+                        }
+                        targets.push(dir.join(format!("{name}.rs")));
+                        targets.push(dir.join(name).join("mod.rs"));
+                    }
+                }
+                RustModuleTreeEdge::UnresolvedPath {
+                    inline,
+                    name,
+                    candidates,
+                    default_applies,
+                    ..
+                } => {
+                    for candidate in candidates {
+                        targets.push(normalized_join(directory, candidate));
+                    }
+                    if *default_applies {
+                        let mut dir = directory.to_path_buf();
+                        for part in inline {
+                            dir.push(part);
+                        }
+                        targets.push(dir.join(format!("{name}.rs")));
+                        targets.push(dir.join(name).join("mod.rs"));
+                    }
+                }
+            }
+        }
+        for target in targets {
+            mentioned
+                .path_targets
+                .entry(PathBuf::from(workspace::normalize_path(&target)))
+                .or_default()
+                .insert(path.clone());
+        }
     }
     mentioned
+}
+
+/// Lexically joins `target` onto `directory`, resolving `.` and `..`
+/// segments the way a relative `#[path]` resolution does. A `..` that
+/// climbs past the directory's depth is kept, not discarded.
+fn normalized_join(directory: &Path, target: &Path) -> PathBuf {
+    if target.is_absolute() {
+        return target.to_path_buf();
+    }
+    let mut parts: Vec<std::path::Component> = Vec::new();
+    for component in directory.components().chain(target.components()) {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if matches!(parts.last(), Some(std::path::Component::Normal(_))) {
+                    parts.pop();
+                } else if !matches!(
+                    parts.last(),
+                    Some(std::path::Component::RootDir | std::path::Component::Prefix(_))
+                ) {
+                    parts.push(component);
+                }
+            }
+            _ => parts.push(component),
+        }
+    }
+    parts.iter().collect()
 }
 
 /// The outer attributes written directly before the item keyword at `at`,
@@ -989,19 +1145,11 @@ fn may_be_unreached(
     if below_shadowed_main {
         return true;
     }
-    let module_name = match file_name {
+    match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
-        "mod.rs" => parent_name.unwrap_or_default(),
-        _ => file_name.trim_end_matches(".rs"),
-    };
-    let package = owning_manifest_dir(root, path, manifests);
-    !mentioned.spared_by_reachable_mention(
-        root,
-        &package,
-        module_name,
-        manifests,
-        &mut BTreeSet::new(),
-    )
+        _ => {}
+    }
+    !mentioned.spared_by_reachable_mention(root, path, manifests, &mut BTreeSet::new())
 }
 
 /// The `[workspace.package] edition` a target manifest inherits, read
@@ -2290,6 +2438,9 @@ fn apply_probe_and_oracle_limits(
     classify::withhold_mixed_refusal_gap(finding);
     // RIPR-SPEC-0240 runs last so a producer-named limit keeps its finding.
     classify::withhold_unsupported_gap(finding);
+    // #15320: after every other named limit; a match input computed inside the
+    // owner is why a changed arm stays weak beside an exact pin on the owner.
+    probes::apply_rust_computed_arm_input_limit(finding, probe, index, changed);
     // #15237: after every limit and gap decision, so the rewritten row miss
     // never feeds one; it only withdraws a false "has no assertion" claim.
     oracles::name_unread_assertion_macro_rows(finding, index);
@@ -4033,8 +4184,16 @@ impl RustAdapter {
                 Some(threads) => builder.num_threads(threads),
                 None => builder,
             };
-            match builder.build() {
-                Ok(pool) => pool.install(|| {
+            // Each worker keeps one syntax memo for the whole pass. rayon
+            // starts `map_init` afresh for every split of the probe list, so
+            // a scope entered there alone forgets each file's products
+            // between splits and parses them again (#19968).
+            let worker = |thread: rayon::ThreadBuilder| {
+                let _run_memo = crate::analysis::syntax::run_memo::enter();
+                thread.run();
+            };
+            let classified = builder.build_scoped(worker, |pool| {
+                pool.install(|| {
                     // #9211: the first probe to need the workspace macro-site
                     // scan would run it in line on one worker while the rest
                     // sleep on the memo lock. Pay it here, before any probe
@@ -4064,14 +4223,12 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes
-                            .par_iter()
-                            .map_init(crate::analysis::syntax::run_memo::enter, |_, probe| {
-                                classify_one(probe)
-                            })
-                            .collect()
+                        seeded_probes.par_iter().map(classify_one).collect()
                     }
-                }),
+                })
+            });
+            match classified {
+                Ok(classified) => classified,
                 Err(_) => {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
                     seeded_probes.iter().map(classify_one).collect()
@@ -4460,6 +4617,11 @@ impl RustAdapter {
         {
             limitations.push(limitation);
         }
+        limitations.extend(
+            crate::analysis::facts::trybuild_pass::analysis_limitations_from(
+                &index.trybuild_pass_limitations,
+            )?,
+        );
 
         if let Some(scope) = dependent_scope {
             rust_consumed_sources.absorb(scope.into_consumed());

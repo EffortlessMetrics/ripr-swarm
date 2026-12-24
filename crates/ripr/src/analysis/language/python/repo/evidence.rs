@@ -881,7 +881,15 @@ fn build_production_file_evidence(
             continue;
         };
         let (candidates, _) = &owner_relations[index];
-        let item = build_behavior_item(relative, owner, line, &text, candidates, all_tests);
+        let item = build_behavior_item(
+            relative,
+            owner,
+            line,
+            &text,
+            candidates,
+            all_tests,
+            file_owners,
+        );
         if let Some(kind) = item.static_limit {
             limitations.push(PythonRepoLimitation::StaticLimit {
                 file: normalized_path(relative),
@@ -973,6 +981,7 @@ fn build_behavior_item(
     text: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
+    owners: &[PythonOwner],
 ) -> PythonRepoBehaviorItem {
     let (family, delta) = classify_probe_shape(text);
     // Same family-selected assertion identity the classifier uses for this
@@ -1011,6 +1020,11 @@ fn build_behavior_item(
         )
     })
     .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, candidates))
+    .or_else(|| {
+        super::super::static_limits::module_helper_dunder_caller_dispatch_limit(
+            owner, owners, all_tests, candidates,
+        )
+    })
     .map(|limit| limit.kind);
     let canonical_gap = static_limit
         .is_none()

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: rebound export slot names are tracked separately from `commonjs_whole_function`, so `export { price as raw, flat as price }` withholds credit for a test that imports `price` while leaving `raw` paths intact (#19408).
