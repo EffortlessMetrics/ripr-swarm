@@ -269,8 +269,8 @@ report is reported as an unsupported `schema_version`. Gate a pull request with
 `--pr-guidance target/ripr/review/comments.json` (from `ripr review-comments`)
 instead. On a one-line boundary change with a weak test, converting a report
 with `ripr reports gap-ledger` gave the gate nothing to block, and it passed: a
-Rust check report produced no records, a Rust repo-exposure report produced a
-repository-scoped record, and the Python and TypeScript check reports produced
+Rust check report produced no records, a Rust repo-exposure report produced
+only repository-scoped records, and the Python and TypeScript check reports produced
 records that were not gate candidates. The Python and TypeScript findings did
 not gate through `--pr-guidance` either.
 
@@ -371,9 +371,10 @@ The route does not compare parent-directory Cargo configuration, Cargo home,
 `PATH`, `CARGO_*`/`RUSTUP_*` values, the toolchain label or the provider
 metadata from `cargo metadata` (the dependency information Cargo reports for
 this machine). It is withheld (refusal stays) for a workspace
-member outside the checkout, a link leaving the checkout, a root nested under a
-parent `[workspace]` or parent `Cargo.lock` or naming another workspace through
-`package.workspace`, an unreadable in-root Cargo
+member outside the checkout, a link leaving the checkout, a root with no
+`Cargo.lock` of its own below a directory that has one, a root whose
+`Cargo.toml` declares no `[workspace]` below a parent `Cargo.toml` that declares
+one, a root naming another workspace through `package.workspace`, an unreadable in-root Cargo
 configuration, a ledger from an older ripr, or any in-tree difference. Line
 endings are compared as bytes, so a CRLF checkout of the same tree refuses.
 The hashes are 64-bit FNV digests (non-adversarial change detection). The

@@ -3029,8 +3029,9 @@ RIPR_GATE_BASELINE=
 
 `visible-only` writes `target/ripr/reports/gate-decision.{json,md}` and shows
 the gate mode and status in the job summary without making a RIPR finding block
-the PR. Decision counts, labels, calibration inputs and reasons are in
-`gate-decision.md` in the `ripr-reports` artifact. If `RIPR_GATE_BASELINE` is
+the PR. Decision counts and reasons are in `gate-decision.md`, and the labels
+and calibration inputs are in `gate-decision.json`, both in the `ripr-reports`
+artifact. If `RIPR_GATE_BASELINE` is
 also set and the gate decision exists, the workflow writes
 `target/ripr/reports/baseline-debt-delta.{json,md}` as a non-blocking debt
 movement report.
@@ -3120,10 +3121,11 @@ It rejects partially qualified paths such as `C:repo` or `\repo`, whose Windows
 join semantics can replace the selected root. This restriction applies only
 on Windows; colon-containing relative filenames remain valid on other systems.
 
-The job-summary sections described for these packets appear when guidance is
-missing, on non-PR runs, or in `ripr reports ci-summary --root . --full`. On a
-pull request with readable guidance, the default summary lists the report paths
-instead.
+The at-a-glance job-summary sections described for these packets appear when
+guidance is missing, on non-PR runs, or in
+`ripr reports ci-summary --root . --full`. The Markdown reports are named there,
+not inlined; read them in the `ripr-reports` artifact. On a pull request with
+readable guidance, the default summary lists the report paths instead.
 
 Generated CI also projects the first useful action when at least one explicit
 input artifact is already present. It runs `ripr first-action --root .` with
@@ -3190,9 +3192,10 @@ read the grouped packet map, regenerate missing surfaces, and preserve gate
 authority.
 
 For every configured gate mode, the generated workflow behavior is as follows.
-On a pull request with readable guidance, the sections that these steps render
-or append are not in the default job summary; `ripr reports ci-summary --full`
-shows them.
+On a pull request with readable guidance, the sections these steps render are
+not in the default job summary; `ripr reports ci-summary --full` shows the
+at-a-glance sections. Where a step says `append`, the current summary only names
+the report file in the `ripr-reports` artifact.
 
 1. capture active PR labels into `target/ci/labels.json`;
 2. render `target/ripr/review/comments.json` before gate evaluation;

@@ -15159,7 +15159,8 @@ exists, adds optional gate, baseline delta, RIPR Zero, recommendation
 calibration, agent receipt, coverage, label, and history inputs when present,
 and may add a gap decision ledger input when an explicit ledger artifact exists.
 It uploads `pr-evidence-ledger.{json,md}` with the normal report packet and
-appends a PR movement card to the job summary. The report itself must not fail
+names the ledger report in the job summary (the movement card appears in
+`ripr reports ci-summary --full`). The report itself must not fail
 CI, rewrite baselines, post comments, edit source, generate tests, rerun
 analysis, call an LLM, or run mutation testing.
 
@@ -16310,7 +16311,8 @@ acting on the panel.
 
 Generated CI runs the producer only when configured input artifacts exist,
 uploads `pr-review-front-panel.{json,md}` with the normal report packet, and
-appends the Markdown plus compact at-a-glance fields to the job summary. The
+names the panel report in the job summary (the at-a-glance fields appear in
+`ripr reports ci-summary --full`). The
 projection is advisory: `ripr gate evaluate` remains the only configured
 pass/fail authority. See
 [PR review front panel workflow](PR_REVIEW_FRONT_PANEL_WORKFLOW.md) for the

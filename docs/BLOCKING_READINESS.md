@@ -84,9 +84,10 @@ Keep `RIPR_GATE_MODE` unset or use `visible-only` when any of these are true:
 - failures would not include a focused test shape and verify command;
 - the workflow is still being rolled out to a new repository.
 
-Advisory mode is still useful. It should show the top recommendation, gate
-counts, labels, baseline state, calibration availability, and artifact paths in
-the job summary.
+Advisory mode is still useful. The job summary shows the top finding and the
+gate mode and status; gate counts, baseline state and reasons are in
+`gate-decision.md`, and labels and calibration inputs in `gate-decision.json`,
+in the `ripr-reports` artifact.
 
 ## Require Acknowledgement
 
@@ -98,14 +99,15 @@ Before enabling it:
 - confirm policy readiness is at least `ready_for_acknowledgeable`;
 - create the `ripr-waive` label;
 - make sure `target/ci/labels.json` is captured in CI;
-- confirm the job summary shows acknowledged findings, not silent success;
+- confirm the job summary shows the `acknowledged` status and
+  `gate-decision.md` lists the finding, not silent success;
 - document when a reviewer should add the label instead of adding a focused
   test;
 - keep waivers PR-local and separate from `.ripr/suppressions.toml`.
 
 An acknowledged decision is still evidence. The finding should remain in
-`gate-decision.json`, `gate-decision.md`, and the job summary with the label
-that changed the decision.
+`gate-decision.json` and `gate-decision.md` with the label that changed the
+decision.
 
 Preview-language findings can be acknowledged as advisory review context, but
 acknowledgement does not promote them into gate eligibility.

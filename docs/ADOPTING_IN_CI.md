@@ -244,9 +244,10 @@ keep a gap advisory. For that example's boundary change:
 | `baseline-check` | `blocked`, unless the baseline already holds the gap |
 | `calibrated-gate` (needs a baseline) | `advisory` without calibration input; a new gap blocks only when supplied calibration supports it |
 
-`calibrated-gate` also blocks, with no calibration input, when a changed file
-could not be parsed or is missing from the working tree
-([exit codes](EXIT_CODES.md)). The same boundary change in Python and in
+`calibrated-gate` also blocks, with no calibration input, when a changed Rust
+file could not be parsed, or when a changed file is missing from the working
+tree ([exit codes](EXIT_CODES.md)). A Python or TypeScript file with a syntax
+error did not block it in our runs: the gate reported `pass`. The same boundary change in Python and in
 TypeScript (preview analysis) was reported by `ripr check` but gave the gate
 nothing to evaluate: `advisory` in `visible-only` and `pass` in the other three
 modes.
