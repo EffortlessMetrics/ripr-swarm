@@ -106,6 +106,7 @@ pub(in crate::analysis) use activation::{
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
     chain_row_transfer_stop, changed_comparison_conjunct, comparison_operands,
     computed_input_parameters, function_parameters as whole_signature_parameters,
+    guarded_boundary_argument_on_boundary, guarded_boundary_argument_resolved,
     guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
     macro_names_rebound_for, moved_threshold_boundary_probe, owner_plain_written_value,
     owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
