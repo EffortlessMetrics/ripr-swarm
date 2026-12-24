@@ -149,7 +149,9 @@ The development extension also contributes the following commands. Most are
 hidden from the Command Palette: it lists Restart Server, Refresh Full
 Analysis, Select Workspace Root, Show Output, Show Status, Diagnose Setup, Start
 or Continue Repair, Copy Repair Packet at Cursor, Open Settings and Show Main
-Analysis Limit. Assign a key in Keyboard Shortcuts to run one of the others.
+Analysis Limit. Commands that act on one diagnostic (agent commands, test
+brief, suggested assertion, open related test) run from its code actions; assign
+a key in Keyboard Shortcuts to run one of the other hidden commands.
 
 <details>
 <summary>Command reference</summary>

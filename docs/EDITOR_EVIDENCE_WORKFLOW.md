@@ -89,7 +89,7 @@ does not have enough evidence for that specific handoff.
 For external agents or clipboard-driven workflows, use:
 
 - `Start repair: copy repair command` when it is shown: it copies
-  `ripr agent repair --root . --seam-id <id> --phase before` and appears only
+  `ripr agent repair --root <workspace> --seam-id <id> --phase before` and appears only
   for a seam that passes the repair-packet flip (RIPR-SPEC-0087 §8) with a
   test-surface target (while tracked source files are uncommitted it is listed
   disabled with the commit command to run first);

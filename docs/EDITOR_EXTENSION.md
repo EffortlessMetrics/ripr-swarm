@@ -367,10 +367,11 @@ The Command Palette lists only Restart Server, Refresh Full Analysis, Select
 Workspace Root, Show Output, Show Status, Diagnose Setup, Start or Continue
 Repair, Copy Repair Packet at Cursor, Open Settings and Show Main Analysis
 Limit. The other titles below are contributed commands hidden from the
-palette. Code actions on a diagnostic cover the copy and open-test steps. To
-run a hidden command yourself, assign it a key in Keyboard Shortcuts (Copy Top
-Repair Packet already has `Ctrl+Alt+P`). Where this guide names one of them,
-use that key or the matching code action.
+palette. The agent-command, suggested-assertion, test-brief and
+open-related-test commands need a diagnostic's payload: run them from its code
+actions (Quick Fix), not from a key. The other hidden commands, such as the
+queue and First PR commands, can be assigned a key in Keyboard Shortcuts (Copy
+Top Repair Packet already has `Ctrl+Alt+P`).
 
 - `ripr: Restart Server`
 - `ripr: Refresh Full Analysis`
@@ -427,9 +428,11 @@ without re-running workspace analysis.
 ### Start Current Repair
 
 In the Command Palette, run `ripr: Start or Continue Repair`. When no repair
-attempt is live, it does what this section describes. When the attempt it
-selects is live, it runs the after phase for that attempt instead. It does not
-run your test.
+attempt is live and the nearest Rust gap has an enabled repair start, it runs
+`ripr agent repair ... --phase before`, which records an attempt under
+`target/ripr/`, and opens the related test if there is one; otherwise it does
+what this section describes. When the attempt it selects is live, it runs the
+after phase for that attempt instead. It does not run your test.
 
 The `ripr: Start Current Repair` command is editor-side orchestration over the
 current projected gap. It selects the `ripr` gap or seam diagnostic that
@@ -500,7 +503,7 @@ actions:
 - `Write targeted test: copy brief`: copies a plain-language work order for
   adding one focused test from the same seam packet guidance.
 - `Start repair: copy repair command`: copies
-  `ripr agent repair --root . --seam-id <id> --phase before` through
+  `ripr agent repair --root <workspace> --seam-id <id> --phase before` through
   `ripr.copyAgentRepairCommand`, the start of a retained repair attempt for
   the selected seam. It leads the agent-loop actions.
 - `Agent handoff: copy packet command`: copies the `ripr agent packet` command
@@ -573,8 +576,9 @@ Gap cockpit actions remain conditional:
 
 - `Write targeted test: open best related test` appears only for a
   workspace-local related test in the current language.
-- `ripr: Start Current Repair` only dispatches to the repair actions already
-  produced for the current or nearest gap diagnostic.
+- `ripr: Start Current Repair` works only from the actions already produced for
+  the current or nearest gap diagnostic; for an enabled repair start it runs the
+  before phase instead of only copying the command.
 - `Inspect Test Gap - Copy Context` and repair-packet actions appear only when
   gap identity and repair route exist.
 - `Write targeted test: copy brief` appears only when there is enough evidence
@@ -860,7 +864,7 @@ Add an exact-value assertion for the equality boundary.
 
 The block above is abridged: the hover also has `changed behavior`, `How well
 tests check this`, `Evidence`, `Observed values`, `Missing value or check`,
-`Related tests` and `Repair card` sections. While source files are
+`Related tests` and `Repair card` sections, and some evidence lines. While source files are
 uncommitted, the repair line is replaced by the commit command to run first.
 
 The first-useful-action block appears only when

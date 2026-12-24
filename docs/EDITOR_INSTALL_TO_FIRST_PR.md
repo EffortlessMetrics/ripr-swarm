@@ -124,6 +124,9 @@ For a Rust gap, `ripr: Start or Continue Repair` takes the starting snapshot;
 add the test, run it, and run the same command again to write the verify result
 and receipt. That covers step 6 too.
 
+If you will verify with the copied commands instead, take the before snapshot
+now, before editing the test (see step 6).
+
 Otherwise use one bounded action. The queue and first-PR commands are hidden
 from the Command Palette (assign keys in Keyboard Shortcuts), and the queue file
 is written by the ripr repository's own tooling:
@@ -144,10 +147,12 @@ or the focused test reveals a real issue.
 ## 6. Verify And Receipt
 
 The copied verify command compares two snapshots and captures neither. Before
-editing the test, run the copied after-snapshot command with the output file
-changed to `target/ripr/pilot/repo-exposure.json` (create `target/ripr/pilot`
-and `target/ripr/agent` first). After the edit, run the after-snapshot command
-as copied, then the copied verify command, then the copied receipt command.
+editing the test, create `target/ripr/pilot` and `target/ripr/agent`, copy the
+after-snapshot, verify and receipt commands (the diagnostic can disappear once
+the test is saved), and run the after-snapshot command with the output file
+changed to `target/ripr/pilot/repo-exposure.json`. After the edit, run the
+after-snapshot command as copied, then the verify command, then the receipt
+command.
 
 The usual artifacts are:
 
@@ -198,7 +203,8 @@ ripr first-pr --root . --base origin/main --head HEAD
 ```
 
 It composes existing artifacts and runs no analysis. If it reports
-`State: missing artifact`, run the regeneration command it prints and rerun it.
+`State: missing artifact`, run the regeneration command it prints and rerun it;
+it may then name a further step.
 
 Inside this repository, the compatibility wrapper is:
 

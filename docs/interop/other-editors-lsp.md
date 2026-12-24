@@ -79,7 +79,8 @@ a finding that names related tests has a code lens that opens one. With
 gap also offers the code action "Write targeted test: open best related test".
 Both run `ripr.showRelatedTest`, and the server answers with a
 `window/showDocument` request for the test file and line. A client without
-`showDocument` is not offered either. They only navigate: it never edits source and never runs the test. If the
+`showDocument` is not offered either. They only navigate: neither edits source nor
+runs the test. If the
 analysis input changed since the action was listed (or the request carries no
 analysis identity), the server refuses with an
 `InvalidParams` error that names `ripr.refresh`.
