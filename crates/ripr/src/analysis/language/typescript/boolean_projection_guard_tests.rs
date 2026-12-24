@@ -86,7 +86,6 @@ fn other_actual_sides_keep_the_exact_grade() {
         "isReady()",
         "get(1) === 1",
         "!(get(1) === 2)",
-        "!!(get(1) !== 2)",
         "Boolean(get(1) === 2)",
         "!Boolean(get(1) === 2)",
         "Boolean(Boolean(get(1) === 2))",
@@ -184,6 +183,25 @@ fn exclusions_are_weak_only_when_the_comparison_succeeds() {
         "/^2$/.test(String(get(1))) !== false",
     ] {
         assert_eq!(read(observed, "true"), EXACT, "{observed}");
+    }
+}
+
+#[test]
+fn a_wrapper_passes_the_required_outcome_to_its_comparison() {
+    for (observed, expected) in [
+        ("!!(get(1) !== 2)", "true"),
+        ("!(get(1) !== 4)", "false"),
+        ("Boolean(get(1) !== 4)", "true"),
+        ("get(1) !== 4 ? false : true", "false"),
+        ("new Set([get(1), 2]).has(2)", "true"),
+        ("new Set([1, 2]).has(get(1))", "true"),
+        ("/^2$/.test(String(get(1)))", "false"),
+        ("[get(1), 2].some(v => v === 2)", "true"),
+    ] {
+        assert_eq!(read(observed, expected), RELATIONAL, "{observed}");
+    }
+    for observed in ["[get(1)].some(Boolean)", "[get(1)].every(Number.isInteger)"] {
+        assert_eq!(read(observed, "true"), SMOKE, "{observed}");
     }
 }
 

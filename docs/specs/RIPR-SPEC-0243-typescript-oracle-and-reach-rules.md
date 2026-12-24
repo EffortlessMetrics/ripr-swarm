@@ -1242,21 +1242,28 @@ For a fixed boolean expectation, regrade these actual expressions.
   weaken a conversion of a boolean owner. A bare boolean owner call
   still keeps its grade.
 - `String(x).startsWith(...)`, `String(x).includes(...)` and a regex
-  literal's `test(...)` read smoke. An anchored plain literal regex
-  such as `/^2$/` can pin the complete string and keeps its grade.
+  literal's `test(...)` read smoke. A hit on an anchored plain literal
+  regex such as `/^2$/` pins the complete string and keeps its grade; a
+  miss rules out one string and reads `relational_check` / weak.
 - `<`, `<=`, `>`, `>=`, `in` and `instanceof` read
   `relational_check` / weak. An expected true for `!=` or `!==` also
   reads weak, including presence checks against null or undefined.
   An expected false can pin the value, as in `(get(x) !== 2) === false`.
   Similarly, a miss on `new Set([get(x)]).has(2)` excludes one value
-  and reads weak. A hit in that singleton set requires the value 2,
-  so it keeps its grade.
+  and reads weak. A hit in a set built from a one-element array pins
+  that value and keeps its grade; a hit among several elements, as in
+  `new Set([get(x), 2]).has(2)` or `new Set([1, 2]).has(get(x))`, reads
+  weak.
 - An array literal's `some` or `every` inherits the grade of a direct,
   synchronous expression arrow checking a projection. An exact element
-  comparison keeps its grade. A conditional with opposite fixed boolean
-  arms checks the condition's truthiness. Preserve an equality under
-  negation, `Boolean` or this conditional because `!(get(x) === 2)`
-  can discriminate 2.
+  comparison keeps its grade, except that `some` over several elements
+  can hold through another one and reads weak. `some(Boolean)` and the
+  other builtin predicates passed by name read smoke. A conditional with
+  opposite fixed boolean arms checks its condition. An equality under
+  negation, `Boolean` or this conditional keeps what the comparison says,
+  with the required outcome turned around where the wrapper negates it:
+  `!(get(x) === 2)` can discriminate 2, while `!(get(x) !== 4)` against
+  `false` only rules 4 out.
 - Follow an already projected value through `&& true`, `|| false` and
   a comparison to another fixed boolean, accounting for polarity.
   In particular, `(get(x) === 2) !== false` still pins 2. Stop after
@@ -1272,7 +1279,9 @@ For a fixed boolean expectation, regrade these actual expressions.
 The `assert(<actual> === <literal>)` reader (#17786) applies the same
 test and retains its smoke grade for a projection. Other comparisons,
 including `get(x) === 2` and the non-boolean expected values in #17980,
-keep their grade. The shared reader is `demote_boolean_projection` in
+keep their grade. `get(x) === 4` compared with `false` also keeps it:
+whether that rules out one value or pins the old one depends on the
+changed values, which rule 24 reads when both returns are literals. The shared reader is `demote_boolean_projection` in
 `typescript/boolean_projection_guard.rs`, called by `typescript/oracle.rs`
 and `typescript/assert_strict_equality.rs`.
 
@@ -4006,7 +4015,16 @@ in the owner's body, and that line is the only line the diff changes in the
 file (a second changed line, such as an earlier `return` the same edit
 removes, can be what the test read), a strong assertion whose subject is exactly one owner
 call under `.length`, `[n]`, `.at(n)` or `.includes(<literal>)` is computed
-for both literals. A `<`, `<=`, `>`, `>=` comparison compared with `true` or
+for both literals. So is an `===`, `!==`, `==` or `!=` comparison of one
+owner call with such a literal, in either order, also inside parentheses,
+`!(..)`, `Boolean(..)`, a one-element array, `Promise.resolve(..)` or a
+further comparison with `true` / `false` (#19028): for `return 10;` to
+`return 12;`, `expect(ten() === 5).toBe(false)` answers alike and does not
+witness, while `expect(ten() === 10).toBe(false)` answers differently and
+stays `exposed`. `==` / `!=` are computed only between values of one type.
+A local bound to the comparison and a returned expression that is not a
+literal keep the existing credit, so those shapes can still read `exposed`.
+A `<`, `<=`, `>`, `>=` comparison compared with `true` or
 `false` is not a strong assertion at all (rule 9b) and is not read here.
 Equal results (`role("bo").length` for `"user"` and `"mate"`,
 `tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
