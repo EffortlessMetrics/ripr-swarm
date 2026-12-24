@@ -23,7 +23,7 @@ use crate::cli::commands_agent_support::{
     validate_agent_verify_snapshot_path,
 };
 use crate::cli::commands_context::{
-    config_load_refusal, ensure_command_root, ensure_command_root_noted,
+    config_load_refusal, ensure_command_root, ensure_command_root_dir, ensure_command_root_noted,
     load_root_input_and_config, refuse_json_envelope, refuse_json_envelope_checked,
 };
 use crate::config::{RiprConfig, load_for_root};
@@ -1345,6 +1345,10 @@ pub(super) fn classify_gap_binding_error(
 pub(super) fn render_agent_verify(
     options: &AgentVerifyOptions,
 ) -> Result<String, AgentVerifyError> {
+    // A missing `--root` is the root's mistake, not the first snapshot's:
+    // answer with the shared root gate (#15255). Directory check only,
+    // because verify writes nothing under the root.
+    ensure_command_root_dir(&options.root, "agent verify")?;
     let before_path =
         validate_agent_verify_snapshot_path(&options.root, &options.before, "--before")?;
     let after_path = validate_agent_verify_snapshot_path(&options.root, &options.after, "--after")?;
@@ -1499,7 +1503,8 @@ fn run_agent_receipt_for_attempt(
     .map_err(|err| {
         format!(
             "read agent receipt verify JSON {} failed: {err}",
-            output::outcome::display_path(&verify_path)
+            output::outcome::display_path(&verify_path),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })?;
     let validated =
@@ -3123,7 +3128,8 @@ fn run_agent_repair_phase(
             let root = root.canonicalize().map_err(|error| {
                 format!(
                     "canonicalize agent repair root {} failed: {error}; pass an existing directory as --root",
-                    root.display()
+                    root.display(),
+                    error = crate::bounded_input::read_failure_detail(&error)
                 )
             })?;
             if let Some(id) = attempt_id.as_deref() {
@@ -6401,7 +6407,8 @@ fn validate_focused_run_input(
     let raw = crate::bounded_input::read_regular_bytes(result_path).map_err(|error| {
         format!(
             "read the focused test result {} failed: {error}",
-            crate::output::path::human_path(result_path)
+            crate::output::path::human_path(result_path),
+            error = crate::bounded_input::read_failure_detail(&error)
         )
     })?;
     let head = crate::agent::artifact::current_git_head(root)?;

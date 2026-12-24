@@ -517,8 +517,10 @@ fn validate_packet(root: &Path, packet_path: &Path) -> Result<ValidatedPacket, R
 /// the inputs resolve under the root. Passing this does **not** make a route
 /// producer-owned — see [`bind_producer_route`].
 fn validate_packet_route(root: &Path, packet_path: &Path) -> Result<CandidateRoute, Refusal> {
-    let text = fs::read_to_string(packet_path)
-        .map_err(|error| rejected(format!("read packet failed: {error}")))?;
+    let text = fs::read_to_string(packet_path).map_err(|error| {
+        let error = crate::bounded_input::read_failure_detail(&error);
+        rejected(format!("read packet failed: {error}"))
+    })?;
     let value: Value = serde_json::from_str(&text)
         .map_err(|error| rejected(format!("parse packet failed: {error}")))?;
     if value.get("schema_version").and_then(Value::as_str) != Some(PACKET_SCHEMA_VERSION) {
@@ -701,8 +703,10 @@ fn validated_artifact(
     path: &Path,
     label: &'static str,
 ) -> Result<ArtifactBinding, Refusal> {
-    let bytes = fs::read(path)
-        .map_err(|error| wrong_root(format!("read {label} input failed: {error}")))?;
+    let bytes = fs::read(path).map_err(|error| {
+        let error = crate::bounded_input::read_failure_detail(&error);
+        wrong_root(format!("read {label} input failed: {error}"))
+    })?;
     let raw = String::from_utf8(bytes.clone())
         .map_err(|error| rejected(format!("{label} input is not valid UTF-8: {error}")))?;
     let artifact = crate::agent::artifact::validate_repo_exposure_artifact(root, &raw, label)
@@ -1063,9 +1067,10 @@ fn display_path(path: &Path) -> String {
 }
 
 fn canonical_directory(path: &Path, label: &str) -> Result<PathBuf, Refusal> {
-    let canonical = path
-        .canonicalize()
-        .map_err(|error| wrong_root(format!("canonicalize {label} failed: {error}")))?;
+    let canonical = path.canonicalize().map_err(|error| {
+        let error = crate::bounded_input::read_failure_detail(&error);
+        wrong_root(format!("canonicalize {label} failed: {error}"))
+    })?;
     if !canonical.is_dir() {
         return Err(wrong_root(format!("{label} is not a directory")));
     }
@@ -1078,9 +1083,16 @@ fn confined_existing_file(root: &Path, path: &Path, label: &str) -> Result<PathB
     } else {
         root.join(path)
     };
-    let canonical = candidate
-        .canonicalize()
-        .map_err(|error| wrong_root(format!("canonicalize {label} failed: {error}")))?;
+    let canonical = candidate.canonicalize().map_err(|error| {
+        wrong_root(format!(
+            "{label} {} {}",
+            display_path(path),
+            crate::bounded_input::unreadable_input_phrase(
+                &error,
+                "pass an existing file under --root"
+            )
+        ))
+    })?;
     let canonical = normalize(&canonical);
     if !canonical.starts_with(root) || !canonical.is_file() {
         return Err(wrong_root(format!("{label} must be a file under root")));
@@ -1102,9 +1114,16 @@ fn confined_output_path(root: &Path, path: &Path, label: &str) -> Result<PathBuf
     let parent = candidate
         .parent()
         .ok_or_else(|| wrong_root(format!("{label} has no parent")))?;
-    let parent = parent
-        .canonicalize()
-        .map_err(|error| wrong_root(format!("canonicalize {label} parent failed: {error}")))?;
+    let parent = parent.canonicalize().map_err(|error| {
+        wrong_root(format!(
+            "{label} {}: its parent directory {}",
+            display_path(path),
+            crate::bounded_input::unreadable_input_phrase(
+                &error,
+                "create it, or pass a path in an existing directory under --root"
+            )
+        ))
+    })?;
     let parent = normalize(&parent);
     if !parent.starts_with(root) {
         return Err(wrong_root(format!("{label} must stay under root")));

@@ -217,7 +217,8 @@ fn validate_snapshot_path(root: &Path, path: &Path, flag: &str) -> Result<PathBu
     let root = root.canonicalize().map_err(|err| {
         format!(
             "canonicalize agent receipt root {} failed: {err}; pass an existing directory as --root",
-            root.display()
+            root.display(),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })?;
     let candidate = if path.is_absolute() {
@@ -249,7 +250,8 @@ fn read_snapshot(path: &Path, label: &str) -> Result<String, String> {
     crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "read agent receipt {label} snapshot {} failed: {err}",
-            output::outcome::display_path(path)
+            output::outcome::display_path(path),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })
 }

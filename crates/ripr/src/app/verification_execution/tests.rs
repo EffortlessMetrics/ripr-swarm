@@ -707,10 +707,9 @@ fn confined_paths_refuse_escapes_and_accept_files_under_root() -> Result<(), Str
         .err()
         .ok_or("a missing file must be refused")?;
     assert_eq!(error.disposition, DISPOSITION_WRONG_ROOT);
-    assert!(
-        error.reason.starts_with("canonicalize before failed: "),
-        "{}",
-        error.reason
+    assert_eq!(
+        error.reason,
+        "before missing.json does not exist; pass an existing file under --root"
     );
 
     assert_eq!(
@@ -731,12 +730,9 @@ fn confined_paths_refuse_escapes_and_accept_files_under_root() -> Result<(), Str
         .err()
         .ok_or("a missing parent directory must be refused")?;
     assert_eq!(error.disposition, DISPOSITION_WRONG_ROOT);
-    assert!(
-        error
-            .reason
-            .starts_with("canonicalize result parent failed: "),
-        "{}",
-        error.reason
+    assert_eq!(
+        error.reason,
+        "result nodir/result.json: its parent directory does not exist; create it, or pass a path in an existing directory under --root"
     );
 
     let error = canonical_directory(&root.path.join("before.json"), "root")

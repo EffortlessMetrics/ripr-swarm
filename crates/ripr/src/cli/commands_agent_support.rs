@@ -14,7 +14,8 @@ pub(super) fn validate_agent_receipt_verify_path(
     let root = root.canonicalize().map_err(|err| {
         format!(
             "canonicalize agent receipt root {} failed: {err}; pass an existing directory as --root",
-            root.display()
+            root.display(),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })?;
     let candidate = if path.is_absolute() {
@@ -149,7 +150,8 @@ fn validate_agent_receipt_artifact_path(
     let root = root.canonicalize().map_err(|err| {
         format!(
             "canonicalize agent receipt root {} failed: {err}; pass an existing directory as --root",
-            root.display()
+            root.display(),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })?;
     let candidate = if path.is_absolute() {
@@ -187,15 +189,17 @@ fn agent_receipt_config_fingerprint(root: &Path) -> Result<Option<String>, Strin
             if crate::config::config_present_at_root(root) {
                 Err(format!(
                     "read {} failed: {err}; check the path exists and you can read it, then rerun",
-                    path.display()
+                    path.display(),
+                    err = crate::bounded_input::read_failure_detail(&err)
                 ))
             } else {
                 Ok(None)
             }
         }
         Err(err) => Err(format!(
-            "read {} failed: {err}; check the path exists and you can read it, then rerun",
-            path.display()
+            "read {} failed: {}; check the path exists and you can read it, then rerun",
+            path.display(),
+            crate::bounded_input::read_failure_detail(&err)
         )),
     }
 }
@@ -212,7 +216,8 @@ pub(super) fn validate_agent_verify_snapshot_path(
     let root = root.canonicalize().map_err(|err| {
         format!(
             "canonicalize agent verify root {} failed: {err}; pass an existing directory as --root",
-            root.display()
+            root.display(),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })?;
     let candidate = if path.is_absolute() {
@@ -270,7 +275,8 @@ pub(super) fn read_agent_verify_snapshot(path: &Path, label: &str) -> Result<Str
     crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "read agent verify {label} snapshot {} failed: {err}",
-            output::outcome::display_path(path)
+            output::outcome::display_path(path),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })
 }
@@ -336,7 +342,8 @@ pub(super) fn validate_agent_brief_diff_path(root: &Path, path: &Path) -> Result
     let root = root.canonicalize().map_err(|err| {
         format!(
             "canonicalize agent brief root {} failed: {err}; pass an existing directory as --root",
-            root.display()
+            root.display(),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })?;
     let candidate = if path.is_absolute() || path.exists() {
@@ -353,7 +360,8 @@ pub(super) fn validate_agent_brief_diff_path(root: &Path, path: &Path) -> Result
         // producer command.
         format!(
             "failed to read agent brief --diff file {}: {err}; pass the path of an existing unified diff file, or name the working set with --base or --files (see `ripr agent brief --help`)",
-            path.display()
+            path.display(),
+            err = crate::bounded_input::read_failure_detail(&err)
         )
     })?;
     if !candidate.starts_with(&root) {

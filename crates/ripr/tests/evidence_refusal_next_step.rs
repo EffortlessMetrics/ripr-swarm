@@ -688,7 +688,6 @@ fn kani_report_input_refusals_name_the_flag_to_fix() -> Result<(), String> {
 #[test]
 fn agent_root_refusal_names_the_fix() -> Result<(), String> {
     let dir = committed_repo()?;
-    let root_fix = "; pass an existing directory as --root";
     let stderr = refusal(
         &dir.0,
         &[
@@ -706,8 +705,7 @@ fn agent_root_refusal_names_the_fix() -> Result<(), String> {
     stderr_has_all(
         &stderr,
         &[
-            "canonicalize agent verify root absent-root failed: ",
-            root_fix,
+            "agent verify root absent-root is not a directory; pass the directory that contains the workspace",
         ],
     )?;
     Ok(())

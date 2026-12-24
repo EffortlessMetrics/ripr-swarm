@@ -592,8 +592,8 @@ fn agent_receipt_refuses_a_missing_root_with_failure() {
     );
 }
 
-/// `agent verify` has no up-front root check: a missing root fails closed
-/// at snapshot-path validation, before either snapshot is read.
+/// `agent verify` answers a missing root with the shared root gate, before
+/// either snapshot is resolved or read.
 #[test]
 fn agent_verify_refuses_a_missing_root_before_reading_snapshots() {
     let result = agent(&args(&[
@@ -610,8 +610,8 @@ fn agent_verify_refuses_a_missing_root_before_reading_snapshots() {
         matches!(
             &result,
             Err(CommandError::Failure(message))
-                if message.contains("canonicalize agent verify root")
-                    && message.contains("target/ripr/missing-agent-refusal-root")
+                if message.contains("agent verify root")
+                    && message.contains("missing-agent-refusal-root is not a directory")
         ),
         "{result:?}"
     );

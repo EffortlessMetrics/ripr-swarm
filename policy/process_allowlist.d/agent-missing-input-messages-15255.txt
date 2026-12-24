@@ -1,0 +1,2 @@
+crates/ripr/tests/agent_missing_input_messages.rs|Command::new|1|agent-input-tests|#15255: one helper runs `git init/add/commit` and the built CLI `ripr agent ...` inside an isolated temporary project to prove a missing input is named without a raw OS error. No shell, network, descendants, or user-repository mutation.
+crates/ripr/tests/agent_missing_input_messages.rs|use std::process::Command|1|agent-input-tests|#15255: the import for that single spawn site, kept beside the row above.
