@@ -5669,6 +5669,23 @@ pub(in crate::analysis) fn returned_tuple_tail_reached_by_call(
     .unwrap_or(false)
 }
 
+/// #20277: the argument texts of the one owner call the assertion compares,
+/// read through a `let` the assertion pins, with the owner's own-crate
+/// `qualified_owner_path` spelled bare. `None` when no compared operand or
+/// more than one calls the owner. It reads only the call's spelling and
+/// decides nothing about which function the call reaches.
+pub(in crate::analysis) fn compared_owner_call_arguments(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<Vec<String>> {
+    match spell_owner_bare(owner, oracle_text, qualified_owner_path, test) {
+        Some((oracle, body)) => single_compared_owner_call_in(owner, &oracle, &body, false),
+        None => single_compared_owner_call(owner, oracle_text, test, false),
+    }
+}
+
 /// `qualified_owner_path` is the one path the caller established as the
 /// owner's own-crate spelling (`pkg::owner`). The assertion and the test
 /// body are read with that path spelled bare, together, so a `let` the

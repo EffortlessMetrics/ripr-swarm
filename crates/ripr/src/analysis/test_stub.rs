@@ -2770,7 +2770,7 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
-pub(in crate::analysis) use expected_value::condition_value;
+pub(in crate::analysis) use expected_value::{TEXT_METHODS, condition_value_with_text_methods};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;

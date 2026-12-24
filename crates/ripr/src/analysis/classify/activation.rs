@@ -252,6 +252,35 @@ fn unreached_assertion_lines(
         .collect()
 }
 
+/// #20277: whether the one owner call `assertion_text` compares is shown,
+/// by its literal arguments, to leave `owner` through an earlier return or
+/// an untaken branch before any code on `line` runs. Such a call returns a
+/// value the changed line never produced, so the assertion's pin cannot
+/// observe that line. `false` whenever the call, its arguments or the
+/// owner's control flow is not read.
+pub(in crate::analysis) fn assertion_call_leaves_before_line(
+    owner: &FunctionSummary,
+    line: usize,
+    test: &TestSummary,
+    assertion_text: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let qualified = super::own_crate_qualified_owner_path(index, test, owner);
+    let Some(arguments) = crate::analysis::test_grip_evidence::compared_owner_call_arguments(
+        owner,
+        assertion_text,
+        qualified.as_deref(),
+        test,
+    ) else {
+        return false;
+    };
+    let owner_source = index
+        .files()
+        .get(&owner.file)
+        .map(|facts| &*facts.data().source);
+    earlier_exit::call_leaves_before_line(owner, owner_source, line, &arguments)
+}
+
 /// `test` as [`reached_test_views`] read it: its view when it has one.
 pub(in crate::analysis) fn reached_view_of<'a>(
     tests: &[&'a TestSummary],

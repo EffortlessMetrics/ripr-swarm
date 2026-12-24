@@ -2093,6 +2093,17 @@ impl ClassifiedProbeEvidence {
                             })
                 },
                 reached_tail_pin: &reached_tail_pin,
+                call_leaves_before_probe: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::assertion_call_leaves_before_line(
+                            owner,
+                            context.probe.location.line,
+                            test,
+                            &assertion.text,
+                            context.index,
+                        )
+                    })
+                },
                 assertion_admitted: &assertion_admitted,
                 assertion_has_known_implicit_observer: &|test, assertion| {
                     if !matches!(
