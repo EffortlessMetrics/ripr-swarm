@@ -6260,8 +6260,8 @@ impl OwnerReturnPin {
             return false;
         }
         call_text.is_some_and(|operand| {
-            value_collapse::bare_owner_call(operand, &self.name)
-                .is_some_and(|call| change.expected_matches_neither_version(call, expected))
+            value_collapse::bare_owner_call(operand, &self.name).is_some()
+                && change.expected_matches_neither_version(operand.trim(), expected)
         })
     }
 

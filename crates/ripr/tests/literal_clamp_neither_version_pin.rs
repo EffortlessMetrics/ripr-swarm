@@ -206,3 +206,67 @@ fn a_nonliteral_argument_pin_still_has_a_return_value_finding() -> Result<(), St
     return_value(&findings)?;
     Ok(())
 }
+
+const MIXED_QUAL_LIB: &str = "pub mod other { pub fn delay_ms(_: u32) -> u32 { 3 } }\npub fn delay_ms(x: u32) -> u32 { (x * 2).min(5) }\n";
+const MIXED_QUAL_OLD: &str = "x * 2";
+
+#[test]
+fn a_mixed_qualification_nested_pin_on_the_new_value_stays_exposed() -> Result<(), String> {
+    let findings = findings(
+        MIXED_QUAL_LIB,
+        MIXED_QUAL_OLD,
+        "use literal_clamp::other::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(literal_clamp::delay_ms(delay_ms(1)), 5);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_unsuffixed_expected_above_i32_max_matches_suffixed_neither_version_refusal()
+-> Result<(), String> {
+    for expected in ["3_000_000_000", "3_000_000_000u64"] {
+        let findings = findings(
+            DELAY,
+            DELAY_OLD,
+            &format!(
+                "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {{\n    assert_eq!(delay_ms(6), {expected});\n}}\n",
+            ),
+        )?;
+        let finding = return_value(&findings)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "expected {expected}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_overflowing_literal_with_a_trailing_comment_stays_exposed() -> Result<(), String> {
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        &format!(
+            "{OVERFLOWING_TEST_PREFIX}use literal_clamp::delay_ms;\n\n#[test]\nfn t() {{\n    let got = delay_ms(6);\n    assert_eq!(got, {OVERFLOWING_LITERAL} /* wraps to 5_000 */);\n}}\n",
+        ),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_spaced_overflowing_literal_pin_stays_exposed() -> Result<(), String> {
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        &format!(
+            "{OVERFLOWING_TEST_PREFIX}use literal_clamp::delay_ms;\n\n#[test]\nfn t() {{\n    assert_eq!(delay_ms(6), 18_446_744_073_709_556_616 u64);\n}}\n",
+        ),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

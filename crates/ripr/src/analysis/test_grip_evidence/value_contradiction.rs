@@ -573,7 +573,10 @@ impl PointerReturnChange {
         expected: &str,
     ) -> bool {
         if matches!(
-            expected_integer_literal_fits_its_spelling(expected),
+            expected_integer_literal_fits_its_spelling(
+                expected,
+                owner_comparison_integer_suffix(self.current.as_ref()),
+            ),
             Some(false)
         ) {
             return false;
@@ -5176,17 +5179,15 @@ const INTEGER_TYPE_SUFFIXES: &[&str] = &[
 ];
 
 /// Whether `expected` is a plain integer literal that fits the width its suffix
-/// names, or `i32` when unsuffixed. With `overflowing_literals` allowed the
+/// names, or the comparison's declared integer return when unsuffixed (`i32`
+/// only when neither is known). With `overflowing_literals` allowed the
 /// compiler may wrap a larger spelling, so an out-of-range literal must not
 /// drive the neither-version withhold (#19785 review).
-fn expected_integer_literal_fits_its_spelling(expected: &str) -> Option<bool> {
-    let mut text = expected.trim();
-    while let Some(inner) = text
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        text = inner.trim();
-    }
+fn expected_integer_literal_fits_its_spelling(
+    expected: &str,
+    unsuffixed_comparison_suffix: Option<&str>,
+) -> Option<bool> {
+    let text = compact_integer_literal_spelling(expected);
     let suffix = INTEGER_TYPE_SUFFIXES
         .iter()
         .find(|suffix| text.ends_with(*suffix))
@@ -5194,7 +5195,7 @@ fn expected_integer_literal_fits_its_spelling(expected: &str) -> Option<bool> {
     let body = suffix
         .and_then(|suffix| text.strip_suffix(suffix))
         .map(|digits| digits.trim_end_matches('_'))
-        .unwrap_or(text);
+        .unwrap_or(text.as_str());
     let negative = body.strip_prefix('-').is_some();
     if negative && suffix.is_some_and(|suffix| suffix.starts_with('u')) {
         return Some(false);
@@ -5206,8 +5207,44 @@ fn expected_integer_literal_fits_its_spelling(expected: &str) -> Option<bool> {
         return None;
     }
     let value = integer_literal_magnitude(body)?;
-    let (low, high) = integer_type_range(suffix);
+    let range_suffix = suffix.or(unsuffixed_comparison_suffix);
+    let (low, high) = integer_type_range(range_suffix);
     Some(low <= value && value <= high)
+}
+
+/// Comments, whitespace and parentheses around an expected integer operand are
+/// stripped before suffix and magnitude checks (#19861 review).
+fn compact_integer_literal_spelling(expected: &str) -> String {
+    let masked = crate::analysis::extract::mask_comments_and_strings(expected);
+    masked
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '(' | ')'))
+        .collect()
+}
+
+/// The owner's declared primitive integer return type, when the fold knows its
+/// width, used to infer unsuffixed expected literals at `assert_eq!`.
+fn owner_comparison_integer_suffix(owner_text: &str) -> Option<&'static str> {
+    let parse = parse_clean_source_file(owner_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let declared = function.ret_type()?.ty()?.syntax().text().to_string();
+    let compact = declared.replace(' ', "");
+    let declared = compact.strip_prefix("->").unwrap_or(compact.as_str());
+    match declared {
+        "u8" => Some("u8"),
+        "u16" => Some("u16"),
+        "u32" => Some("u32"),
+        "u64" => Some("u64"),
+        "i8" => Some("i8"),
+        "i16" => Some("i16"),
+        "i32" => Some("i32"),
+        "i64" => Some("i64"),
+        _ => None,
+    }
 }
 
 fn integer_type_range(suffix: Option<&str>) -> (i128, i128) {
