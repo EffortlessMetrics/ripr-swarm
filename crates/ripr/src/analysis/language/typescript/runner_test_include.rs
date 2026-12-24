@@ -28,8 +28,9 @@
 //!   `coverage.include` and `typecheck.include` are not read), and Jest
 //!   `testMatch`, at any depth;
 //! - patterns: literal Vitest paths relative to the config, or Jest paths
-//!   starting with `<rootDir>/` or `**/` to match absolute test paths (#18845).
-//!   Both allow `**`, `*`, `?`, `{a,b}`, `[ab]` and the
+//!   that can match an absolute test path: `<rootDir>/`, or a leading `**/`
+//!   once a leading `./`, any `*/` segments and alternations are resolved
+//!   (#18845). Both allow `**`, `*`, `?`, `{a,b}`, `[ab]` and the
 //!   `?(a|b)` / `@(a|b)` extglobs. Any other pattern is skipped;
 //! - a Vitest `dir` literal in the same `test` object narrows the patterns
 //!   to that directory, as the runner does;
@@ -553,12 +554,11 @@ impl IncludeReader {
             };
             // Validate every entry first. In particular, dropping a negation
             // could make a different, positive pattern credit an excluded file.
-            let expanded = expand_pattern(raw)?;
-            // Jest tests the absolute filename. Only these two prefixes in
-            // the bounded dialect can consume the config directory (#18845).
-            if jest && !raw.starts_with("<rootDir>/") && !raw.starts_with("**/") {
-                continue;
-            }
+            let expanded = if jest {
+                jest_patterns(raw)?
+            } else {
+                expand_pattern(raw)?
+            };
             for pattern in expanded {
                 self.patterns.push(if dir.is_empty() {
                     pattern
@@ -639,6 +639,35 @@ pub(crate) fn expand_pattern(raw: &str) -> Option<Vec<String>> {
         .map(|expanded| join_normalized("", &expanded))
         .collect::<Option<_>>()?;
     Some(out)
+}
+
+/// The globs one Jest `testMatch` entry stands for (#18845). Jest tests the
+/// absolute filename, so a `<rootDir>/` entry keeps every expansion, and any
+/// other entry keeps only the expansions whose leading globstar (after any
+/// `*/` segments) reaches past the directories above the config. A leading
+/// `./` is dropped first, as Jest's matcher does. An expansion that still
+/// holds `//` or `/./` matches no absolute path. `None` when
+/// [`expand_pattern`] refuses the entry.
+fn jest_patterns(raw: &str) -> Option<Vec<String>> {
+    let validated = expand_pattern(raw)?;
+    if raw.starts_with("<rootDir>/") {
+        return Some(validated);
+    }
+    let mut written = Vec::new();
+    expand_into(raw.strip_prefix("./").unwrap_or(raw), &mut written)?;
+    Some(
+        written
+            .iter()
+            .filter(|pattern| !pattern.contains("//") && !pattern.contains("/./"))
+            .filter_map(|pattern| {
+                let mut tail = pattern.as_str();
+                while let Some(rest) = tail.strip_prefix("*/") {
+                    tail = rest;
+                }
+                tail.starts_with("**/").then(|| tail.to_string())
+            })
+            .collect(),
+    )
 }
 
 /// Expand the first alternation group of `pattern` and recurse.

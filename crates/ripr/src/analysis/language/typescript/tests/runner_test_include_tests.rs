@@ -401,6 +401,10 @@ fn jest_patterns_must_match_absolute_test_paths() {
         "`src/**/tests.ts`",
         "'**/tests.ts', '!**/src/**'",
         "'**/tests.ts', other",
+        "'*/src/**/tests.ts'",
+        "'{./**,x}/tests.ts'",
+        "'**/./src/**/tests.ts'",
+        "'**//src/**/tests.ts'",
     ] {
         assert!(jest(patterns).is_empty(), "{patterns}");
     }
@@ -408,6 +412,12 @@ fn jest_patterns_must_match_absolute_test_paths() {
         "'<rootDir>/src/**/tests.ts'",
         "`**/src/**/tests.ts`",
         "'lib/**/tests.ts', '**/src/**/tests.ts'",
+        // Each of these runs the file under Jest 30.5.2 `--listTests`.
+        "'./**/src/**/tests.ts'",
+        "'*/**/src/**/tests.ts'",
+        "'{**/src,src}/**/tests.ts'",
+        "'?(**/)src/**/tests.ts'",
+        "'./{**,x}/src/**/tests.ts'",
     ] {
         assert_eq!(jest(patterns), ["pkg/src/a/tests.ts"], "{patterns}");
     }

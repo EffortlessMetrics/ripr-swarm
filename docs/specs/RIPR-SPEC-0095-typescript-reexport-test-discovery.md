@@ -172,6 +172,16 @@ carry:
 The `medium` confidence reflects that the chain is explicit in-source but
 involves indirection that ripr cannot verify at runtime.
 
+### Jest `testMatch` anchoring (#18845)
+
+A runner config can name test files the filename conventions do not (#17394).
+Jest tests `testMatch` globs against the absolute test path, so the reader
+admits a Jest entry only where it can match one: it starts with `<rootDir>/`,
+or an expansion of it, after a leading `./` and any `*/` segments, starts with
+`**/`. Any other relative expansion such as `src/**/tests.ts` selects no file
+and supplies no test relationship. Vitest `include` stays relative to the
+config directory.
+
 ## Required Evidence
 
 - Fixture `typescript_reexport_single_hop`: owner changed, single-hop barrel
