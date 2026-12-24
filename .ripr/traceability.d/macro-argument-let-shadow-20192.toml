@@ -1,0 +1,11 @@
+# Registers the one-line macro-argument `let` shadow controls (#20192) under
+# RIPR-SPEC-0175's parser-backed shadow authority.
+[[extend]]
+id = "RIPR-SPEC-0175"
+tests = [
+  "crates/ripr/tests/macro_argument_let_shadow.rs::a_one_line_let_shadow_inside_a_macro_argument_is_not_exposed",
+  "crates/ripr/tests/macro_argument_let_shadow.rs::a_one_line_let_shadow_reads_like_its_multi_line_form",
+  "crates/ripr/tests/macro_argument_let_shadow.rs::a_real_owner_call_on_one_line_keeps_its_credit",
+  "crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs::an_unrecovered_call_offset_fails_closed_on_the_bindings_own_line",
+  "crates/ripr/src/analysis/extract/shadow/fact_authority_tests.rs::a_call_with_more_code_after_it_on_its_line_recovers_its_offset",
+]
