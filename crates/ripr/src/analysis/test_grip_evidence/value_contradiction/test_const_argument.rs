@@ -16,7 +16,10 @@
 //!   fits its type;
 //! - the const is a direct item of the scope holding the test `fn`, or a
 //!   direct item of the file when that scope is a `mod` whose own items
-//!   include `use super::*;` and no macro call;
+//!   include `use super::*;`, no macro call outside a `fn` body, and no
+//!   attribute but lint levels, `cfg`, test markers, documentation and
+//!   derives of standard traits (a derive or attribute macro can add an
+//!   item of the name to the module);
 //! - no `use` in the file spells the name, the test `fn` holds no item of
 //!   its own (a `use` or `const` in a block is found before the file's), not
 //!   even as the tokens `const`, `static` or `use` inside a macro argument,
@@ -197,7 +200,14 @@ impl TestScope {
                     _ => {}
                 }
             }
-            glob && !macros
+            // A derive or attribute macro on the module or on anything in it
+            // can expand to an item of the module as well.
+            let generated = module
+                .syntax()
+                .descendants()
+                .filter_map(ast::Attr::cast)
+                .any(|attribute| !is_inert_attribute(&attribute));
+            glob && !macros && !generated
         };
         Some(Self {
             file,
@@ -254,6 +264,51 @@ impl TestScope {
         let value: u128 = digits.parse().ok()?;
         (value <= max).then_some(digits)
     }
+}
+
+/// Whether `attribute` is one the compiler itself reads and that adds no
+/// item: a lint level, `cfg`, a test marker, documentation, or a derive of
+/// standard traits only.
+fn is_inert_attribute(attribute: &ast::Attr) -> bool {
+    let text: String = attribute
+        .syntax()
+        .text()
+        .to_string()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    let Some(inner) = text
+        .strip_prefix("#![")
+        .or_else(|| text.strip_prefix("#["))
+        .and_then(|rest| rest.strip_suffix(']'))
+    else {
+        return false;
+    };
+    if matches!(inner, "test" | "ignore" | "should_panic") {
+        return true;
+    }
+    if let Some(traits) = inner
+        .strip_prefix("derive(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return traits.split(',').all(|name| {
+            matches!(
+                name,
+                "" | "Clone"
+                    | "Copy"
+                    | "Debug"
+                    | "Default"
+                    | "PartialEq"
+                    | "Eq"
+                    | "PartialOrd"
+                    | "Ord"
+                    | "Hash"
+            )
+        });
+    }
+    ["allow(", "expect(", "warn(", "deny(", "cfg(", "doc="]
+        .iter()
+        .any(|prefix| inner.starts_with(prefix))
 }
 
 /// The largest value of a primitive integer type whose width does not depend

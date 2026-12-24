@@ -130,6 +130,16 @@ fn a_test_file_const_is_folded_like_the_literal() -> Result<(), String> {
                     test_fn("let b = 2;\n        assert_eq!(price(A, b), 5);")
                 ),
             ),
+            // Attributes the compiler reads itself add no item to the module.
+            format!(
+                "\nconst A: u32 = 2;\n{}",
+                test_module(
+                    GLOB,
+                    &format!(
+                        "    #[derive(Clone, Debug, PartialEq)]\n    #[allow(dead_code)]\n    struct Q;\n{twice}"
+                    )
+                )
+            ),
             // A suffixed literal and a longer name.
             test_module(
                 GLOB,

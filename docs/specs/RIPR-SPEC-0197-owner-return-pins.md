@@ -5545,7 +5545,9 @@ unmet condition keeps today's reading:
    `use super::*;` and no macro call; no `use` in the file spells the name;
    the test `fn` holds no item of its own and invokes only standard assertion
    and formatting macros, with no `const`, `static` or `use` token in its
-   text; no macro call sits outside a `fn` body in that `mod`; and the file
+   text; no macro call sits outside a `fn` body in that `mod`, and it carries no
+   attribute but lint levels, `cfg`, test markers, documentation and derives
+   of standard traits; and the file
    defines no `macro_rules!` macro and its code is ASCII with no raw
    identifier. Any other const argument leaves the fold unread (#20188). The
    literal is the const's value in the analyzed tree, also when the diff
