@@ -1236,12 +1236,19 @@ Point RIPR_CACHE_DIR at a writable directory.",
 
     if profile == output::doctor::DoctorProfile::Analysis {
         let packet = root.join("target/ripr/reports/start-here.md");
+        // It replaces the preview-language "Before that" line, which names
+        // only part of what is off.
+        let empty_languages = empty_enabled_languages_line(root, config);
         if verbose {
             lines.extend(doctor_start_here_lines(
                 root,
                 report,
-                environment.preview_enablement.as_ref(),
+                environment
+                    .preview_enablement
+                    .as_ref()
+                    .filter(|_| empty_languages.is_none()),
             ));
+            lines.extend(empty_languages);
         } else {
             let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
                 analysis::working_tree_has_tracked_changes(root)
@@ -1268,9 +1275,9 @@ Point RIPR_CACHE_DIR at a writable directory.",
                         .to_string(),
                 );
             }
-            if let Some(line) =
+            if let Some(line) = empty_languages.or_else(|| {
                 enable_before_first_command_line(environment.preview_enablement.as_ref(), first)
-            {
+            }) {
                 lines.push(line);
             }
         }
@@ -1598,6 +1605,20 @@ fn doctor_start_here_lines(
         lines.push(line);
     }
     lines
+}
+
+/// An empty `[languages] enabled` list turns the recommended command into a
+/// no-op, so say so next to it (#17363). A root that is not a directory has
+/// its own failure to repair first.
+fn empty_enabled_languages_line(
+    root: &Path,
+    config: &Result<RiprConfig, String>,
+) -> Option<String> {
+    if !root.is_dir() {
+        return None;
+    }
+    crate::config::empty_enabled_languages_advisory(config.as_ref().ok()?, root)
+        .map(|advisory| format!("- Before that: {advisory}"))
 }
 
 fn enable_before_first_command_line(

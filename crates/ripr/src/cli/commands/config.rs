@@ -9,7 +9,8 @@ use crate::config::language_detection::{
     DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES, detect_languages_with_budget,
 };
 use crate::config::{
-    LspDiagnosticProfile, RiprConfig, languages_enabled_is_explicit, load_for_root,
+    LspDiagnosticProfile, RiprConfig, empty_enabled_languages_advisory,
+    languages_enabled_is_explicit, load_for_root,
 };
 use crate::output::path::human_path;
 use crate::output::suppressions::load_suppressions_for_root_at;
@@ -407,7 +408,8 @@ fn validate_config(root: &Path) -> Result<String, String> {
                 Some(path) => format!("✓ ripr.toml valid ({})", human_path(path)),
                 None => "✓ no ripr.toml found; built-in defaults apply".to_string(),
             };
-            for warning in &config.load_warnings {
+            let empty_languages = empty_enabled_languages_advisory(&config, root);
+            for warning in config.load_warnings.iter().chain(&empty_languages) {
                 config_line.push_str("\nwarning: ");
                 config_line.push_str(warning);
             }
