@@ -264,7 +264,7 @@ fn a_rebinding_that_has_ended_does_not_cost_the_boundary_binding_its_pairing() -
         ],
         // A second plain `let` on a line is not a pattern `let`.
         &[
-            "let got = over(50);",
+            "let got = over(10);",
             "let _a = got; let got = over(10);",
             "assert_eq!(got, true);",
         ],

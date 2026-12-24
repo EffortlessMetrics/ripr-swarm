@@ -1807,10 +1807,15 @@ fn boundary_bound_locals(
                     break;
                 }
                 match ch {
-                    '(' => tail_open += 1,
-                    ')' => tail_open -= 1,
+                    '(' | '[' => tail_open += 1,
+                    ')' | ']' => tail_open -= 1,
                     '{' => tail_braces += 1,
-                    '}' => tail_braces -= 1,
+                    '}' => {
+                        // A block's last write without a `;`.
+                        void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+                        pending.clear();
+                        tail_braces -= 1;
+                    }
                     ';' if tail_braces > 0 => {
                         void_mutated_bound_names(&pending, depth, &mut last, &mutable);
                         pending.clear();
@@ -1882,7 +1887,7 @@ fn boundary_bound_locals(
         // not followed: `assert_eq!(got, true); }` observes inside the block.
         let observing_line = line_number == before.line && before.column.is_none();
         let mut seen_code = false;
-        let binders = binder_scope::binders(masked_line);
+        let binders = binder_scope::binders(masked_line, &masked);
         for (at, ch) in masked_line.char_indices() {
             let follow = !(observing_line && seen_code);
             hidden.read(&binders, at, ch, depth);
@@ -1920,16 +1925,16 @@ fn boundary_bound_locals(
                 })
             };
             // A binding made in the assertion's own text is not read, so a
-            // write there may land on it and not on the outer local: with a
-            // `let`, a `for` or a closure below, the later lines are left
-            // unread, as before.
+            // write there may land on it and not on the outer local: when a
+            // later line binds, calls a macro or writes a field, the later
+            // lines are left unread, as before.
             let binds_below = masked_lines
                 .iter()
                 .skip(offset + 1)
                 .take(before.tail_lines)
-                .any(|line| binder_scope::may_bind(line));
+                .any(|line| !binder_scope::tail_is_plain(line));
             if !binds_below {
-                tail_open = count('(', ')');
+                tail_open = count('(', ')') + count('[', ']');
                 tail_braces = count('{', '}');
             }
         }

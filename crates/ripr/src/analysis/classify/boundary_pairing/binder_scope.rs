@@ -27,6 +27,9 @@ pub(super) struct Binder {
     at: usize,
     names: Vec<String>,
     scope: Scope,
+    /// `false` for a plain `let` later on a line: the name is no longer
+    /// hidden from there, and reads as the scan read it.
+    hides: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -48,8 +51,11 @@ struct Expression {
     kept: usize,
     /// Brackets it has open.
     open: u32,
-    /// How many of those are the `<` of a turbofish.
+    /// How many of those are the `<` of a turbofish or of its return type.
     angles: u32,
+    /// Reading its return type (`|a| -> Map<u8, u8> { .. }`), up to the
+    /// body's brace.
+    returns: bool,
 }
 
 /// Names bound again with the depth they are in scope from, in the order
@@ -95,7 +101,11 @@ impl Hidden {
         // turbofish is a bracket: `pick::<bool, u8>(got)` holds a comma.
         while let Some(body) = self.expressions.last_mut() {
             match ch {
-                '<' if self.before == [':', ':'] || body.angles > 0 => {
+                '>' if self.before[1] == '-' && body.open == 0 => {
+                    body.returns = true;
+                    break;
+                }
+                '<' if self.before == [':', ':'] || body.angles > 0 || body.returns => {
                     body.open += 1;
                     body.angles += 1;
                     break;
@@ -106,6 +116,7 @@ impl Hidden {
                     break;
                 }
                 '(' | '[' | '{' => {
+                    body.returns &= ch != '{';
                     body.open += 1;
                     break;
                 }
@@ -135,11 +146,16 @@ impl Hidden {
                     kept: self.names.len(),
                     open: 0,
                     angles: 0,
+                    returns: false,
                 }),
                 Scope::Block => {}
             }
             for name in &binder.names {
-                self.names.push((name.clone(), depth, true));
+                if binder.hides {
+                    self.names.push((name.clone(), depth, true));
+                } else {
+                    self.rebound(name, depth);
+                }
             }
         }
         if !ch.is_whitespace() {
@@ -215,7 +231,7 @@ fn bound_names(statement: &str) -> Vec<String> {
         .descendants()
         .filter_map(ast::IdentPat::cast)
         .filter_map(|pattern| pattern.name())
-        .map(|name| name.text().to_string())
+        .map(|name| name.text().trim_start_matches("r#").to_string())
         .collect()
 }
 
@@ -233,19 +249,112 @@ fn pattern_end(text: &str) -> Option<usize> {
     })
 }
 
-/// Whether `masked` spells anything that could bind a name: a `let`, a
-/// `for`, or a closure with parameters.
-pub(super) fn may_bind(masked: &str) -> bool {
-    words(masked)
-        .iter()
-        .any(|(_, word)| matches!(*word, "let" | "for"))
-        || (masked.contains('|') && !binders(masked).is_empty())
+/// Whether a later line of a wrapped assertion is plain enough for its
+/// writes to be read as writes of the outer locals: nothing on it binds a
+/// name (`let`, `for`, `fn`, a `match` arm, a closure), calls a macro,
+/// lends a local mutably or writes a field.
+pub(super) fn tail_is_plain(masked: &str) -> bool {
+    let bytes = masked.as_bytes();
+    let field_write = words(masked).iter().any(|(at, word)| {
+        let after = masked[at + word.len()..].trim_start();
+        at.checked_sub(1).and_then(|dot| bytes.get(dot)) == Some(&b'.')
+            && after.starts_with('=')
+            && !after.starts_with("==")
+    });
+    let macro_call = masked
+        .match_indices('!')
+        .any(|(at, _)| bytes.get(at + 1) != Some(&b'='));
+    let bar = masked
+        .match_indices('|')
+        .any(|(at, _)| bytes.get(at + 1) != Some(&b'='));
+    !(bar
+        || masked.contains("=>")
+        || masked.contains("&mut")
+        || macro_call
+        || field_write
+        || words(masked)
+            .iter()
+            .any(|(_, word)| matches!(*word, "let" | "for" | "fn" | "match")))
 }
 
-/// The binding forms on `masked`, one line of the test body with comments
-/// and strings blanked. A `let` of one plain name is the scan's own to read
-/// and is not listed, wherever it stands on the line.
-pub(super) fn binders(masked: &str) -> Vec<Binder> {
+/// Whether `text` is literal data: numbers, `true`/`false`, constructors
+/// and constants (a capital first letter), the path segments before them,
+/// field labels and method names.
+/// Such a value cannot hold the result of a call the test made, so a name
+/// bound to it is not the boundary binding in another form
+/// (`let (got, _n) = (over(10), 1);` and `(got, 1)` are, and stay as read).
+fn is_literal_data(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    !text.contains('!')
+        && words(text).iter().all(|(at, word)| {
+            let after = text[at + word.len()..].trim_start();
+            *word == "_"
+                || matches!(*word, "true" | "false")
+                || word.starts_with(|ch: char| ch.is_ascii_digit() || ch.is_uppercase())
+                || after.starts_with(':')
+                || at.checked_sub(1).and_then(|dot| bytes.get(dot)) == Some(&b'.')
+        })
+}
+
+/// Whether every use of the closure `name` in the masked test body is its
+/// one `let` or a call whose arguments are literal data.
+fn called_with_literal_data(body: &str, name: &str) -> bool {
+    let mut defined = false;
+    for (at, word) in words(body) {
+        if word != name {
+            continue;
+        }
+        let before = body[..at].trim_end();
+        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
+        if before.ends_with("let") {
+            if defined {
+                return false;
+            }
+            defined = true;
+            continue;
+        }
+        let Some(arguments) = body[at + word.len()..].strip_prefix('(') else {
+            return false;
+        };
+        let mut open = 1u32;
+        let Some(end) = arguments.char_indices().find_map(|(end, ch)| {
+            match ch {
+                '(' => open += 1,
+                ')' => open -= 1,
+                _ => {}
+            }
+            (open == 0).then_some(end)
+        }) else {
+            return false;
+        };
+        if !is_literal_data(&arguments[..end]) {
+            return false;
+        }
+    }
+    defined
+}
+
+/// A plain `let name = ..` at the start of `text`. `let m::W(got) = ..` is
+/// a pattern, not a plain `let` of `m`.
+fn plain_let(text: &str) -> Option<String> {
+    let name = super::let_binding_name(text)?;
+    let after = text.trim_start().strip_prefix("let")?.trim_start();
+    let after = after.strip_prefix("mut").map_or(after, str::trim_start);
+    (!after
+        .strip_prefix(name.as_str())?
+        .trim_start()
+        .starts_with("::"))
+    .then_some(name)
+}
+
+/// The binding forms on `masked`, one line of `body`, the test body with
+/// comments and strings blanked. A `let` of one plain name is the scan's
+/// own to read and is not listed as a binding.
+///
+/// A form is listed only when the value it binds is literal data on the
+/// same line. Anything else may carry the boundary result into the new
+/// binding, and stays as the scan read it.
+pub(super) fn binders(masked: &str, body: &str) -> Vec<Binder> {
     let mut found = Vec::new();
     if !(masked.contains("let") || masked.contains("for") || masked.contains('|')) {
         return found;
@@ -257,27 +366,16 @@ pub(super) fn binders(masked: &str) -> Vec<Binder> {
         let rest = &masked[after..];
         match *word {
             "let" => {
-                if let Some(name) = super::let_binding_name(&masked[*at..]) {
-                    // A plain `let` that starts its line is the scan's. One
-                    // later on the line the scan does not register: it
-                    // hides when its value is a literal, and is left alone
-                    // otherwise (`let _a = 0; let got = over(10);` binds
-                    // the boundary result again, `let got = got;` keeps it).
-                    let value = rest.split(';').next().unwrap_or(rest);
-                    let value = value.split_once('=').map_or("", |(_, value)| value);
-                    let literal = !value.trim().is_empty()
-                        && !value.contains(['(', '{', '!', '"', '\''])
-                        && words(value).iter().all(|(_, word)| {
-                            matches!(*word, "true" | "false")
-                                || word.starts_with(|ch: char| ch.is_ascii_digit())
-                        });
-                    if *at != leading && literal {
-                        found.push(Binder {
-                            at: *at,
-                            names: vec![name],
-                            scope: Scope::Block,
-                        });
-                    }
+                if let Some(name) = plain_let(&masked[*at..]) {
+                    // The scan registers one that starts its line and no
+                    // other (nor one behind a comment). Either way the name
+                    // reads from there as it did without this table.
+                    found.push(Binder {
+                        at: *at,
+                        names: vec![name],
+                        scope: Scope::Block,
+                        hides: false,
+                    });
                     continue;
                 }
                 let Some(end) = pattern_end(rest) else {
@@ -288,11 +386,20 @@ pub(super) fn binders(masked: &str) -> Vec<Binder> {
                 // the body that follows them.
                 let statement =
                     *at == leading || masked[..*at].trim_end().ends_with([';', '{', '}', ']']);
-                let names = bound_names(&format!("let {} = ();", &rest[..end]));
+                let value = &rest[end + 1..];
+                let value = if statement {
+                    value.split_once(';').map(|(value, _)| value)
+                } else {
+                    value.rsplit_once('{').map(|(value, _)| value)
+                };
+                if !value.is_some_and(is_literal_data) {
+                    continue;
+                }
                 found.push(Binder {
                     at: if statement { *at } else { after + end },
-                    names,
+                    names: bound_names(&format!("let {} = ();", &rest[..end])),
                     scope: if statement { Scope::Block } else { Scope::Body },
+                    hides: true,
                 });
             }
             "for" => {
@@ -305,13 +412,15 @@ pub(super) fn binders(masked: &str) -> Vec<Binder> {
                     continue;
                 };
                 let pattern = &masked[after..end];
-                if pattern.contains([';', '<']) {
+                let items = masked[end + 2..].rsplit_once('{').map(|(items, _)| items);
+                if pattern.contains([';', '<']) || !items.is_some_and(is_literal_data) {
                     continue;
                 }
                 found.push(Binder {
                     at: end,
                     names: bound_names(&format!("for {pattern} in () {{}}")),
                     scope: Scope::Body,
+                    hides: true,
                 });
             }
             _ => {}
@@ -331,11 +440,22 @@ pub(super) fn binders(masked: &str) -> Vec<Binder> {
             continue;
         }
         let before = masked[..open].trim_end();
-        let starts_expression = before.is_empty()
-            || before.ends_with(['=', '(', ',', '{', ';', '[', ':', '&', '>', '|'])
-            || before.ends_with("move")
-            || before.ends_with("return");
-        if !starts_expression {
+        let before = before.strip_suffix("move").map_or(before, str::trim_end);
+        let statement = before
+            .rfind([';', '{', '}'])
+            .map_or(before, |start| &before[start + 1..])
+            .trim_start();
+        // What the parameters are given is known in two forms: a closure
+        // bound by a plain `let` and only ever called with literal data,
+        // and one passed to a method of literal data
+        // (`[true].iter().for_each(|got| ..)`).
+        let given_literal_data = if let Some(bound) = statement.strip_suffix('=') {
+            plain_let(&format!("{bound}="))
+                .is_some_and(|name| called_with_literal_data(body, &name))
+        } else {
+            statement.ends_with('(') && statement.contains('.') && is_literal_data(statement)
+        };
+        if !given_literal_data {
             continue;
         }
         next += 1;
@@ -346,6 +466,7 @@ pub(super) fn binders(masked: &str) -> Vec<Binder> {
             at: close,
             names: bound_names(&format!("let _ = |{}| ();", &masked[open + 1..close])),
             scope: Scope::Expression,
+            hides: true,
         });
     }
     found.retain(|binder| !binder.names.is_empty());

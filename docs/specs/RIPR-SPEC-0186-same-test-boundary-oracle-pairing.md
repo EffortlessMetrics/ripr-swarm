@@ -257,19 +257,34 @@ Bindings the `let name = ..` reader does not see (#20227). A `let` with a
 pattern (`let (got, _n) = ..`), a `for` pattern, an `if let` or `while let`
 pattern and a closure parameter bind a name again without a plain `let`.
 While such a binding is in scope the boundary binding of the same name is
-hidden: an assertion there pairs with no boundary call through that name. A
-pattern `let` hides for the rest of its block; a `for`, `if let` or
+hidden: an assertion there pairs with no boundary call through that name.
+
+The binding hides only when what it is given is literal data on the same
+line: numbers, `true`/`false`, names with a capital first letter
+(constructors and constants), field labels and method names, with no macro
+call. `let (got, _n) = (true, 1);`, `for got in [true] {` and
+`let P { got } = P { got: true };` hide; `let (got, _n) = (over(10), 1);`,
+`for got in [got] {` and `let W(got) = W(helper());` may carry the boundary
+result into the new binding and read as before. A closure parameter hides in
+two forms: the closure is bound by a plain `let` and every other mention of
+its name in the test is a call with literal-data arguments
+(`let f = |got: bool| ..; f(true);`), or it is passed to a method of literal
+data (`[true].iter().for_each(|got| ..)`).
+
+Scopes: a pattern `let` hides for the rest of its block; a `for`, `if let` or
 `while let` inside its body, which is the first `{` outside the brackets
 opened after the pattern; a closure parameter until the closure's body ends
-(the first `,` or `;` outside its brackets, a turbofish's `<` counted as one,
-or the bracket closing around it). A later plain `let` of the name is the
-binding in force again for as long as its own block lasts. The names are the
-binding identifiers of the parsed pattern: a field name (`P { got: y, .. }`),
-a path segment or a type is not one, and a pattern that does not parse hides
-nothing. The reading only hides: nothing it reads can pair an assertion that
-did not pair before. Known limits, read as before: a pattern or parameter
-list that spans lines, a `match` arm pattern, a nested function's
-parameters, and a binding made inside the assertion's own text.
+(the first `,` or `;` outside its brackets, the `<` of a turbofish or of the
+return type counted as one, or the bracket closing around it). A later plain
+`let` of the name is the binding in force again for as long as its own block
+lasts, and one that does not start its line returns the name to the earlier
+reading. The names are the binding identifiers of the parsed pattern: a
+field name (`P { got: y, .. }`), a path segment or a type is not one, and a
+pattern that does not parse hides nothing. The reading only hides: nothing
+it reads can pair an assertion that did not pair before. Known limits, read
+as before: a pattern, parameter list or value that spans lines, a `match`
+arm pattern, a nested function's parameters, a closure called in place or
+passed to a function, and a binding made inside the assertion's own text.
 
 Scope of a written binding (#20144). A write of any of these forms takes the
 boundary mark off the binding it lands on, the deepest same-named one in
@@ -284,9 +299,9 @@ assertion's own line is read up to the assertion: blocks closed before it are
 closed, blocks closed after it are not (`assert_eq!(got, true); }` observes
 inside the block), writes in the assertion's own operands on that line are
 still read at the assertion's depth, as are those inside a block on the later
-lines of a wrapped assertion up to its closing parenthesis (#20227; not when
-those lines spell a `let`, a `for` or a closure, whose binding the write may
-land on), and code after the assertion on its line is
+lines of a wrapped assertion up to its closing bracket (#20227; not when one
+of those lines spells a `let`, `for`, `fn`, `match`, a closure, a macro call
+or a field write, since the write may land on a binding made there), and code after the assertion on its line is
 not read,
 whatever the assertion's form (#17059 read past it for a direct boolean read
 only). The assertion's place is settled when the first line of its text stands
@@ -294,8 +309,7 @@ on the line as code exactly once, or ends the line for an assertion that
 continues below; when the text stands there more than once the assertion pairs
 with no local, and when it is not found braces after the line's first code
 character are not followed. A `let` that does not start its line is still not
-registered (#20227 hides the name behind one whose value is a number or a
-Boolean literal, so `let _z = 0; let got = true;` no longer pairs), so a one-line block's inner local is a known limit, as is a name
+registered, so a one-line block's inner local is a known limit, as is a name
 bound by a pattern (`for got in ..`, a closure parameter), which is not tracked
 and so does not hide an outer binding: `|got: bool| assert_eq!(got, true)`
 beside a boundary local `got` pairs with it, also when a write of that local
