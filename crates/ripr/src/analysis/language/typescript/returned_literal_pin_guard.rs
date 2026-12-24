@@ -437,7 +437,7 @@ pub(crate) fn ts_returned_literal_already_expected_line(
     change: &ReturnedLiteralPin,
 ) -> String {
     format!(
-        "Every related exact assertion on `{owner_name}` expects `{literal}`, the value the changed `return {literal}` yields for any input; an assertion that held on the replaced expression holds on the literal too, so no related test expects a result the edit changes.",
+        "Every related exact assertion on `{owner_name}` already expects `{literal}`, which the changed `return {literal}` yields for any input, so a test that passed before the edit still passes after it.",
         literal = change.new_text
     )
 }

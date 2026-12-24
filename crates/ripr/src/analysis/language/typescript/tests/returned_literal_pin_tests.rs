@@ -183,10 +183,9 @@ fn vitest(body: &str) -> String {
 }
 
 fn names_the_literal(finding: &Finding) -> bool {
-    finding
-        .missing
-        .iter()
-        .any(|line| line.contains("Every related exact assertion on `isScript` expects `true`"))
+    finding.missing.iter().any(|line| {
+        line.contains("Every related exact assertion on `isScript` already expects `true`")
+    })
 }
 
 /// ufo `isScriptProtocol` (Stryker mutant 587): every row expects `true`,
@@ -202,6 +201,10 @@ fn a_literal_every_row_already_expects_is_not_exposed() -> Result<(), String> {
     // Asking for `return value == true` again would be a repair that passes
     // on both versions: no discriminator is named and no packet is ready.
     assert!(finding.activation.missing_discriminators.is_empty());
+    assert_eq!(
+        finding.recommended_next_step.as_deref(),
+        Some(crate::domain::RETURNED_LITERAL_NEXT_STEP)
+    );
     assert!(
         !finding
             .evidence
@@ -433,7 +436,7 @@ fn an_unchanged_test_is_taken_to_hold_before_the_edit() -> Result<(), String> {
         finding
             .missing
             .iter()
-            .any(|line| line.contains("an assertion that held on the replaced expression")),
+            .any(|line| line.contains("a test that passed before the edit")),
         "{:?}",
         finding.missing
     );

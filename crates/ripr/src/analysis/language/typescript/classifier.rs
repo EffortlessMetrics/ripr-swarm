@@ -12618,7 +12618,7 @@ fn classify_resolved_owner_once(
             )
         } else if let Some(change) = &returned_literal_expected {
             format!(
-                "{} Add a case whose input the replaced expression gives another result, and expect that result.",
+                "{} Add a case where the replaced expression gives another result, and expect that result.",
                 ts_returned_literal_already_expected_line(&owner.name, change)
             )
         } else if returned_expression_unexercised {
@@ -13629,6 +13629,8 @@ fn classify_resolved_owner_once(
         post_ladder_next_step.filter(|_| matches!(class, ExposureClass::WeaklyExposed))
     {
         step
+    } else if returned_literal_expected.is_some() && matches!(class, ExposureClass::WeaklyExposed) {
+        crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
     } else {
         match &class {
         ExposureClass::Exposed => {
