@@ -1370,14 +1370,47 @@ fn durable_attempt_for_seam(
 /// captured. A changed file fails with the same typed `stale_snapshot` as the
 /// card and prepare, so an agent that edited a test and skipped
 /// `ripr_refresh` is not served the old "missing discriminator" evidence as
-/// current (#17439). Only captured Rust digests are compared; a snapshot with
-/// no card producers (no captured custody) passes unchecked, as before.
+/// current (#17439). A Python or TypeScript item compares its own file, its
+/// fix-site file and its related test files with the bytes its adapter read
+/// (#20432). Only captured digests are compared: a Rust item in a snapshot
+/// with no card producers (no captured custody) passes unchecked, as before.
 pub(super) fn verify_item_sources_unchanged(
     root: &Path,
     snapshot: &super::workspace::Snapshot,
     item: &GapItem,
     surface: &str,
 ) -> Result<(), AttemptFailure> {
+    // Rendered stable path text; the digests are keyed by native relative
+    // paths, so each is converted without rewriting a Unix file-name byte
+    // (#15908).
+    let mut paths = vec![super::repair_card::native_item_path(&item.file)];
+    paths.extend(
+        item.repair_readiness
+            .fix_site
+            .as_ref()
+            .filter(|site| !site.file.is_empty())
+            .map(|site| super::repair_card::native_item_path(&site.file)),
+    );
+    let mut preview_paths = paths.clone();
+    if let Some(finding) = snapshot
+        .findings
+        .iter()
+        .find(|finding| finding.id == item.finding_id)
+    {
+        preview_paths.extend(finding.related_tests.iter().map(|test| {
+            super::repair_card::native_item_path(
+                &crate::output::path::repository_relative_path_text(root, &test.file),
+            )
+        }));
+    }
+    super::repair_card::verify_consumed_paths(
+        root,
+        snapshot,
+        item,
+        &snapshot.preview_sources,
+        &preview_paths,
+        surface,
+    )?;
     let Some(producers) = &snapshot.card_producers else {
         return Ok(());
     };
@@ -1396,18 +1429,14 @@ pub(super) fn verify_item_sources_unchanged(
             surface,
         )?;
     }
-    // Rendered stable path text; the digests are keyed by native relative
-    // paths, so each is converted without rewriting a Unix file-name byte
-    // (#15908).
-    let mut paths = vec![super::repair_card::native_item_path(&item.file)];
-    paths.extend(
-        item.repair_readiness
-            .fix_site
-            .as_ref()
-            .filter(|site| !site.file.is_empty())
-            .map(|site| super::repair_card::native_item_path(&site.file)),
-    );
-    super::repair_card::verify_consumed_paths(root, snapshot, item, producers, &paths, surface)
+    super::repair_card::verify_consumed_paths(
+        root,
+        snapshot,
+        item,
+        &producers.consumed_sources,
+        &paths,
+        surface,
+    )
 }
 
 /// #15240: never mint (or replay) a ready transaction over source that
@@ -1431,6 +1460,18 @@ fn prepare_custody(
 ) -> Result<Vec<String>, AttemptFailure> {
     let mut custody_notes: Vec<String> = Vec::new();
     super::repair_card::refuse_source_moved_during_refresh(snapshot, item, "repair preparation")?;
+    if snapshot.preview_item_file_uncompared(item) {
+        custody_notes.push(format!(
+            "source custody is not checked for `{}`: the snapshot holds no digest matching it on disk, so a change after the snapshot is not detected for this item; run ripr_refresh after editing it",
+            super::repair_card::native_item_path(&item.file).display()
+        ));
+    }
+    // A workspace with no card producers still compares preview sources.
+    if snapshot.card_producers.is_none()
+        && let Some(root) = root
+    {
+        verify_item_sources_unchanged(root, snapshot, item, "repair preparation")?;
+    }
     if let Some(producers) = &snapshot.card_producers {
         let Some(root) = root else {
             return Err(AttemptFailure::new(
@@ -1474,10 +1515,7 @@ fn prepare_custody(
         };
         let is_rust = |path: &Path| path.extension().is_some_and(|ext| ext == "rs");
         if !is_rust(&item_file) {
-            custody_notes.push(format!(
-                "source custody is not checked for `{}`: only Rust source files carry captured digests, so a change after the snapshot is not detected for this item",
-                item_file.display()
-            ));
+            // Preview files are compared above, or noted as not checked.
         } else if item.repair_readiness.ready
             && producers.consumed_sources.digest(&item_file).is_none()
         {
@@ -1488,6 +1526,7 @@ fn prepare_custody(
         }
         if let (Some(site), Some(fix_path)) = (fix_site, fix_path.as_ref())
             && producers.consumed_sources.digest(fix_path).is_none()
+            && snapshot.preview_sources.digest(fix_path).is_none()
         {
             if item.repair_readiness.ready && site.new_test_kind.is_none() && is_rust(fix_path) {
                 // An existing test the packet names as the fix site.

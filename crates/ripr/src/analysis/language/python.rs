@@ -1866,7 +1866,7 @@ impl PythonAdapter {
                 refused_files = admission.discovered.len() - admission.kept.len();
             }
         }
-        let workspace_read = read_workspace_sources_capped(
+        let mut workspace_read = read_workspace_sources_capped(
             &options.root,
             &workspace_files,
             walk_limits.max_file_read_bytes,
@@ -2989,6 +2989,7 @@ impl PythonAdapter {
         drop(related_memo);
         drop(foreign_index);
         drop(import_roots);
+        let consumed_sources = std::mem::take(&mut workspace_read.consumed);
         let facts = (
             all_tests,
             all_owners,
@@ -3026,7 +3027,7 @@ impl PythonAdapter {
             skipped_files,
             limitations,
             rust_diagnostic_origins: Default::default(),
-            rust_consumed_sources: Default::default(),
+            rust_consumed_sources: consumed_sources,
             preview_fact_cache: fact_cache_stats,
             owner_opt_outs: Vec::new(),
         })

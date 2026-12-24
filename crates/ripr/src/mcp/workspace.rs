@@ -614,6 +614,10 @@ pub(crate) struct Snapshot {
     /// existed carry `None`; their card reads fail closed with
     /// `no_snapshot` instead of silently missing the card surface.
     pub(crate) card_producers: Option<super::repair_card::SnapshotCardProducers>,
+    /// The Python and TypeScript bytes the findings producer read (#20432),
+    /// compared by every evidence read. Held beside `card_producers`, which a
+    /// workspace with no Rust source never has.
+    pub(crate) preview_sources: crate::analysis::consumed_source::ConsumedRustSources,
     /// The committed check input for the separate, on-demand CLI gap route.
     pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
     pub(crate) budget: DiagnosticBudget,
@@ -651,6 +655,22 @@ pub(crate) struct Snapshot {
     /// (#6475). Served as `session.language_completeness`; deliberately not
     /// part of the snapshot identity, so existing identities are unchanged.
     pub(crate) language_view: Option<crate::analysis::language_outcome::LanguageCompletenessView>,
+}
+
+/// `source_currentness` on an item whose source file is not compared with
+/// what the analysis consumed (#20432).
+const SOURCE_CURRENTNESS_NOT_CHECKED: &str = "not_checked";
+
+impl Snapshot {
+    /// Whether the item is not Rust and the snapshot holds no comparable
+    /// digest for its file. Rust items keep their own custody rules.
+    pub(crate) fn preview_item_file_uncompared(&self, item: &GapItem) -> bool {
+        item.is_preview_language()
+            && self
+                .preview_sources
+                .digest(&super::repair_card::native_item_path(&item.file))
+                .is_none()
+    }
 }
 
 /// The scope-relevant working-tree facts one snapshot was analyzed against.
@@ -849,6 +869,7 @@ impl Snapshot {
             withheld,
             findings: output.findings.clone(),
             card_producers: None,
+            preview_sources: Default::default(),
             gap_repair_output: None,
             budget,
             selection,
@@ -1795,6 +1816,14 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
+        // #20432: never claim currentness for a preview-language file that no
+        // read compares with what the analysis consumed.
+        if snapshot.preview_item_file_uncompared(item)
+            && let Some(currentness) = document.pointer_mut("/item/source_currentness")
+            && currentness.as_str() == Some("candidate_current")
+        {
+            *currentness = Value::from(SOURCE_CURRENTNESS_NOT_CHECKED);
+        }
         mark_stale_after_failure(&mut document, self);
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
@@ -2830,7 +2859,7 @@ pub(crate) fn run_check_cancellable(
         if source == RefreshSource::Worktree {
             return run_worktree_check(input, &config, root_identity, base);
         }
-        let (output, language_view, findings_sources) =
+        let (output, language_view, mut findings_sources) =
             crate::app::check_workspace_with_config_typed(input, &config)
                 .map_err(|error| check_failure(&error, root, base, RefreshSource::Committed))?;
         // The seam inventory is gathered once inside this bounded attempt and
@@ -2838,6 +2867,14 @@ pub(crate) fn run_check_cancellable(
         // item's repair readiness (#8717) and the repair-card seam bindings
         // (RIPR-SPEC-0215). Readiness is projected before the snapshot identity
         // is computed, so the identity binds the admission decision.
+        // A committed refresh reads `HEAD` content for a dirty tracked file.
+        // Those bytes are not the file on disk, so a later read has nothing to
+        // compare the file with: drop it, and the item reads `not_checked`
+        // instead of a refusal that no refresh of the same source would clear.
+        let mut preview_sources = findings_sources.take_preview_sources();
+        preview_sources.retain_matching(|relative| {
+            crate::bounded_input::read_repository_file_bytes(Path::new(root).join(relative)).ok()
+        });
         #[cfg(test)]
         after_worktree_findings_hook::run();
         let inventory = super::repair_card::gather_seam_inventory(root, &config, &output.findings)?;
@@ -2863,6 +2900,7 @@ pub(crate) fn run_check_cancellable(
             )?;
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
+            snapshot.preview_sources = preview_sources;
             return Ok(snapshot);
         }
         let admission = super::repair_admission::SeamAdmission::evaluate(
@@ -2887,6 +2925,7 @@ pub(crate) fn run_check_cancellable(
         // as the findings (#6825 review), so one committed snapshot cannot
         // disagree with itself across the two producers.
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
+        snapshot.preview_sources = preview_sources;
         if output.findings.iter().any(|finding| {
             finding.language == Some(crate::domain::LanguageId::Python)
                 && finding.canonical_gap.is_some()
@@ -2961,9 +3000,12 @@ fn run_worktree_check(
     base: Option<&str>,
 ) -> Result<Snapshot, AttemptFailure> {
     let root = input.root.clone();
-    let (output, language_view, findings_sources) =
+    let (output, language_view, mut findings_sources) =
         crate::app::check_workspace_worktree_with_config_typed(input, config)
             .map_err(|error| check_failure(&error, &root, base, RefreshSource::Worktree))?;
+    // A worktree refresh reads the files on disk, so a file that moved while
+    // it ran keeps its consumed digest and the next read refuses it.
+    let preview_sources = findings_sources.take_preview_sources();
     #[cfg(test)]
     after_worktree_findings_hook::run();
     // An inventory failure must not drop findings the producer already
@@ -3008,6 +3050,7 @@ fn run_worktree_check(
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
             super::repair_card::bind_snapshot_card_producers(&root, inventory, &mut snapshot)?;
+            snapshot.preview_sources = preview_sources;
             return Ok(snapshot);
         }
         Err(CustodyMiss {
@@ -3033,6 +3076,7 @@ fn run_worktree_check(
     };
     snapshot.base = base.map(str::to_string);
     snapshot.language_view = language_view;
+    snapshot.preview_sources = preview_sources;
     Ok(snapshot)
 }
 

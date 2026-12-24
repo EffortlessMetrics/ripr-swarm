@@ -425,13 +425,27 @@ seam's evidence files plus, for every item, its own file and fix-site file.
 Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
-and only on Windows is it a separator. A ready Rust item whose own file, or an
+and only on Windows is it a separator.
+
+Python, TypeScript and JavaScript items run the same check on the gap,
+limitation and prepare reads (#20432). The checked files are the item's own
+file, its fix-site file and its related test files, compared as raw bytes with
+what the language adapter read during the refresh, whether or not the workspace
+holds any Rust source. Other inputs to the analysis (for example
+`conftest.py`, helper modules, `package.json` or a runner config) are not
+re-read, and neither is a change that only moves `HEAD` without changing a
+checked file: run `ripr_refresh` after such a change. When the item's own file
+has no digest that matched it on disk at commit time (a committed refresh over
+a file with uncommitted edits, which analyzes `HEAD`), nothing is compared:
+`ripr_get_gap` reports `source_currentness: "not_checked"` in place of
+`candidate_current`, and a ready packet says so in `limitations`.
+
+A ready Rust item whose own file, or an
 existing test its fix site names, has no captured digest (an absolute or
 `..` path, or an unavailable capture) is refused with `stale_snapshot`,
 `data.custody: "not_verifiable"` and a recovery that does not promise
-`ripr_refresh` will clear it. Non-Rust items and a proposed new test file with
-no captured digest are not custody-checked; a ready packet says so in
-`limitations`. A committed refresh whose findings and checkout Rust files were not
+`ripr_refresh` will clear it. A proposed new test file with no captured digest
+is not custody-checked; a ready packet says so in `limitations`. A committed refresh whose findings and checkout Rust files were not
 shown to agree (a consumed file edited, staged, deleted or changed during the
 refresh, or any uncommitted or untracked Rust source or test file, including
 one outside the diff) likewise withholds repair cards (`incomplete_inventory`)

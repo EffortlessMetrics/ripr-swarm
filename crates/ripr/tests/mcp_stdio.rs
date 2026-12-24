@@ -10270,3 +10270,249 @@ fn vitest_for_projects_the_boundary_through_check_and_mcp() -> Result<(), String
     assert_eq!(item["readiness"]["repair_packet_ready"], false);
     Ok(())
 }
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+/// One preview-language throwaway repository for #20432: `main` holds the
+/// base, the checked-out `change` branch changes one predicate in `source`,
+/// `test` calls that function and `unrelated` is read by no item.
+struct PreviewRepo {
+    source: &'static str,
+    before: &'static str,
+    after: &'static str,
+    test: (&'static str, &'static str),
+    manifest: &'static [(&'static str, &'static str)],
+}
+
+#[cfg(feature = "lang-python")]
+const PYTHON_PREVIEW_REPO: PreviewRepo = PreviewRepo {
+    source: "pkg/core.py",
+    before: "def label(n):\n    if n > 10:\n        return \"big\"\n    return \"small\"\n",
+    after: "def label(n):\n    if n >= 10:\n        return \"big\"\n    return \"small\"\n",
+    test: (
+        "tests/test_core.py",
+        "from pkg.core import label\n\n\ndef test_label():\n    assert label(50) == \"big\"\n",
+    ),
+    manifest: &[
+        (
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\nversion = \"0.0.0\"\n",
+        ),
+        ("pkg/__init__.py", ""),
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+    ],
+};
+
+/// CRLF source: the digest compares the bytes on disk, not the folded text
+/// the adapter parsed, so an untouched CRLF file still reads normally.
+#[cfg(feature = "lang-typescript")]
+const TYPESCRIPT_PREVIEW_REPO: PreviewRepo = PreviewRepo {
+    source: "src/label.ts",
+    before: "export function label(n: number): string {\r\n  if (n > 10) return \"big\";\r\n  return \"small\";\r\n}\r\n",
+    after: "export function label(n: number): string {\r\n  if (n >= 10) return \"big\";\r\n  return \"small\";\r\n}\r\n",
+    test: (
+        "test/label.test.ts",
+        "import { expect, test } from \"vitest\";\nimport { label } from \"../src/label\";\n\ntest(\"label\", () => {\n  expect(label(50)).toBe(\"big\");\n});\n",
+    ),
+    manifest: &[
+        ("package.json", "{\"name\":\"mini\",\"type\":\"module\"}\n"),
+        ("tsconfig.json", "{}\n"),
+        ("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n"),
+    ],
+};
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+impl PreviewRepo {
+    fn install(&self, label: &str) -> Result<PathBuf, String> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| format!("clock before Unix epoch: {error}"))?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ripr-mcp-stdio-preview-custody-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        let files = self.manifest.iter().copied().chain([
+            (self.source, self.before),
+            self.test,
+            ("notes.txt", "unrelated\n"),
+            (".gitignore", ".ripr/\ntarget/\n"),
+        ]);
+        for (file, text) in files {
+            let path = root.join(file);
+            let parent = path.parent().ok_or("fixture file has no parent")?;
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            std::fs::write(path, text).map_err(|error| error.to_string())?;
+        }
+        fixture_git_ok(&root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+        fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+        commit_fixture(&root, "base")?;
+        fixture_git_ok(&root, &["checkout", "-qb", "change"])?;
+        std::fs::write(root.join(self.source), self.after).map_err(|error| error.to_string())?;
+        commit_fixture(&root, "change")?;
+        Ok(root)
+    }
+}
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+const PREVIEW_TIMEOUT: Duration = Duration::from_mins(3);
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+fn preview_refresh(
+    session: &mut SequentialStdio,
+    call_id: &str,
+    source: &str,
+) -> Result<String, String> {
+    let reply = session.call_tool(
+        &format!("{call_id}-refresh"),
+        "ripr_refresh",
+        json!({ "source": source }),
+        PREVIEW_TIMEOUT,
+    )?;
+    structured_tool_success(&reply, "ripr_refresh")?;
+    let listed = session.call_tool(
+        &format!("{call_id}-list"),
+        "ripr_list_gaps",
+        json!({}),
+        PREVIEW_TIMEOUT,
+    )?;
+    let listed = structured_tool_success(&listed, "ripr_list_gaps")?;
+    listed["items"][0]["canonical_id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("the changed predicate must yield an item: {listed}"))
+}
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+/// The gap and limitation reads serve the item, and the gap document carries
+/// `currentness`.
+fn require_preview_reads_served(
+    session: &mut SequentialStdio,
+    call_id: &str,
+    id: &str,
+    currentness: &str,
+) -> Result<(), String> {
+    let arguments = json!({ "canonical_id": id });
+    let reply = session.call_tool(
+        &format!("{call_id}-gap"),
+        "ripr_get_gap",
+        arguments.clone(),
+        PREVIEW_TIMEOUT,
+    )?;
+    let gap = structured_tool_success(&reply, call_id)?;
+    if gap
+        .pointer("/item/source_currentness")
+        .and_then(Value::as_str)
+        != Some(currentness)
+    {
+        return Err(format!("{call_id}: expected {currentness}: {gap}"));
+    }
+    let reply = session.call_tool(
+        &format!("{call_id}-limitation"),
+        "ripr_get_top_limitation",
+        arguments,
+        PREVIEW_TIMEOUT,
+    )?;
+    structured_tool_success(&reply, call_id)?;
+    Ok(())
+}
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+fn require_preview_reads_refused(
+    session: &mut SequentialStdio,
+    call_id: &str,
+    id: &str,
+) -> Result<(), String> {
+    for (tool, suffix) in [
+        ("ripr_get_gap", "gap"),
+        ("ripr_get_top_limitation", "limitation"),
+        ("ripr_prepare_repair", "prepare"),
+    ] {
+        let reply = session.call_tool(
+            &format!("{call_id}-{suffix}"),
+            tool,
+            json!({ "canonical_id": id }),
+            PREVIEW_TIMEOUT,
+        )?;
+        let result = reply.get("result").ok_or("reply lost its result")?;
+        if result.pointer("/isError") != Some(&json!(true))
+            || result.pointer("/structuredContent/failure/code") != Some(&json!("stale_snapshot"))
+            || !result.to_string().contains("changed on disk")
+            || !result.to_string().contains("run ripr_refresh")
+        {
+            return Err(format!(
+                "{call_id}: {tool} must refuse as stale_snapshot: {reply}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+fn preview_reads_refuse_changed_source(repo: &PreviewRepo, label: &str) -> Result<(), String> {
+    let root = repo.install(label)?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let write = |file: &str, text: &str| {
+        std::fs::write(root.join(file), text).map_err(|error| error.to_string())
+    };
+
+    for source in ["committed", "worktree"] {
+        // A worktree refresh needs a saved tracked edit to analyze.
+        if source == "worktree" {
+            write("notes.txt", "saved edit\n")?;
+        }
+        let id = preview_refresh(&mut session, &format!("{label}-{source}"), source)?;
+        require_preview_reads_served(
+            &mut session,
+            &format!("{source}-untouched"),
+            &id,
+            "candidate_current",
+        )?;
+        write("notes.txt", "another unrelated edit\n")?;
+        require_preview_reads_served(
+            &mut session,
+            &format!("{source}-unrelated"),
+            &id,
+            "candidate_current",
+        )?;
+        // The changed source file, then the related test, then the change
+        // gone altogether (the branch switch from the report).
+        for (case, file, text) in [
+            ("source", repo.source, repo.before.to_string()),
+            ("related-test", repo.test.0, format!("{}\n", repo.test.1)),
+        ] {
+            let path = root.join(file);
+            let original = std::fs::read(&path).map_err(|error| error.to_string())?;
+            write(file, &text)?;
+            require_preview_reads_refused(&mut session, &format!("{source}-{case}"), &id)?;
+            std::fs::write(&path, original).map_err(|error| error.to_string())?;
+            require_preview_reads_served(
+                &mut session,
+                &format!("{source}-{case}-restored"),
+                &id,
+                "candidate_current",
+            )?;
+        }
+        write("notes.txt", "unrelated\n")?;
+    }
+
+    // A committed refresh over an already-edited file analyzes `HEAD`, not the
+    // file on disk: nothing compares it, so the read does not claim it.
+    write(repo.source, &format!("{}\n", repo.after))?;
+    let id = preview_refresh(&mut session, &format!("{label}-dirty"), "committed")?;
+    require_preview_reads_served(&mut session, "committed-dirty", &id, "not_checked")?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_gap_reads_refuse_source_changed_after_the_snapshot() -> Result<(), String> {
+    preview_reads_refuse_changed_source(&PYTHON_PREVIEW_REPO, "python")
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_gap_reads_refuse_source_changed_after_the_snapshot() -> Result<(), String> {
+    preview_reads_refuse_changed_source(&TYPESCRIPT_PREVIEW_REPO, "typescript")
+}

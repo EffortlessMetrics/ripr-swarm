@@ -2098,6 +2098,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                     preview_fact_caches.push((adapter_language, result.preview_fact_cache.clone()));
                 }
                 value_origins.extend(result.value_origins);
+                rust_consumed_sources.absorb(result.rust_consumed_sources);
                 findings.extend(result.findings);
                 if vouches_evidence_only(&result.limitations) {
                     evidence_only_languages.push(*language);
@@ -3094,6 +3095,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                         typescript_repo_scope_excluded_files = result.file_accounting.skipped;
                     }
                     value_origins.extend(result.value_origins);
+                    rust_consumed_sources.absorb(result.rust_consumed_sources);
                     findings.extend(result.findings);
                     // The shared adapter's file total covers the whole
                     // TS/JS family. With both ids selected it is attributed
