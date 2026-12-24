@@ -6436,13 +6436,6 @@ impl OwnerReturnPin {
         Some(self)
     }
 
-    /// #15274: whether the pin took another exit for the standard `map_err`,
-    /// `ok_or` or `ok_or_else`. Only a complete index can show that no
-    /// workspace type defines its own method of that name.
-    pub(in crate::analysis) fn reads_converted_exit(&self) -> bool {
-        matches!(&self.path, ReturnPathGate::ErrVariant { converters, .. } if !converters.is_empty())
-    }
-
     /// #15274 (#17301 review 7491260436): whether an error-variant pin
     /// ([`ReturnPathGate::ErrVariant`]) may read the new owner alone. Its
     /// gate shows the changed arm is the new owner's only source of the
@@ -6717,7 +6710,6 @@ impl OwnerReturnPin {
                 || !converting_exit::exits_established(
                     converters,
                     owner,
-                    index,
                     owner_file_changed_lines,
                 ))
         {
@@ -7219,7 +7211,6 @@ impl OwnerReturnPin {
             || !converting_exit::exits_established(
                 &converters,
                 owner,
-                index,
                 owner_file_changed_lines,
             )
         {
@@ -12035,12 +12026,12 @@ fn err_variant_gate(
         // #15274: `x.map_err(|_| Type::Sibling)` builds `Ok(..)` or that one
         // sibling, so it is read as the `Err(Type::Sibling)` it converts to.
         match converting_exit::converted_variant(text) {
-            Some((method, (q, v))) if q == qualifier && v != variant => {
+            Some((receiver, (q, v))) if q == qualifier && v != variant => {
                 siblings.borrow_mut().insert(v);
                 converters
                     .borrow_mut()
                     .push(converting_exit::ConvertedExit {
-                        method,
+                        receiver,
                         lines: exit_lines(start, end),
                     });
                 true

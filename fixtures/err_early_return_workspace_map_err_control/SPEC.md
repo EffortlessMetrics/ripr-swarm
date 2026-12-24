@@ -35,6 +35,7 @@ probe:src_lib.rs:return_value:396422e4 -> weakly_exposed
 
 ## Must Not
 
-- Read a method as `Result::map_err` by its name while the workspace defines
-  another one.
+- Read a method as `Result::map_err` by its name. The receiver must be a
+  standard `Result` by construction, such as `text.parse()` on a `&str`
+  parameter.
 - Use mutation-runtime outcome vocabulary.

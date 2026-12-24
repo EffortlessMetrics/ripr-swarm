@@ -3,11 +3,14 @@
 //!
 //! The early error-variant gate needs to know which variants the other exits
 //! can build. `Result::map_err`, `Option::ok_or` and `Option::ok_or_else`
-//! return either `Ok(..)` or an `Err` holding exactly the converter's value,
-//! whatever the receiver is, so an exit that ends in one of them builds only
-//! the variant its argument spells. The receiver needs no reading: a panic or
-//! an endless loop in it returns nothing, and the gate already refuses a `?`,
-//! a closure `return` and an unbounded macro anywhere in the owner.
+//! return either `Ok(..)` or an `Err` holding exactly the converter's value.
+//! A method of the same name on another type may return any error, and no
+//! search can show there is none: generated files, symlinked files, macro
+//! output and dependencies are not indexed. So the receiver must be a standard
+//! `Result` or `Option` by construction: a `&str` parameter followed only by
+//! the inherent `str`, `Result` and `Option` methods [`method_type`] lists. An
+//! inherent method that takes the receiver as it stands is chosen before any
+//! trait method of that name, so nothing a workspace defines changes it.
 //!
 //! The reading is a parse of the whole exit, not a suffix match, so an
 //! operator, a cast or a further method around the conversion refuses.
@@ -17,20 +20,21 @@
 //! (`.map_err(|_| E::Other)` under `.map_err(|_| E::Invalid(0))`) removes no
 //! line, yet the old exit built another error.
 
-use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs};
+use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind};
 
 use std::ops::RangeInclusive;
 
-use super::{error_variant_key, local_variant_path, mask_comments_and_strings, whole_word_offsets};
+use super::{error_variant_key, local_variant_path};
 use crate::analysis::classify::owner_value_sink::parse_expression;
-use crate::analysis::rust_index::{FunctionSummary, RustIndex};
+use crate::analysis::rust_index::FunctionSummary;
+use crate::analysis::syntax::parse_clean_source_file;
 
 /// One exit read as the variant it converts to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ConvertedExit {
-    /// The converting method, one of [`CONVERTERS`].
-    pub(super) method: &'static str,
+    /// The name the receiver starts from, which must be a `&str` parameter.
+    pub(super) receiver: String,
     /// The owner's body lines the exit spans, counted from the body's first.
     pub(super) lines: RangeInclusive<usize>,
 }
@@ -38,10 +42,55 @@ pub(super) struct ConvertedExit {
 /// The converting methods, each an inherent method of `Result` or `Option`.
 const CONVERTERS: [&str; 3] = ["map_err", "ok_or", "ok_or_else"];
 
-/// The method and the `(enum, variant)` it converts to, when `exit` is one
+/// What a call in a converted exit's receiver holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    Str,
+    Result,
+    Option,
+}
+
+/// What the standard inherent `method` returns on a `held` receiver.
+fn method_type(held: Held, method: &str) -> Option<Held> {
+    match (held, method) {
+        (Held::Str, "trim" | "trim_start" | "trim_end") => Some(Held::Str),
+        (Held::Str, "parse") => Some(Held::Result),
+        (
+            Held::Str,
+            "find" | "rfind" | "split_once" | "rsplit_once" | "strip_prefix" | "strip_suffix",
+        ) => Some(Held::Option),
+        (Held::Result, "ok") => Some(Held::Option),
+        _ => None,
+    }
+}
+
+/// The name a receiver starts from and what it holds, when that name is a
+/// `&str` and every call after it is one [`method_type`] reads.
+fn standard_receiver(receiver: &ast::Expr) -> Option<(String, Held)> {
+    match receiver {
+        ast::Expr::PathExpr(path) => {
+            let name = path.path()?.as_single_name_ref()?;
+            Some((name.text().to_string(), Held::Str))
+        }
+        ast::Expr::MethodCallExpr(call) => {
+            let (name, held) = standard_receiver(&call.receiver()?)?;
+            let literal_arguments = call
+                .arg_list()?
+                .args()
+                .all(|argument| matches!(argument, ast::Expr::Literal(_)));
+            literal_arguments
+                .then(|| method_type(held, &call.name_ref()?.text()))
+                .flatten()
+                .map(|held| (name, held))
+        }
+        _ => None,
+    }
+}
+
+/// The receiver's name and the `(enum, variant)` converted to, when `exit` is one
 /// `receiver.map_err(|..| Type::Variant ..)`, `receiver.map_err(Type::Variant)`,
 /// `receiver.ok_or(Type::Variant ..)` or `receiver.ok_or_else(|| Type::Variant ..)`.
-pub(super) fn converted_variant(exit: &str) -> Option<(&'static str, (String, String))> {
+pub(super) fn converted_variant(exit: &str) -> Option<(String, (String, String))> {
     // Most exits name no converter; they are answered without a parse.
     if !CONVERTERS.iter().any(|name| exit.contains(name)) {
         return None;
@@ -62,6 +111,15 @@ pub(super) fn converted_variant(exit: &str) -> Option<(&'static str, (String, St
     let method = CONVERTERS
         .into_iter()
         .find(|method| name.text() == *method)?;
+    let (receiver, held) = standard_receiver(&call.receiver()?)?;
+    let expected = if method == "map_err" {
+        Held::Result
+    } else {
+        Held::Option
+    };
+    if held != expected {
+        return None;
+    }
     let arguments = call.arg_list()?;
     let mut arguments = arguments.args();
     let (Some(argument), None) = (arguments.next(), arguments.next()) else {
@@ -83,16 +141,15 @@ pub(super) fn converted_variant(exit: &str) -> Option<(&'static str, (String, St
         (value, "ok_or") => constructed(value)?,
         _ => return None,
     };
-    Some((method, key))
+    Some((receiver, key))
 }
 
-/// Whether every converted exit reads the same in the old owner and calls the
-/// standard method. `changed_lines` are the lines of the owner's file the diff
-/// adds, or removes at; without them the old exit is not known.
+/// Whether every converted exit reads the same in the old owner and starts
+/// from a `&str` parameter. `changed_lines` are the lines of the owner's file
+/// the diff adds, or removes at; without them the old exit is not known.
 pub(super) fn exits_established(
     exits: &[ConvertedExit],
     owner: &FunctionSummary,
-    index: &RustIndex,
     changed_lines: Option<&[usize]>,
 ) -> bool {
     if exits.is_empty() {
@@ -114,28 +171,52 @@ pub(super) fn exits_established(
     !toggles_comment
         && exits.iter().all(|exit| {
             !changed.iter().any(|line| exit.lines.contains(line))
-                && !converter_may_be_redefined(exit.method, index)
+                && names_only_a_str_parameter(&owner.body, &exit.receiver)
         })
 }
 
-/// Whether an indexed file may define its own `method`, which could return any
-/// error. Every spelling of the name in code must follow a `.` or a `::`: a
-/// `fn map_err`, a `map_err` handed to a macro or a binding of the name does
-/// not.
-pub(super) fn converter_may_be_redefined(method: &str, index: &RustIndex) -> bool {
-    // A `.` or `::` on the name's own line. Text before a line break may end a
-    // comment (`fn // like Result.`), so only masked text is read across one.
-    let definition = |text: &str, across_lines: bool| {
-        whole_word_offsets(text, method).into_iter().any(|offset| {
-            let raw = text[..offset].strip_suffix("r#").unwrap_or(&text[..offset]);
-            let before = raw.trim_end();
-            !(before.ends_with('.') || before.ends_with("::"))
-                || !across_lines && raw[before.len()..].contains('\n')
-        })
+/// Whether `name` is a `&str` parameter of the function `text` spells and
+/// nothing else there can bind it: no other pattern has the name, no nested
+/// item is declared, and no macro is handed the name.
+pub(super) fn names_only_a_str_parameter(text: &str, name: &str) -> bool {
+    let read = || {
+        let parse = parse_clean_source_file(text)?;
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        let parameter = function.param_list()?.params().find(|parameter| {
+            matches!(parameter.pat(), Some(ast::Pat::IdentPat(pattern))
+                if pattern.name().is_some_and(|bound| bound.text() == name))
+        })?;
+        let Some(ast::Type::RefType(reference)) = parameter.ty() else {
+            return None;
+        };
+        let is_str = reference.mut_token().is_none()
+            && matches!(reference.ty(), Some(ast::Type::PathType(path))
+                if path.syntax().text() == "str");
+        let bindings = function
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name))
+            .count();
+        let nested_item =
+            function.body()?.syntax().descendants().any(|node| {
+                ast::Item::can_cast(node.kind()) && node.kind() != SyntaxKind::MACRO_CALL
+            });
+        let handed_to_macro = function
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| {
+                token.text() == name
+                    && token
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == SyntaxKind::TOKEN_TREE)
+            });
+        (is_str && bindings == 1 && !nested_item && !handed_to_macro).then_some(())
     };
-    index.files().iter().any(|(_, facts)| {
-        // Most files only call the method, which their raw text settles.
-        definition(&facts.source, false)
-            && definition(&mask_comments_and_strings(&facts.source), true)
-    })
+    read().is_some()
 }

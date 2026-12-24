@@ -16595,9 +16595,9 @@ fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned
         "s.parse().map_err(|_| E::Other)",
         "s.parse::<u32>().map_err(move |_e: ParseIntError| E::Other)",
         "s.trim()\n        .parse()\n        .map_err(|e| E::Other(format!(\"{e}\")))",
-        "read(s).map_err(E::Other)",
-        "s.chars().next().map(u32::from).ok_or(E::Other)",
-        "s.find('x').map(size).ok_or_else(|| E::Other { at: s.len() })",
+        "s.trim_end().parse().map_err(E::Other)",
+        "s.parse().ok().ok_or(E::Other)",
+        "s.find('x').ok_or_else(|| E::Other { at: s.len() })",
         "s.parse().map_err(|_| crate::E::Other)",
         "s.parse() // Any text.\n        .map_err(|_| E::Other) // Not a number.",
     ] {
@@ -16606,7 +16606,7 @@ fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned
     for tail in [
         // The conversion builds the changed variant.
         "s.parse().map_err(|_| E::Invalid(0))",
-        "read(s).map_err(E::Invalid)",
+        "s.parse().map_err(E::Invalid)",
         "s.find('x').ok_or(E::Invalid(0))",
         // The converted value is not one spelled variant.
         "s.parse().map_err(convert)",
@@ -16634,6 +16634,17 @@ fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned
         "s.parse().map_err(async |_| E::Other)",
         "s.parse().map_err(#[cfg(a)] |_| E::Other)",
         "map_err(|_| E::Other)",
+        // The receiver is not a standard `Result` or `Option` by its calls.
+        "read(s).map_err(E::Other)",
+        "self.read(s).map_err(E::Other)",
+        "Digits(s).map_err(|_| E::Other)",
+        "s.read().map_err(|_| E::Other)",
+        "s.map_err(|_| E::Other)",
+        "s.parse().ok_or(E::Other)",
+        "s.find('x').map_err(|_| E::Other)",
+        "s.find(pick(s)).ok_or(E::Other)",
+        "s.find('x').map(size).ok_or(E::Other)",
+        "crate::S.parse().map_err(|_| E::Other)",
         // The receiver may leave with another error.
         "read(s)?.map_err(|_| E::Other)",
     ] {
@@ -16653,15 +16664,15 @@ fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> 
         .find(|owner| owner.name == "f")
         .ok_or("owner")?;
     let exit = [converting_exit::ConvertedExit {
-        method: "map_err",
+        receiver: "s".to_string(),
         lines: 4..=5,
     }];
-    let established = |changed| converting_exit::exits_established(&exit, owner, &index, changed);
+    let established = |changed| converting_exit::exits_established(&exit, owner, changed);
     assert!(established(Some(&[2, 3, 4])));
     assert!(!established(Some(&[2, 3, 4, 6])));
     assert!(!established(Some(&[5])));
     assert!(!established(None));
-    assert!(converting_exit::exits_established(&[], owner, &index, None));
+    assert!(converting_exit::exits_established(&[], owner, None));
     // An added comment delimiter may have uncovered the untouched exit.
     let toggled = FunctionSummary {
         body: owner
@@ -16673,43 +16684,42 @@ fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> 
     assert!(!converting_exit::exits_established(
         &exit,
         &toggled,
-        &index,
         Some(&[2])
     ));
     assert!(converting_exit::exits_established(
         &exit,
         &toggled,
-        &index,
         Some(&[3])
     ));
     Ok(())
 }
 
-/// #15274: a workspace definition of `map_err` may return any error; a call,
-/// a path, a comment or a string that only spells the name defines nothing.
+/// #15274: the receiver's name must be a `&str` parameter wherever the owner
+/// uses it, since `parse` and the rest are standard only on that type.
 #[test]
-fn a_workspace_definition_of_the_converter_name_withdraws_the_conversion_reading() {
-    let redefined = |source: &str| {
-        let index = index(&[(LIB, source)]);
-        converting_exit::converter_may_be_redefined("map_err", &index)
-    };
-    for source in [
-        "impl D { pub fn map_err(self) -> u8 { 1 } }\n",
-        "impl D { pub fn r#map_err(self) -> u8 { 1 } }\n",
-        "define!(map_err);\n",
-        "impl D { pub fn // Mirrors Result.\n    map_err(self) -> u8 { 1 } }\n",
-        "impl D { pub fn // see D::\n    map_err(self) -> u8 { 1 } }\n",
+fn a_converted_exit_starts_from_a_str_parameter_bound_once() {
+    let reads = |text: &str| converting_exit::names_only_a_str_parameter(text, "s");
+    for text in [
+        "pub fn f(s: &str) -> u8 { s.len() }",
+        "fn f<'a>(n: u8, s: &'a str) -> u8 { debug!(\"{s}\"); n }",
+        "fn f(&self, mut s: &str) -> u8 { s = s.trim(); 1 }",
     ] {
-        assert!(redefined(source), "{source}");
+        assert!(reads(text), "{text}");
     }
-    for source in [
-        "fn f(s: &str) { s.parse::<u8>().map_err(drop); }\n",
-        "fn f() { let g = Result::<u8, u8>::map_err; }\n",
-        "/// map_err converts.\nfn f() -> &'static str { \"fn map_err\" }\n",
-        "fn map_error() {}\n",
-        "fn f(s: &str) { s.parse::<u8>().\n    map_err(drop); }\n",
+    for text in [
+        "fn f(s: Digits) -> u8 { 1 }",
+        "fn f(s: &Digits) -> u8 { 1 }",
+        "fn f(s: String) -> u8 { 1 }",
+        "fn f(s: &mut str) -> u8 { 1 }",
+        "fn f(s: &my::str) -> u8 { 1 }",
+        "fn f(s: &&str) -> u8 { 1 }",
+        "fn f(t: &str) -> u8 { s.len() }",
+        "fn f(s: &str) -> u8 { let s = Digits(s); 1 }",
+        "fn f(s: &str) -> u8 { match g() { Some(s) => 1, None => 2 } }",
+        "fn f(s: &str) -> u8 { bind!(s); 1 }",
+        "fn f(s: &str) -> u8 { struct Digits; 1 }",
     ] {
-        assert!(!redefined(source), "{source}");
+        assert!(!reads(text), "{text}");
     }
 }
 
