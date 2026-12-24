@@ -4,9 +4,11 @@
 //! pins no value. The reading follows the binding, not the spelling: a name
 //! `ANY` can be an enum member or a project constant, and those pin a value.
 
+use super::super::exception_variant::identifier_count;
 use super::super::expr_full_name;
 use super::super::module_constants::{
-    ModuleBindingFacts, function_binds_name_once, nested_scope_may_bind, visit_statements,
+    ModuleBindingFacts, function_binds_name_once, nested_scope_may_bind, visit_exprs_in_statements,
+    visit_statements,
 };
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::WildcardBindings;
@@ -68,18 +70,19 @@ pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool
 /// The names and receivers `text` binds to `unittest.mock.ANY` and to the
 /// mock module.
 ///
-/// Only an `import` or `from ... import` of `unittest.mock` counts. A
-/// top-level `mock` is not read: it may be the backport or a project module
-/// of that name (`tests/mock.py` on pytest's rootdir path), and this scan
-/// cannot tell them apart, so it keeps the exact reading. The bound name
-/// counts only while it is bound once in the module, nothing can rebind
-/// it, and no function or class body binds the same name. An import inside
-/// a module-level `try` or `if` binds the same module global and counts
-/// the same way; an import inside a function counts only inside that
-/// function, while the function binds the name once and no nested scope in
-/// it binds the same name. Anything else (a second binding, a parameter of
-/// that name, an assignment to an `ANY` attribute) yields no binding,
-/// which keeps the exact reading.
+/// Only an `import` or `from ... import` of `unittest.mock` counts, plus a
+/// module-level assignment aliasing one of the module's bindings or a
+/// wildcard-only display of them that nothing can change. A top-level `mock`
+/// is not read: it may be the backport or a project module of that name
+/// (`tests/mock.py` on pytest's rootdir path), and this scan cannot tell them
+/// apart, so it keeps the exact reading. The bound name counts only while it
+/// is bound once in the module, nothing can rebind it, and no function or
+/// class body binds the same name. An import inside a module-level `try` or
+/// `if` binds the same module global and counts the same way; an import
+/// inside a function counts only inside that function, while the function
+/// binds the name once and no nested scope in it binds the same name.
+/// Anything else (a second binding, a parameter of that name, an assignment
+/// to an `ANY` attribute) yields no binding, which keeps the exact reading.
 pub(super) fn scan(text: &str) -> WildcardBindings {
     let mut bindings = WildcardBindings::default();
     if !text.contains("ANY") || !text.contains("mock") {
@@ -111,6 +114,24 @@ pub(super) fn scan(text: &str) -> WildcardBindings {
     if facts.may_assign_attribute("ANY") {
         bindings.receivers.clear();
         bindings.scoped_receivers.clear();
+    }
+    // An assignment alias of a wildcard-only expression (`anything =
+    // mock.ANY`) binds the same wildcard under another name (#17967). Only a
+    // module-level single-name assignment counts. The imports above are
+    // already filtered and each alias is checked before the next one reads it,
+    // so an alias of a rebound name is no wildcard.
+    for stmt in &module.body {
+        let Stmt::Assign(assign) = stmt else { continue };
+        let [Expr::Name(target)] = assign.targets.as_slice() else {
+            continue;
+        };
+        let name = target.id.to_string();
+        if is_wildcard_only(&assign.value, &bindings)
+            && stable(&name)
+            && (!holds_mutable_display(&assign.value) || only_compared(text, &module.body, &name))
+        {
+            bindings.names.push(name);
+        }
     }
     bindings
 }
@@ -159,11 +180,11 @@ fn record_import(stmt: &Stmt, names: &mut Vec<String>, receivers: &mut Vec<Strin
         Stmt::ImportFrom(import) if import.level.is_none_or(|level| level.to_u32() == 0) => {
             let from = import.module.as_ref().map_or("", |module| module.as_str());
             for alias in &import.names {
-                let bound = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
+                let bound = alias.asname.as_ref().unwrap_or(&alias.name);
                 if from == "unittest.mock" && alias.name.as_str() == "ANY" {
-                    names.push(bound);
+                    names.push(bound.to_string());
                 } else if from == "unittest" && alias.name.as_str() == "mock" {
-                    receivers.push(bound);
+                    receivers.push(bound.to_string());
                 }
             }
         }
@@ -238,4 +259,34 @@ fn collect_local_imports(body: &[Stmt], bindings: &mut WildcardBindings) {
             }
         }
     });
+}
+
+/// Whether a wildcard-only `expr` is, or holds, a list or dict display that
+/// code can change in place.
+fn holds_mutable_display(expr: &Expr) -> bool {
+    match expr {
+        Expr::List(_) | Expr::Dict(_) => true,
+        Expr::Tuple(tuple) => tuple.elts.iter().any(holds_mutable_display),
+        _ => false,
+    }
+}
+
+/// Whether the file spells `name` only in its one binding and as a direct
+/// operand of a comparison. Any other use (`name[0] = 8`, `name.update(..)`,
+/// an argument, a second name for the same object) may change the display, so
+/// a wildcard inside it may no longer be there.
+fn only_compared(text: &str, statements: &[Stmt], name: &str) -> bool {
+    let is_name = |expr: &Expr| matches!(expr, Expr::Name(read) if read.id.as_str() == name);
+    let mut compared = 0;
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Compare(compare) = expr {
+            compared += usize::from(is_name(&compare.left))
+                + compare
+                    .comparators
+                    .iter()
+                    .filter(|side| is_name(side))
+                    .count();
+        }
+    });
+    identifier_count(text, name) == compared + 1
 }

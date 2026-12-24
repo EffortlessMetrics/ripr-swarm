@@ -5,6 +5,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::an_expected_side_made_only_of_any_is_a_weak_relational_check",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_side_that_pins_a_value_beside_any_stays_exact",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::any_reached_through_an_import_alias_is_a_weak_relational_check",
+"crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::any_reached_through_an_assignment_alias_is_a_weak_relational_check",
+"crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::an_assignment_alias_that_may_not_be_the_wildcard_stays_exact",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_name_any_bound_to_something_else_stays_exact",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_wildcard_name_that_may_be_rebound_stays_exact",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_parameter_named_like_the_wildcard_stays_exact",

@@ -1,0 +1,25 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::a_rebinding_in_an_untaken_arm_does_not_hide_predicate_agreement",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::an_added_comparison_requires_a_row_that_changes_the_condition",
+]
+fixtures = [
+  "fixtures/python_added_conjunct_distinguishing_input",
+  "fixtures/python_added_conjunct_off_boundary",
+  "fixtures/python_guarded_rebind_distinguishing_input",
+  "fixtures/python_guarded_rebind_off_boundary",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_added_conjunct_distinguishing_input",
+  "fixtures/python_added_conjunct_off_boundary",
+  "fixtures/python_guarded_rebind_distinguishing_input",
+  "fixtures/python_guarded_rebind_off_boundary",
+]

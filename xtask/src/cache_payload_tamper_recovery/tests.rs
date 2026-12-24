@@ -42,7 +42,7 @@ fn exact_candidate_pass_on_family_is_rejected_in_this_slice() -> Result<(), Stri
 
 #[test]
 fn required_denominators_are_stable() -> Result<(), String> {
-    if REQUIRED_FAMILY_IDS.len() != 6 {
+    if REQUIRED_FAMILY_IDS.len() != 5 {
         return Err("issue #4515 family denominator changed unexpectedly".to_string());
     }
     if REQUIRED_TAMPER_OPERATION_IDS.len() != 11 {

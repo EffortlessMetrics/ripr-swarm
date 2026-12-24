@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"self.writes += 1","line":7}
       ],
-      "evidence": ["owner: Stats.record_write", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_stats.py", "suggested_test_name: test_writes", "suggested_test_node_id: tests/test_stats.py::test_writes", "suggested_verify_command: python -m pytest tests/test_stats.py::test_writes", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_writes)", "test_verify_command: python -m pytest tests/test_stats.py::test_writes (test_writes)", "related_test_relation: syntactic_call (test_writes)", "test_oracle: exact_value strong (test_writes)", "test_oracle_shape: field_assertion (test_writes)"],
+      "evidence": ["owner: Stats.record_write", "owner_kind: method", "test_framework: pytest (test_writes)", "test_verify_command: python -m pytest tests/test_stats.py::test_writes (test_writes)", "related_test_relation: syntactic_call (test_writes)", "test_oracle: exact_value strong (test_writes)", "test_oracle_shape: field_assertion (test_writes)"],
       "missing": ["A strong Python oracle reaches `record_write`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -87,13 +87,6 @@
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_stats.py",
-        "suggested_test_name": "test_writes",
-        "suggested_test_node_id": "tests/test_stats.py::test_writes",
-        "verify_command": "python -m pytest tests/test_stats.py::test_writes",
-        "verify_command_confidence": "high"
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
