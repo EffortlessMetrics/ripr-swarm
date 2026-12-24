@@ -232,13 +232,9 @@ pub(crate) fn read_workspace_sources_capped(
 /// downgrade witnesses refuse text that contains `\r`; without this a CRLF
 /// checkout lost those witnesses and kept a stronger verdict than the same
 /// LF file got (a skipped `typeof` guard read `exposed` instead of
-/// `reachable_unrevealed`).
+/// `reachable_unrevealed`). Python reads through the same shared fold (#14230).
 pub(crate) fn normalize_crlf(text: String) -> String {
-    if text.contains("\r\n") {
-        text.replace("\r\n", "\n")
-    } else {
-        text
-    }
+    crate::analysis::source_text::lf_string(text)
 }
 
 /// Whether a config path should be read for the current input authority.
@@ -278,10 +274,10 @@ pub(crate) fn read_config_capped(
     let file_limit = ts_file_read_limit();
     match crate::analysis::committed_source::lookup(workspace_root, relative) {
         crate::analysis::committed_source::CommittedSourceRead::Worktree => {
-            read_source_capped(path, file_limit, None)
+            read_source_capped(path, file_limit, None).map(normalize_crlf)
         }
         crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
-            committed_source_capped(path, bytes, file_limit, file_limit)
+            committed_source_capped(path, bytes, file_limit, file_limit).map(normalize_crlf)
         }
         crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => {
             Err(CappedReadError::Io(format!(
