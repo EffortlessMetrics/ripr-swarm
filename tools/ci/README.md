@@ -2,8 +2,16 @@
 
 `packed-nextest.py produce` binds the Cargo graph, binaries, libraries, build settings,
 plan, checkout and attempt. Each `read` and `verify-product` checks `PACKED_PRODUCER`
-without compiling. Before Nextest replaces the CLI, the producer freezes a distinct
-`cargo build --locked --offline -p ripr --bin ripr` with units, digest, command, exit and duration.
+without compiling. The gate prepares the distinct package CLI in the dependency
+graph also needed by the policy driver. It fetches locked host dependencies,
+runs `cargo build --locked --offline -p ripr --bin ripr` and publishes the binary,
+native libraries' identities and build receipt in a one-day artifact. The worker
+looks up one upload for this run and attempt, checks the source, downloads by
+ID and verifies the workspace and receipt before issuing the producer digest.
+There is no package build fallback. Result requires both jobs' transfer steps
+and matches upload, receipt and executable digests against the gate's outputs.
+Measure gate preparation, compression, publication, worker wait, download
+and validation separately from concurrent reader execution.
 SARIF, mixed-language, pilot and both scoreboard tests use it. The standalone Guide harness
 checks that package selection, the checkout, native dependencies and exact
 bytes before passing the same path to both standalone compiles. It retains the

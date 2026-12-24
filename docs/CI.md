@@ -882,8 +882,13 @@ and single-platform CI was the root cause enabling both.
   runs alongside `rust-gates.yml` with `test-shards: 2`. See the
   [qualification plan](ci/PRODUCT_GATE_PLAN.md#hosted-qualification-plan)
   and [producer and isolation checks](../tools/ci/README.md#required-linux-test-partitions).
-  The `Rust tests packed workspace` job prepares the workspace without xtask,
-  freezes a package-only CLI, then captures the full workspace including xtask.
+  The gate publishes its package-only CLI as soon as it is built. In parallel,
+  the packed job prepares the workspace without xtask and captures the full
+  workspace including xtask. It downloads that attempt's CLI by upload ID.
+  Before running tests it verifies the producer, build settings, package
+  selection, bytes and native libraries. A missing upload fails the job.
+  Result checks both jobs' transfer steps and matches the gate's upload ID
+  and both digests against the producer consumed by the readers.
   It sets `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. Only
   selected manual main runs can save `ripr-swarm-rust-shards`. Build, shared
   test step and job limits are 45, 40 and 90 minutes respectively (#19632).

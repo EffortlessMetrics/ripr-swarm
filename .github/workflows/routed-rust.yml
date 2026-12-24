@@ -1767,6 +1767,7 @@ jobs:
           NATIVE_DOWNLOAD: ${{ steps.policy-download.outcome }}
           GATE_RECEIPT: ${{ needs.rust-github.outputs.native-inventory }}
           RIPR_RECEIPT: ${{ needs.rust-github-tests.outputs.native-inventory }}
+          CLI_BINDING: ${{ needs.rust-github.outputs.cli-binding }}
           GATE_UPLOAD: ${{ needs.rust-github.outputs.native-artifact }}
           RIPR_UPLOAD: ${{ needs.rust-github-tests.outputs.native-artifact }}
           LEDGER_SHA: ${{ needs.admission.outputs.ledger_sha }}
@@ -1838,14 +1839,36 @@ jobs:
             test "$VERIFIED" = "verified-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA:$PRODUCER:$ONE:$TWO:$combined"
             if [[ "$ADMISSION_REASON" = candidate_current_unique_bounded ]]; then test "$EVIDENCE" = produced; fi
             test "$NATIVE_DOWNLOAD" = success
+            # Require the transfer itself in the same complete Jobs API frame.
+            python3 -I - "$trusted/$path" "$RUNNER_TEMP/jobs.json" <<'PY'
+          import json, runpy, sys
+          from pathlib import Path
+          reader = runpy.run_path(sys.argv[1])
+          jobs = {j["name"]: j for j in json.loads(Path(sys.argv[2]).read_bytes())["jobs"]}
+          for role, steps in {
+              "GATES": ["Prepare the locked package CLI", "Publish the package CLI for this attempt",
+                        "Retain native gate policy inventory"],
+              "PACKED": ["Find the concurrent gate's package upload", "Download the locked package CLI",
+                         "Bind the gate CLI to the workspace products", "Retain native ripr policy inventory"],
+          }.items():
+              for step in steps:
+                  reader["require_step"](jobs[reader[role]], step)
+          PY
+            [[ "$CLI_BINDING" =~ ^[1-9][0-9]{0,15}:[0-9a-f]{64}:[0-9a-f]{64}$ ]]
+            cli_id="${CLI_BINDING%%:*}"
+            [[ "$cli_id" -le 9007199254740991 ]]
+            for id in "$ARTIFACT_ID" "$ONE" "$TWO" "$combined" "$GATE_UPLOAD" "$RIPR_UPLOAD"; do
+              test "$id" != "$cli_id"
+            done
             path=.github/actions/pr-candidate-admission/qualification_inventory.py
             [[ -f "$trusted/$path" && ! -L "$trusted/$path" ]]
             test "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")"
             python3 -I "$trusted/$path" "$RUNNER_TEMP/issued/ledger.toml" "$RUNNER_TEMP/policy"
+            jq -e '.package_cli | (.transfer + ":" + .sha256) == env.CLI_BINDING' "$RUNNER_TEMP/policy/producer.json" >/dev/null
           else
             test "$DOCS_ONLY" = true
             [[ -z "$PRODUCER$ONE$TWO$VERIFIED$EVIDENCE" ]]
-            [[ "$NATIVE_DOWNLOAD" = skipped && -z "$GATE_RECEIPT$RIPR_RECEIPT$GATE_UPLOAD$RIPR_UPLOAD" ]]
+            [[ "$NATIVE_DOWNLOAD" = skipped && -z "$CLI_BINDING$GATE_RECEIPT$RIPR_RECEIPT$GATE_UPLOAD$RIPR_UPLOAD" ]]
           fi
           printf 'Verified qualification plan %s\n' "$PLAN_ID" >> "$GITHUB_STEP_SUMMARY"
       # The optional observer reads the resolved step name from this attempt's

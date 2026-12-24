@@ -1410,8 +1410,7 @@ fn packed_steps_are_closed(shards: &str) -> bool {
         || job["env"]["RIPR_PACKED_TESTS_ROOT"].as_str()
             != Some("${{ github.workspace }}/crates/ripr")
         || job["env"]["RIPR_PLAN_DIGEST"].as_str() != Some("${{ inputs.plan-digest }}")
-        || job["outputs"]["producer"].as_str()
-            != Some("${{ steps.dependency-build.outputs.producer }}")
+        || job["outputs"]["producer"].as_str() != Some("${{ steps.join.outputs.producer }}")
     {
         return false;
     }
@@ -1442,7 +1441,7 @@ fn packed_steps_are_closed(shards: &str) -> bool {
         if let Some(cmd) = command {
             if step["run"].as_str() != Some(cmd)
                 || step["env"]["PACKED_PRODUCER"].as_str()
-                    != Some("${{ steps.dependency-build.outputs.producer }}")
+                    != Some("${{ steps.join.outputs.producer }}")
                 || step["env"]["PACKED_EVIDENCE"].as_str()
                     != Some("${{ steps.packed-partitions.outputs.path }}")
             {
@@ -2105,7 +2104,7 @@ const PREPARED_CHECK: &str = r#"name: Check covered-by with the prepared workspa
         id: native-policy
         timeout-minutes: 20
         env:
-          PACKED_PRODUCER: ${{ steps.dependency-build.outputs.producer }}
+          PACKED_PRODUCER: ${{ steps.join.outputs.producer }}
         run: |
           set -euo pipefail
           python3 -I tools/ci/packed-nextest.py verify-product
@@ -2172,7 +2171,7 @@ fn shards_reject_missing_early_conditional_or_suppressed_prepared_checks() {
         SHARDS.replace("ci-policy-native ripr", "ci-policy-native ripr || true"),
         SHARDS.replace("ci-policy-native ripr", "ci-policy"),
         SHARDS.replace(
-            "PACKED_PRODUCER: ${{ steps.dependency-build.outputs.producer }}",
+            "PACKED_PRODUCER: ${{ steps.join.outputs.producer }}",
             "PACKED_PRODUCER: stale",
         ),
         SHARDS.replace(command, ""),

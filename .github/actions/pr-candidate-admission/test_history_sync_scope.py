@@ -613,10 +613,20 @@ cargo() {
         self.assert_result(self.results(), True, 'proof phase: `qualification`')
 
 
+TRANSFERS = {
+    "GATE": ["Prepare the locked package CLI", "Publish the package CLI for this attempt", "Retain native gate policy inventory"],
+    "PACKED": ["Find the concurrent gate's package upload", "Download the locked package CLI", "Bind the gate CLI to the workspace products", "Retain native ripr policy inventory"]
+}
+
+
 class IssuedPlanTests(WorkflowFixture):
     def qualification(self, docs=False):
         fixture = runpy.run_path(str(Path(__file__).with_name("test_qualification_result.py")))
         plan, jobs, env = fixture["packet"](docs)
+        if not docs:
+            for role, steps in TRANSFERS.items():
+                job = next(j for j in jobs["jobs"] if j["name"] == fixture[role])
+                job["steps"].extend(dict(name=s, status="completed", conclusion="success") for s in steps)
         tmp = tempfile.TemporaryDirectory(prefix="ripr-qualified-")
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -652,7 +662,7 @@ class IssuedPlanTests(WorkflowFixture):
                    DOCS_MARKDOWN="false", DOCS_CAPABILITY="false", EDITOR="skipped",
                    GATES="skipped" if docs else "success", DOCS="success" if docs else "skipped",
                    TESTS="skipped" if docs else "success", PRODUCER="", ONE="", TWO="", VERIFIED="", EVIDENCE="")
-        env.update(GATE_RECEIPT="", RIPR_RECEIPT="", GATE_UPLOAD="", RIPR_UPLOAD="", NATIVE_DOWNLOAD="skipped")
+        env.update(CLI_BINDING="", GATE_RECEIPT="", RIPR_RECEIPT="", GATE_UPLOAD="", RIPR_UPLOAD="", NATIVE_DOWNLOAD="skipped")
         if not docs:
             fixture["inventories"](root, env)
             producer = env["PRODUCER"]
@@ -669,6 +679,10 @@ class IssuedPlanTests(WorkflowFixture):
                            ("PRODUCER", "e" * 64), ("ONE", "12"), ("TWO", "10"),
                            ("ARTIFACT_ID", "13"), ("NATIVE_FRAME", "failure"),
                            ("DOWNLOAD", "skipped"), ("EVIDENCE", "skipped"),
+                           ("CLI_BINDING", ""), ("CLI_BINDING", env["CLI_BINDING"].replace("16:", "11:")),
+                           ("CLI_BINDING", env["CLI_BINDING"].replace("c", "e")),
+                           ("CLI_BINDING", env["CLI_BINDING"].replace("16:", "17:")),
+                           ("CLI_BINDING", env["CLI_BINDING"].replace("b", "a")),
                            ("GATE_RECEIPT", ""), ("RIPR_RECEIPT", "{}"), ("NATIVE_DOWNLOAD", "failure"),
                            ("LOCK_SHA", "1" * 64), ("GATE_UPLOAD", "13"), ("RIPR_UPLOAD", "14"),
                            ("GATES", "cancelled"), ("EDITOR", "success"), ("TESTS", "skipped")):
@@ -678,12 +692,34 @@ class IssuedPlanTests(WorkflowFixture):
         (path / "qualification_result.py").write_bytes(b"raise SystemExit(0)\n")
         self.assertNotEqual(execute(script, env)[0], 0)
 
+    def test_qualified_rust_requires_all_observed_transfer_steps(self):
+        script, env = self.qualification()
+        path = Path(env["RUNNER_TEMP"]) / "jobs.json"
+        raw = path.read_bytes()
+        for why in ("missing", "duplicate", "skipped", "neutral", "cancelled", "failure", "timed_out", "running"):
+            for name in TRANSFERS["GATE"] + TRANSFERS["PACKED"]:
+                jobs = json.loads(raw)
+                job, step = next((j, s) for j in jobs["jobs"] for s in j["steps"] if s["name"] == name)
+                if why == "missing":
+                    job["steps"].remove(step)
+                elif why == "duplicate":
+                    job["steps"].append(step)
+                elif why == "running":
+                    step["status"] = "in_progress"
+                else:
+                    step["conclusion"] = why
+                path.write_text(json.dumps(jobs))
+                with self.subTest(name=name, why=why):
+                    status, _, log = execute(script, env)
+                    self.assertNotEqual(status, 0)
+                    self.assertIn(name, log)
+
     def test_qualified_docs_refuse_product_evidence(self):
         script, env = self.qualification(docs=True)
         status, summary, log = execute(script, env)
         self.assertEqual(status, 0, log)
         self.assertIn("Verified qualification plan", summary)
-        for key in ("ONE", "PRODUCER", "VERIFIED", "EVIDENCE", "GATE_RECEIPT", "RIPR_UPLOAD"):
+        for key in ("ONE", "PRODUCER", "VERIFIED", "EVIDENCE", "GATE_RECEIPT", "RIPR_UPLOAD", "CLI_BINDING"):
             with self.subTest(key=key):
                 self.assertNotEqual(execute(script, {**env, key: "unexpected"})[0], 0)
 

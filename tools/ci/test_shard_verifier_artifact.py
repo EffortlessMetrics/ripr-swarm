@@ -552,8 +552,77 @@ esac
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return result.stdout
 
+    def prepare_pair(self, join=True):
+        root = self.calls.parent
+        self.invoke("package", GITHUB_JOB="rust-gates", GITHUB_OUTPUT=str(root / "issued"))
+        package = root / "ripr-package"
+        (package / "ripr").chmod(0o644)  # Artifact downloads do not preserve execute bits.
+        self.invoke("produce", GITHUB_OUTPUT=str(root / "staged"))
+        self.env.update(PACKED_WORKSPACE=(root / "staged").read_text().strip().removeprefix("workspace="),
+                        PACKAGE_ID="24")
+        self.assertFalse((self.prepared / "producer.json").exists())
+        if join:
+            self.invoke("join-package")
+            result = json.loads((self.prepared / "producer.json").read_bytes())["package_cli"]
+            issued = (root / "issued").read_text().strip().removeprefix("receipt=")
+            self.assertEqual(result["transfer"] + ":" + result["sha256"], "24:" + issued)
+
+    def test_gate_cli_is_required_without_a_second_build(self):
+        self.prepare_pair(join=False)
+        calls = self.calls.read_bytes()
+        folder = self.calls.parent / "ripr-package"
+        receipt = folder / "package.json"
+        doc = json.loads(receipt.read_bytes())
+        for name, value in (("job", "rust-test-shard"), ("attempt", "3"), ("run", "18"),
+                            ("plan_digest", "b" * 64), ("repository", "other/repo")):
+            with self.subTest(name=name):
+                receipt.write_text(json.dumps(dict(doc, subject={**doc["subject"], name: value})))
+                self.invoke("join-package", ok=False)
+        receipt.write_text(json.dumps(doc))
+        for key, value in [("PACKAGE_ID", ""), ("PACKAGE_ID", "0"), ("PACKED_WORKSPACE", "a" * 64)]:
+            self.invoke("join-package", ok=False, **{key: value})
+        binary = folder / "ripr"
+        binary.unlink()
+        self.invoke("join-package", ok=False)
+        binary.write_bytes(b"workspace")
+        self.invoke("join-package", ok=False)
+        (self.prepared / "ripr").unlink()
+        binary.write_bytes(b"package")
+        receipt.write_text(json.dumps(dict(doc, libraries={"/other": {}})))
+        self.invoke("join-package", ok=False)
+        self.assertFalse((self.prepared / "producer.json").exists())
+        self.assertEqual(self.calls.read_bytes(), calls)
+
+    def test_lookup_requires_one_current_gate_upload(self):
+        root = self.calls.parent
+        run = dict(id=17, run_attempt=2, event="merge_group", head_sha=self.env["GITHUB_SHA"],
+                   repository=dict(id=3, full_name="fixture/repo"), head_repository=dict(id=3))
+        item = dict(id=24, name="ripr-package-17-2", expired=False, size_in_bytes=512, digest="sha256:" + "a"*64,
+                    workflow_run=dict(id=17, repository_id=3, head_repository_id=3, head_sha=run["head_sha"]))
+        gh = self.tools / "gh"
+        gh.write_text("""#!/bin/sh
+case "$4" in
+  repos/fixture/repo/actions/runs/17/artifacts\\?name=ripr-package-17-2\\&per_page=2) cat "$HOME/record" ;;
+  repos/fixture/repo/actions/runs/17) cat "$HOME/run" ;;
+  *) exit 1 ;;
+esac
+""")
+        gh.chmod(0o755)
+        (root / "run").write_text(json.dumps(run))
+        for items in [[item, item], [dict(item, expired=True)], [dict(item, name="wrong")],
+                      [dict(item, digest=None)], [dict(item, workflow_run=dict(item["workflow_run"], id=18))],
+                      [dict(item, id=2**53)], [item]]:
+            (root / "record").write_text(json.dumps(dict(total_count=len(items), artifacts=items)))
+            self.invoke("locate", ok=items == [item])
+        self.assertEqual((root / "output").read_text(), "id=24\n")
+        for wrong in (dict(run_attempt=3), dict(event="workflow_dispatch"), dict(head_sha="f" * 40)):
+            (root / "run").write_text(json.dumps(dict(run, **wrong)))
+            altered = dict(item, workflow_run=dict(item["workflow_run"], head_sha=wrong.get("head_sha", run["head_sha"])))
+            (root / "record").write_text(json.dumps(dict(total_count=1, artifacts=[altered])))
+            self.invoke("locate", ok=False)
+
     def test_guide_uses_only_the_exact_locked_offline_package(self):
-        self.invoke("produce")
+        self.prepare_pair()
         package = self.prepared / "ripr"
         manifest = self.prepared / "producer.json"
         initial = manifest.read_bytes()
@@ -618,11 +687,11 @@ esac
 
     def test_package_build_failure_cannot_fall_back_to_workspace_cli(self):
         (self.calls.parent / "package").write_text('{"reason":"build-finished","success":false}\n')
-        self.invoke("produce", ok=False)
+        self.invoke("package", ok=False, GITHUB_JOB="rust-gates")
         self.assertFalse((self.prepared / "producer.json").exists())
 
     def test_one_build_per_domain_then_only_pinned_reads(self):
-        self.invoke("produce")
+        self.prepare_pair()
         self.env["PACKED_PRODUCER"] = Path(self.env["GITHUB_OUTPUT"]).read_text().strip().removeprefix("producer=")
         self.invoke("verify-product")
         runner = self.calls.parent

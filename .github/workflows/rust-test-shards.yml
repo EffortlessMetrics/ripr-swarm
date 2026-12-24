@@ -58,7 +58,7 @@ jobs:
     outputs:
       native-inventory: ${{ steps.native-policy.outputs.native_inventory }}
       native-artifact: ${{ steps.native-upload.outputs.artifact-id }}
-      producer: ${{ steps.dependency-build.outputs.producer }}
+      producer: ${{ steps.join.outputs.producer }}
       shard-1-id: ${{ steps.partition-one-upload.outputs.artifact-id }}
       shard-2-id: ${{ steps.partition-two-upload.outputs.artifact-id }}
     name: Rust tests packed workspace
@@ -251,7 +251,7 @@ jobs:
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
           build_phase workspace python3 -I tools/ci/packed-nextest.py produce
 
-      # Optional same-job help artifact; package/portable proof keeps normal Cargo.
+      # Optional same-job help artifact. Package consumers use the gate CLI.
       - name: Prepare the existing CLI for guide help
         env:
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
@@ -291,13 +291,35 @@ jobs:
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
           done
 
+      - name: Find the concurrent gate's package upload
+        id: locate
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/ci/packed-nextest.py locate
+
+      - name: Download the locked package CLI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ steps.locate.outputs.id }}
+          path: ${{ runner.temp }}/ripr-package
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Bind the gate CLI to the workspace products
+        id: join
+        env:
+          PACKED_WORKSPACE: ${{ steps.dependency-build.outputs.workspace }}
+          PACKAGE_ID: ${{ steps.locate.outputs.id }}
+        run: python3 -I tools/ci/packed-nextest.py join-package
+
       # Preserve the Clippy-exception ledger and list the distinct
       # file-policy selectors using only this fresh workspace preparation.
       - name: Check covered-by with the prepared workspace binary
         id: native-policy
         timeout-minutes: 20
         env:
-          PACKED_PRODUCER: ${{ steps.dependency-build.outputs.producer }}
+          PACKED_PRODUCER: ${{ steps.join.outputs.producer }}
         run: |
           set -euo pipefail
           python3 -I tools/ci/packed-nextest.py verify-product
@@ -363,7 +385,7 @@ jobs:
         id: rust-test-shard
         env:
           PACKED_EVIDENCE: ${{ steps.packed-partitions.outputs.path }}
-          PACKED_PRODUCER: ${{ steps.dependency-build.outputs.producer }}
+          PACKED_PRODUCER: ${{ steps.join.outputs.producer }}
         timeout-minutes: 40
         run: bash tools/ci/run-packed-partitions.sh parallel
 

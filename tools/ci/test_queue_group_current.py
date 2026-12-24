@@ -22,6 +22,7 @@ BOUNDARIES = {
     ),
     ".github/workflows/rust-gates.yml": (
         "Verify admitted integration before proof",
+        "Prepare the locked package CLI",
         "Repository policy preflight",
         "Strict all-features ripr Clippy",
         "Verdict corpora",
@@ -645,7 +646,7 @@ class QueueGroupCurrent(unittest.TestCase):
             "uses: actions/download-artifact@",
             "name: Check the shards are a complete, disjoint, green cover",
         ):
-            index = text.index(fragment)
+            index = text.index(fragment, text.index("\n  rust-test-shards-verify:"))
             self.assertIn(condition, text[index:index + 240])
         upload = text.index("name: Upload combined test results")
         self.assertIn(
@@ -1268,6 +1269,7 @@ class QueuePredecessorResult(unittest.TestCase):
     def test_only_requested_phases_read_the_groups_ahead(self):
         requested = {
             ".github/workflows/rust-gates.yml": (
+                "Check native queue group before package CLI",
                 "Check native queue group before repository policy",
                 "Check native queue group before goldens",
                 "Check native queue group before Clippy",

@@ -139,6 +139,9 @@ on:
         default: ''
         type: string
     outputs:
+      cli-binding:
+        description: Upload ID, package receipt digest and executable digest.
+        value: ${{ jobs.rust-gates.outputs.cli-binding }}
       native-inventory:
         description: Native gate policy inventory for Result.
         value: ${{ jobs.rust-gates.outputs.native-inventory }}
@@ -169,6 +172,7 @@ jobs:
       actions: read
       checks: read
     outputs:
+      cli-binding: ${{ steps.publish-cli.outputs.artifact-id }}:${{ steps.package.outputs.receipt }}
       native-inventory: ${{ steps.precommit.outputs.native_inventory }}
       native-artifact: ${{ steps.native-upload.outputs.artifact-id }}
       group_digest: ${{ steps.group_receipt.outputs.digest }}
@@ -181,6 +185,7 @@ jobs:
       # Cargo distinguishes empty from absent for rerun-if-env-changed.
       # Keep the full library selection stable after native inventory.
       RIPR_LIB_TEST_AREAS: ''
+      RIPR_PACKED_TESTS_ROOT: ${{ inputs.test-shards == 2 && format('{0}/crates/ripr', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -569,6 +574,32 @@ jobs:
             echo "::warning::could not enable swap; the memory-heavy builds run without extra headroom (#15935)"
           fi
           free -m
+
+      - name: Check native queue group before package CLI
+        uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
+
+      - name: Prepare the locked package CLI
+        if: inputs.test-shards == 2
+        id: package
+        env:
+          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}
+        run: |
+          set -euo pipefail
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+          python3 -I tools/ci/packed-nextest.py package
+
+      - name: Publish the package CLI for this attempt
+        if: inputs.test-shards == 2
+        id: publish-cli
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ripr-package-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ripr-package/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
 
       - name: Check native queue group before repository policy
         uses: ./.github/actions/queue-group-current

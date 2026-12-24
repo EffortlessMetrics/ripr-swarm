@@ -17,6 +17,7 @@ ROOT = Path("target/nextest/ci/prepared")
 GRAPH = ROOT / "cargo.json"
 BINS = ROOT / "binaries.json"
 MANIFEST = ROOT / "producer.json"
+STAGE = ROOT / "workspace.json"
 CONTEXT = Path("target/nextest/ci/run-context.txt")
 
 
@@ -96,7 +97,6 @@ def products(bins):
 def dynamic_libraries(bins):
     build = bins["rust-build-meta"]
     executables = {Path(row["binary-path"]) for row in bins["rust-binaries"].values()}
-    executables.add(ROOT / "ripr")
     for group in build["non-test-binaries"].values():
         executables.update(Path(build["target-directory"]) / row["path"] for row in group if row["kind"] == "bin-exe")
     return resolved_libraries(executables)
@@ -128,10 +128,13 @@ def file_identity(path):
             "resolved": str(path.resolve(strict=True))}
 
 
-def snapshot(libraries):
-    # Bind the graph and executable inventory to this exact Nextest build.
+def clean_source():
     subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], check=True)
     require(not output("git", "ls-files", "--others", "--exclude-standard"), "untracked workspace inputs")
+
+
+def snapshot(libraries):
+    clean_source()
     nx = shutil.which("cargo-nextest")
     require(nx, "missing Nextest")
     graph = json.loads(GRAPH.read_bytes())
@@ -189,11 +192,11 @@ def prepared_cli(units, manifest):
     return paths[0]
 
 
-# Freeze the package CLI before workspace feature unification changes its dependencies.
+# Keep the package-specific dependency graph distinct from workspace feature unification.
 PACKAGE_ARGS = ["build", "--locked", "--offline", "-p", "ripr", "--bin", "ripr", "--message-format=json-render-diagnostics"]
 
 
-def package_cli(cargo):
+def package_cli(cargo, frozen):
     start = time.monotonic()
     build = subprocess.run([cargo, *PACKAGE_ARGS], stdout=subprocess.PIPE)
     if build.returncode:
@@ -205,7 +208,6 @@ def package_cli(cargo):
     binary = Path.cwd() / "target/debug/ripr"
     require([u["executable"] for u in units if u["executable"]] == [str(binary)]
             and not binary.is_symlink() and binary.is_file(), "missing package-only ripr")
-    frozen = ROOT / "ripr"
     shutil.copyfile(binary, frozen)
     frozen.chmod(0o500)
     elapsed = round((time.monotonic() - start) * 1000)
@@ -235,7 +237,6 @@ def produce():
     ROOT.mkdir(parents=True, exist_ok=False)
     cargo = shutil.which("cargo")
     require(cargo, "missing Cargo")
-    package_product = package_cli(cargo)
     # Preserve the exact graph, Cargo exit status and native JSON stream.
     with tempfile.TemporaryDirectory() as directory:
         shim = Path(directory) / "cargo"
@@ -299,12 +300,96 @@ esac
     manifest = snapshot(libraries)
     manifest["ripr_library_cfgs"] = library_builds[0]
     manifest["cli"] = prepared_cli(units, manifest)
-    check_package_cli(package_product, manifest)
-    manifest["package_cli"] = package_product
     manifest["workspace_preparation"] = workspace_preparation(argv, units, json.loads(BINS.read_bytes()),
                                                              cargo_exit, nextest.returncode)
     manifest["native_libraries"] = libraries
     manifest["compiler_artifacts_sha256"] = digest(ROOT/"compiler-artifacts.json")
+    STAGE.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"workspace={digest(STAGE)}", file=out)
+
+
+def package_dir():
+    parent = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    require(not parent.is_relative_to(Path.cwd()), "package staging inside checkout")
+    return parent / "ripr-package"
+
+
+def package():
+    issuer = subject()
+    require(issuer["job"] == "rust-gates", "package must come from the native gate")
+    clean_source()
+    dest = package_dir()
+    dest.mkdir(mode=0o700)
+    binary = dest / "ripr"
+    product = package_cli("cargo", binary)
+    libraries = {p: file_identity(Path(p)) for p in resolved_libraries([binary])}
+    clean_source()
+    require(issuer == subject(), "package build context changed")
+    receipt = dest / "package.json"
+    receipt.write_text(json.dumps(dict(subject=issuer, product=product, libraries=libraries),
+                                  sort_keys=True, separators=(",", ":")))
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"receipt={digest(receipt)}:{product['sha256']}", file=out)
+
+
+def locate():
+    transport = runpy.run_path(str(Path(__file__).with_name("shard-verifier-artifact.py")))
+    repo, run, attempt = (os.environ[k] for k in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+    github = transport["GitHub"](repo)
+    name = f"ripr-package-{run}-{attempt}"
+    for poll in range(25):
+        result = github.api(f"runs/{run}/artifacts?name={name}&per_page=2")
+        items = result["artifacts"]
+        require(result["total_count"] == len(items) <= 1, "ambiguous package upload")
+        if items:
+            item = items[0]
+            require(item["name"] == name and item["expired"] is False
+                    and 0 < item["size_in_bytes"] <= transport["LIMIT"], "invalid package upload")
+            source = github.api(f"runs/{run}")
+            require(source["repository"]["full_name"] == repo and str(source["id"]) == run
+                    and source["event"] == os.environ["GITHUB_EVENT_NAME"]
+                    and (source["event"] != "merge_group" or source["head_sha"] == os.environ["GITHUB_SHA"])
+                    and str(source["run_attempt"]) == attempt, "superseded package request")
+            transport["check_source"](item, {"run_id": int(run)}, source)
+            artifact = transport["positive"](item["id"])
+            require(artifact < 2**53, "invalid package upload ID")
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print(f"id={artifact}", file=out)
+            return
+        if poll < 24:
+            time.sleep(10)
+    raise ValueError("current attempt has no package CLI upload")
+
+
+def join_package():
+    raw = STAGE.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == os.environ["PACKED_WORKSPACE"], "foreign workspace")
+    manifest = json.loads(raw)
+    worker = subject()
+    require(worker == manifest["subject"] and worker["job"] == "rust-test-shard", "foreign reader")
+    dest = package_dir()
+    receipt, binary = dest / "package.json", dest / "ripr"
+    require(not dest.is_symlink() and set(dest.iterdir()) == {receipt, binary}
+            and all(not p.is_symlink() and p.is_file() for p in (receipt, binary))
+            and 0 < receipt.stat().st_size <= 8 * 1024**2 and 0 < binary.stat().st_size <= 512 * 1024**2,
+            "invalid package payload")
+    raw = receipt.read_bytes()
+    doc = json.loads(raw)
+    require(doc["subject"] == dict(worker, job="rust-gates"), "foreign package build")
+    artifact = os.environ["PACKAGE_ID"]
+    require(re.fullmatch(r"[1-9][0-9]{0,15}", artifact) and int(artifact) < 2**53, "invalid package ID")
+    frozen = ROOT / "ripr"
+    with binary.open("rb") as src, frozen.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
+    frozen.chmod(0o500)
+    package = doc["product"]
+    check_package_cli(package, manifest)
+    libraries = {p: file_identity(Path(p)) for p in resolved_libraries([frozen])}
+    require(libraries == doc["libraries"] and all(p in manifest["native_libraries"]
+            and manifest["files"][p] == meta for p, meta in libraries.items()), "different package runtime")
+    package["transfer"] = artifact + ":" + hashlib.sha256(raw).hexdigest()
+    manifest["package_cli"] = package
     MANIFEST.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         print(f"producer={digest(MANIFEST)}", file=out)
@@ -416,6 +501,9 @@ if __name__ == "__main__":
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("check-source")
     modes.add_parser("produce")
+    modes.add_parser("package")
+    modes.add_parser("locate")
+    modes.add_parser("join-package")
     modes.add_parser("verify-product")
     modes.add_parser("select-guide")
     reader = modes.add_parser("read")
@@ -426,6 +514,12 @@ if __name__ == "__main__":
         print(checkout_id())
     elif args.mode == "produce":
         produce()
+    elif args.mode == "package":
+        package()
+    elif args.mode == "locate":
+        locate()
+    elif args.mode == "join-package":
+        join_package()
     elif args.mode == "select-guide":
         print(select_guide())
     elif args.mode == "verify-product":

@@ -152,7 +152,9 @@ def inventories(root, env, mutate=lambda doc: None):
         files["/deps/"+name] = {"sha256":"3"*64}
     binaries = json.dumps(native).encode()
     files["target/nextest/ci/prepared/binaries.json"] = {"sha256":digest(binaries)}
-    producer = json.dumps(dict(files=files, ripr_library_cfgs=[])).encode()
+    package = dict(transfer="16:" + "b" * 64, sha256="c" * 64)
+    env["CLI_BINDING"] = package["transfer"] + ":" + package["sha256"]
+    producer = json.dumps(dict(files=files, ripr_library_cfgs=[], package_cli=package)).encode()
     (policy / "binaries.json").write_bytes(binaries)
     (policy / "producer.json").write_bytes(producer)
     env["PRODUCER"] = digest(producer)
