@@ -2607,12 +2607,20 @@ fn unavailable_adapter_nested_python_disclosure_uses_session_root() -> Result<()
             enabled: false,
             nested_packages: vec!["libs/a".to_string(), "libs/b".to_string()],
         }]);
+    // Absolute on the host: `/work/mono` has no drive on Windows, so it
+    // would be resolved against the working directory.
+    let session_root = if cfg!(windows) {
+        "C:/work/mono"
+    } else {
+        "/work/mono"
+    };
     let disclosure = coverage
-        .nested_python_disclosure(Path::new("/work/mono"))
+        .nested_python_disclosure(Path::new(session_root))
         .ok_or_else(|| "expected nested python disclosure".to_string())?;
+    let expected = format!("{session_root}/libs/b");
     assert_eq!(
         disclosure.suggested_check_root.as_deref(),
-        Some("/work/mono/libs/b")
+        Some(expected.as_str())
     );
     assert!(disclosure.lsp_notice_suffix().contains("libs/b"));
     Ok(())
