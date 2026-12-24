@@ -150,6 +150,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
+      checks: read
       # The history-sync route reads who last applied its label (#12437).
       issues: read
       pull-requests: read
@@ -660,6 +662,19 @@ jobs:
           esac
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
+      - name: Load qualification history
+        if: steps.phase.outputs.proof_phase == 'qualification'
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse --is-shallow-repository)" = true ]]; then
+            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
+          fi
+      - name: Check native queue group before qualification
+        if: github.event_name == 'merge_group'
+        uses: ./.admission-trusted/.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
+
       # #8198: reject formatting before any product job can be allocated.
       # The controller shares this isolated toolchain. H checks its preview separately.
       - name: Isolate formatting toolchain
@@ -705,9 +720,6 @@ jobs:
               base="$GITHUB_SHA" ;;
             *) exit 1 ;;
           esac
-          if [[ "$(git rev-parse --is-shallow-repository)" = true ]]; then
-            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
-          fi
           # Keep Cargo configuration, source, target and working directory
           # outside the candidate. Git supplies the integration objects only.
           root=$(mktemp -d "$RUNNER_TEMP/ripr-plan.XXXXXXXX")
