@@ -167,8 +167,10 @@ When `ripr check` and `ripr pilot` would refuse the default output location,
 because `target` is a regular file or a link that dangles, loops or leaves the
 workspace, doctor fails an `output_location` check with the guard's reason,
 recommends no analysis command, including whole-repository pilot, and drops its
-`✓ Cache` line. `RIPR_CACHE_DIR` waives the check exactly as it waives the guard,
-and a usable output location adds no check. While any `!` check blocks, the
+`✓ Cache` line. `RIPR_CACHE_DIR` waives the check exactly as it waives the cache
+guard, and a usable output location adds no check. That variable moves only the
+cache: `ripr pilot` without `--out` writes its reports under `target/ripr`, so it
+still refuses a linked report location that leaves the workspace (#9365). While any `!` check blocks, the
 verbose start-here block gives that recovery instead of packet refresh advice,
 as the compact screen already does.
 
