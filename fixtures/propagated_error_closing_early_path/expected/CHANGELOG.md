@@ -475,3 +475,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — propagated_error_closing_early_path (37)
+
+Reason:
+RIPR-SPEC-0164: the test's own call returns at the earlier guard before the changed ? exit, so the discriminator names that and the next step asks for an input that executes the changed error arm (#20277)
+
+Command:
+`cargo xtask goldens bless propagated_error_closing_early_path --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
