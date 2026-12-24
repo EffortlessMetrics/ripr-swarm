@@ -32,7 +32,7 @@ use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
     owner_spy_call_fabricated,
 };
-use super::{TypeScriptOwner, TypeScriptTest, ts_mask_literals_and_comments};
+use super::{TypeScriptImport, TypeScriptOwner, TypeScriptTest, ts_mask_literals_and_comments};
 
 /// Entry in [`replaced_function_member_names`]: every member of every object
 /// may be replaced (a whole-object stub or a computed member name on a target
@@ -70,7 +70,19 @@ const MAX_ARGUMENT_BYTES: usize = 8192;
 /// identifier records the keys its sources write, and a module-table or
 /// loader write records [`FUNCTION_REPLACEMENT_ANY`] (#17990). A match on a
 /// comment line is not read.
-pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
+///
+/// A `replace` call the file binds from a relative import is read as the
+/// project's own function, not a stubbing library (#20570): `_.replace(list,
+/// item, match)` under `import * as _ from '..'`, or a bare `replace(...)`
+/// under `import { replace } from '../array'`. `imports` are the file's
+/// import bindings. Such a call records nothing unless its second argument
+/// is a plain string literal: `sandbox.replace(ns, 'run', fake)` through a
+/// sandbox a test helper exports still names the member it replaces, and
+/// only the "any member" entries are dropped.
+pub(crate) fn replaced_function_member_names(
+    source: &str,
+    imports: &[TypeScriptImport],
+) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     record_object_assign_writes(source, &mut names);
     if writes_module_table_or_loader(source) {
@@ -133,6 +145,12 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
             }
             let target = arguments.first().copied().and_then(root_identifier);
             let member = arguments.get(1).copied().and_then(plain_string_literal);
+            if member.is_none()
+                && word == "replace"
+                && callee_is_project_code(&source[..idx], word, imports)
+            {
+                continue;
+            }
             names.insert(replacement_entry(target, member));
         }
     }
@@ -152,6 +170,27 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
         ));
     }
     names.into_iter().collect()
+}
+
+/// Whether the callee `word`, written right after `before`, is bound by a
+/// relative import of this file: the member of a local the file imports from
+/// a relative specifier (`_.replace` under `import * as _ from '..'`), or a
+/// bare call of a name imported from one. A stubbing library is a package, so
+/// its `replace` is reached through a relative specifier only when a test
+/// helper re-exports it or a sandbox; the caller keeps the entries such a
+/// call names by a string literal. A receiver that is not rooted at an
+/// identifier, and a local the file does not import, stay unknown and are
+/// read as a replacement.
+fn callee_is_project_code(before: &str, word: &str, imports: &[TypeScriptImport]) -> bool {
+    let local = match before.strip_suffix('.') {
+        Some(receiver) => receiver_root_identifier(receiver),
+        None => Some(word),
+    };
+    local.is_some_and(|local| {
+        imports
+            .iter()
+            .any(|import| import.local == local && import.source.starts_with('.'))
+    })
 }
 
 /// `true` when the test's file replaces the owner function: an entry names
