@@ -50,6 +50,7 @@ fn declared_value_names_are_walked_once_per_source_in_a_scope() {
     assert_eq!(walks(), 4, "outside a scope every ask walks");
 }
 use super::*;
+use crate::analysis::extract::test_body_let_shadow_line;
 use crate::analysis::facts::{
     FileFacts, FunctionContainer, FunctionSourceRole, SourceRoleProvenance,
     SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind,

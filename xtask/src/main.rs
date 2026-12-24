@@ -23683,8 +23683,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")
+            || path.ends_with(".mts")
+            || path.ends_with(".cts")
             || path.ends_with(".js")
             || path.ends_with(".jsx")
+            || path.ends_with(".mjs")
+            || path.ends_with(".cjs")
             || path.ends_with(".py"))
     {
         return Some(

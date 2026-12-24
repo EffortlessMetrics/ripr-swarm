@@ -1239,11 +1239,19 @@ text report for coding agents. It is not JSON and carries no `schema_version`;
 its stability contract is the line grammar below. It is a pure projection of
 the same triage selector, candidate-actionable filter and scope-bound drill-in
 commands `--format human` uses, so it adds no verdict, class or ranking. It is
-diff-scoped, refuses `--suppression-policy` like the badge formats,
-and has no legend or repeated disclaimers.
+diff-scoped, and accepts an explicit `--suppression-policy` like the other
+findings-based formats. It has no legend or repeated disclaimers. A no-policy
+run is byte-for-byte unchanged; when a policy is supplied the additive lines
+below follow the header and reconcile original, considered and suppressed
+counts before the body.
 
 ```text
 #ripr agent static-advisory base=BASE findings=N gaps=G [folded_gaps=F] [unconfirmed_gaps=U] [repairable=1] CLASS=COUNT ...
+policy=PATH|original=O|considered=C|suppressed=S [|opt_out=W]
+suppressed=FINDING_ID|selector=SELECTOR
+policy_warning=TEXT
++K more suppressed findings; `--format json` lists all
++K more policy warnings; `--format json` lists all
 CLASS|FILE:LINE|CHANGED EXPRESSION|missing=VALUE|test=tK|id=FINDING_ID
 stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 owner=OWNER_NAME
@@ -1255,6 +1263,15 @@ next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
 ```
 
+- `policy=` appears only when the caller passed `--suppression-policy`.
+  `original` is the full `findings[]` count; `considered` is how many
+  findings remain visible to triage after policy suppression and owner
+  opt-out withholding; `suppressed` is how many findings the explicit
+  policy matched. `opt_out=W` names owner opt-out withholding that is not
+  also a policy suppression. Up to five `suppressed=` preview lines and
+  three `policy_warning=` lines print; further entries keep exact
+  `+K more …` counts. When every finding is suppressed, the terminal is
+  `stop=all findings are suppressed by policy`, never `done=`.
 - `place=` follows a record's `stages=` row (and its `owner=` line,
   when printed) when the finding has a Python repair route (#17795). A
   card-less routed finding prints a record without `missing=` (#18397), so its
@@ -4129,6 +4146,12 @@ Enabled example carries `"enabled": true`, `"analyzed": true`, and a
   an enabled adapter, a nonzero count and no non-success `language_runs` entry
 - `category` — always `"preview_language_advisory"` for machine filtering
 - `why` — advisory rationale string (case-specific)
+- `nested_packages` — optional; root-relative Python package directories at a
+  monorepo root when the not-enabled Python advisory names them (#13761)
+- `nested_packages_with_changes` — optional; subset of `nested_packages` that
+  contain a changed sample path
+- `suggested_check_root` — optional; absolute path for `ripr check --root` when
+  exactly one nested package contains the changed files
 
 An empty or absent `preview_languages` array can also mean every enabled
 preview path was withheld. Consult `analysis_scope` for selected partitions and
@@ -11860,7 +11883,12 @@ Field contract:
   Markdown scope line say so, and the run receipt stays `complete` with a
   `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
   reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. This makes the report useful on large repos without representing the
-  scoped review as full-repo evidence. Gap-ledger rendering emits `scope =
+  scoped review as full-repo evidence. `run_receipt.reusable_cache_identity` is a string only when the
+  tracked files the run read are the `head_sha` commit; otherwise it is `null`
+  and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
+  edit, or a checkout of another commit) or `worktree_head_unverified`
+  limitation and a non-claim, and a `warnings` entry says the guidance is not
+  bound to that commit (#19023). Gap-ledger rendering emits `scope =
   "gap_ledger_artifact"` and `run_status = "artifact_scope"` with `basis =
   "supplied_gap_decision_ledger"`, ledger anchor files, the supplied GapRecord
   count in `classified_seams_considered`, and the
@@ -12077,7 +12105,7 @@ comment metadata, explicit comment mode, and permission context. The producer
 does not post comments, call GitHub, rerun analysis, edit source files,
 generate tests, run mutation testing, or change gate authority. Generated CI
 keeps inline comments disabled by default, writes the plan in opt-in `plan` or
-`inline` mode, and publishes only safe create/update operations in explicit
+`inline` mode, and publishes only safe create/update/resolve operations in explicit
 `inline` mode.
 
 Producer:
@@ -12124,6 +12152,7 @@ JSON shape:
     "planned_update": 1,
     "planned_keep": 0,
     "planned_delete": 0,
+    "planned_resolve": 0,
     "skipped": 2,
     "blocked": 0,
     "safe_to_publish": false
@@ -12184,13 +12213,36 @@ Field contract:
   planned publishing operation satisfies the permission boundary.
 - `operations[]` records publishable operations sourced from `comments[]` and
   stale existing-comment cleanup candidates.
-- `operations[].operation` is `create`, `update`, `keep`, or `delete`.
-- `operations[].source_collection` must be `comments` for publishable
-  operations.
-- `operations[].dedupe_key` is required for `create`, `update`, `keep`, and
-  `delete`.
-- `operations[].placement` is copied from the source `comments[]` item; the
-  plan must not invent placement.
+- `operations[].operation` is `create`, `update`, `keep`, `delete`, or
+  `resolve`. `resolve` (#17596) rewrites an existing RIPR comment that is not
+  outdated and whose gap this run no longer reports: `body` is the one-line
+  note ending `No longer reported.`, `source_collection` is
+  `existing_comments` and `placement.mode` is `resolved_existing`. It is
+  planned only when the guidance `status` is not `incomplete`, no
+  `comments[]`, `summary_only[]` or `suppressed[]` item names the comment's
+  `dedupe_key` or its path, line and side, and the guidance `analysis_scope`
+  lets absence be read as resolved for the comment's file (the baseline
+  delta's rule in its form for a reported gap: `cap_omitted_seams` disclosed
+  as 0, `omitted_by_policy` disclosed, no `static_limited_omitted_seams`,
+  `unevaluated_seams` or `budget_stopped_seams`, the file in
+  `changed_production_files` and neither parser-declined nor absent);
+  otherwise the comment stays a `delete`. A comment already rewritten (`resolved: true` in the
+  existing-comment metadata, set when the comment's last line is the
+  `presentation=resolved-v1` marker) gets a `keep` with the same source
+  collection and placement mode, `body` null and `safe_to_publish` false,
+  unless the guidance lists its key or line again without posting it inline,
+  in which case it is a review-only `delete`.
+- `summary.planned_resolve` counts `resolve` operations. A safe `resolve`
+  makes `summary.safe_to_publish` true in `inline` mode even when
+  `publishable` is 0.
+- `operations[].source_collection` must be `comments` for `create`, `update`
+  and `keep` of a current card, and is `existing_comments` for `delete`,
+  `resolve` and the `keep` of an already rewritten comment.
+- `operations[].dedupe_key` is required for `create`, `update`, `keep`,
+  `delete`, and `resolve`.
+- `operations[].placement` is copied from the source `comments[]` item, or
+  from the existing comment for `delete`, `resolve` and a rewritten `keep`;
+  the plan must not invent placement.
 - `operations[].body` preserves advisory static-evidence language and must not
   claim runtime mutation results.
 - `skipped[]` records capped, summary-only, suppressed, disabled, and

@@ -424,7 +424,7 @@ pub struct RepairCardDoneWhen {
 /// argv from display prose.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RepairCardCommandRef {
-    pub command_id: String,
+    pub command_id: crate::domain::CommandId,
     pub role: String,
     /// Presentation-only: excluded from the semantic digest.
     pub display: String,

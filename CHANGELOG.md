@@ -16600,6 +16600,37 @@ shell, unbounded, or otherwise unsupported subprocess shapes.
   hundreds of `use super::*` test files no longer pays for the parent-module
   check on each of them. Readings are unchanged (#20074).
 - Rust: a `format!` or `to_string()` inside a `stringify!(..)` argument no longer counts as a test formatting a value through `Display`/`Debug`. `stringify!` never evaluates its argument, so the test does not run `fmt` (#20090).
+- A TypeScript function declared as `export function` and reached
+  through an `Object.assign` default export (the sindresorhus/is shape,
+  `const is = Object.assign(detect, { ... }); export default is`) now
+  reads reached instead of `no_static_path` when a test calls the member
+  on the default import; a specifier-exported assign target still withholds
+  the relation (#17493).
+- Rust: an exact pin such as `assert_eq!(weight(4), 12)` no longer reads
+  `weakly_exposed` only because the test body also holds an unrelated nested
+  `fn` that takes no parameters, binds nothing, runs no macro and is never
+  named again. Any other nested `fn` keeps the conservative reading (#19467).
+- A plain tuple scrutinee (`match (k, n)`) now reads each component
+  against its parameter's declared type, so a qualified or glob-imported
+  variant input keeps its credit while a test-side constant named like
+  the variant no longer credits the changed tuple arm (#19663).
+- Rust: an assertion that subtracts the owner's value from itself
+  (`a - a`, `a.wrapping_sub(a)`, `a.saturating_sub(a)`, or two names
+  bound to the same owner call) no longer reads `exposed`, since the difference is zero on both
+  versions and observes no boundary (#19988).
+- Rust: a production file loaded only by a block-level `#[path] mod` inside an inline module of an `include!`d fragment that is not a `.rs` file (`src/lib.rs`: `include!("frag.inc")`) now keeps its finding and reads as it does when the same block is written directly in the including file, instead of reporting no finding with a limitation claiming no target compiles it. The test that discriminates the change through the fragment's caller is seen reaching it; a fragment that loads the file but never calls the changed function still reads without a path (#20044).
+- Rust: the `f32`-width check on guarded early-return float pins folds the sign of zero, so a literal too small for `f32` (which rounds to `-0.0` there) and `0.0` count as one value and the change keeps its earlier reading instead of `exposed` (#20058).
+- Rust match-arm selection: the inline-parent layout search for a bare input under `use super::*` now reads `#[path]` and the module name from the parsed declaration, so a doc comment mentioning `#[path]`, a `#[path = "tz.rs"] mod tests;` remap, and `mod r#tests;` no longer hide a parent that binds the input as a constant and read the changed arm as `exposed` (#20074).
+- Rust: a changed float literal is no longer read as `exposed` through the
+  token match because a test pins a different float that shares a run of digits with it
+  (`100.0` changed to `100.5`, pinned `100.25`). A digit run found inside a
+  float literal of the assertion confirms only when that literal equals a
+  number the changed or removed expression spells, compared by value, so `100.5f64`
+  and `100.50` still pin `100.5` (#20083).
+- A change in a `Display` or `Debug` `fmt` branch that runs only when a
+  formatter option is set, such as the `else` of `if f.width().is_none()`, is
+  no longer reached by a test that formats with plain `{}` placeholders
+  (#20090).
 
 ### Docs
 
@@ -19707,6 +19738,8 @@ shell, unbounded, or otherwise unsupported subprocess shapes.
   out with `--ignore=<path>` from the scratch copy ripr checks and records
   them as `mutation_tool.scratch_removed_tests`, so survivors are no longer
   scored against tests the run never executed. (#18926)
+- Added durable verdict-corpus missed-credit rates and scoreboard slice comparisons by origin and RIPR-SPEC-0411 stop-reason cluster, with fixed cohorts kept separate from added and removed cases (#9619).
+- `cargo xtask help` for `release-negative-corpus`, `source-promotion`, `package-qualification-gate`, `termination-qualification` and `termination-removal-builds` now lists every accepted flag and option, so release operators see the qualification inputs (`--controller-root`, `--candidate-source-root`, `--candidate-artifact`, `--candidate-manifest-sha256`), remote overrides, `--expected-*` checks, `--removal-manifest` and `--profile` before running a cut step (#1609).
 
 ### Removed
 

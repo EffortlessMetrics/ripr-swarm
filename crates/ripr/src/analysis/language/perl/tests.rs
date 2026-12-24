@@ -2785,6 +2785,77 @@ pub(crate) fn findings_from_packet(text: &str) -> Result<Vec<crate::domain::Find
     Ok(packet_to_findings(&packet))
 }
 
+#[test]
+fn perl_displayed_oracle_strength_respects_kind_eligibility() -> Result<(), String> {
+    use crate::domain::{ExposureClass, OracleStrength};
+
+    for (kind, expected_strength, expected_class) in [
+        (
+            "exact_return_assertion",
+            OracleStrength::Strong,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "smoke_ok",
+            OracleStrength::Smoke,
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "dies_only",
+            OracleStrength::Unknown,
+            ExposureClass::ReachableUnrevealed,
+        ),
+    ] {
+        let packet = edited_packet(EXACT_RETURN_PACKET, |packet| {
+            set_first(packet, "oracles", "kind", kind.into())
+        })?;
+        let findings = findings_from_packet(&packet)?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("{kind}: expected one finding"));
+        };
+        let [related] = finding.related_tests.as_slice() else {
+            return Err(format!("{kind}: expected one related test"));
+        };
+        assert_eq!(finding.class, expected_class, "{kind}");
+        assert_eq!(related.oracle_strength, expected_strength, "{kind}");
+    }
+    Ok(())
+}
+
+#[test]
+fn perl_displayed_relation_does_not_label_method_receiver_a_direct_call() -> Result<(), String> {
+    use crate::domain::{ExposureClass, RelationConfidence, RelationReason};
+
+    for (kind, expected) in [
+        (
+            "direct_owner_call",
+            (
+                Some(RelationReason::DirectOwnerCall),
+                Some(RelationConfidence::High),
+            ),
+        ),
+        ("method_receiver", (None, None)),
+    ] {
+        let packet = edited_packet(EXACT_RETURN_PACKET, |packet| {
+            set_first(packet, "relations", "relation_kind", kind.into())
+        })?;
+        let findings = findings_from_packet(&packet)?;
+        let [finding] = findings.as_slice() else {
+            return Err(format!("{kind}: expected one finding"));
+        };
+        let [related] = finding.related_tests.as_slice() else {
+            return Err(format!("{kind}: expected one related test"));
+        };
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{kind}");
+        assert_eq!(
+            (related.relation_reason, related.relation_confidence),
+            expected,
+            "{kind}"
+        );
+    }
+    Ok(())
+}
+
 /// Recompute and patch the `packet_fingerprint` field of a packet's JSON text
 /// so a test-built (mutated) packet passes the production fingerprint check.
 /// This mirrors exactly what a real producer must do after building a packet,

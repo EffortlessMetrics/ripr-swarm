@@ -1161,6 +1161,7 @@ fn owner_local_bindings_exclude_names_the_signature_binds() {
     let binding = |name: &str| LetBindingFact {
         line: 1,
         name: name.to_string(),
+        shadow_after_offset: 0,
     };
     let owner = FunctionSummary {
         id: SymbolId("src/lib.rs::from_rows".to_string()),

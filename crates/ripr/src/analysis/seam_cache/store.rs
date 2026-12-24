@@ -21,11 +21,6 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 #[cfg(test)]
-mod windows;
-#[cfg(test)]
-pub(super) use windows::publish_compact_windows;
-
-#[cfg(test)]
 std::thread_local! {
     static STORE_IO_HIGH_WATER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PLAN_ENCODE_HIGH_WATER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

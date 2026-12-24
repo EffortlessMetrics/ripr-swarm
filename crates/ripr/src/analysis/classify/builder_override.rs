@@ -817,7 +817,7 @@ fn discarded_method_keeps_scalar(index: &RustIndex, ty: &str, name: &str, field:
 
 /// The single macro call (`assert_eq!(..)`) starting on the assertion's line.
 /// Two calls on the line, or none, leave the assertion unlocated.
-fn assertion_macro_at_line(
+pub(super) fn assertion_macro_at_line(
     tree: &SourceFile,
     lines: &LineIndex,
     test: &TestSummary,

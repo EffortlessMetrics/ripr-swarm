@@ -2117,15 +2117,26 @@ impl Backend {
             *shown = current;
             fresh
         };
+        let nested_suffix = self.latest_analysis.lock().ok().and_then(|snapshot| {
+            snapshot.as_ref().and_then(|value| {
+                value
+                    .unavailable_adapter
+                    .nested_python_disclosure(&value.root)
+                    .map(|disclosure| disclosure.lsp_notice_suffix())
+            })
+        });
         for (language, file_count) in fresh {
+            let mut notice =
+                unavailable_language_notice(self.analysis_config().as_ref(), &language, file_count);
+            if language == "python"
+                && let Some(suffix) = nested_suffix.as_deref()
+            {
+                notice.push_str(suffix);
+            }
             self.client
                 .send_notification::<ShowMessage>(ShowMessageParams {
                     typ: MessageType::WARNING,
-                    message: bounded_failure_message(&unavailable_language_notice(
-                        self.analysis_config().as_ref(),
-                        &language,
-                        file_count,
-                    )),
+                    message: bounded_failure_message(&notice),
                 })
                 .await;
         }

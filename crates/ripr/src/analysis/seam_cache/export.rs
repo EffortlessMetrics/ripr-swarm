@@ -467,19 +467,12 @@ pub(crate) fn export_current(root: &Path, output: &Path) -> Result<CacheExportRe
     })?;
     let result = (|| {
         let raw_base = cache_base_dir(root);
-        let caches = [
-            RepoSeamFactCache::at(root),
-            RepoSeamFactCache::at_compact_classified(root),
-        ]
-        .into_iter()
-        .map(|cache| {
-            Ok(RepoSeamFactCache::rooted_at(
-                relocated(&cache.dir, &raw_base, &source)?,
-                relocated(&cache.sharded_dir, &raw_base, &source)?,
-                source.clone(),
-            ))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+        let cache = RepoSeamFactCache::at(root);
+        let caches = [RepoSeamFactCache::rooted_at(
+            relocated(&cache.dir, &raw_base, &source)?,
+            relocated(&cache.sharded_dir, &raw_base, &source)?,
+            source.clone(),
+        )];
         let facts = RepoFileFactCache::at(root);
         let facts = RepoFileFactCache {
             dir: relocated(&facts.dir, &raw_base, &source)?,

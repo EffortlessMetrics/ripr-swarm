@@ -7,6 +7,16 @@
 //! deliberately retains the generated 1.95.0 action and explicit Cargo selector.
 //! Only the prebuilt cargo-deny verifier and the stable coverage comparison
 //! intentionally retain a floating stable compiler setup.
+//!
+//! #18470: repo-wide registration point. `compiler_setups_use_the_build_pin_or_a_named_exception`
+//! also asserts one literal totals triple `[69, 1, 2]`: 69 owned-build setups
+//! (the reviewed build pin above), one source MSRV setup, and two intentional
+//! stable controls. That literal is the only place a new workflow's setup is
+//! registered repo-wide. Adding a correctly pinned owned-build setup to any
+//! workflow (new or existing) must bump the first number in the same commit
+//! and register its row in `REGISTERED_PER_FILE_COUNTS`; the totals failure
+//! names the file(s) whose count changed, not only the number. See the totals assert
+//! in that test and `tools/repo-policy/tests/workflow_contracts/README.md`.
 #[path = "../../test_support.rs"]
 mod test_support;
 
@@ -452,10 +462,61 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
     Ok(())
 }
 
+/// #18470 registered per-file `[owned-build, msrv, stable]` compiler-setup
+/// counts. This is the diagnostic baseline only (not the `PINS` table): when
+/// the repo-wide totals change, the failure names the rows that differ.
+const REGISTERED_PER_FILE_COUNTS: &[(&str, [usize; 3])] = &[
+    ("badge-endpoints.yml", [1, 0, 0]),
+    ("ci.yml", [2, 1, 0]),
+    ("completions-smoke.yml", [1, 0, 0]),
+    ("coverage.yml", [1, 0, 0]),
+    ("dx-scoreboard.yml", [1, 0, 0]),
+    ("first-run-archive.yml", [1, 0, 0]),
+    ("first-run-install.yml", [2, 0, 0]),
+    ("focused-tests.yml", [1, 0, 0]),
+    ("future-clippy.yml", [1, 0, 1]),
+    ("fuzz.yml", [1, 0, 0]),
+    ("goldens-rebless.yml", [1, 0, 0]),
+    ("kani.yml", [1, 0, 0]),
+    ("linux-nextest-shards.yml", [1, 0, 0]),
+    ("macos-advisory.yml", [2, 0, 0]),
+    ("mutation-spot-check-python.yml", [2, 0, 0]),
+    ("mutation-spot-check-typescript.yml", [1, 0, 0]),
+    ("mutation-spot-check.yml", [2, 0, 0]),
+    ("npm-launcher.yml", [1, 0, 0]),
+    ("outcome-nightly.yml", [1, 0, 0]),
+    ("package-family-qualification.yml", [3, 0, 0]),
+    ("pilot-measure.yml", [1, 0, 0]),
+    ("pilot-ranking.yml", [1, 0, 0]),
+    ("printed-command-paste.yml", [1, 0, 0]),
+    ("public-proof.yml", [1, 0, 0]),
+    ("python-wheel-qualification.yml", [5, 0, 0]),
+    ("python-wheelhouse-qualification.yml", [2, 0, 0]),
+    ("release-publication.yml", [4, 0, 0]),
+    ("routed-rust.yml", [3, 0, 0]),
+    ("rust-corpus.yml", [1, 0, 0]),
+    ("rust-gates.yml", [1, 0, 0]),
+    ("rust-test-shards.yml", [2, 0, 0]),
+    ("security.yml", [0, 0, 1]),
+    ("server-archive-qualification.yml", [3, 0, 0]),
+    ("size-scaling.yml", [2, 0, 0]),
+    ("source-of-truth.yml", [2, 0, 0]),
+    ("test-analytics.yml", [1, 0, 0]),
+    ("vscode-e2e.yml", [1, 0, 0]),
+    ("windows-advisory-shards.yml", [4, 0, 0]),
+    ("windows-advisory.yml", [3, 0, 0]),
+    ("windows-editor-hang-hunt.yml", [1, 0, 0]),
+    ("windows-gate.yml", [1, 0, 0]),
+    ("windows-packaged-qualification.yml", [1, 0, 0]),
+    ("windows-subset-qualification.yml", [1, 0, 0]),
+    ("zed-extension.yml", [1, 0, 0]),
+];
+
 #[test]
 fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String> {
     let workflows = test_support::workspace_root()?.join(".github/workflows");
     let mut totals = [0; 3];
+    let mut per_file: Vec<(String, [usize; 3])> = Vec::new();
     for entry in std::fs::read_dir(workflows).map_err(|error| error.to_string())? {
         let path = entry.map_err(|error| error.to_string())?.path();
         if !matches!(
@@ -565,11 +626,41 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
         for (total, count) in totals.iter_mut().zip(counts) {
             *total += count;
         }
+        if counts != [0, 0, 0] {
+            per_file.push((name.to_owned(), counts));
+        }
     }
-    assert_eq!(
-        totals,
-        [72, 1, 2],
-        "72 owned-build setups (one is the #17352 source promotion control job), one source MSRV, two intentional stable controls"
+    // #18470: name the workflow(s) behind a count change, not only the number.
+    // A new correctly pinned setup registers here: update its per-file row and
+    // the totals literal in the same commit as the workflow change.
+    let changed: Vec<String> = REGISTERED_PER_FILE_COUNTS
+        .iter()
+        .filter_map(|(name, expected)| {
+            let actual = per_file
+                .iter()
+                .find(|(file, _)| file == name)
+                .map(|(_, counts)| *counts);
+            (actual != Some(*expected)).then(|| {
+                format!(
+                    "{name}: registered {expected:?}, actual {:?}",
+                    actual.unwrap_or([0, 0, 0])
+                )
+            })
+        })
+        .chain(
+            per_file
+                .iter()
+                .filter(|(file, _)| {
+                    !REGISTERED_PER_FILE_COUNTS
+                        .iter()
+                        .any(|(name, _)| name == file)
+                })
+                .map(|(file, counts)| format!("{file}: unregistered, actual {counts:?}")),
+        )
+        .collect();
+    assert!(
+        totals == [72, 1, 2] && changed.is_empty(),
+        "owned-build setup totals changed: expected [72, 1, 2] (72 owned-build setups, one is the #17352 source promotion control job, one source MSRV, two intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
     );
     Ok(())
 }

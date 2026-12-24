@@ -161,7 +161,7 @@ A before/after pair with different inclusion policy is not comparable.
 Classified cache reuse binds the effective typed producer-consumed configuration
 through the same canonical identity as repo-exposure artifacts. Changing an oracle
 strength while retaining identical raw configuration text, including absent text,
-invalidates full, compact and count facts. Content-read, fingerprint-rebuilt and
+invalidates full classified and count facts. Content-read, fingerprint-rebuilt and
 current-input export keys agree on that identity. Raw configuration text remains
 an additional conservative invalidator; parser file facts remain oracle-policy-independent.
 
@@ -216,7 +216,7 @@ not restore the disproven relation.
 
 Full evidence carries the indexed test target. Compact evidence intentionally
 omits target details and preserves the five stage states and contradiction count.
-Classified full and compact cache generations change with these semantics.
+Classified full cache generations change with these semantics.
 Persisted entries also bind the producing analyzer's source identity and compiled
 language feature set. Equal numeric generations do not authorize reuse between
 different repair builds or language configurations. Admission checks that identity
@@ -328,8 +328,8 @@ evidence stage, including value-insensitive direct-call activation. An unused
 The older unsuffixed ordinary rows and general resolver are unchanged. An
 off-boundary value, opaque input or shadowed library name cannot borrow the exact
 boundary's strong grade.
-Full, sharded and compact classified cache generations change with this
-reader; old classifications cannot satisfy a warm read (#10839).
+Full and sharded classified cache generations change with this reader; old
+classifications cannot satisfy a warm read (#10839).
 
 ### Owner Opt-Outs (#14139, #15000)
 
