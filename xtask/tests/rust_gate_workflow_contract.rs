@@ -25,7 +25,7 @@ const COMBINED_PR_EVIDENCE_PRINTF: &str = "printf '| pr_evidence | %s |\\n| pr_e
 const AGENT_SKILLS_COMMAND: &str =
     "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight";
 const CI_POLICY_COMMAND: &str =
-    "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy";
+    "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate";
 const REQUIRED_GATES: &[(&str, &str)] = &[
     ("formatting", "cargo fmt --check"),
     ("agent_skills", AGENT_SKILLS_COMMAND),
@@ -2062,10 +2062,22 @@ fn test_build_script(workflow: &str) -> Result<String, String> {
         .join("\n"))
 }
 
+const PREPARED_CHECK: &str = r"name: Check covered-by with the prepared workspace binary
+        id: native-policy
+        timeout-minutes: 20
+        env:
+          PACKED_PRODUCER: ${{ steps.dependency-build.outputs.producer }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/ci/packed-nextest.py verify-product
+          target/debug/xtask check-covered-by
+          target/debug/xtask ci-policy-native ripr";
+
 fn checks_with_prepared_xtask(workflow: &str) -> bool {
     let commands = [
         "          build_phase workspace python3 -I tools/ci/packed-nextest.py produce",
-        "        run: target/debug/xtask check-covered-by",
+        "          target/debug/xtask check-covered-by",
+        "          target/debug/xtask ci-policy-native ripr",
         "          strip --strip-debug -o \"$stripped\" target/debug/xtask",
         "      - name: Required Rust tests (concurrent native partitions)",
     ];
@@ -2094,7 +2106,7 @@ fn checks_with_prepared_xtask(workflow: &str) -> bool {
         .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
         .collect::<Vec<_>>()
         .join("\n")
-        == "name: Check covered-by with the prepared workspace binary\n        timeout-minutes: 20\n        run: target/debug/xtask check-covered-by"
+        == PREPARED_CHECK
         && !workflow.contains("cargo xtask check-covered-by")
 }
 
@@ -2105,11 +2117,20 @@ fn shards_check_covered_by_after_preparation_without_another_cargo_build() {
 
 #[test]
 fn shards_reject_missing_early_conditional_or_suppressed_prepared_checks() {
-    let command = "        run: target/debug/xtask check-covered-by";
-    let step = format!(
-        "      - name: Check covered-by with the prepared workspace binary\n        timeout-minutes: 20\n{command}\n"
-    );
+    let command = "          target/debug/xtask check-covered-by";
+    let step = format!("      - {PREPARED_CHECK}\n");
     for changed in [
+        SHARDS.replace(
+            "          python3 -I tools/ci/packed-nextest.py verify-product",
+            "",
+        ),
+        SHARDS.replace("          target/debug/xtask ci-policy-native ripr", ""),
+        SHARDS.replace("ci-policy-native ripr", "ci-policy-native ripr || true"),
+        SHARDS.replace("ci-policy-native ripr", "ci-policy"),
+        SHARDS.replace(
+            "PACKED_PRODUCER: ${{ steps.dependency-build.outputs.producer }}",
+            "PACKED_PRODUCER: stale",
+        ),
         SHARDS.replace(command, ""),
         SHARDS.replace(command, &format!("{command} || true")),
         SHARDS.replace(

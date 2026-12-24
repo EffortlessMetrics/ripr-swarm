@@ -714,7 +714,7 @@ class GateWorkflowControls(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
         for name, phase, command in (
             ("Agent skill contracts", "agent-skills", "run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight"),
-            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy"),
+            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate"),
         ):
             script = self.script(self.step(workflow, name))
             for native_exit in (0, 23, 101, 143):

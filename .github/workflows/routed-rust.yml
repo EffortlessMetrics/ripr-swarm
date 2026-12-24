@@ -724,8 +724,9 @@ jobs:
           "$CARGO_TARGET_DIR/debug/repo-policy" "${args[@]}" --verify "$plan" > "$root/verified"
           cmp "$root/issued" "$root/verified"
           git show "$GITHUB_SHA:policy/non-rust-allowlist.toml" > "$RUNNER_TEMP/ledger.toml"
-          printf 'ledger_sha=%s\n' "$(sha256sum "$RUNNER_TEMP/ledger.toml" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          printf 'lock_sha=%s\n' "$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          ledger="$(sha256sum "$RUNNER_TEMP/ledger.toml" | cut -d ' ' -f 1)"
+          lock="$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum | cut -d ' ' -f 1)"
+          printf 'ledger_sha=%s\nlock_sha=%s\n' "$ledger" "$lock" >> "$GITHUB_OUTPUT"
           cat "$root/verified" >> "$GITHUB_OUTPUT"
           cat "$root/verified" >> "$GITHUB_STEP_SUMMARY"
 

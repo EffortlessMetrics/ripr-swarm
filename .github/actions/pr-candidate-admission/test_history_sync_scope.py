@@ -652,10 +652,12 @@ class IssuedPlanTests(WorkflowFixture):
                    DOCS_MARKDOWN="false", DOCS_CAPABILITY="false", EDITOR="skipped",
                    GATES="skipped" if docs else "success", DOCS="success" if docs else "skipped",
                    TESTS="skipped" if docs else "success", PRODUCER="", ONE="", TWO="", VERIFIED="", EVIDENCE="")
+        env.update(GATE_RECEIPT="", RIPR_RECEIPT="", GATE_UPLOAD="", RIPR_UPLOAD="", NATIVE_DOWNLOAD="skipped")
         if not docs:
             producer = "d" * 64
             env.update(PRODUCER=producer, ONE="11", TWO="12", EVIDENCE="produced",
                        VERIFIED=f"verified-v1:{repo}:{HEAD}:123:1:{sha}:{producer}:11:12:13")
+            fixture["inventories"](root, env)
         return step_block(self.source, "Match qualified jobs to the issued plan"), env
 
     def test_qualified_rust_requires_exact_attempt_and_disjoint_native_outputs(self):
@@ -667,6 +669,8 @@ class IssuedPlanTests(WorkflowFixture):
                            ("PRODUCER", "e" * 64), ("ONE", "12"), ("TWO", "10"),
                            ("ARTIFACT_ID", "13"), ("NATIVE_FRAME", "failure"),
                            ("DOWNLOAD", "skipped"), ("EVIDENCE", "skipped"),
+                           ("GATE_RECEIPT", ""), ("RIPR_RECEIPT", "{}"), ("NATIVE_DOWNLOAD", "failure"),
+                           ("LOCK_SHA", "1" * 64), ("GATE_UPLOAD", "13"), ("RIPR_UPLOAD", "14"),
                            ("GATES", "cancelled"), ("EDITOR", "success"), ("TESTS", "skipped")):
             with self.subTest(key=key):
                 self.assertNotEqual(execute(script, {**env, key: value})[0], 0)
@@ -679,7 +683,7 @@ class IssuedPlanTests(WorkflowFixture):
         status, summary, log = execute(script, env)
         self.assertEqual(status, 0, log)
         self.assertIn("Verified qualification plan", summary)
-        for key in ("ONE", "PRODUCER", "VERIFIED", "EVIDENCE"):
+        for key in ("ONE", "PRODUCER", "VERIFIED", "EVIDENCE", "GATE_RECEIPT", "RIPR_UPLOAD"):
             with self.subTest(key=key):
                 self.assertNotEqual(execute(script, {**env, key: "unexpected"})[0], 0)
 
