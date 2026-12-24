@@ -2443,7 +2443,7 @@ exit "$status"
 const RUST_ONLY_CLIPPY_COMMAND: &str =
     "cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings";
 const RUST_ONLY_CLIPPY_GATES_CONDITION: &str = "if: inputs.test-shards == 1";
-const RUST_ONLY_CLIPPY_SHARD_CONDITION: &str = "if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}";
+const RUST_ONLY_CLIPPY_SHARD_CONDITION: &str = "if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}";
 
 fn workflow_job<'a>(workflow: &'a str, id: &str) -> Option<&'a str> {
     let (_, tail) = workflow.split_once(&format!("\n  {id}:\n"))?;
@@ -2584,7 +2584,7 @@ fn rust_only_library_lint_rejects_removal_weakening_and_condition_drift() {
                 &format!("id: rust-only-clippy\n        {RUST_ONLY_CLIPPY_SHARD_CONDITION}"),
                 "id: rust-only-clippy\n        if: ${{ matrix.shard == 2 && !cancelled() }}",
             ),
-            "shards: the Rust-only library Clippy step must carry only `if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}`, found [\"if: ${{ matrix.shard == 2 && !cancelled() }}\"]",
+            "shards: the Rust-only library Clippy step must carry only `if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}`, found [\"if: ${{ matrix.shard == 2 && !cancelled() }}\"]",
         ),
         (
             "packed producer duplicates lint in a matrix",

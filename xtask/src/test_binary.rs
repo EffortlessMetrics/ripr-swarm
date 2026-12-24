@@ -16,8 +16,8 @@ pub(crate) fn packed_ripr_binary() -> Result<Option<String>, String> {
     }
     let path =
         std::env::var_os("RIPR_TEST_BINARY").ok_or("packed reader has no RIPR_TEST_BINARY")?;
-    let digest =
-        std::env::var("RIPR_PACKED_CLI_SHA256").map_err(|_| "packed reader has no CLI digest")?;
+    let digest = std::env::var("RIPR_PACKED_CLI_SHA256")
+        .map_err(|error| format!("missing or invalid packed CLI digest: {error}"))?;
     verify_packed_cli(Path::new(&path), &digest).map(Some)
 }
 
@@ -39,8 +39,15 @@ fn packed_cli_refuses_missing_or_substituted_executables() -> Result<(), String>
     let hash = crate::reports::release_server::sha256_file(&path)?;
     assert_eq!(verify_packed_cli(&path, &hash)?, selected_path(&path)?);
     std::fs::write(&path, b"different CLI").map_err(|e| e.to_string())?;
-    assert!(verify_packed_cli(&path, &hash).is_err());
-    assert!(verify_packed_cli(&root.root.join("missing"), &hash).is_err());
+    for invalid in [path, root.root.join("missing")] {
+        assert_eq!(
+            verify_packed_cli(&invalid, &hash),
+            Err(format!(
+                "missing or changed packed CLI: {}",
+                invalid.display()
+            ))
+        );
+    }
     Ok(())
 }
 
