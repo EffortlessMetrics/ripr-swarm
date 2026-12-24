@@ -370,3 +370,73 @@ fn unresolved_guard_operand_stays_infection_unknown() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The class a `discount` change reads with `tests` beside helpers whose
+/// values ripr does not read.
+fn discount_class(tests: &str) -> Result<ExposureClass, String> {
+    let lib = format!(
+        "{SOURCE}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn helper_total() -> i32 {{ std::hint::black_box(100) }}\n    fn helper_flag() -> bool {{ std::hint::black_box(true) }}\n\n{tests}\n}}\n"
+    );
+    let findings = check_in(write_custom_lib(&lib)?)?;
+    Ok(predicate_for_owner(&findings, "::discount")?.class.clone())
+}
+
+#[test]
+fn a_leading_zero_spelling_of_the_boundary_is_not_away_from_it() -> Result<(), String> {
+    let on = test_fn("pins", "assert_eq!(discount(0100, true), 100);");
+    assert_eq!(discount_class(&on)?, ExposureClass::InfectionUnknown);
+    let away = test_fn("pins", "assert_eq!(discount(0200, true), 180);");
+    assert_eq!(discount_class(&away)?, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn an_owner_call_with_no_readable_argument_keeps_the_boundary_unknown() -> Result<(), String> {
+    let away = "assert_eq!(discount(200, true), 180);";
+    let unread = "assert_eq!(discount(helper_total(), helper_flag()), 100);";
+    for tests in [
+        test_fn("pins", &format!("{away}\n        {unread}")),
+        format!("{}{}", test_fn("away", away), test_fn("unread", unread)),
+        test_fn(
+            "one_line",
+            "assert_eq!((discount(200, true), discount(helper_total(), helper_flag())), (180, 100));",
+        ),
+    ] {
+        assert_eq!(
+            discount_class(&tests)?,
+            ExposureClass::InfectionUnknown,
+            "{tests}"
+        );
+    }
+    assert_eq!(
+        discount_class(&test_fn("pins", away))?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+/// An associated owner reads one call per line, so the second call on a
+/// shared line is not read and may sit on the boundary.
+#[test]
+fn a_second_associated_call_on_the_line_keeps_the_boundary_unknown() -> Result<(), String> {
+    let class = |body: &str| -> Result<ExposureClass, String> {
+        let owner = "pub struct Pricing;\n\nimpl Pricing {\n    pub fn discount(total: i32, is_member: bool) -> i32 {\n        if is_member && total > 100 {\n            total - 20\n        } else {\n            total\n        }\n    }\n}\n";
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -4,3 +4,3 @@ impl Pricing {\n     pub fn discount(total: i32, is_member: bool) -> i32 {\n-        if is_member && total >= 100 {\n+        if is_member && total > 100 {\n             total - 20\n";
+        let tests = test_fn("pins", body);
+        let lib =
+            format!("{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}\n}}\n");
+        let findings = check_in(write_custom_lib_and_patch(&lib, patch)?)?;
+        Ok(predicate_for_owner(&findings, "::discount")?.class.clone())
+    };
+    assert_eq!(
+        class("assert_eq!(Pricing::discount(200, true), 180);")?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        class(
+            "assert_eq!((Pricing::discount(200, true), Pricing::discount(100, true)), (180, 100));"
+        )?,
+        ExposureClass::InfectionUnknown
+    );
+    Ok(())
+}

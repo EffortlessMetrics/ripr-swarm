@@ -5349,7 +5349,7 @@ fn guarded_boundary_unheld(
                 .any(|resolved| resolved == wanted)
         };
         for call in &indexed.test.calls {
-            let Some(expr) = (call.name == owner_fn.name
+            let Some(text) = (call.name == owner_fn.name
                 && super::classify::qualified_owner_calls_resolve(
                     index,
                     owner_fn,
@@ -5358,12 +5358,17 @@ fn guarded_boundary_unheld(
                     call.line,
                 ))
             .then(|| owner_call_text(&call.text, owner_fn))
-            .flatten()
-            .and_then(|text| single_owner_call(text, &owner_fn.name)) else {
+            .flatten() else {
                 continue;
             };
-            let Some(arguments) = call_arguments(expr, &owner_fn.name) else {
-                continue;
+            // The call names this owner, but which arguments it passes is not
+            // read (two owner calls share the line). It may sit on the
+            // boundary, so the boundary stays unresolved.
+            let Some(arguments) = single_owner_call(text, &owner_fn.name)
+                .and_then(|expr| call_arguments(expr, &owner_fn.name))
+            else {
+                all_guard_holding_resolved_away = false;
+                break;
             };
             let guards_hold = guards.iter().all(|(guard, required)| {
                 parameters

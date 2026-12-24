@@ -1338,6 +1338,20 @@ fn is_plain_integer(value: &str) -> bool {
     !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
 }
 
+/// Whether two decimal integer spellings are the same number: `0100` is
+/// `100`, and `-0` is `0`.
+fn same_plain_integer(left: &str, right: &str) -> bool {
+    let canonical = |value: &str| {
+        let value = value.trim().replace('_', "");
+        is_plain_integer(&value).then(|| {
+            let digits = value.trim_start_matches('-').trim_start_matches('0');
+            let negative = value.starts_with('-') && !digits.is_empty();
+            (negative, digits.to_string())
+        })
+    };
+    canonical(left).is_some_and(|left| canonical(right) == Some(left))
+}
+
 /// Whether a guarded comparison row spells the compared parameter with a
 /// value ripr can read for the away-from-boundary weak reading (#18044).
 pub(in crate::analysis) fn guarded_boundary_argument_resolved(
@@ -1369,7 +1383,9 @@ pub(in crate::analysis) fn guarded_boundary_argument_on_boundary(
     value: &str,
 ) -> bool {
     let trimmed = value.trim();
-    if comparable_value(trimmed) == comparable_value(boundary_value) {
+    if comparable_value(trimmed) == comparable_value(boundary_value)
+        || same_plain_integer(trimmed, boundary_value)
+    {
         return true;
     }
     if crate::analysis::value_resolution::argument_names_constant(trimmed, boundary) {
@@ -4757,6 +4773,15 @@ impl GuardedComparison {
         if facts.is_empty() {
             let guarded: Vec<_> = guarded_rows().collect();
             if guarded.is_empty() {
+                return GuardedReading::Unreached(self.unreached_reason(
+                    &parameter,
+                    &boundary,
+                    &boundary_value.value,
+                ));
+            }
+            // A call ripr reads no input from may sit on the boundary, and it
+            // leaves no row to say so.
+            if !every_boundary_call_supplies_input(owner, related_tests, helper_chain, index) {
                 return GuardedReading::Unreached(self.unreached_reason(
                     &parameter,
                     &boundary,
@@ -11199,6 +11224,68 @@ fn every_owner_call_reads_a_row(
             )
             .is_empty()
         })
+}
+
+/// How many times `text` spells a call of `name`, outside comments and
+/// strings.
+fn named_call_count(text: &str, name: &str) -> usize {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    masked
+        .match_indices(name)
+        .filter(|(at, _)| {
+            !masked[..*at].chars().next_back().is_some_and(is_ident_char)
+                && masked[at + name.len()..]
+                    .trim_start()
+                    .starts_with(['(', ':'])
+        })
+        .count()
+}
+
+/// Whether every related-test call to the owner, and to its helper chain's
+/// entry function, supplies at least one readable argument, so each one has a
+/// row in [`call_values_for_owner`] (#18044). Calls are read one argument list
+/// at a time: an unreadable call beside a readable one on the same line still
+/// counts. An associated owner's reader takes only the first call on a line,
+/// so a line with two of them is unread. A call written in a credited test
+/// helper supplies nothing, because its arguments are the helper's own
+/// parameters.
+fn every_boundary_call_supplies_input(
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    // An entry without parameters takes no input to read. The test function
+    // itself can be recorded as one.
+    let entry = helper_chain
+        .and_then(|chain| chain.hops.last())
+        .map(|hop| &hop.caller)
+        .filter(|caller| !function_parameters(caller).is_empty());
+    std::iter::once(owner).chain(entry).all(|function| {
+        related_tests.iter().all(|test| {
+            let scope = super::argument_fold::FoldScope::of_test(test, index);
+            test.calls
+                .iter()
+                .filter(|call| {
+                    call.name == function.name
+                        && super::call_identity::qualified_owner_calls_resolve(
+                            index, function, test, &call.text, call.line,
+                        )
+                })
+                .all(|call| {
+                    let rows =
+                        owner_call_argument_rows(&call.text, &function.name, is_free(function));
+                    (test.start_line..=test.end_line).contains(&call.line)
+                        && !rows.is_empty()
+                        && (is_free(function) || named_call_count(&call.text, &function.name) == 1)
+                        && rows.iter().all(|arguments| {
+                            arguments.iter().any(|argument| {
+                                !owner_row_argument_values(test, argument, false, scope).is_empty()
+                            })
+                        })
+                })
+        })
+    })
 }
 
 /// #3296: the owner's exact input rows. Direct test-call rows first
