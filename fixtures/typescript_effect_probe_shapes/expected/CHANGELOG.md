@@ -942,3 +942,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_effect_probe_shapes (48)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless typescript_effect_probe_shapes --reason "..."`
+
+Updated:
+- `expected/human.txt`

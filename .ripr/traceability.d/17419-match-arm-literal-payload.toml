@@ -2,9 +2,9 @@
 [[extend]]
 id = "RIPR-SPEC-0229"
 tests = [
-  "crates/ripr/src/analysis/classify/arm_selection/literal_payload.rs::a_literal_payload_selects_only_the_equal_input",
-  "crates/ripr/src/analysis/classify/arm_selection/literal_payload.rs::an_unreadable_payload_stays_unknown",
-  "crates/ripr/src/analysis/classify/arm_selection/literal_payload.rs::a_payload_free_pattern_keeps_its_reading",
+  "crates/ripr/src/analysis/classify/arm_selection/literal_payload/tests.rs::a_literal_payload_selects_only_the_equal_input",
+  "crates/ripr/src/analysis/classify/arm_selection/literal_payload/tests.rs::an_unreadable_payload_stays_unknown",
+  "crates/ripr/src/analysis/classify/arm_selection/literal_payload/tests.rs::a_payload_free_pattern_keeps_its_reading",
 ]
 fixtures = [
   "fixtures/match_arm_literal_payload_selected",

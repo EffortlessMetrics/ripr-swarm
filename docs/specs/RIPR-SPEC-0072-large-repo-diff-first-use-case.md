@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -274,23 +275,22 @@ counts read as work-queue evidence, not repo debt totals.
 
 ## Test Mapping
 
-- None yet. This spec is a use-case contract over mechanisms that
-  already carry focused tests (diff report status, review-comments
-  scope, seam-cache shard and limit behavior). Traceability entries
-  are added when the diff-first default-path implementation slices
-  land under issue #1031.
+- `crates/ripr/src/output/diff_report/tests.rs::diff_report_preserves_diff_complete_full_repo_limited_status`
+  exercises the changed-surface diff and its limited full-repository context.
+  The default-path adoption and timing criteria below require separate proof.
 
 ## Implementation Mapping
 
 - docs/specs/RIPR-SPEC-0072-large-repo-diff-first-use-case.md —
   this document.
-- plans/use-case-specs/implementation-plan.md (planned) — the
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the
   "large-repo diff-first mode" slice: make the diff-scoped path the
   productive default entry on large repos, wire first-run guidance
   toward it, and keep full-repo context an explicit opt-in with its
   cost named up front.
-- Issue #1031 sequences the implementation deltas; each slice names
-  the section of this spec it satisfies.
+- #1031 closed after #1102 and #1104 shipped explicit run limitations and
+  a default seam cap on full-repository analysis. The time-to-first-diff
+  and default entry-path criteria below apply independently.
 
 ## Metrics
 
