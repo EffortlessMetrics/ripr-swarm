@@ -501,6 +501,7 @@ const REGISTERED_PER_FILE_COUNTS: &[(&str, [usize; 3])] = &[
     ("server-archive-qualification.yml", [3, 0, 0]),
     ("size-scaling.yml", [2, 0, 0]),
     ("source-of-truth.yml", [2, 0, 0]),
+    ("source-promotion-contract.yml", [2, 0, 0]),
     ("test-analytics.yml", [1, 0, 0]),
     ("vscode-e2e.yml", [1, 0, 0]),
     ("windows-advisory-shards.yml", [4, 0, 0]),
