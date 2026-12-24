@@ -673,6 +673,7 @@ fn command_specific_help_usage_lines_are_stable() {
     // #9807: help names the volatile timing fields, the byte-stable
     // default, and the opt-in that restores them.
     assert!(DOCTOR_HELP.contains("--timings"));
+    assert!(DOCTOR_HELP.contains("--quiet"));
     assert!(DOCTOR_HELP.contains("byte-stable"));
     assert!(DOCTOR_HELP.contains("elapsed_ms"));
     assert!(DOCTOR_HELP.contains("Cargo.toml"));
@@ -928,12 +929,14 @@ const AGENT_PARSER_RS: &str = include_str!("../agent.rs");
 const CLI_COMMANDS_RS: &str = include_str!("../commands.rs");
 const CHECK_PARSER_RS: &str = include_str!("../commands/check.rs");
 const CI_PACKET_PARSER_RS: &str = include_str!("../commands/ci_packet.rs");
-const PR_COMMENTS_GITHUB_PARSER_RS: &str = include_str!("../commands/pr_comments_github.rs");
+const PR_COMMENTS_GITHUB_PARSER_RS: &str = include_str!("../commands/pr/comments_github.rs");
 const CI_SUMMARY_PARSER_RS: &str = include_str!("../commands/ci_summary.rs");
 const REVIEW_COMMENTS_PARSER_RS: &str = include_str!("../commands/review_comments.rs");
 const CAPABILITIES_PARSER_RS: &str = include_str!("../commands/capabilities.rs");
 const COMPLETIONS_PARSER_RS: &str = include_str!("../commands/completions.rs");
 const CONTEXT_PARSER_RS: &str = include_str!("../commands/context.rs");
+const DIFF_PARSER_RS: &str = include_str!("../commands/diff.rs");
+const EXPLAIN_PARSER_RS: &str = include_str!("../commands/explain.rs");
 const CONFIG_PARSER_RS: &str = include_str!("../commands/config.rs");
 const DOCTOR_PARSER_RS: &str = include_str!("../commands/doctor.rs");
 const GATE_PARSER_RS: &str = include_str!("../commands/gate.rs");
@@ -951,7 +954,7 @@ const SWARM_QUEUE_PARSER_RS: &str = include_str!("../commands/swarm/queue.rs");
 const SWARM_INGEST_PARSER_RS: &str = include_str!("../commands/swarm/ingest.rs");
 const RERUN_PARSER_RS: &str = include_str!("../rerun.rs");
 const MCP_PARSER_RS: &str = include_str!("../../mcp/mod.rs");
-const PR_SUMMARY_PARSER_RS: &str = include_str!("../commands/pr_summary.rs");
+const PR_SUMMARY_PARSER_RS: &str = include_str!("../commands/pr/summary.rs");
 const ANNOTATIONS_PARSER_RS: &str = include_str!("../commands/annotations.rs");
 const PR_EVIDENCE_PARSER_RS: &str = include_str!("../commands/pr_evidence.rs");
 const IMPACTED_EVIDENCE_PARSER_RS: &str = include_str!("../commands/impacted_evidence.rs");
@@ -1083,14 +1086,14 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
         CLI_COMMANDS_RS,
         &["parse_coverage_grip_frontier_options"],
     ),
-    ("diff", CLI_COMMANDS_RS, &["parse_diff_options"]),
+    ("diff", DIFF_PARSER_RS, &["parse_diff_options"]),
     ("doctor", DOCTOR_PARSER_RS, &["doctor"]),
     (
         "evidence-health",
         CLI_COMMANDS_RS,
         &["parse_evidence_health_options"],
     ),
-    ("explain", CLI_COMMANDS_RS, &["explain"]),
+    ("explain", EXPLAIN_PARSER_RS, &["explain"]),
     (
         "feedback export",
         FEEDBACK_PARSER_RS,
@@ -1894,7 +1897,11 @@ fn help_flags_are_consistent_for_key_commands() {
             ],
         ),
         ("gate", GATE_HELP, &["--pr-guidance", "--mode"]),
-        ("doctor", DOCTOR_HELP, &["--root", "--json", "--profile"]),
+        (
+            "doctor",
+            DOCTOR_HELP,
+            &["--root", "--json", "--quiet", "--profile"],
+        ),
         (
             "capabilities",
             CAPABILITIES_HELP,

@@ -292,7 +292,8 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     let mut failed = 0usize;
     let mut analyzed = 0usize;
     let mut all_tests: Vec<PythonTest> = Vec::new();
-    let mut bare_bool_sources = BTreeMap::new();
+    let mut bare_bool_sources = BTreeSet::new();
+    let mut test_sources = std::collections::HashMap::new();
     // Conftests with implicit setup, and every conftest actually read
     // (#6657): a chain conftest that was not read cannot be ruled out.
     let mut implicit_conftests: BTreeSet<PathBuf> = BTreeSet::new();
@@ -325,8 +326,9 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                         .flat_map(|test| &test.assertions)
                         .any(|assertion| assertion.bare_bool_call.is_some())
                     {
-                        bare_bool_sources.insert(relative.as_path(), source);
+                        bare_bool_sources.insert(relative.as_path());
                     }
+                    test_sources.insert(relative.clone(), source);
                     analyzed += 1;
                     if relative.file_name().and_then(|name| name.to_str()) == Some("conftest.py") {
                         read_conftests.insert(relative.clone());
@@ -396,7 +398,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         &mut all_tests,
         &module_attribute_writes,
     );
-    super::super::collection_config::apply_collection_config(&mut all_tests, root);
+    super::super::collection_config::apply_collection_config(&mut all_tests, &test_sources, root);
 
     // Every selected non-test source file, for project-relative module names
     // (#13737). A capped or incompletely discovered run cannot rule out a
@@ -596,6 +598,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                 |path| {
                     bare_bool_sources
                         .get(path)
+                        .and_then(|path| test_sources.get(*path))
                         .map(String::as_str)
                         .or_else(|| sources.get(path).copied())
                 },
@@ -789,7 +792,7 @@ fn rival_definition_index(
         if names.is_empty() {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(root.join(relative)) else {
+        let Ok(source) = crate::analysis::source_text::read_lf(&root.join(relative)) else {
             continue;
         };
         // A file that never spells an imported name cannot define it; any
@@ -812,7 +815,8 @@ fn load_facts_with_source(
     relative: &Path,
 ) -> Result<(PythonSourceFacts, String), String> {
     let absolute = root.join(relative);
-    let source = std::fs::read_to_string(&absolute).map_err(|err| format!("read_error: {err}"))?;
+    let source = crate::analysis::source_text::read_lf(&absolute)
+        .map_err(|err| format!("read_error: {err}"))?;
     let facts = extract_source_facts(relative, &source);
     debug_assert!(source_fact_snapshot_observation(&facts) > 0);
     match source_facts_parse_error(&facts) {
@@ -881,7 +885,15 @@ fn build_production_file_evidence(
             continue;
         };
         let (candidates, _) = &owner_relations[index];
-        let item = build_behavior_item(relative, owner, line, &text, candidates, all_tests);
+        let item = build_behavior_item(
+            relative,
+            owner,
+            line,
+            &text,
+            candidates,
+            all_tests,
+            file_owners,
+        );
         if let Some(kind) = item.static_limit {
             limitations.push(PythonRepoLimitation::StaticLimit {
                 file: normalized_path(relative),
@@ -973,6 +985,7 @@ fn build_behavior_item(
     text: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
+    owners: &[PythonOwner],
 ) -> PythonRepoBehaviorItem {
     let (family, delta) = classify_probe_shape(text);
     // Same family-selected assertion identity the classifier uses for this
@@ -1011,6 +1024,11 @@ fn build_behavior_item(
         )
     })
     .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, candidates))
+    .or_else(|| {
+        super::super::static_limits::module_helper_dunder_caller_dispatch_limit(
+            owner, owners, all_tests, candidates,
+        )
+    })
     .map(|limit| limit.kind);
     let canonical_gap = static_limit
         .is_none()

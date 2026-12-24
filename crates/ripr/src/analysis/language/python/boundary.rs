@@ -824,6 +824,121 @@ fn boundary_evidence_from_test_calls(
                 .iter()
                 .any(|operand| call_bound(operand) && unresolved(operand, row))
         });
+    // A moved constant (`score >= 70` -> `score >= 71`) differs on the
+    // inputs between the two constants, not where the operands are equal
+    // (#18250). A unit-step walk passes every value up to the bound, so it
+    // keeps the equality rule. A discarded call places an input the test does
+    // not observe (#18243).
+    let observed_rows: Vec<&CallRow> = rows
+        .iter()
+        .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
+        .collect();
+    let moved = (!equality_gate && walk.is_none())
+        .then(|| {
+            let old_condition = predicate_condition(old_line_text?);
+            let old_operators = relational_operators(&old_condition);
+            let [(old_start, old_len)] = old_operators.as_slice() else {
+                return None;
+            };
+            let [(start, len)] = operators.as_slice() else {
+                return None;
+            };
+            let (old_left, old_right) =
+                simple_comparison_operands(&old_condition, *old_start, *old_len)?;
+            moved_bound::MovedBound::read(
+                condition.get(*start..start + len)?,
+                (&left, &right),
+                old_condition.get(*old_start..old_start + old_len)?,
+                (&old_left, &old_right),
+            )
+        })
+        .flatten()
+        // `amount >= 100` -> `amount > 99` gives every integer the same
+        // result, so no integer input separates the two versions and the
+        // equality rule keeps reading whether the tests pin the boundary the
+        // new line draws. A call between the bounds (`99.5`) still does.
+        .filter(|moved| {
+            !moved.same_on_integers()
+                || observed_rows.iter().any(|row| {
+                    candidates(&moved.variable, row)
+                        .iter()
+                        .any(|value| moved.splits(value) == Some(true))
+                })
+        });
+    if let Some(moved) = moved {
+        let (old_comparison, new_comparison) = (moved.comparison(false), moved.comparison(true));
+        let mut values = Vec::new();
+        let mut unread = gaps;
+        let mut observed = false;
+        for row in &observed_rows {
+            let found = candidates(&moved.variable, row);
+            unread |= found.is_empty();
+            for value in &found {
+                match moved.splits(value) {
+                    Some(true) => {
+                        observed = true;
+                        record_observed(row);
+                        observed_values.push(ValueFact {
+                            file: Some(row.file.clone()),
+                            line: row.line,
+                            text: format!(
+                                "{} | {}",
+                                row.text,
+                                operand_provenance(&moved.variable, value, &constants)
+                            ),
+                            value: format!("{} == {value}", moved.variable),
+                            context: ValueContext::FunctionArgument,
+                        });
+                    }
+                    Some(false) => {}
+                    None => unread = true,
+                }
+            }
+            values.extend(found);
+        }
+        crate::analysis::classify::sort_value_facts(&mut observed_values);
+        let unplaced_operand = !observed && values.is_empty();
+        let reason = if observed {
+            format!(
+                "A strong related test call places {} where `{old_comparison}` and `{new_comparison}` give different results",
+                moved.variable
+            )
+        } else if let Some(channel) = &setup_side {
+            format!(
+                "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+            )
+        } else if values.is_empty() {
+            format!(
+                "static evidence cannot bind `{}` to a test input, so the boundary cannot become a repair target",
+                moved.variable
+            )
+        } else if unread {
+            format!(
+                "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
+            )
+        } else {
+            format!(
+                "No strong related test call places {variable} where `{old_comparison}` and `{new_comparison}` give different results, as {variable} equal to {bound} does; observed {variable} values: {observed}",
+                variable = moved.variable,
+                bound = moved.separating_bound(),
+                observed = list_or_unresolved(values),
+            )
+        };
+        return Some(PythonBoundaryEvidence {
+            observed_calls,
+            activation: if observed {
+                BoundaryActivation::Observed
+            } else if unplaced_operand {
+                BoundaryActivation::UnplacedOperand
+            } else {
+                BoundaryActivation::Missing
+            },
+            discriminator: (observed || !(unread || unplaced_operand))
+                .then(|| format!("{} == {}", moved.variable, moved.separating_bound())),
+            observed_values,
+            reason,
+        });
+    }
     let mut same_result = false;
     for row in &rows {
         // A call whose result no strong assertion reads places an input the
@@ -1612,7 +1727,7 @@ fn list_or_unresolved(mut values: Vec<String>) -> String {
 /// The boolean condition of a changed predicate line: the control prefix
 /// (`if`/`elif`/`while`) and trailing `:` stripped, or the condition between
 /// ` if ` and ` else ` of a conditional expression.
-fn predicate_condition(line_text: &str) -> String {
+pub(super) fn predicate_condition(line_text: &str) -> String {
     if let Some(condition) = python_return_comparison(line_text) {
         return condition.to_string();
     }
@@ -1919,7 +2034,7 @@ fn literal_slice(operand: &str) -> Option<(&str, Option<i64>, Option<i64>)> {
 
 /// The name a gate operand reads from the call: the sliced name, or the
 /// operand itself.
-fn operand_name(operand: &str) -> &str {
+pub(super) fn operand_name(operand: &str) -> &str {
     literal_slice(operand).map_or(operand, |(name, _, _)| name)
 }
 
@@ -2808,6 +2923,16 @@ fn bind_call_arguments(
             .and_then(|start| super::test_local_literal::test_loop_values(test, value, start))
         {
             loop_arguments.push((name, values));
+        } else if let Some(value) = call_start
+            .and_then(|start| super::computed_argument::computed_integer(test, value, start))
+        {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
         } else if is_bare_name(value) {
             unread_name = true;
         }
@@ -3393,6 +3518,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 
 mod constructor_rows;
 mod derived_numeric_local;
+mod moved_bound;
 mod setup_side;
 
 pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
@@ -3407,6 +3533,27 @@ mod literals_equal_tests;
 
 #[cfg(test)]
 mod call_line_text_tests;
+
+/// The seed line without a trailing `#` comment. A `#` inside a quoted
+/// string (the `float("-inf")` seed) is not a comment.
+fn without_trailing_comment(line: &str) -> String {
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, ch) {
+            (Some(active), '\\') if active != '\'' => escaped = true,
+            (Some(active), ch) if ch == active => quote = None,
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '#') => return line[..index].trim_end().to_string(),
+            _ => {}
+        }
+    }
+    line.to_string()
+}
 
 /// A deliberately narrow unresolved case: an adjacent comparison change in
 /// the first statement of a loop, observed by one direct literal-sequence or literal-tuple value
@@ -3562,12 +3709,15 @@ pub(super) fn unresolved_loop_list_boundary(
             if line == owner.start_line + 3 =>
         {
             let indent = indentation(definition);
+            // A trailing comment on the seed line does not change the seed.
+            let seed = without_trailing_comment(initial);
+            let seed = seed.trim();
             let seeded = if none_guarded {
                 // `best = None` takes the first element through the guard,
                 // then compares the rest exactly as the `xs[0]` forms do.
-                initial.trim() == format!("{right} = None")
+                seed == format!("{right} = None")
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
-            } else if initial.trim().starts_with(&format!("{right} = float(")) {
+            } else if seed.starts_with(&format!("{right} = float(")) {
                 // `best = float("-inf")` (`"inf"` for a minimum) takes the first
                 // finite element under either operator, then compares the rest
                 // exactly as the `xs[0]` forms do.
@@ -3580,11 +3730,9 @@ pub(super) fn unresolved_loop_list_boundary(
                     format!("{right} = float(\"{infinity}\")"),
                     format!("{right} = float('{infinity}')"),
                 ]
-                .contains(&initial.trim().to_string())
+                .contains(&seed.to_string())
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
-            } else if initial.trim().starts_with(&format!("{right} = "))
-                && initial.trim().ends_with("math.inf")
-            {
+            } else if seed.starts_with(&format!("{right} = ")) && seed.ends_with("math.inf") {
                 // `best = -math.inf` (`math.inf` for a minimum) is the same
                 // infinity once nothing in the module can rebind `math`.
                 let infinity = if new_op.starts_with('>') {
@@ -3592,11 +3740,23 @@ pub(super) fn unresolved_loop_list_boundary(
                 } else {
                     "math.inf"
                 };
-                initial.trim() == format!("{right} = {infinity}")
+                seed == format!("{right} = {infinity}")
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
                     && super::math_infinity::stdlib_math_unrebound(source)
+            } else if seed == format!("{right} = -inf") || seed == format!("{right} = inf") {
+                // `from math import inf` with `best = -inf` (`inf` for a
+                // minimum) is the same infinity once the import is the one
+                // plain stdlib binding and nothing rebinds `inf`.
+                let infinity = if new_op.starts_with('>') {
+                    "-inf"
+                } else {
+                    "inf"
+                };
+                seed == format!("{right} = {infinity}")
+                    && loop_line.trim() == format!("for {left} in {}:", parameter.name)
+                    && super::math_infinity::imported_math_inf_unrebound(source)
             } else {
-                initial.trim() == format!("{right} = {}[0]", parameter.name)
+                seed == format!("{right} = {}[0]", parameter.name)
                     // `for x in xs:` also visits `xs[0]` first; comparing it
                     // with itself keeps `best` or rebinds it to the same object.
                     && [

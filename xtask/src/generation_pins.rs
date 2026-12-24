@@ -51,12 +51,13 @@ struct GenerationPin {
     constant: &'static str,
 }
 
-/// The ten cache-invalidation generation constants observed at
+/// The nine cache-invalidation generation constants observed at
 /// `origin/main` (re-verified 2026-11-02 at `be9d00de2d`: main had moved from
 /// the research snapshot 1.137/0.139/1.52 to 1.142/0.144/1.54 — the exact
-/// churn this gate exists to serialize). The compact and sharded classified
-/// seam constants are one allocation unit (they move in lockstep as the
-/// "0.x" family) but stay separate rows so a drifted lockstep is visible.
+/// churn this gate exists to serialize). Full and sharded classified seam
+/// constants are one allocation unit (they move in lockstep as the "0.x"
+/// family) but stay separate rows so a drifted lockstep is visible. The retired
+/// compact classified family is not pinned (#19764).
 const GENERATION_PINS: &[GenerationPin] = &[
     GenerationPin {
         family: "classified_seam_cache",
@@ -67,11 +68,6 @@ const GENERATION_PINS: &[GenerationPin] = &[
         family: "sharded_classified_seam_cache",
         defining_file: "crates/ripr/src/analysis/seam_cache.rs",
         constant: "SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION",
-    },
-    GenerationPin {
-        family: "compact_classified_seam_cache",
-        defining_file: "crates/ripr/src/analysis/seam_cache.rs",
-        constant: "COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION",
     },
     GenerationPin {
         family: "count_cache",
@@ -1588,7 +1584,7 @@ mod tests {
 
     #[test]
     fn registry_has_ten_unique_families() {
-        assert_eq!(GENERATION_PINS.len(), 10);
+        assert_eq!(GENERATION_PINS.len(), 9);
         let mut seen = std::collections::BTreeSet::new();
         for pin in GENERATION_PINS {
             assert!(seen.insert(pin.family), "duplicate family `{}`", pin.family);
