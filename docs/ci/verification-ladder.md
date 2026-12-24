@@ -78,15 +78,16 @@ Cost: variable. Target behavior captures observed cost in `ci-actuals.json`.
 Current behavior: advisory lanes run, but per-lane `target/ci/ci-actuals.json`
 emission is not implemented yet.
 
-### Step 5 — On-demand / release (label or main only)
+### Step 5 — On-demand / release (manual dispatch)
 
 - `cargo package -p ripr --list`
-- `cargo publish -p ripr --dry-run`
+- `cargo xtask publish-dry-run`
 - VSIX packaging and e2e when the relevant workflow lane is wired.
 - Release readiness checks when the relevant workflow lane is wired.
 - Server archive checks when the relevant workflow lane is wired.
 
-Triggered by: `full-ci`, `release-check`, push to `main`, manual dispatch.
+Triggered by: manual dispatch of the CI workflow (`ci.yml`). The `full-ci` and
+`release-check` labels do not start it.
 
 Cost: 30–80 LEM.
 

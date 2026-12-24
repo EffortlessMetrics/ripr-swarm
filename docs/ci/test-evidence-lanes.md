@@ -101,13 +101,13 @@ full fixture suite
 
 ### Release lane
 
-Runs on push to `main`, explicit release selection, or release automation:
+Runs on explicit release selection or manual dispatch of the CI workflow:
 
 ```text
 default required lane
 Perl adapter proof
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 cargo xtask release-readiness --version <version>
 output/schema contracts
 VS Code extension package smoke

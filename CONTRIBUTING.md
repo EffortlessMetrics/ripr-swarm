@@ -778,6 +778,28 @@ Long-running Codex Goals campaigns should follow
 [Codex Goals](docs/CODEX_GOALS.md), [Implementation campaigns](docs/IMPLEMENTATION_CAMPAIGNS.md),
 and the [Scoped PR contract](docs/SCOPED_PR_CONTRACT.md).
 
+## Getting a PR merged
+
+`main` lands through the merge queue with squash. To merge:
+
+1. Keep both claim lines from the PR template in the body, with real values:
+   `Governing issue or accepted claim: #N` and
+   `Acceptance delta (one sentence): ...`.
+2. Mark the PR Ready, resolve every review thread, and post a `COMMENT` review
+   on the current head whose first line is exactly `SOURCE_REVIEW_READY` or
+   `REVIEW_READY`. Admission counts it only from a repository owner, member or
+   collaborator.
+3. Apply the `merge-ready` label. This requests `Ripr Rust Small Result`;
+   marking Ready does not.
+4. When that check is green and a `REVIEW_READY` review is posted for the same
+   head, add the PR to the merge queue. The queue qualifies the merged result
+   and squashes it.
+
+If you cannot label or enqueue, ask a maintainer to do steps 2 to 4. A PR that
+is not docs-only may change at most 160 files and 3,700 lines (additions plus
+deletions), not counting declared generated files. See
+[merge flow](docs/MERGE_FLOW.md) for the full procedure and its exceptions.
+
 ## Required Rust Gates
 
 For one complete local review and package pass, run `cargo xtask ci-full`. It
@@ -811,7 +833,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo doc --workspace --no-deps
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 cargo xtask check-static-language
 cargo xtask check-no-panic-family
 cargo xtask check-file-policy
