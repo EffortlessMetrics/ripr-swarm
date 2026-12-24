@@ -531,5 +531,5 @@ fn write_json(path: &Path, value: &Value, command: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[path = "pr_comments_github_tests.rs"]
+#[path = "comments_github_tests.rs"]
 mod tests;

@@ -174,6 +174,7 @@ fn render_report(
     );
     push_suppression_policy_disclosure(&mut out, output);
     out.push_str(&incomplete_lines);
+    out.push_str(&preview_python_nested_agent_lines(output));
     out.push_str(&requested_scope_note_line(output));
     // #19556: changed files outside a nested --root, on stdout too.
     if let Some(changes) = output.outside_root_changes.as_ref() {
@@ -308,6 +309,19 @@ fn render_report(
 /// `--path`, `--exclude` or a configured pattern. The requested scope was
 /// analyzed in full, so this is a note, not a limitation, and a run with no
 /// such files prints nothing.
+/// #13761: nested Python package facts for a not-enabled Python advisory.
+fn preview_python_nested_agent_lines(output: &CheckOutput) -> String {
+    output
+        .preview_language_advisories
+        .iter()
+        .find(|advisory| advisory.language == "python" && !advisory.enabled)
+        .and_then(|advisory| {
+            crate::output::nested_python_preview::disclosure_from_advisory(advisory, &output.root)
+        })
+        .map(|disclosure| disclosure.agent_lines())
+        .unwrap_or_default()
+}
+
 fn requested_scope_note_line(output: &CheckOutput) -> String {
     let Some(outcome) = output.analysis_outcome.as_ref() else {
         return String::new();
