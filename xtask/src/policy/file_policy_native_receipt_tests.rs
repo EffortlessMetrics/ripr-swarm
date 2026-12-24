@@ -4,6 +4,11 @@ use super::super::{
 use super::prepared::is_probe;
 use super::*;
 
+#[track_caller]
+fn refused<T>(result: Result<T, String>) {
+    assert!(result.is_err_and(|message| !message.is_empty()));
+}
+
 #[test]
 fn aggregate_deadline_clamps_each_child_and_refuses_exhaustion() -> Result<(), String> {
     assert_eq!(
@@ -17,7 +22,7 @@ fn aggregate_deadline_clamps_each_child_and_refuses_exhaustion() -> Result<(), S
         .checked_sub(Duration::from_secs(1_171))
         .ok_or("clock underflow")?;
     let expired = NativeDeadline { started };
-    assert!(expired.timeout(Duration::from_secs(30)).is_err());
+    refused(expired.timeout(Duration::from_secs(30)));
     Ok(())
 }
 
@@ -57,8 +62,8 @@ fn windows_prefixes_are_rooted_before_inspection() -> Result<(), String> {
         unc.first(),
         Some(&std::path::PathBuf::from(r"\\server\share\"))
     );
-    assert!(inspection_paths(Path::new(r"C:relative\file")).is_err());
-    assert!(inspection_paths(Path::new(r"\relative\file")).is_err());
+    refused(inspection_paths(Path::new(r"C:relative\file")));
+    refused(inspection_paths(Path::new(r"\relative\file")));
     Ok(())
 }
 
@@ -386,13 +391,13 @@ fn pending_gate_accepts_only_its_original_ledger_once() -> Result<(), String> {
     for change in [2, 4] {
         let mut altered = commands.clone();
         altered[change].command.push_str(" other");
-        assert!(pending.enumerate(&altered, &mut capture).is_err());
+        refused(pending.enumerate(&altered, &mut capture));
     }
     assert_eq!(
         pending.enumerate(&commands, &mut capture)?.len(),
         split.gate.len()
     );
-    assert!(pending.enumerate(&commands, &mut capture).is_err());
+    refused(pending.enumerate(&commands, &mut capture));
     assert_eq!(pending.rows.get().map(Vec::len), Some(split.gate.len()));
     let expired = NativeDeadline {
         started: std::time::Instant::now()
@@ -401,7 +406,7 @@ fn pending_gate_accepts_only_its_original_ledger_once() -> Result<(), String> {
     };
     let expired = PendingReceipt::new(&split, expired)?;
     let expired_result = expired.enumerate(&commands, &mut capture);
-    assert!(expired_result.is_err());
+    refused(expired_result);
     assert_eq!(calls, 1);
     assert!(expired.rows.get().is_none());
     Ok(())
@@ -421,13 +426,13 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
         for i in 0..selectors.len() {
             let mut partial = listed(selectors);
             partial.remove(i);
-            assert!(rows(side, selectors, &partial).is_err());
+            refused(rows(side, selectors, &partial));
             let mut changed = listed(selectors);
             changed[i].selector.command.push_str(" neighbor");
-            assert!(rows(side, selectors, &changed).is_err());
+            refused(rows(side, selectors, &changed));
             let mut foreign = listed(selectors);
             foreign[i].host = FilePolicyHost::Macos;
-            assert!(rows(side, selectors, &foreign).is_err());
+            refused(rows(side, selectors, &foreign));
             for selected in [
                 Some(vec![]),
                 Some(vec!["duplicate".into(), "duplicate".into()]),
@@ -435,7 +440,7 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
             ] {
                 let mut wrong = listed(selectors);
                 wrong[i].selected = selected;
-                assert!(rows(side, selectors, &wrong).is_err());
+                refused(rows(side, selectors, &wrong));
             }
         }
         let mutations: [fn(&mut TestCoverageObservation); 4] = [
@@ -447,17 +452,17 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
         for change in mutations {
             let mut bad = listed(selectors);
             change(&mut bad[0]);
-            assert!(rows(side, selectors, &bad).is_err());
+            refused(rows(side, selectors, &bad));
         }
     }
     commands.push(commands[2].clone());
-    assert!(partition(&commands).is_err());
+    refused(partition(&commands));
     commands.pop();
     commands[1].host = None;
-    assert!(partition(&commands).is_err());
+    refused(partition(&commands));
     commands[1].host = Some(FilePolicyHost::Unix);
     commands[2].command = "cargo test -p xtask --test".into();
-    assert!(partition(&commands).is_err());
+    refused(partition(&commands));
     Ok(())
 }
 
