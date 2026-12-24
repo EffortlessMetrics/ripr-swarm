@@ -5692,12 +5692,14 @@ keys); do not take the next number.
     helper, a local bound to the call, an alias, a callback argument, a
     nested call, a second call on the line, a registration not read as a
     test;
-  - any other TypeScript or JavaScript source of the workspace that spells the
+  - an owner that is its module's default export (a test may import it under
+    any name);
+  - any other TypeScript or JavaScript source ripr reads that spells the
     owner's name, a string or comment included, outside an `export { owner }
     from` list that keeps the name: a wrapper a test may reach the owner
-    through, a helper, a test ripr did not relate. For an owner that is its
-    module's default export, a source that spells the module's file name
-    counts too;
+    through, a helper, a test ripr did not relate;
+  - a source that loads a relative path ripr does not read (an excluded
+    directory such as `build`, a generated file): a wrapper may sit there;
   - a workspace with a `.vue`, `.svelte` or `.astro` file, or one whose
     sources were not all read;
   - a replaced expression that may do more than compute its value. It may
@@ -5706,13 +5708,13 @@ keys); do not take the next number.
     `startsWith`, `endsWith`, `includes`, `indexOf`, `has`, `trim`,
     `toLowerCase`, `toUpperCase`, `slice`, `charAt`, `isArray` and
     `isInteger`;
-  - a related test's file whose code holds `try`, `catch`, `fails`,
-    `failing`, `expectFailure`, `resolves`, `rejects` or `extend`: a caught
+  - a related test's file whose code holds `try`, `catch`, `fail`,
+    `fails`, `failing`, `expectFailure`, `resolves`, `rejects` or `extend`: a caught
     or expected failure passes when the comparison fails, and a promise
     modifier rejects a plain literal;
   - a related test's file that uses a mock, spy, stub, patched prototype,
     proxy or coercion hook, spells a `\u` escape, loads a module outside its
-    import lines, or uses a namespace object other than as `S.member`;
+    import lines (`importActual` included), or uses a namespace object other than as `S.member`;
   - a non-direct relation, a truthiness or other non-exact assertion, a
     negated, dynamic, mock or error expected side, a member or transform of
     the result, and any assertion expecting another value (`0` and `-0` are
@@ -5739,6 +5741,7 @@ keys); do not take the next number.
   `a_related_file_that_can_see_past_the_checks_keeps_the_verdict`,
   `an_old_expression_that_may_do_more_than_read_is_refused`,
   `a_stateful_or_unknown_module_regex_keeps_exposed`,
+  `an_owner_a_test_may_know_by_another_name_keeps_the_verdict`,
   `a_check_and_an_import_over_several_lines_are_read`,
   `an_owner_named_again_in_its_module_keeps_exposed` and
   `a_string_literal_every_assertion_expects_is_not_exposed`. Not covered:

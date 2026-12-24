@@ -521,6 +521,10 @@ fn a_caught_expected_or_promised_check_keeps_the_verdict() -> Result<(), String>
             vitest("    expect(isScript('https:')).toBe(true);\n").replace("  it(", "  it.fails("),
         ),
         (
+            "pin-fail-inside",
+            vitest("    test.fail();\n    expect(isScript('https:')).toBe(true);\n"),
+        ),
+        (
             "pin-resolves",
             vitest("    await expect(isScript('blob:')).resolves.toBe(true);\n")
                 .replace(", () => {\n    await", ", async () => {\n    await"),
@@ -588,6 +592,11 @@ fn another_source_that_names_the_owner_keeps_exposed() -> Result<(), String> {
             "import assert from 'node:assert';\nimport { isScript } from '../src/script';\nassert.strictEqual(isScript('https:'), false);\n",
         ),
         (
+            "pin-undiscovered-wrapper",
+            "tests/safe.test.ts",
+            "import { expect, test } from 'vitest';\nimport { isSafe } from '../src/build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+        ),
+        (
             "pin-component",
             "src/App.vue",
             "<script setup>\nimport { isScript } from './script';\n</script>\n",
@@ -652,6 +661,18 @@ fn a_related_file_that_can_see_past_the_checks_keeps_the_verdict() -> Result<(),
         (
             "pin-escaped-name",
             beside("expect(isScr\\u0069pt('https:')).toBe(false);"),
+        ),
+        (
+            "pin-namespace-suffix",
+            beside(
+                "const keysS = { key: 'isScript' };\n    if (S[keysS.key]('https:') !== false) throw new Error('unread');",
+            ),
+        ),
+        (
+            "pin-actual-module",
+            vitest(&format!(
+                "{pinned}    const m = await vi.importActual('../src/script');\n    if (m['isScript']('https:') !== false) throw new Error('unread');\n"
+            )),
         ),
     ] {
         let finding = literal_edit(label, &test)?;
@@ -724,6 +745,54 @@ fn a_stateful_or_unknown_module_regex_keeps_exposed() -> Result<(), String> {
             )],
         )?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+/// A default export can be imported under any name, through any specifier. A
+/// CommonJS binding can rename the owner after a member that contains its name.
+#[test]
+fn an_owner_a_test_may_know_by_another_name_keeps_the_verdict() -> Result<(), String> {
+    let changed = SCRIPT.replacen(OLD_RETURN, NEW_RETURN, 1);
+    let edit = || vec![one_line(5, OLD_RETURN, NEW_RETURN)];
+    let default_export = finding_for(
+        "pin-default-export",
+        &changed.replace("export function", "export default function"),
+        &vitest("    expect(isScript('blob:')).toBe(true);\n")
+            .replace("import { isScript }", "import isScript"),
+        edit(),
+    )?;
+    assert!(
+        !names_the_literal(&default_export),
+        "{:?}",
+        default_export.missing
+    );
+    for (label, first, expected) in [
+        (
+            "pin-require-rename",
+            "const { isScriptStrict, isScript: check } = require('../src/script');\n",
+            false,
+        ),
+        (
+            "pin-require-control",
+            "const { isScriptStrict } = require('../src/script');\n",
+            true,
+        ),
+    ] {
+        let finding = finding_for(
+            label,
+            &changed,
+            &format!(
+                "{first}const {{ isScript }} = require('../src/script');\n\ntest('a', () => {{\n  expect(isScript('blob:')).toBe(true);\n}});\n"
+            ),
+            edit(),
+        )?;
+        assert_eq!(
+            names_the_literal(&finding),
+            expected,
+            "{label}: {:?}",
+            finding.missing
+        );
     }
     Ok(())
 }

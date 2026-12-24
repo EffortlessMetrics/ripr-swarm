@@ -131,7 +131,12 @@ pub(crate) fn ts_returned_literal_already_expected(
     // an alias or a wrapper that feeds the changed result through another
     // expression (`!isOdd(n - 1)`), where an assertion expecting the literal
     // can still tell the versions apart.
-    if !owner_named_once_in_code(owner, &module)
+    // A default export can be imported under any name, which no name scan
+    // follows.
+    if module.contains("export default")
+        || module.contains("export =")
+        || module.contains(&format!("module.exports = {}", owner.name))
+        || !owner_named_once_in_code(owner, &module)
         || !change
             .old_regexes
             .iter()
@@ -214,13 +219,11 @@ pub(crate) fn ts_returned_literal_already_expected(
             expected_seen = true;
         }
     }
-    let nameless = module.contains("export default")
-        || module.contains(&format!("module.exports = {}", owner.name));
     expected_seen
         && accounted
             .iter()
-            .all(|file| owner_named_only_in_checks(file, owner, nameless, root))
-        && no_other_source_names_owner(owner, nameless, &accounted, sources)
+            .all(|file| owner_named_only_in_checks(file, owner, root))
+        && no_other_source_names_owner(owner, &accounted, sources)
         && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
@@ -441,12 +444,12 @@ fn regex_literal_flags(text: &str) -> Option<&str> {
 /// `true` when no source of the workspace, other than the owner's module and
 /// the test files judged here, spells the owner's name outside a re-export
 /// under that name. Such a file may be a test ripr did not relate, or a
-/// wrapper a test reaches the owner through. Strings and comments count.
-/// `nameless` owners can be imported under any name, so a file that spells
-/// the owner's module name refuses too.
+/// wrapper a test reaches the owner through. Strings and comments count. A
+/// wrapper in a file discovery leaves out (a build directory, a generated
+/// file) is not in `sources`, so a source that loads one refuses as
+/// well.
 fn no_other_source_names_owner(
     owner: &TypeScriptOwner,
-    nameless: bool,
     accounted: &[AccountedFile<'_>],
     sources: &std::collections::HashMap<PathBuf, String>,
 ) -> bool {
@@ -455,31 +458,36 @@ fn no_other_source_names_owner(
         .iter()
         .map(|file| normalized_path(&file.test.file))
         .collect();
-    let stem = module_stem(&owner.file);
-    if nameless && stem.is_none() {
-        return false;
-    }
     sources.iter().all(|(path, text)| {
         let path = normalized_path(path);
-        path == own
-            || judged.contains(&path)
-            || (super::classifier::word_occurrences(text, &owner.name)
-                == plain_reexport_mentions(text, &owner.name)
-                && !(nameless
-                    && stem
-                        .is_some_and(|stem| super::classifier::word_occurrences(text, stem) > 0)))
+        !loads_an_undiscovered_path(text)
+            && (path == own
+                || judged.contains(&path)
+                || super::classifier::word_occurrences(text, &owner.name)
+                    == plain_reexport_mentions(text, &owner.name))
     })
 }
 
-/// The name an import path spells the module by; `None` for an `index` file.
-fn module_stem(file: &Path) -> Option<&str> {
-    file.file_name()?
-        .to_str()?
-        .split('.')
-        .next()
-        .filter(|stem| !stem.is_empty() && *stem != "index")
+/// `true` when `text` loads a relative path discovery never reads: one with a
+/// pruned directory (`./build/safe`) or a generated name.
+fn loads_an_undiscovered_path(text: &str) -> bool {
+    text.match_indices(['\'', '"', '`']).any(|(at, quote)| {
+        let (Some(before), Some(after)) = (text.get(..at), text.get(at + quote.len()..)) else {
+            return true;
+        };
+        let before = before.trim_end();
+        ["from", "import", "import(", "require("]
+            .iter()
+            .any(|opener| before.ends_with(opener))
+            && after.starts_with('.')
+            && after.split_once(quote).is_some_and(|(path, _)| {
+                path.split('/').any(|part| {
+                    part.contains(".generated")
+                        || crate::config::is_typescript_dir_pruned_from_discovery(part)
+                })
+            })
+    })
 }
-
 /// Mentions of `name` inside `export { .. } from ..` lists that keep the name.
 fn plain_reexport_mentions(text: &str, name: &str) -> usize {
     text.split("export {")
@@ -507,9 +515,10 @@ struct AccountedFile<'a> {
 /// other than the plain result, or replace a matcher: a caught or expected
 /// failure, a promise modifier (`.resolves` rejects a plain literal), a custom
 /// matcher.
-const UNREAD_CHECK_WORDS: [&str; 8] = [
+const UNREAD_CHECK_WORDS: [&str; 9] = [
     "try",
     "catch",
+    "fail",
     "fails",
     "failing",
     "expectFailure",
@@ -519,9 +528,9 @@ const UNREAD_CHECK_WORDS: [&str; 8] = [
 ];
 
 /// Substrings of code that can count, replace or intercept what the replaced
-/// expression did: a mock, spy or stub, a patched prototype, a proxy or a
-/// coercion hook.
-const REPLACING_WORDS: [&str; 10] = [
+/// expression did (a mock, spy or stub, a patched prototype, a proxy, a
+/// coercion hook), or load the owner's module again.
+const REPLACING_WORDS: [&str; 13] = [
     "mock",
     "spy",
     "stub",
@@ -532,6 +541,9 @@ const REPLACING_WORDS: [&str; 10] = [
     "proxy",
     "valueof",
     "toprimitive",
+    "importactual",
+    "requireactual",
+    "createrequire",
 ];
 
 /// `true` when the code of the test file names the owner only in its import
@@ -543,7 +555,6 @@ const REPLACING_WORDS: [&str; 10] = [
 fn owner_named_only_in_checks(
     file: &AccountedFile<'_>,
     owner: &TypeScriptOwner,
-    nameless: bool,
     root: &Path,
 ) -> bool {
     let Some(source) = snapshot_text(root, &file.test.file) else {
@@ -579,26 +590,13 @@ fn owner_named_only_in_checks(
         .filter(|import| import.namespace)
         .map(|import| import.local.as_str())
         .collect();
-    let stem = module_stem(&owner.file);
-    if nameless
-        && file.test.imports_in_file.iter().any(|import| {
-            import.imported.as_deref() == Some("default")
-                && stem.is_none_or(|stem| {
-                    super::classifier::word_occurrences(&import.source, stem) > 0
-                })
-                && !names.contains(&import.local.as_str())
-        })
-    {
-        return false;
-    }
     if masked.lines().zip(&imports).any(|(text, import)| {
         !*import
             && (["import", "require"]
                 .iter()
                 .any(|word| super::classifier::word_occurrences(text, word) > 0)
                 || namespaces.iter().any(|local| {
-                    super::classifier::word_occurrences(text, local)
-                        != text.matches(&format!("{local}.")).count()
+                    text_after_mentions(text, local).any(|rest| !rest.starts_with('.'))
                 }))
     }) {
         return false;
@@ -649,6 +647,16 @@ fn owner_named_only_in_checks(
     }) && mentions.iter().sum::<usize>() == regions.len()
 }
 
+/// What follows each word-bounded mention of `name` in `text`.
+fn text_after_mentions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    text.match_indices(name).filter_map(move |(at, _)| {
+        let rest = text.get(at + name.len()..)?;
+        (!text.get(..at)?.chars().next_back().is_some_and(is_word)
+            && !rest.chars().next().is_some_and(is_word))
+        .then_some(rest)
+    })
+}
+
 /// Which lines of `source` belong to a plain import statement or a static
 /// `require` binding. `None` when an import cannot be read whole, or when it
 /// renames the owner to a local the judged tests do not call it by.
@@ -673,9 +681,8 @@ fn import_lines(
             // `const { owner: other } = require(...)` gives the owner a name
             // the scan below does not look for.
             if binding
-                && line
-                    .split_once(owner_name)
-                    .is_some_and(|(_, rest)| rest.trim_start().starts_with(':'))
+                && text_after_mentions(line, owner_name)
+                    .any(|rest| rest.trim_start().starts_with(':'))
             {
                 return None;
             }

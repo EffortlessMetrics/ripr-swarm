@@ -24,6 +24,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_related_file_that_can_see_past_the_checks_keeps_the_verdict",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_old_expression_that_may_do_more_than_read_is_refused",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_stateful_or_unknown_module_regex_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_owner_a_test_may_know_by_another_name_keeps_the_verdict",
 ]
 fixtures = [
   "fixtures/typescript_returned_literal_every_row_expects",
