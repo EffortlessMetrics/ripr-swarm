@@ -150,20 +150,21 @@ pin there still reads `weakly_exposed` (#14816).
 
 **Python.** A changed module constant read in the same file usually reads
 `static_unknown` with the `missing_import_graph` limit, even when a test pins
-the result of the function that reads it
+the result of the function that reads it, as long as no test asserts on the
+constant itself
 ([#12950](https://github.com/EffortlessMetrics/ripr-swarm/issues/12950)). A
 numeric constant imported from another module reads `no_static_path`. A string
 constant can read `exposed`, for example when it sits in the same file as a
 function that returns it directly and a bare `assert` compares the call with a
 literal; the same pin through `self.assertEqual` or a local variable stays
 `static_unknown`. A deleted call statement and a body replaced with `None` stay
-`weakly_exposed`
-even under a test that pins them.
+`weakly_exposed` even under a test that pins them.
 
 **TypeScript.** A changed module constant read by a function in the same file
-reads `static_unknown` under a test that pins that function's result, although a
-test that only calls the function can read `weakly_exposed`. A constant imported
-from another module reads `no_static_path` even under a pin
+reads `static_unknown` under a test that pins that function's result without
+referring to the constant, although a test that only calls the function can read
+`weakly_exposed`. A constant imported from another module reads
+`no_static_path`, even under a pin, when no test refers to the constant itself
 ([#12950](https://github.com/EffortlessMetrics/ripr-swarm/issues/12950)). The
 default-parameter `yes` is for a plain function that returns a value built from
 the parameter: on a class method it can read `infection_unknown`, and a

@@ -218,8 +218,9 @@ refused files appear as named limitations, never silent skips.
 
 `repo-sarif` and `repo-sarif-compact` do not yet carry the `*_diff_first`
 limitation: on a TypeScript or Python project they can report
-`run_status: "complete"` with empty `results`. Do not read or upload that as a clean result; use `repo-exposure-json` to see the
-limitation, and `ripr check` for preview findings.
+`run_status: "complete"` with empty `results`. Do not read or upload that as a
+clean result; use `repo-exposure-json` to see the limitation, and `ripr check`
+for preview findings.
 
 `review-comments` projects only seam-backed findings, so a Python or TypeScript
 diff yields `comments: 0` even when `ripr check` finds evidence. Render preview
