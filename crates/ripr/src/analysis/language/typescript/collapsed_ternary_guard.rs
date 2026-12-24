@@ -220,9 +220,9 @@ fn opens_ternary(masked: &[char], index: usize) -> bool {
             .get(index + 2)
             .is_some_and(|after| after.is_ascii_digit());
     let previous = index.checked_sub(1).and_then(|at| masked.get(at)).copied();
-    let marker = masked[index + 1..]
-        .iter()
-        .find(|c| !c.is_whitespace())
+    let marker = masked
+        .get(index + 1..)
+        .and_then(|rest| rest.iter().find(|c| !c.is_whitespace()))
         .is_some_and(|c| matches!(c, ':' | ')' | ',' | '='));
     !optional_chain && next != Some('?') && previous != Some('?') && !marker
 }
