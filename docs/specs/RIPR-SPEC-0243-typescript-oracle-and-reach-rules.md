@@ -314,7 +314,9 @@ when all of the following conditions hold:
 - no parameter is spelled inside a string, template or comment of the body,
   and the body has no bare `/` (a regex or division), so the renaming never
   changes an expected value or a title;
-- the file contains no `\u` escape, and at most eight calls expand per file.
+- the file contains no `\u` escape outside a string, template or regex
+  literal (inside one it spells no name; a comment is not told apart and
+  still stops expansion), and at most eight calls expand per file.
 
 A top-level call with an inline arrow callback also expands when its same-file
 wrapper invokes that callback exactly once with a named runner import
@@ -325,12 +327,62 @@ title through unchanged. The supplied callback must contain only direct
 registrations through its parameter, with literal titles and inline bodies.
 An adapter that instead calls the supplied body with a plain object of
 functions from inside the runner callback supplies reach only: no assertion in
-that body is credited, and its assertion admission is unresolved. Guards,
-substituted or dropped bodies, rebinding, unresolved forwarding and cross-file
-wrappers do not expand. Unindexed runner calls keep their existing disclosure;
+that body is credited, and its assertion admission is unresolved.
+
+One guard is decided instead of refused (#10439, unjs/pathe
+`test/glob.spec.ts`). A helper declared inside the wrapper's suite callback may
+open with `if (/a|b/.test(label)) { RUNNER.skip(label, () => {}); return; }`
+when the regex has no flag, every alternative is made of letters, digits,
+`_`, `-` and spaces only, `label` is the helper's title parameter and `RUNNER`
+is the import the helper forwards to. A title then matches exactly when it
+contains one of the alternatives, so each registration is decided from its
+literal title: a matching one expands to `RUNNER.skip(title, () => {})`, any
+other as without the guard. Between that helper and the call that hands it
+over, the suite callback may hold
+`helper.skip = (label, body) => RUNNER.skip(label, () => {});`; a registration
+written `it.skip(title, body)` through the callback parameter then expands to
+a skipped registration as well. A skipped registration reaches nothing.
+
+The guard trusts the regex built-in, so it is decided only when loading the
+file runs nothing else before the registrations: every top-level statement is
+an import, a type alias or interface, a function declaration, a `const`,
+`let` or `var` of plain names each left without an initializer or bound to a
+function or a string, number, boolean or `null` literal, or a call of the
+wrapper, and every one of those calls expands. Any
+other statement (an assignment, another call, a class, a block, an export)
+stops the expansion as any other guard does.
+
+Any other guard, substituted or dropped bodies, rebinding, unresolved
+forwarding and cross-file wrappers do not expand. Unindexed runner calls keep their existing disclosure;
 a relative wrapper called with a titled inline callback that uses an `it` or
 `test` parameter in registration position is disclosed without resolving the
 other file. These calls share the same eight-expansion budget.
+
+Amended 2026-12-23 (#20184): a same-file wrapper the reader refuses is
+disclosed, not only when its helper writes the runner's callback inline. Two
+forms raise `typescript_test_extraction_partial` with their line, and neither
+earns reach or credit. First, an unindexed call of a test runner the file binds
+(an import, a `require`, an alias or a member of the runner module) with a body
+that is written inline, forwarded by name (`vIt(label, body)`), wrapped
+(`body.bind(null)`) or spread (`vIt(...args)`), as a statement, an initializer
+or a returned value (`return vIt(label, body)`). Second, the runner handed to an enclosing
+function's parameter: by name, as one side of a choice, or in an object or
+array literal (`fn(vIt)`, `fn({ it: vIt })`). Its shape reads `test runner
+passed to a callback`. Reading the runner's name here needs its scope only:
+`eval`, a write to `this` or the runner escaping into a call does not silence
+the disclosure, and a call on `describe.skip` keeps what it holds dormant.
+
+A wrapper whose every call was written out stays silent, and so does a
+top-level helper that only forwards the body once every wrapper that names it
+was; a shared helper with code of its own (the adapter above) stays disclosed. `RUNNER.skip`, a title
+without a body and a literal in the body's place raise nothing. The disclosure
+does not decide whether a helper or wrapper is ever called, so an unused one is
+disclosed. Any other spelling stays silent, among them: a runner held in a
+mutable variable, a default parameter or a named object; a runner called
+through `?.`, `call`, `apply`, `bind`, `Reflect` or a computed member; a
+registration inside a literal or with a chained `.then`; a callback invoked
+through another name, `?.` or `Reflect`; a wrapper written as an object method; a
+registration with no title; and one whose `skip` option is not a literal.
 
 A local Vitest table helper can supply a related-test location without expanding
 its rows (#18542). The file must call the helper directly with an imported
@@ -1117,11 +1169,18 @@ plain local is also read behind trailing `.then(onFulfilled)` calls
 (exactly one argument, not a spread), which settle with the local's
 rejection (`pending.then(v => v)`, amended 2026-12-18, #19528);
 `.catch(..)`, a two-argument or spread `.then` and `.finally(..)` (whose
-callback can throw or reject in its place) are not read. An unread
-argument, a multi-line binding and a rebound local read `broad_error` /
+callback can throw or reject in its place) are not read. A binding that
+continues below its declaration line names the owner when that line already
+does (`const bad = () => parse('', {`). An unread
+argument, a binding whose declaration line does not name the owner, and a
+local the test writes again read `broad_error` /
 weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this
-guard does not follow calls.
+guard does not follow calls. The next step says that the callback does not
+call the owner only when the callback was read in full and every name it
+uses is an import or a built-in global: a helper declared in the test or its
+file (`const run = () => parse('')`) may still run the owner (amended
+2026-12-22, #19535).
 
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
@@ -1529,10 +1588,10 @@ Candidates come from the first non-empty tier:
    destructuring-assignment target, `Reflect.set`/`Reflect.deleteProperty`/
    `Reflect.defineProperty`/`Object.defineProperty`/`Object.assign` first
    argument, or a navigated call result (`X.get(k).p = 1`) of the name
-   anywhere in the module leaves no edge. Module-wide, every mention of the
+   anywhere in the module leaves no value-read edge. Module-wide, every mention of the
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
-   also leave no edge, and an `export const` value is never followed because
+   also leave no value-read edge, and an `export const` value is never followed because
    another module may mutate it, except an `export const` whose initializer is
    a primitive literal (string, number, bigint, boolean, `null`, or a template
    without interpolation), which holds no state to mutate and cannot be
@@ -1540,6 +1599,18 @@ Candidates come from the first non-empty tier:
    under the same module-wide scan, so any later write of it, including a
    second `var` declaration, leaves no edge (#17783). A tagged template
    (``tag`${X}` ``), `X += s`, `X++` and a bare `return X` are not reads.
+   An exported, non-call-built `const` that is not followed is a closure
+   target at most (#18431). So is a module-private, non-call-built value that
+   a same-module node references in a form this read-only list refuses
+   (#18675): an alias such as `const s = opts ?? DEFAULT`, a default
+   parameter, a cast (`(X as T).includes(c)`), a passed-along or returned
+   value, or a reader of a value the module mutates. Its readers reach it as
+   closure entries only, so the change reads `static_unknown` with their
+   tests related, never `exposed` or `weakly_exposed`. A name the module
+   also exports another way (an exported primitive above, an export list or
+   `export default`), a module that runs dynamic code, and a bare rebinding of the name anywhere in the module add no such
+   entry, and a value read this way by more than the per-owner closure-entry
+   cap may still read `no_static_path`.
    Limits: any other exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
@@ -1549,7 +1620,7 @@ Candidates come from the first non-empty tier:
    while plain member reads of `X` keep their edge. The resulting relation
    is advisory (`static_unknown` or non-actionable `weakly_exposed`), so this
    limit can hide a gap but cannot produce a repair start. Fail-closed misses
-   (no edge): a computed-key write `o[X] = v` elsewhere in the module, a
+   (no value-read edge; a closure entry since #18675): a computed-key write `o[X] = v` elsewhere in the module, a
    chained call result (`X.map(f).join(...)`, `X.filter(g).length`),
    optional-chained call results and a template interpolation that is more
    than the bare name and not a `+` operand (`${f(X)}`, `${X.length}` is a
@@ -1784,6 +1855,36 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Unmentioned collection member (#18940).** When the owner reached only
+   through callers is a module-level `const` array or `Set` literal opened
+   on its first row (`const reserved = new Set([`) and only closed on its
+   last (`]`, `])`, an optional `as const`), every row between is one
+   quoted string member, the code of its file tests membership on it
+   (`reserved.has(` or `reserved.includes(`, comments and strings masked),
+   and the changed row is one quoted member (as is its old text, when there
+   is one), the missing line also names each added or removed member that
+   no indexed source spells as a string literal outside the collection's
+   own rows: "No indexed source spells the changed member `throw` as a
+   string literal outside this collection, so no test appears to pass it;
+   unless one builds it another way, add a case that passes it to a caller
+   of `reserved` (`safeName`)." This is a text fact about the indexed
+   TypeScript and JavaScript sources, and the sentence carries its own
+   limit: a test that builds the member another way (an object key, a table
+   in a file the adapter does not index) is not seen. It never moves the
+   class, and a member a test does spell is not thereby observed. Nothing is
+   named when a source was refused by a read limit or could not be read,
+   when workspace discovery stopped at its limit, passed over a symlink
+   or junction, or could not list a directory or read one of its entries,
+   when the removed row was the collection's last (its line
+   is then the closing row), when the member is spelled elsewhere in the collection's own file (an
+   in-source test), when a row holds an escape, a second token, a comment,
+   a nested literal or a spread, when the literal's tail transforms it
+   (`].map(...)`), for an unchanged member, a class member, or a collection
+   built by a call. The collection is read once per owner and run; a removed
+   member is no longer in it, so at most 16 removed members per owner are
+   read by their own pass and later ones are not named. On knitwork's
+   `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
+   all of which the tests let through, and on no mutant the tests caught.
    **Exported namespace functions (#18443).** A directly exported concrete
    function in a top-level runtime TypeScript namespace owns its body as
    `Namespace.member`. An ordinary named import, including a renamed import
@@ -1810,11 +1911,10 @@ Candidates come from the first non-empty tier:
    constant passed or referenced as a value (`parse(input, Grammar)`), the
    callbacks of such a constant (`const Rule = match(re, (s) => upper(s))`)
    and the combinator that built it (`match`). An unshadowed reference to a
-   private module `const` initialized by binary `*`, `/`, `%`, `**` or `-` is
-   eligible for the same indirect reach (#11137). Those operators yield a
-   number or bigint when they complete. This rule excludes addition, which
-   can also concatenate strings, and makes no claim about the result of
-   evaluating the initializer. A name the referencing code
+   private module value, computed constants such as `const y = d * 365`
+   included (#11137), is
+   eligible for the same indirect reach (#18675; see the read-only rule
+   above for its limits). A name the referencing code
    binds anywhere (parameter, local, inner function, nested callback
    parameter, catch binding), a name the module ever assigns or updates, and
    a reference in a type position add no edge. An owner reached from an
@@ -2072,6 +2172,21 @@ anchor only when the owner is that module's default export. Otherwise the
 default binding is an unrelated import that shadows the owner name, for the
 direct-call arm and for the shadowing check alike. A namespace binding is
 never an anchor for a bare call.
+
+A call to a static method uses the class's export binding (#18991).
+For `export default class Cart`, both `import Cart` and `import Basket`
+from that module can reach the method through their respective local
+names. An import of `{ Cart }` reaches that class only if the module also
+exports the same declaration by name (`export { Cart }`). An alias of the
+declaration (`export { Cart as Trolley }`) reaches it under the alias, direct
+or through a barrel; `export { Other as Cart }` does not. A shadowed local, a
+replaced method or a property such as `other.Basket` does not establish the
+imported receiver. A spread operand (`...Basket.items()`) is a use of
+`Basket`, so a declaration in the test body shadows it as in any other call. An
+object or array pattern in the test body that binds the local shadows it too,
+wherever the value comes from. A pattern that only mentions the name, as a
+property key (`{ Basket: copy }`) or a default value (`{ other = Basket }`),
+does not.
 
 Amended 2026-11-11 (#14241): a class declared first and exported as the default
 by a later statement (`class Cart {}` then `export default Cart;` or
@@ -2920,6 +3035,19 @@ production-path positives and negatives; the honesty-corpus fixtures
 `typescript_and_to_or_split_row` and `typescript_case_call_dropped_changed_input`
 must stay `exposed`.
 
+A numeric identity operand is a separate case (#11034). When the only edit
+to a first-statement return adds or removes a trailing `+ 0`, `- 0`, `* 1`
+or `/ 1`, the adapter compares the two finite numeric results on each
+strongly asserted call. Each assertion must read a complete call with
+numeric literal arguments. The return expression must have no calls or
+grouping. Equal results across these calls leave infection
+unknown, even if the probe grid never finds a difference. A call returning
+`-0` before the edit and `0` afterwards still separates the versions.
+A string, BigInt, unsupported input or parameter default supplies no such
+numeric evidence. This rule makes no claim of equivalence on other inputs.
+Dropping a literal `+ 0` or `- 0` term stays outside this comparison:
+RIPR-SPEC-0248 excludes literal terms, and their credit stands.
+
 Rule 18 also reads a changed compound assignment to state the owner returns
 (rule 15's `this.total += amount` then `return this.total`; #10850). When the
 old and new statement write the same target with the same operator, the new
@@ -3247,21 +3375,32 @@ the rule fails closed. It only withdraws credit; it never adds any.
 `static_limit_for_change` picks at most one limit, in order:
 `dynamic_dispatch`, `metaprogramming`, `decorator_indirection`,
 `mocked_module`, then `missing_import_graph`. `mocked_module` reads the
-mocks of every related test the mock collector selects
+file-local mocks of every related test the mock collector selects
 (`mock_paths_from_candidates`), including heuristic-only links. The limit
 is appended to `missing` after the class is chosen.
 
 A module mock is file-scoped (#17532): `vi.mock(...)` / `jest.mock(...)`
 replaces a module only for the tests of the file that declares it, and a
 runner setup file's mock reaches every test the config governs (it is
-copied into each governed test's `mocks_in_file`). So an `exposed` finding
-under `mocked_module` is read twice more: once with only the related tests
-whose file mocks nothing, and once with every related test and no mock
-paths. When both read `exposed`, the second reading is the finding, with a
+copied into each governed test's `mocks_in_file`). An inherited mock
+affects the routes that load the mocked module and rule 8 for a changed
+callee. It limits an owner (`add_inherited_owner_mocks`) only when it names the
+owner's own module, when its specifier cannot be read, when the owner's file
+imports the mocked module (statically or by a literal `import(..)` or
+`require(..)`), or when it names a workspace module that the owner module's
+import closure reaches or may reach, through a barrel for example. The
+substituted value can then reach the assertion from an unchanged line. Its
+presence alone does not limit an unrelated owner (#18083). One gap is
+accepted: a mocked package that only another module imports is not named,
+because a shared package sits below most of an app's modules.
+An `exposed` finding under `mocked_module` is read twice more, once with only
+the related tests whose file declares no mocks and inherits none that limits
+the owner, and once with every related test and no mock paths. Both readings retain setup substitutions.
+When both read `exposed`, the second reading is the finding, with a
 `typescript_mock_scope:` evidence line naming the deciding unmocked files
 and the mocked ones; otherwise the finding and its limit stand. The
-unmocked tests run every module for real, so a mock in another file cannot
-affect their exposure. The rule only lifts a limit from a finding that is
+deciding tests run independently of the other file's local mocks.
+The rule only lifts a limit from a finding that is
 already `exposed`: a weak or unknown finding keeps it, because a mocked
 file's test may discriminate in a way static evidence does not see, and
 rule 8 reclassifies to `static_unknown` before this reading. An imported
@@ -3473,12 +3612,14 @@ a test, as a whole-export sibling does. Before, the relation matched the
 imported name against the declaration name and read `exposed` while the test
 called the other function. Spreads, computed keys, `Object.assign` /
 `defineProperty` writes and writes inside functions or branches are not read
-for this rule. Three writes never rebind: a type-only export (erased), a bare
+for this rule. Two writes never rebind: a type-only export (erased), and a bare
 `exports.N` write once `module.exports` is reassigned and `exports` is not
-re-pointed (it reaches an orphaned object), and, in an ES module, a slot whose
-declaration is also exported under another name (`export { price as raw,
-flat as price }`), because the owner marker would also cut the alias's barrel
-and wrapper paths (that residual over-credit is tracked in #19408).
+re-pointed (it reaches an orphaned object). In an ES module, a declaration also
+exported under another name (`export { price as raw, flat as price }`) is not
+marked `commonjs_whole_function`, but the rebound public names are still
+recorded on the owner so a test that imports `price`, reads it as a namespace
+member or takes it from a dynamic import does not credit `function price`,
+while `import { raw }` keeps the alias paths, through a barrel too (#19408).
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
@@ -4819,12 +4960,21 @@ keys); do not take the next number.
 
 - #13592 (module-level `const` reached through a reader): `tests/module_value_read_tests.rs`
   pins the read-only allowlist, the shadowed, aliased, passed-along, `let`/`var`,
-  assigned and module-mutated refusals, the unused and uncalled-reader controls
-  (`no_static_path`), and the called-reader `static_unknown` reading.
+  assigned and module-mutated refusals of a value-read edge, the unused and
+  uncalled-reader controls (`no_static_path`), and the called-reader
+  `static_unknown` reading. Since #18675 the aliased, passed-along, assigned
+  and module-mutated readers are closure entries, while shadowed, unused,
+  comment and member mentions still add no entry.
+- #18675 (module-private `const` read through an alias): `tests/private_value_alias_tests.rs`
+  pins the scule-shaped `opts ?? DEFAULT` reader, a default parameter and a
+  cast as closure entries reading `static_unknown` (exact or weak oracle), and
+  the uncalled-reader, unexported-reader, shadowing-parameter, export-list,
+  dynamic-code and same-name rebinding controls.
 - #18431 (exported value read by a same-module function): `tests/module_value_export_reader_tests.rs`
   pins the body, default-parameter and destructured-option readers as closure
-  entries, the called-reader `static_unknown` reading, the uncalled-reader and
-  unexported-alias `no_static_path` controls, and the shadowing, member,
+  entries, the called-reader `static_unknown` reading, the uncalled-reader
+  `no_static_path` control (an unexported alias is a closure entry since
+  #18675), and the shadowing, member,
   `export { X }`, type-only, string/comment and same-name rebinding refusals.
   Fixture `typescript_module_value_unused` reads `static_unknown` through
   its called reader.
@@ -4832,9 +4982,10 @@ keys); do not take the next number.
 - #12950 (module string constant read through `${X}` or `+`):
   `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive
   `weakly_exposed` reading for the template and concatenation shapes, the
-  full-value assertions (never unreached), and the `no_static_path` controls
-  for an uncalled private reader, a tagged template, a compound assignment and
-  an exported object or `let`.
+  full-value assertions (never unreached), the `no_static_path` controls for
+  an uncalled private reader and a compound assignment, and the
+  `static_unknown` controls for a tagged template (#18675) and an exported
+  object or `let` (#18431).
 
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the
@@ -5339,6 +5490,21 @@ keys); do not take the next number.
   production-path positive and negatives, with the fixture pair
   `typescript_for_of_empty_array_argument` /
   `typescript_for_of_filled_array_argument`.
+- #20152: two extensions of the same reader. An owner-call argument held in
+  a test-body `const` reads as the literal it binds when the binding is one
+  `const` declarator (an optional type annotation is allowed) whose
+  initializer is an array or primitive literal, and the name is mentioned
+  exactly once more in the test body (the call); a rebound, mutated or
+  further-mentioned binding reads no value. And a braced `for...of` that is
+  the one statement of a braceless first-level `if` needs both the `if`
+  condition and the loop's `p.length > 0` test, read at the same first-level
+  statement; any other statement after the `if` head reads no condition.
+  `a_braced_loop_under_a_braceless_if_reads_both_conditions` pins the
+  reader, with the fixture pairs
+  `typescript_for_of_empty_const_argument` /
+  `typescript_for_of_filled_const_argument` and
+  `typescript_braceless_if_for_of_empty_argument` /
+  `typescript_braceless_if_for_of_filled_argument`.
 - #17978: the rule requires that the owner's module names the owner once and
   that every mention of it in a test is a call. An owner that shares its name
   with a property (`price(item)` typed `item: { price: number }` that returns
@@ -5358,6 +5524,34 @@ keys); do not take the next number.
   production-path positive and negatives, with the fixture pair
   `typescript_property_named_owner_object_argument` /
   `typescript_property_named_owner_null_argument`.
+- #17978: the same rule reads the call inputs the extractor already
+  resolved. For an inline literal `it.each` / `test.each` table, written
+  `root.each(<array of literal arrays>)(<string title>, <callback>)`, the
+  callback body is read once per row with the row's literals in place of the
+  callback's parameters, under the table rule's own refusals (a table
+  variable, a non-literal cell, a row of another width, a destructured,
+  rewritten or shadowed parameter); a registration with a third argument, a
+  computed title or a nested receiver is not read. Every row must hold the
+  same number of owner calls as the callback, and every one of them must
+  leave the guard unmet. For a same-file assertion helper the extractor
+  inlined (#9636), the test file is read as the extractor read it: each
+  helper call replaced by the helper's assertions, and the helper
+  declarations dropped only when no call of any helper remains. A helper
+  call in a hook, under a condition or with a non-literal argument remains,
+  so the declaration still names the owner outside the tests and the verdict
+  is kept.
+  `each_row_bodies_substitute_an_inline_literal_table_only` and
+  `ts_helper_declarations_are_dropped_only_when_no_call_of_them_remains` pin
+  the readers. `table_rows_that_all_leave_the_guard_unmet_are_not_credited`,
+  `a_table_some_row_or_call_may_enter_keeps_credit`,
+  `an_inlined_helper_call_that_leaves_the_guard_unmet_is_not_credited` and
+  `a_helper_some_call_may_enter_through_keeps_credit` in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` are the
+  production-path positives and negatives, with the fixture pairs
+  `typescript_each_rows_leave_guard_unmet` /
+  `typescript_each_row_enters_guard` and
+  `typescript_inlined_helper_leaves_guard_unmet` /
+  `typescript_inlined_helper_enters_guard`.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
@@ -5467,19 +5661,22 @@ keys); do not take the next number.
 - #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
   first nonblank line of the test file leaves the set of observed inputs
   unchanged. Without a semicolon, the next line of code must start with
-  `const ` or `import ` so it cannot continue the string expression.
+  `const `, `let `, `var ` or `import ` so it cannot continue the string expression.
   Check the original file before removing imports or test bodies. Other
   expressions and calls outside the tests keep the existing restrictions.
   The CommonJS JSON.parse fixtures pair a valid input that skips the
   changed catch arm with an invalid input that exercises it.
-- #17977: the #8569 reader, the rounding-mode reader and the boundary-input
+- #17977, #17972: the #8569 reader, the rounding-mode reader and the boundary-input
   miss read CommonJS spellings like their ES-module twins. In the test file, an
-  unindented one-line `const name = require('<literal>')` or
-  `const { a, b: c } = require('<literal>')` whose every local is a binding
+  unindented one-line `(const|let|var) name = require('<literal>')`,
+  `(const|let|var) { a, b: c } = require('<literal>')` or
+  `(const|let|var) name = require('<literal>').member` whose every local is a binding
   the import reader recorded from that module is dropped like an `import`
   statement; its bindings are then judged as imports (owner module, test
-  framework, or keep the verdict). An indented or multi-line binding,
-  `let`/`var`, a computed or template path, a member read off the call, a
+  framework, or keep the verdict). A `let`/`var` the file writes again is no
+  recorded binding, so it keeps the existing verdict. An indented or multi-line binding,
+  a computed or template path, a computed member read, a call off the member or
+  a `.default` read, a destructuring of a member read, a
   default in the pattern, a second statement or a comment on the line, and a
   file that rebinds `require` keep the existing verdict, as does any other
   `require(` outside the test bodies. In the owner module, the owner-named-once
@@ -5901,8 +6098,13 @@ keys); do not take the next number.
   (`static_limit_for_change`, `imported_symbol_call`,
   `named_limitation_for_static_limit`).
 - `crates/ripr/src/analysis/language/typescript/oracle.rs`:
-  `mock_paths_from_candidates`, unchanged for the advisory limit; rule 8
-  reads mock paths per test file.
+  `mock_paths_from_candidates` projects file-local mock registrations;
+  `offpath_mocks.rs` adds the inherited ones that bear on the owner. Rule 8
+  also reads mocks from the governing runner setup. An inherited module
+  matches the changed-line callee by import identity, including resolved
+  aliases; an external package and a relative file with the same basename
+  are distinct. A weak finding retains its verdict and names the substitution
+  when every reached test uses it (#18083).
 - #8569: `crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs`
   reads the enclosing conditions and evaluates literal call inputs;
   `ts_unentered_guard` in `classifier.rs` applies it as a post-ladder rule in

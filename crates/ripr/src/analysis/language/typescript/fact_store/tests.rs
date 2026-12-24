@@ -22,6 +22,7 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // "22" adds module entries through exported class members and their
     // `exported_class` field (#17560).
     // "23" adds mock call sites on test-file mock registrations (#17574).
+    // "24" adds rebound export slot names on owners (#19408).
     // "25" adds object property entries (#18333).
     assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "25");
     // Use the previous generation's field layout with a valid digest, the
