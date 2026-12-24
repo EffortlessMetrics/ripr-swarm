@@ -7,10 +7,9 @@
 //! is the shared assertion admission's answer for the guard's key; what the
 //! call means is the classifier's.
 
-use super::{DIVERGING_MACROS, StdProcessNames, err_return_guard_key};
-use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasAttrs, HasName};
+use super::{DIVERGING_MACROS, err_return_guard_key};
+use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasAttrs};
 use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
-use std::collections::BTreeSet;
 
 /// One such guard, admitted by its test's own scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,83 +146,6 @@ fn called_path(group: &SyntaxNode) -> String {
     }
     parts.reverse();
     parts.concat()
-}
-
-/// What in one file may end the test run without failing it: a function that
-/// reaches a process exit, even on one branch or through another function of
-/// the file, and a macro the file declares, whose expansion is not read.
-///
-/// An exit in a branch before a guard is what [`super::first_execution_exit`]
-/// does not see: it reads only one on the root path.
-pub(super) struct FileExits {
-    functions: BTreeSet<String>,
-    macros: BTreeSet<String>,
-}
-
-impl FileExits {
-    pub(super) fn of_file(file: &SyntaxNode, process: &StdProcessNames) -> Self {
-        let macros = file
-            .descendants()
-            .filter_map(ast::MacroRules::cast)
-            .filter_map(|declared| declared.name())
-            .map(|name| name.text().to_string())
-            .collect();
-        let functions = file
-            .descendants()
-            .filter_map(ast::Fn::cast)
-            .filter_map(|function| {
-                let name = function.name()?.text().to_string();
-                Some((name, function))
-            })
-            .collect::<Vec<_>>();
-        let mut exits = Self {
-            functions: BTreeSet::new(),
-            macros,
-        };
-        loop {
-            let reached = exits.functions.len();
-            for (name, function) in &functions {
-                if !exits.functions.contains(name) && exits.reached_from(function, process) {
-                    exits.functions.insert(name.clone());
-                }
-            }
-            if exits.functions.len() == reached {
-                return exits;
-            }
-        }
-    }
-
-    /// Whether any call or macro in `function` may end the run. Functions are
-    /// matched by their last name alone, so a namesake refuses too.
-    pub(super) fn reached_from(&self, function: &ast::Fn, process: &StdProcessNames) -> bool {
-        function.syntax().descendants().any(|node| {
-            if let Some(call) = ast::CallExpr::cast(node.clone()) {
-                let Some(callee) = call.expr() else {
-                    return false;
-                };
-                let path: String = callee
-                    .syntax()
-                    .text()
-                    .to_string()
-                    .split_whitespace()
-                    .collect();
-                return process.diverges(path.strip_prefix("::").unwrap_or(&path))
-                    || self
-                        .functions
-                        .contains(path.rsplit("::").next().unwrap_or(&path));
-            }
-            if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
-                return call
-                    .name_ref()
-                    .is_some_and(|name| self.functions.contains(name.text()));
-            }
-            ast::MacroCall::cast(node)
-                .and_then(|call| call.path())
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .is_some_and(|name| self.macros.contains(name.text()))
-        })
-    }
 }
 
 #[cfg(test)]

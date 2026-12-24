@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
-use super::{FileExits, StdProcessNames, panic_guard};
-use ra_ap_syntax::ast::{self, AstNode, HasName};
+use super::panic_guard;
+use ra_ap_syntax::ast::{self, AstNode};
 use ra_ap_syntax::{Edition, SourceFile};
 
 fn guarded_call(statement: &str) -> Option<String> {
@@ -51,32 +51,4 @@ fn any_other_condition_body_or_panic_argument_is_no_guard() {
     ] {
         assert_eq!(guarded_call(statement), None, "{statement}");
     }
-}
-
-#[test]
-fn an_exit_is_reached_through_the_files_own_functions_and_macros() {
-    let source = "fn quit(n: i32) { if n > 0 { std::process::exit(0) } }
-fn leave() { quit(1) }
-macro_rules! stop { () => { return } }
-fn direct() { if on() { std::process::exit(1) } }
-fn helper() { leave() }
-fn method() { it.leave() }
-fn expands() { stop!() }
-fn clean() { on(); assert!(true); }
-";
-    let parse = SourceFile::parse(source, Edition::Edition2024);
-    let tree = parse.tree();
-    let process = StdProcessNames::of_file(tree.syntax());
-    let exits = FileExits::of_file(tree.syntax(), &process);
-    let reached = tree
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter(|function| exits.reached_from(function, &process))
-        .filter_map(|function| Some(function.name()?.text().to_string()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        reached,
-        ["quit", "leave", "direct", "helper", "method", "expands"]
-    );
 }

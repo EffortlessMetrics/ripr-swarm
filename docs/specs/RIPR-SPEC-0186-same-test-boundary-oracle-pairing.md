@@ -126,9 +126,9 @@ same line:
 - the panic's arguments hold no bracketed group but the tested call's own;
 - the guard passes the same execution admission as an owner pin
   (RIPR-SPEC-0197), and the call settles on the owner;
-- nothing the test calls in its own file reaches a process exit, and it
-  invokes no macro its file declares. A process exit in a helper from another
-  file is not seen.
+- the test names no process exit and no indexed function that reaches one, and
+  it invokes no macro but the standard expression macros. An exit inside a
+  crate the index does not hold is not seen.
 
 The discriminate summary then names the guarded call and its line instead of
 the exact assertion beside it. A guard read any other way (a bound result, an

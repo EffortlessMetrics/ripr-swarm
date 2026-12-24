@@ -2061,6 +2061,20 @@ fn a_panic_the_moved_boundary_does_not_reach_is_no_check() -> Result<(), String>
     ] {
         assert_both_read(&beside_a_far_pin(test)?, false, test)?;
     }
+    // The process may also end in a helper the test's own file does not hold.
+    let elsewhere = findings_with_files(
+        "x: i32",
+        "",
+        "",
+        "    x >= 100",
+        "    x > 100",
+        "mod common;\nuse thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n\n#[test]\nfn edge() {\n    common::leave();\n    if !thr(100) { panic!(\"unreached\"); }\n}\n",
+        &[(
+            "tests/common/mod.rs",
+            "use std::process::exit as quit;\nfn maybe(n: i32) { if n > 0 { quit(0) } }\npub fn leave() { maybe(1) }\n",
+        )],
+    )?;
+    assert_both_read(&elsewhere, false, "a helper file that exits")?;
     // A local function of the owner's name settles no boundary input at all.
     let shadowed = beside_a_far_pin(
         "#[test]\nfn edge() {\n    fn thr(_: i32) -> bool { true }\n    if !thr(100) { panic!(\"local\"); }\n}",

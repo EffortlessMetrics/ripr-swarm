@@ -351,7 +351,7 @@ fn forwards_arguments_verbatim(masked_definition: &str) -> bool {
 /// `include!` is deliberately absent: at item position it expands to the
 /// items of the included file, so it stays an unread defining invocation.
 /// `include_str!` and `include_bytes!` expand to a literal.
-const STD_EXPRESSION_MACROS: &[&str] = &[
+pub(super) const STD_EXPRESSION_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
     "assert_ne",
@@ -445,7 +445,7 @@ fn declares_item_through_binder(masked: &str) -> bool {
         })
 }
 
-fn identifier_tokens(masked: &str) -> Vec<&str> {
+pub(super) fn identifier_tokens(masked: &str) -> Vec<&str> {
     masked
         .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
         .filter(|token| !token.is_empty())

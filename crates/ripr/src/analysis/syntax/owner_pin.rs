@@ -5088,8 +5088,6 @@ fn owner_pin_assertions_with_matches(
     // `Ok`, so its guards are never twin candidates (#7130 review).
     let err_bound = file_binds_value_name(parse.tree().syntax(), "Err");
     let process_names = StdProcessNames::of_file(parse.tree().syntax());
-    // Read only where a test holds a panic guard at all.
-    let file_exits = std::cell::OnceCell::new();
     let file_renames_imports = super::renamed_import::spells_a_renaming_import(source);
     // One scope index per file, shared by every test function's alias read.
     let scope_index =
@@ -5423,14 +5421,6 @@ fn owner_pin_assertions_with_matches(
                 let Some(fact) = panic_guard::panic_guard(&guard, line) else {
                     continue;
                 };
-                if file_exits
-                    .get_or_init(|| {
-                        panic_guard::FileExits::of_file(parse.tree().syntax(), &process_names)
-                    })
-                    .reached_from(&function, &process_names)
-                {
-                    break;
-                }
                 candidates
                     .entry((fact.line, fact.key.clone()))
                     .or_default()
