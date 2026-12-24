@@ -1519,6 +1519,12 @@ impl ClassifiedProbeEvidence {
             .owner_fn
             .map(owner_parameter_names)
             .unwrap_or_default();
+        // #20413: result-side variants of a changed arm the owner also
+        // yields elsewhere confirm nothing by name.
+        let arm_result_variants_shared = context
+            .owner_fn
+            .map(|owner| crate::analysis::classify::shared_result_variants(context.probe, owner))
+            .unwrap_or_default();
         // RIPR-SPEC-0228 keyed reads: only a map insert reads these names,
         // and only one at the owner's top level (not under a branch, loop or
         // closure), in an owner that touches that map nowhere else but to
@@ -2195,6 +2201,7 @@ impl ClassifiedProbeEvidence {
                     .as_ref()
                     .map(|change| (change, &standard_equality as _)),
                 owner_parameters: &owner_parameters,
+                arm_result_variants_shared: &arm_result_variants_shared,
                 owner_value_helper_ignores_argument: &|test, name| {
                     context.index.files().get(&test.file).is_some_and(|facts| {
                         crate::analysis::classify::helper_ignores_its_argument(
