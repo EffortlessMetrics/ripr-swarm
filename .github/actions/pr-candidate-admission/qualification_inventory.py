@@ -85,6 +85,15 @@ PACKET = {
 }
 
 
+def bounded(path):
+    require(path.is_file() and not path.is_symlink(), "missing native policy inventory")
+    limit = 64 * 1024 * 1024
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    require(len(raw) <= limit, "oversized native policy inventory")
+    return raw
+
+
 def verify(ledger, directory, env):
     ids = [env[key] for key in ("ARTIFACT_ID", "ONE", "TWO", "GATE_UPLOAD", "RIPR_UPLOAD")]
     ids.append(env["VERIFIED"].split(":")[-1])
@@ -104,12 +113,7 @@ def verify(ledger, directory, env):
     toolchains = set()
     products = None
     for side, declared in rows.items():
-        path = directory / f"file-policy-native-{side}.json"
-        require(path.is_file() and not path.is_symlink(), "missing native policy inventory")
-        limit = 64 * 1024 * 1024
-        with path.open("rb") as stream:
-            raw = stream.read(limit + 1)
-        require(len(raw) <= limit, "oversized native policy inventory")
+        raw = bounded(directory / f"file-policy-native-{side}.json")
         receipt = json.loads(env[side.upper() + "_RECEIPT"], object_pairs_hook=unique)
         doc = json.loads(raw, object_pairs_hook=unique)
         expected = dict(shared, side=side, producer="" if side == "gate" else env["PRODUCER"],
@@ -141,18 +145,33 @@ def verify(ledger, directory, env):
     require(len(toolchains) == 1, "different policy toolchains")
     require(len(products) == len(targets) and {(p["kind"], p["target"]) for p in products}
             == targets, "incomplete prepared targets")
-    bins = set()
-    contexts = set()
+    raw = bounded(directory / "producer.json")
+    require(digest(raw) == env["PRODUCER"], "foreign policy producer")
+    manifest = json.loads(raw, object_pairs_hook=unique)
+    files = manifest["files"]
+    raw = bounded(directory / "binaries.json")
+    require(digest(raw) == files["target/nextest/ci/prepared/binaries.json"]["sha256"], "foreign binary inventory")
+    native = json.loads(raw, object_pairs_hook=unique)
+    meta = native["rust-build-meta"]
+    cfgs = manifest["ripr_library_cfgs"]
+    require(type(cfgs) is list and all(isinstance(c, str) and c.strip()
+            and not c.startswith("ripr_lib_test") for c in cfgs), "invalid library selection")
+    bins, packages = set(), set()
     for item in products:
-        p = item["product"]
-        cfgs = p["library_cfgs"]
-        require(re.fullmatch("[0-9a-f]{64}", p["sha256"]) and p["package"] and p["executable"]
-                and p["build_script_out_dir"] and type(cfgs) is list
-                and all(isinstance(c, str) and c.strip() and not c.startswith("ripr_lib_test") for c in cfgs),
-                "invalid prepared product")
-        bins.add(p["executable"])
-        contexts.add((p["package"], p["build_script_out_dir"], tuple(cfgs)))
-    require(len(bins) == len(products) and len(contexts) == 1, "ambiguous prepared product")
+        name = item["target"]
+        key = "ripr" if item["kind"] == "lib" else "ripr::" + name
+        binary = native["rust-binaries"][key]
+        path, package = binary["binary-path"], binary["package-id"]
+        out = Path(meta["target-directory"]) / meta["build-script-out-dirs"][package]
+        sha = files[path]["sha256"]
+        require(binary["kind"] == item["kind"] and binary["binary-name"] == name and path and package
+                and meta["target-directory"] and meta["build-script-out-dirs"][package]
+                and re.fullmatch("[a-f0-9]{64}", sha) and item["product"] == dict(package=package,
+                    executable=path, sha256=sha, build_script_out_dir=out.as_posix(), library_cfgs=cfgs),
+                "policy target differs from the prepared binary")
+        bins.add(path)
+        packages.add(package)
+    require(len(bins) == len(products) and len(packages) == 1, "ambiguous prepared product")
     return sum(map(len, rows.values()))
 
 
