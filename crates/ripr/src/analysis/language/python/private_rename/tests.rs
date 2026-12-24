@@ -237,7 +237,7 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
         ("two bindings", "_old = 1\n_old = 2\nx = _old\n"),
         (
             "a loop variable",
-            "_old = 1\nfor _old in y:\n    print(_old)\n",
+            "_old = 1\nfor _old in items:\n    print(_old)\n",
         ),
         ("an imported name", "from m import _old\nx = _old\n"),
         (
@@ -265,7 +265,7 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
         ("a walrus", "_old = 1\nx = [_old := 2, _old]\n"),
         (
             "a method",
-            "class C:\n    def _old(self):\n        return 1\n",
+            "class Case:\n    def _old(self):\n        return 1\n",
         ),
         (
             "a nested function",
