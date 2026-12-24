@@ -1738,6 +1738,19 @@ fn classify_change_for_owner_inner<'a>(
                     &focus,
                 )
             })
+            // An edited fallback or comprehension element that Python never
+            // evaluates for the inputs these calls pass (#17965).
+            .or_else(|| {
+                super::unevaluated_expression::python_unevaluated_expression_evidence(
+                    old,
+                    line_text,
+                    line,
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    &focus,
+                )
+            })
         })
         // The rows read only direct owner calls: a helper, the owner passed
         // as a value, or another call may reach it with an input no row
