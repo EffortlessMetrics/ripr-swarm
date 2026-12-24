@@ -47,17 +47,20 @@ use value_contradiction::{
     exact_value_assertion_verdict_for_test,
 };
 pub(in crate::analysis) use value_contradiction::{
-    InvisibilityReason, OperandFiles, PointerReturnChange, RangeChangeVisibility,
-    ReceiverConstructors, ReceiverDiscriminants, ReceiverReadings,
-    asserted_operand_collapses_change, asserted_operand_hides_change,
+    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
+    ReceiverDiscriminants, ReceiverReadings, asserted_operand_collapses_change,
     asserted_operand_separates_change, change_is_invisible_at_receiver,
     change_is_invisible_to_every_assertion, change_is_invisible_with_module_constants,
     every_call_zeroes_a_factor_of_the_product, every_owner_call_separates, fold_owner_body_at,
     owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
-    reached_tail_pin_operands, rebinds_a_read_name, return_seam_tail_reached_by_call,
+    reached_tail_pin_operands, return_seam_tail_reached_by_call,
     returned_tuple_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
+
+pub(in crate::analysis) use value_contradiction::{
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+};
 
 pub(crate) use related_tests::CompactGripContext;
 use related_tests::{
