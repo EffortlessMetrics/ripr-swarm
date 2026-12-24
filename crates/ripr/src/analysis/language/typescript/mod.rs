@@ -138,6 +138,8 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+#[cfg(test)]
+mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
@@ -260,6 +262,7 @@ mod conditional_assertion_tests;
 mod loop_count_credit;
 mod loop_count_guard;
 mod loop_rows;
+mod loop_scale_guard;
 mod module_siblings;
 mod parse;
 mod paths;

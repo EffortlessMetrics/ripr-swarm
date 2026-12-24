@@ -511,8 +511,8 @@ fn source_imports_foreign_entry_among(
     // Pure in the source, the name and the package names, and asked once per
     // (probe, helper chain, test), each time re-parsing the whole test file;
     // two files that were fast alone took 37 s together (#9086). Each
-    // classification worker scope (rayon `map_init` in the Rust language
-    // analysis, not one scope per run) computes each answer once.
+    // classification worker's scope (one per worker of the Rust language
+    // analysis, not one per run) computes each answer once.
     let query = format!(
         "{name}\0{}",
         package_names

@@ -2438,6 +2438,9 @@ fn apply_probe_and_oracle_limits(
     classify::withhold_mixed_refusal_gap(finding);
     // RIPR-SPEC-0240 runs last so a producer-named limit keeps its finding.
     classify::withhold_unsupported_gap(finding);
+    // #15320: after every other named limit; a match input computed inside the
+    // owner is why a changed arm stays weak beside an exact pin on the owner.
+    probes::apply_rust_computed_arm_input_limit(finding, probe, index, changed);
     // #15237: after every limit and gap decision, so the rewritten row miss
     // never feeds one; it only withdraws a false "has no assertion" claim.
     oracles::name_unread_assertion_macro_rows(finding, index);
@@ -4181,8 +4184,16 @@ impl RustAdapter {
                 Some(threads) => builder.num_threads(threads),
                 None => builder,
             };
-            match builder.build() {
-                Ok(pool) => pool.install(|| {
+            // Each worker keeps one syntax memo for the whole pass. rayon
+            // starts `map_init` afresh for every split of the probe list, so
+            // a scope entered there alone forgets each file's products
+            // between splits and parses them again (#19968).
+            let worker = |thread: rayon::ThreadBuilder| {
+                let _run_memo = crate::analysis::syntax::run_memo::enter();
+                thread.run();
+            };
+            let classified = builder.build_scoped(worker, |pool| {
+                pool.install(|| {
                     // #9211: the first probe to need the workspace macro-site
                     // scan would run it in line on one worker while the rest
                     // sleep on the memo lock. Pay it here, before any probe
@@ -4212,14 +4223,12 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes
-                            .par_iter()
-                            .map_init(crate::analysis::syntax::run_memo::enter, |_, probe| {
-                                classify_one(probe)
-                            })
-                            .collect()
+                        seeded_probes.par_iter().map(classify_one).collect()
                     }
-                }),
+                })
+            });
+            match classified {
+                Ok(classified) => classified,
                 Err(_) => {
                     let _run_memo = crate::analysis::syntax::run_memo::enter();
                     seeded_probes.iter().map(classify_one).collect()

@@ -1143,11 +1143,18 @@ plain local is also read behind trailing `.then(onFulfilled)` calls
 (exactly one argument, not a spread), which settle with the local's
 rejection (`pending.then(v => v)`, amended 2026-12-18, #19528);
 `.catch(..)`, a two-argument or spread `.then` and `.finally(..)` (whose
-callback can throw or reject in its place) are not read. An unread
-argument, a multi-line binding and a rebound local read `broad_error` /
+callback can throw or reject in its place) are not read. A binding that
+continues below its declaration line names the owner when that line already
+does (`const bad = () => parse('', {`). An unread
+argument, a binding whose declaration line does not name the owner, and a
+local the test writes again read `broad_error` /
 weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this
-guard does not follow calls.
+guard does not follow calls. The next step says that the callback does not
+call the owner only when the callback was read in full and every name it
+uses is an import or a built-in global: a helper declared in the test or its
+file (`const run = () => parse('')`) may still run the owner (amended
+2026-12-22, #19535).
 
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
@@ -5387,6 +5394,21 @@ keys); do not take the next number.
   production-path positive and negatives, with the fixture pair
   `typescript_for_of_empty_array_argument` /
   `typescript_for_of_filled_array_argument`.
+- #20152: two extensions of the same reader. An owner-call argument held in
+  a test-body `const` reads as the literal it binds when the binding is one
+  `const` declarator (an optional type annotation is allowed) whose
+  initializer is an array or primitive literal, and the name is mentioned
+  exactly once more in the test body (the call); a rebound, mutated or
+  further-mentioned binding reads no value. And a braced `for...of` that is
+  the one statement of a braceless first-level `if` needs both the `if`
+  condition and the loop's `p.length > 0` test, read at the same first-level
+  statement; any other statement after the `if` head reads no condition.
+  `a_braced_loop_under_a_braceless_if_reads_both_conditions` pins the
+  reader, with the fixture pairs
+  `typescript_for_of_empty_const_argument` /
+  `typescript_for_of_filled_const_argument` and
+  `typescript_braceless_if_for_of_empty_argument` /
+  `typescript_braceless_if_for_of_filled_argument`.
 - #17978: the rule requires that the owner's module names the owner once and
   that every mention of it in a test is a call. An owner that shares its name
   with a property (`price(item)` typed `item: { price: number }` that returns
@@ -5406,6 +5428,34 @@ keys); do not take the next number.
   production-path positive and negatives, with the fixture pair
   `typescript_property_named_owner_object_argument` /
   `typescript_property_named_owner_null_argument`.
+- #17978: the same rule reads the call inputs the extractor already
+  resolved. For an inline literal `it.each` / `test.each` table, written
+  `root.each(<array of literal arrays>)(<string title>, <callback>)`, the
+  callback body is read once per row with the row's literals in place of the
+  callback's parameters, under the table rule's own refusals (a table
+  variable, a non-literal cell, a row of another width, a destructured,
+  rewritten or shadowed parameter); a registration with a third argument, a
+  computed title or a nested receiver is not read. Every row must hold the
+  same number of owner calls as the callback, and every one of them must
+  leave the guard unmet. For a same-file assertion helper the extractor
+  inlined (#9636), the test file is read as the extractor read it: each
+  helper call replaced by the helper's assertions, and the helper
+  declarations dropped only when no call of any helper remains. A helper
+  call in a hook, under a condition or with a non-literal argument remains,
+  so the declaration still names the owner outside the tests and the verdict
+  is kept.
+  `each_row_bodies_substitute_an_inline_literal_table_only` and
+  `ts_helper_declarations_are_dropped_only_when_no_call_of_them_remains` pin
+  the readers. `table_rows_that_all_leave_the_guard_unmet_are_not_credited`,
+  `a_table_some_row_or_call_may_enter_keeps_credit`,
+  `an_inlined_helper_call_that_leaves_the_guard_unmet_is_not_credited` and
+  `a_helper_some_call_may_enter_through_keeps_credit` in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` are the
+  production-path positives and negatives, with the fixture pairs
+  `typescript_each_rows_leave_guard_unmet` /
+  `typescript_each_row_enters_guard` and
+  `typescript_inlined_helper_leaves_guard_unmet` /
+  `typescript_inlined_helper_enters_guard`.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,

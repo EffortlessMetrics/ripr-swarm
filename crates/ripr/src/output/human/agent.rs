@@ -977,6 +977,33 @@ fn limited_record_projects_missing(finding: &Finding) -> bool {
         && !finding.activation.missing_discriminators.is_empty()
 }
 
+/// A `weakly_exposed` arm whose match input is computed inside its owner,
+/// beside an exact pin on the owner (#15320).
+fn is_computed_arm_input(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
+}
+
+/// #15320: when several current findings carry the computed-arm-input limit,
+/// the one terminal `stop=` must be true for each record rather than name the
+/// selected finding's owner as if it were the only one.
+fn shared_computed_arm_stop(selected: Option<&Finding>, output: &CheckOutput) -> Option<String> {
+    if !selected.is_some_and(is_computed_arm_input) {
+        return None;
+    }
+    let count = output
+        .findings
+        .iter()
+        .filter(|finding| {
+            is_computed_arm_input(finding) && !finding.source_currentness.is_base_side()
+        })
+        .count();
+    (count > 1).then(|| {
+        format!(
+            "stop={count} findings are changed arms whose input is computed inside their function, so ripr cannot tell statically which arm a test selects. For each, make sure one exact assertion uses inputs that take that arm (add one if none does) and check that it fails on the base revision; further tests will not change these static results; static advisory, not runtime proof"
+        )
+    })
+}
+
 /// The fail-closed terminal state for a run whose remaining findings are all
 /// static- or preview-limited. Bounded records name each limited finding that
 /// carries a concrete discriminator (location, id, strongest related test),
@@ -1003,13 +1030,18 @@ fn render_limited_records(
     // first so the cap never drops the more actionable ones.
     let mut records: Vec<&Finding> = limited.to_vec();
     records.sort_by_key(|finding| !limited_record_projects_missing(finding));
+    // #15320: a computed-arm-input row names the exact test that pins the
+    // owner, the one its `stop=` line is about.
     let mut tests: Vec<TestRef> = Vec::new();
     // Findings on one owner print one `owner=` line, not one per row.
     let mut last_owner: Option<String> = None;
     for finding in records.iter().take(MIN_GAP_LINES) {
-        let test_ref = finding
-            .headline_related_test()
-            .map(|test| intern_test(&mut tests, &output.root, test));
+        let test = if is_computed_arm_input(finding) {
+            finding.exact_owner_pin()
+        } else {
+            finding.headline_related_test()
+        };
+        let test_ref = test.map(|test| intern_test(&mut tests, &output.root, test));
         let with_missing = limited_record_projects_missing(finding);
         let row = if with_missing {
             gap_line(&output.root, finding, test_ref, true)
@@ -1298,7 +1330,9 @@ fn terminal_line(
             // shared human action (tests cannot close that limitation);
             // otherwise it names the documented co-located-test route. The
             // bounded records above carry the locations.
-            match triage.selected.and_then(unresolved_edge_stop) {
+            match shared_computed_arm_stop(triage.selected, output)
+                .or_else(|| triage.selected.and_then(unresolved_edge_stop))
+            {
                 Some(stop) => format!("{stop}\n"),
                 None => "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
                     .to_string(),

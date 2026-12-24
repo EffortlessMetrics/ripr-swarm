@@ -693,6 +693,7 @@ fn advice_names_jest_matchers_only_for_jest_style_assertions() {
             &ProbeFamily::ReturnValue,
             None,
             jest_form,
+            false,
         );
         assert_eq!(missing.contains("`toBe`"), jest_form, "{label}: {missing}");
         assert_eq!(
