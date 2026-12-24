@@ -12,7 +12,8 @@
 //! row-parameter assertions (`typescript_table_case_unresolved`). That
 //! covers a table that is a variable, a spread or a non-literal cell, object
 //! rows, destructured, defaulted or rest parameters, rows whose length
-//! differs from the parameter count, a parameter used anywhere other than a
+//! differs from the parameter count (apart from the guarded optional array
+//! in RIPR-SPEC-0250 rule 4), a parameter used anywhere other than a
 //! plain read inside parentheses or brackets (a member name, an object key
 //! or shorthand, an assignment, a statement of its own), a parameter
 //! re-declared or shadowed in the body, a nested `function`, template
@@ -385,17 +386,95 @@ pub(crate) fn table_row_assertions(
         return Some(Vec::new());
     }
     let text: &str = source;
-    if !text
-        .get(call.span.start as usize..call.span.end as usize)
-        .is_some_and(row_text_is_inert)
-    {
+    let call_text = text.get(call.span.start as usize..call.span.end as usize)?;
+    if !row_text_is_inert(call_text) {
         return None;
     }
     let Some(rows) = literal_table_rows(each_call, source) else {
+        // RIPR-SPEC-0250 rule 4: a positional array cell is normally
+        // unresolved. Admit it only for a confirmed Vitest string comparison.
+        if bindings.vitest_string_equality()
+            && call_text.contains("toMatchObject")
+            && let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice()
+            && let Some(rows) = array_rows_with(table, source, string_or_string_array)
+            && let Some(assertions) =
+                callback_case_assertions(callback, &rows, source, bindings, true)
+                    .or_else(|| optional_array_assertions(callback, &rows, source, bindings))
+            && assertions.len() == rows.len()
+            && assertions.iter().all(|assertion| {
+                assertion.matcher == "toMatchObject"
+                    && assertion.oracle_kind == OracleKind::ExactValue
+                    && !assertion.has_dynamic_matcher_arg
+            })
+        {
+            return Some(assertions);
+        }
         // Object rows (`{ input, out }`) read through `row.key` (#11196).
         return object_each_assertions(each_call, callback, source, bindings);
     };
     callback_case_assertions(callback, &rows, source, bindings, true)
+}
+
+/// Vitest supplies no value for an omitted trailing parameter. In a callback
+/// consisting solely of `if (extra) { ... } else { ... }`, an array (even
+/// empty) always selects the first arm. Substitute just the selected block
+/// with the usual one-read container guards, preserving its original lines.
+fn optional_array_assertions(
+    callback: &Argument<'_>,
+    rows: &[Vec<String>],
+    source: &SourceText<'_>,
+    bindings: &TypeScriptAssertionBindings,
+) -> Option<Vec<TypeScriptAssertion>> {
+    let Argument::ArrowFunctionExpression(arrow) = callback else {
+        return None;
+    };
+    let [Statement::IfStatement(branch)] = arrow.body.statements.as_slice() else {
+        return None;
+    };
+    let (params, callback_span, body_span) = plain_callback_parameters(callback)?;
+    let last = params.last()?;
+    if !arrow.params.items.last()?.optional
+        || !matches!(&branch.test, Expression::Identifier(test) if test.name.as_str() == last)
+        || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+    {
+        return None;
+    }
+    let mut assertions = Vec::new();
+    for row in rows {
+        let selected = if row.len() == params.len() && row.last()?.starts_with('[') {
+            &branch.consequent
+        } else if row.len() + 1 == params.len() {
+            branch.alternate.as_ref()?
+        } else {
+            return None;
+        };
+        let Statement::BlockStatement(block) = selected else {
+            return None;
+        };
+        if !matches!(block.body.as_slice(), [Statement::ExpressionStatement(_)]) {
+            return None;
+        }
+        let before = source.get(body_span.start..block.span.start as usize)?;
+        let body = source.get(block.span.start as usize..block.span.end as usize)?;
+        if !super::object_rows::single_expect_statement(body)
+            || (row.len() < params.len()
+                && super::match_object_guard::whole_word_count(body, last) > 0)
+        {
+            return None;
+        }
+        let body = format!("{}{body}", "\n".repeat(before.matches('\n').count()));
+        assertions.extend(substituted_case_assertions(
+            source,
+            callback_span.clone(),
+            body_span.clone(),
+            &body,
+            &params[..row.len()],
+            std::slice::from_ref(row),
+            bindings,
+            true,
+        )?);
+    }
+    Some(assertions)
 }
 
 /// The assertions of `callback` read once per row, each row's cells
@@ -1192,6 +1271,69 @@ fn is_identifier_start(byte: u8) -> bool {
 
 fn is_identifier_part(byte: u8) -> bool {
     is_identifier_start(byte) || byte.is_ascii_digit()
+}
+
+/// #17978: the callback body of an inline literal `test.each` / `it.each`
+/// registration, once per row with the row's literals in place of the
+/// callback's parameters. `registration` is the whole registration text,
+/// `root.each(<array of literal arrays>)(<string title>, <callback>)` and
+/// nothing else. The same fail-closed rules as [`table_row_assertions`]
+/// apply (see the module documentation); `None` for every other text,
+/// including a registration with a timeout or any third argument.
+pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
+    if !row_text_is_inert(registration) {
+        return None;
+    }
+    for source_type in [SourceType::ts(), SourceType::tsx()] {
+        let allocator = Allocator::default();
+        let ret = Parser::new(&allocator, registration, source_type).parse();
+        if !ret.errors.is_empty() {
+            continue;
+        }
+        let [Statement::ExpressionStatement(statement)] = ret.program.body.as_slice() else {
+            return None;
+        };
+        let Expression::CallExpression(call) = &statement.expression else {
+            return None;
+        };
+        let Expression::CallExpression(each_call) = &call.callee else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &each_call.callee else {
+            return None;
+        };
+        if member.property.name != "each" || !matches!(member.object, Expression::Identifier(_)) {
+            return None;
+        }
+        let [oxc_ast::ast::Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+            return None;
+        };
+        if matches!(callback, oxc_ast::ast::Argument::FunctionExpression(function) if function.generator)
+        {
+            return None;
+        }
+        let source = SourceText::new(registration);
+        let rows = literal_table_rows(each_call, &source)?;
+        let (params, _, body_span) = plain_callback_parameters(callback)?;
+        if rows.iter().any(|row| row.len() != params.len())
+            || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+        {
+            return None;
+        }
+        let body = registration.get(body_span)?;
+        if !body.is_ascii()
+            || params
+                .iter()
+                .any(|param| local_identifier_declared_in_test_body(body, param))
+        {
+            return None;
+        }
+        return rows
+            .iter()
+            .map(|row| substitute_row(body, &params, row))
+            .collect();
+    }
+    None
 }
 
 /// Re-parse one row's callback in place so assertion lines stay the

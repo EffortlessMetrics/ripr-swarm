@@ -16,7 +16,7 @@ Updated:
 ## Pending — javascript_commonjs_untaken_branch (2)
 
 Reason:
-RIPR-SPEC-0246: unentered guard note says no related test input is statically seen to enter the guard instead of claiming the line never runs (#17342)
+RIPR-SPEC-0027: a JavaScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705)
 
 Command:
 `cargo xtask goldens bless javascript_commonjs_untaken_branch --reason "..."`

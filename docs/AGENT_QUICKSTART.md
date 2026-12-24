@@ -50,7 +50,7 @@ variant requires a full JSON report for ordinary completion.
 
 ## What `--agents` does to your files
 
-- It writes a short block (about 3.4 KB, roughly 900 tokens) between `<!-- ripr:agents:begin ... -->`
+- It writes a short block (about 3.8 KB, roughly 950 tokens) between `<!-- ripr:agents:begin ... -->`
   and `<!-- ripr:agents:end -->` markers.
 - A missing file is created. An existing file keeps all of your content; the
   section is appended after it.
@@ -86,7 +86,7 @@ Loop (max 3 rounds per gap):
 2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
            only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
-           If it prints `next=ripr context ...`, follow that as-is (JSON). Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
+           Under `open=`, follow a printed `next=ripr context ...` as-is (JSON); skip it after `done=` or `stop=`. Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
 3. WRITE   One focused test next to the related test, pinning what the changed code does now: assert_eq! on exact
            values for every changed field, branch and boundary (below, equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
 4. VERIFY  `cargo test <your_test_name>` must pass; run the full `cargo test` once too: another test failing
@@ -101,7 +101,7 @@ Loop (max 3 rounds per gap):
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused with no gap row: only `limits=` remain (analyzer limits); report them and any `stop=` advice as unproven;
+- verify is refused with no gap row: only `limits=` remain (analyzer limits; rows without `missing=` are limits, not gaps); report them and any `stop=` advice as unproven;
 - the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
 Optional guided repair (Rust seams ripr can bind to one test file; commit the production change first, as above — tests stay editable):
@@ -137,7 +137,7 @@ run through `npx` (see below).
 | Agent | Register |
 | --- | --- |
 | Claude Code | `ripr init --mcp` writes `.mcp.json` (keeps your other servers), or `claude mcp add --scope project ripr -- ripr mcp --stdio`. Claude Code asks you to approve the project server. |
-| Codex | `ripr init --agents codex --mcp` writes `.codex/config.toml` (keeps your other settings); Codex loads it once you trust the project. Or `codex mcp add ripr -- ripr mcp --stdio` for every project (user-global config). |
+| Codex | `ripr init --agents codex --mcp` writes `.codex/config.toml` and, like every `--mcp`, `.mcp.json` (both keep your other settings); Codex loads it once you trust the project. Or `codex mcp add ripr -- ripr mcp --stdio` for every project (user-global config). |
 | Cursor | `ripr init --agents cursor --mcp` writes `.cursor/mcp.json` (keeps your other servers), or add the entry below by hand. |
 
 Cursor and Claude Code share one entry shape:

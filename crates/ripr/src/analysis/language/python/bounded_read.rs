@@ -327,19 +327,27 @@ pub(crate) fn read_workspace_sources_capped(
     let mut consumed = 0u64;
     for relative in files {
         let mut remaining = workspace_budget.saturating_sub(consumed);
-        let outcome = match crate::analysis::committed_source::lookup(root, relative) {
+        // The budget bounds bytes read, so a success debits the raw length,
+        // including a BOM that the returned source no longer carries (#18311
+        // review).
+        let (outcome, read) = match crate::analysis::committed_source::lookup(root, relative) {
             crate::analysis::committed_source::CommittedSourceRead::Worktree => {
-                read_source_capped(&root.join(relative), file_limit, Some(&mut remaining))
+                let before = remaining;
+                let outcome =
+                    read_source_capped(&root.join(relative), file_limit, Some(&mut remaining));
+                (outcome, before.saturating_sub(remaining))
             }
             // A committed-history diff reads HEAD content for a dirty tracked
             // file under the same caps; a path absent at HEAD is not source.
             crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
-                committed_source_capped(bytes, file_limit, remaining)
+                let read = bytes.len() as u64;
+                let outcome = committed_source_capped(bytes, file_limit, remaining);
+                (outcome, read)
             }
             crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => continue,
         };
-        if let Ok(source) = &outcome {
-            consumed = consumed.saturating_add(source.len() as u64);
+        if outcome.is_ok() {
+            consumed = consumed.saturating_add(read);
         }
         match outcome {
             Ok(source) => {
@@ -414,7 +422,9 @@ fn committed_source_capped(
     if len > remaining {
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
-    encoding::decode_source(bytes).map(without_utf8_bom)
+    encoding::decode_source(bytes)
+        .map(without_utf8_bom)
+        .map(crate::analysis::source_text::lf_string)
 }
 
 /// Drop a leading UTF-8 byte-order mark. It is encoding metadata, not source:
@@ -437,9 +447,9 @@ fn without_utf8_bom(text: String) -> String {
 /// grow between that check and this read, and an unclamped read would cache
 /// an over-budget source as a success.
 pub(super) fn source_matches_capped(path: &Path, expected: &str) -> bool {
-    // `expected` is the BOM-free reading; the file on disk may carry the
-    // three BOM bytes too (#18305).
-    let limit = expected.len() + '\u{feff}'.len_utf8();
+    // `expected` is the BOM-free LF reading; the file on disk may carry the
+    // three BOM bytes (#18305) and one `\r` per line (#14230).
+    let limit = expected.len() + '\u{feff}'.len_utf8() + expected.matches('\n').count();
     read_source_capped(path, limit as u64, None).is_ok_and(|actual| actual == expected)
 }
 
@@ -485,11 +495,14 @@ fn read_source_capped(
         let remaining = budget.as_ref().map(|remaining| **remaining).unwrap_or(0);
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
+    // Debit the bytes actually read, before the BOM is dropped (#18311 review).
+    let read = bytes.len() as u64;
     let text = encoding::decode_source(bytes).map(without_utf8_bom)?;
     if let Some(remaining) = budget {
-        *remaining = remaining.saturating_sub(text.len() as u64);
+        *remaining = remaining.saturating_sub(read);
     }
-    Ok(text)
+    // A CRLF checkout reads as its LF checkout and the LF diff (#14230).
+    Ok(crate::analysis::source_text::lf_string(text))
 }
 
 /// Open `path` for reading without following symlinks and without blocking on

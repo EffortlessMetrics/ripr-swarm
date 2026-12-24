@@ -787,10 +787,10 @@ Updated:
 ## Pending — python_adversarial_free_function_module_collision (46)
 
 Reason:
-RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
 
 Command:
 `cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
 
 Updated:
-- `expected/github.txt`
+- `expected/human.txt`

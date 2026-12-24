@@ -300,7 +300,8 @@ cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
 cargo xtask check-doc-roles
 cargo xtask check-droid-review-config
-cargo xtask check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>
+cargo xtask check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]
+cargo xtask honesty-report-recapture <case-id>
 cargo xtask check-executable-files
 cargo xtask check-file-policy
 cargo xtask check-covered-by
@@ -489,6 +490,12 @@ stand in for formatting proof. Formatting runs once in the hosted early step,
 instead of again inside `ci-policy` (#8198). The later dependency, process and
 network steps are retained. No measured duration saving or complete 20-minute
 route is claimed. Ordinary local `precommit` keeps formatting and selected Clippy.
+When that selection lints `ripr` (or widens to the workspace), local
+`precommit` also runs the merge queue's Rust-only library Clippy,
+`cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings`.
+The default-feature `--all-targets` pass cannot see items that are dead only in
+the Rust-only build, and until #19956 the queue's test shard was the first
+place that lint ran.
 
 `precommit` is the cheap non-mutating guardrail. It checks formatting, spec
 format and numbering, and the policy surfaces that should fail quickly before
@@ -533,8 +540,11 @@ every host. The hosted workflow keeps its explicit `cargo fmt --check` step.
 Local `precommit` also runs `goldens check` when the diff against
 `origin/main` touches output-surface code (`crates/ripr/src/output/`,
 `crates/ripr-contract/src/domain/`, `lsp.rs`, `docs/OUTPUT_SCHEMA.md`,
-`policy/output_contracts.txt`) or a fixture `expected/` file, because renderer
-wording changes make stale goldens the usual way main goes red (#8421). Other
+`policy/output_contracts.txt`), production analysis source under
+`crates/ripr/src/analysis/` (test modules excluded) or a fixture `expected/`
+file. Renderer wording changes make stale goldens the usual way main goes red
+(#8421), and analysis-only diffs that flip a fixture already on main were the
+most common golden failure in the merge queue on 2026-12-20 (#19956). Other
 diffs print a skip line and do not pay for the fixture run. Real drift fails
 `precommit`. If fixtures only fail because their locked dependencies cannot be
 prepared in the environment, `precommit` prints `goldens check: INCOMPLETE

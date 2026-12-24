@@ -319,7 +319,7 @@ Updated:
 ## Pending — atomic_ordering_swap_strong_object_oracle (25)
 
 Reason:
-RIPR-SPEC-0008: GitHub annotation segments end with a period and quote the canonical gap id (#17342)
+RIPR-SPEC-0017: annotation titles name the class (#17913)
 
 Command:
 `cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`

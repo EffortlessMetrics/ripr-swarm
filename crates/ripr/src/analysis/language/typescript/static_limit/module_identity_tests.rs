@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn owner(file: &str) -> TypeScriptOwner {
@@ -17,6 +18,7 @@ fn owner(file: &str) -> TypeScriptOwner {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,

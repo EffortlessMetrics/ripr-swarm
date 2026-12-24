@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 fn row(file: &str, line: u64) -> Value {
@@ -446,12 +447,105 @@ fn changed_line_limitation_survives_off_line_context_and_a_bounded_report() -> R
     let body = body_for(&g, &GateState::default())?;
     assert!(body.contains("Changed-line findings requiring manual review: 1"));
     assert!(body.contains("no_static_path in is_stable"));
-    assert!(body.contains("Repository context outside the changed lines: 1"));
+    assert!(body.contains("RIPR also noted 1 spot in unchanged code near this change"));
     assert!(!body.contains("hidden by policy") && !body.contains("…and"));
     let mut capped = guidance(vec![]);
     capped["analysis_scope"] = json!({"cap_omitted_seams":2});
     let body = body_for(&capped, &GateState::default())?;
-    assert!(body.contains("reported subset") && !body.contains("found no weak-evidence"));
+    assert!(body.contains("may be incomplete") && !body.contains("found no weak-evidence"));
+    Ok(())
+}
+
+/// #17806: context rows (unchanged code near the change) and a cap that
+/// those rows filled do not make a comment appear; a cap that may have
+/// dropped a changed-line seam, or a document that does not say, still
+/// discloses an incomplete list.
+#[test]
+fn context_and_a_context_filled_cap_post_no_comment() -> Result<(), String> {
+    let context_row = json!({"summary_reason": "no_safe_changed_line_placement"});
+    let mut context_only = guidance(vec![]);
+    context_only["summary_only"] = json!([context_row.clone(), context_row.clone()]);
+    context_only["summary"] = json!({"summary_only": 2});
+    context_only["analysis_scope"] = json!({"cap_omitted_seams": 8,
+        "cap_omitted_seams_may_include_changed_lines": false});
+    let state = GateState::default();
+    assert_eq!(
+        summary_request(&context_only, &json!([]), "7", "abcdef0123", RUN, &state),
+        None
+    );
+
+    // An earlier comment is corrected to the clean text, context last.
+    let earlier = json!([[{"id": 5, "user": {"login": "github-actions[bot]", "type": "Bot"},
+        "body": "<!-- ripr:summary -->\nold"}]]);
+    let request = summary_request(&context_only, &earlier, "7", "abcdef0123", RUN, &state)
+        .ok_or("expected an update")?;
+    let body = request.payload["body"].as_str().ok_or("body")?;
+    assert!(
+        body.contains("found no weak-evidence spots on the changed lines"),
+        "{body}"
+    );
+    assert!(
+        body.contains("RIPR also noted 2 spots in unchanged code near this change; they are in the full report."),
+        "{body}"
+    );
+    assert!(!body.contains("may be incomplete"), "{body}");
+
+    // A cap that may have dropped a changed-line seam, or a producer that
+    // does not say, keeps the incomplete-list disclosure.
+    for scope in [
+        json!({"cap_omitted_seams": 8, "cap_omitted_seams_may_include_changed_lines": true}),
+        json!({"cap_omitted_seams": 8}),
+    ] {
+        let mut capped = context_only.clone();
+        capped["analysis_scope"] = scope.clone();
+        let body = body_for(&capped, &state)?;
+        assert!(body.contains("may be incomplete"), "{scope}: {body}");
+        assert!(!body.contains("found no weak-evidence"), "{scope}: {body}");
+    }
+    Ok(())
+}
+
+/// #17806 with #17884: context rows do not hide changed preview-language
+/// files. Together they still start no comment, and an earlier comment is
+/// corrected to the not-clean preview note with the context line last.
+#[test]
+fn context_with_unlisted_preview_files_is_never_called_clean() -> Result<(), String> {
+    let mut g = guidance(vec![]);
+    g["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    g["summary"] = json!({"summary_only": 1});
+    g["warnings"] = json!([{
+        "kind": "other",
+        "message": "preview_language_findings_not_projected: findings for the changed preview-language files (app.py) are not projected",
+    }]);
+    let state = GateState::default();
+    assert_eq!(
+        summary_request(&g, &json!([]), "7", "ab", RUN, &state),
+        None
+    );
+    let earlier = json!([[{"id": 5, "user": {"login": "github-actions[bot]", "type": "Bot"},
+        "body": "<!-- ripr:summary -->\nold"}]]);
+    let request =
+        summary_request(&g, &earlier, "7", "ab", RUN, &state).ok_or("expected an update")?;
+    let body = request.payload["body"].as_str().ok_or("body")?;
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    let preview = body.find("not a clean result for them").ok_or(body)?;
+    let context = body
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context")?;
+    assert!(preview < context, "{body}");
+    Ok(())
+}
+
+#[test]
+fn context_follows_the_changed_line_table() -> Result<(), String> {
+    let mut g = guidance(vec![row("src/lib.rs", 2)]);
+    g["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    let body = body_for(&g, &GateState::default())?;
+    let table = body.find("| Where |").ok_or("table")?;
+    let context = body
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context")?;
+    assert!(table < context, "{body}");
     Ok(())
 }
 
@@ -496,9 +590,27 @@ fn a_row_shows_the_changed_code_and_what_the_tests_may_miss() -> Result<(), Stri
     ));
     // A missing discriminator wins over the reason.
     assert!(body.contains(
-        "| `src/lib.rs:3` | `amount )= discount_threshold` in `discount` | 5 (equality boundary) |"
+        "| `src/lib.rs:3` | `amount >= discount_threshold` in `discount` | 5 (equality boundary) |"
     ));
     assert!(!body.contains("see the full report"));
+    Ok(())
+}
+
+/// #18748: inside the changed-code span a comparison keeps its operators,
+/// while a backtick or `|` that would end the span or the cell is still
+/// replaced, and the prose cell still turns `<` into `(`. Other code spans
+/// (gate text, paths) keep the stricter mapping, pinned in
+/// `gate_text_from_the_analyzed_change_cannot_inject_markup_or_mentions`.
+#[test]
+fn the_changed_code_cell_keeps_comparison_operators() -> Result<(), String> {
+    let mut compare = row("src/lib.rs", 3);
+    compare["seam"]["expression"] = json!("a < b && c <= d || e > `f`");
+    compare["missing_discriminator"] = json!("a < b");
+    let body = body_of(vec![compare])?;
+    assert!(
+        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a ( b |"),
+        "{body}"
+    );
     Ok(())
 }
 
@@ -546,5 +658,124 @@ fn a_long_changed_expression_is_cut_with_an_ellipsis_and_cleaned() -> Result<(),
         "{body}"
     );
     assert!(!body.contains("@admin"));
+    Ok(())
+}
+
+/// A report from `review-comments --gap-ledger`, as the generated workflow
+/// writes for a pull request that changed only Python or TypeScript
+/// (#17926): cards carry no seam or owner, and the ledger's outcome.
+fn gap_ledger_guidance(comments: Vec<Value>, suppressed: Vec<Value>) -> Value {
+    json!({
+        "analysis_scope": { "scope": "gap_ledger_artifact" },
+        "inputs": { "gap_ledger": "target/ripr/pr/gap-decision-ledger.json" },
+        "comments": comments,
+        "summary_only": [],
+        "suppressed": suppressed,
+        "summary": { "comments": 0, "summary_only": 0, "suppressed": 0 },
+        "analysis_outcome": { "analysis_complete": true, "outcome": {} },
+    })
+}
+
+fn gap_card(file: &str, line: u64) -> Value {
+    json!({
+        "source": "gap_decision_ledger",
+        "gap_id": "gap:pr:gap:python:src/calc.py:discount:predicate_boundary",
+        "gap_state": "actionable",
+        "kind": "MissingBoundaryAssertion",
+        "placement": { "path": file, "line": line, "side": "RIGHT", "mode": "gap_record_anchor" },
+        "missing_discriminator": "predicate_boundary changed at src/calc.py:2",
+    })
+}
+
+fn withheld(reason: &str) -> Value {
+    json!({
+        "gap_id": "gap:pr:gap:typescript:typescript_preview:16eece1a",
+        "file": "src/calc.ts",
+        "line": 2,
+        "reason": reason,
+        "message": "not_actionable_gap",
+    })
+}
+
+fn gap_body(guidance: &Value) -> Option<String> {
+    summary_request(guidance, &json!([]), "7", "ab", RUN, &GateState::default())
+        .and_then(|request| request.payload["body"].as_str().map(str::to_owned))
+}
+
+#[test]
+fn a_gap_ledger_card_is_a_changed_behavior_row() -> Result<(), String> {
+    let body = gap_body(&gap_ledger_guidance(
+        vec![gap_card("src/calc.py", 2)],
+        vec![],
+    ))
+    .ok_or("a Python card must post the summary comment")?;
+    assert!(body.contains("1 changed-behavior spot where"), "{body}");
+    assert!(
+        body.contains("| `src/calc.py:2` | `MissingBoundaryAssertion` | predicate\\_boundary changed at src/calc.py:2 |"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("lack verified changed-line placement"),
+        "{body}"
+    );
+    assert!(!body.contains("did not complete"), "{body}");
+    Ok(())
+}
+
+#[test]
+fn a_gap_record_without_a_card_is_never_reported_as_clean() -> Result<(), String> {
+    for reason in [
+        "not_pr_comment_eligible",
+        "missing_repair_route",
+        "summary_cap",
+    ] {
+        let body = gap_body(&gap_ledger_guidance(vec![], vec![withheld(reason)]))
+            .ok_or("a withheld record must post the summary comment")?;
+        assert!(
+            body.contains("Changed-line findings requiring manual review: 1. First: `src/calc.ts:2` — `No repair card for this finding; see the gap ledger`."),
+            "{reason}: {body}"
+        );
+        assert!(!body.contains("found no weak-evidence"), "{reason}: {body}");
+    }
+    // A duplicate of a rendered card and a waived record are not open.
+    for reason in [
+        "duplicate_dedupe_fingerprint",
+        "policy_state_not_commentable",
+    ] {
+        assert_eq!(
+            gap_body(&gap_ledger_guidance(vec![], vec![withheld(reason)])),
+            None
+        );
+    }
+    // A finished ledger with no record is a clean pull request.
+    assert_eq!(gap_body(&gap_ledger_guidance(vec![], vec![])), None);
+    Ok(())
+}
+
+/// The gap-ledger reading is bound to a gap-ledger report: the same rows in
+/// a base/head report keep their unverified placement.
+#[test]
+fn gap_rows_outside_a_gap_ledger_report_stay_unverified() -> Result<(), String> {
+    let mut guidance = gap_ledger_guidance(vec![gap_card("src/calc.py", 2)], vec![]);
+    guidance["analysis_scope"]["scope"] = json!("diff_scoped_changed_files");
+    let body = gap_body(&guidance).ok_or("expected a comment")?;
+    assert!(
+        body.contains("1 item(s) lack verified changed-line placement"),
+        "{body}"
+    );
+    assert!(!body.contains("changed-behavior spot"), "{body}");
+    Ok(())
+}
+
+/// Without the ledger's outcome the report cannot say the analysis finished.
+#[test]
+fn a_gap_ledger_report_without_an_outcome_is_not_clean() -> Result<(), String> {
+    let mut guidance = gap_ledger_guidance(vec![], vec![]);
+    guidance
+        .as_object_mut()
+        .ok_or("object")?
+        .remove("analysis_outcome");
+    let body = gap_body(&guidance).ok_or("expected a comment")?;
+    assert!(body.contains("did not complete"), "{body}");
     Ok(())
 }

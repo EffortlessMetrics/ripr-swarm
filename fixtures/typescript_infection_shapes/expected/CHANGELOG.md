@@ -365,7 +365,7 @@ Updated:
 ## Pending — typescript_infection_shapes (31)
 
 Reason:
-RIPR-SPEC-0246: unentered guard and catch-arm notes use static wording instead of claiming the line never runs (#17342); RIPR-SPEC-0008: GitHub annotation segments end with a period (#17342)
+RIPR-SPEC-0027: a TypeScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705)
 
 Command:
 `cargo xtask goldens bless typescript_infection_shapes --reason "..."`
@@ -373,16 +373,28 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+- `expected/sarif.json`
 - `expected/github.txt`
 
 ## Pending — typescript_infection_shapes (32)
 
 Reason:
-RIPR-SPEC-0246: unentered guard note says no related test input is statically seen to enter the guard instead of saying no related test reaches the changed line (#17342)
+RIPR-SPEC-0027: a TypeScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705); github.txt titles follow #17913
+
+Command:
+`cargo xtask goldens bless typescript_infection_shapes --reason "..."`
+
+Updated:
+
+- `expected/github.txt`
+
+## Pending — typescript_infection_shapes (33)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
 
 Command:
 `cargo xtask goldens bless typescript_infection_shapes --reason "..."`
 
 Updated:
 - `expected/check.json`
-- `expected/human.txt`

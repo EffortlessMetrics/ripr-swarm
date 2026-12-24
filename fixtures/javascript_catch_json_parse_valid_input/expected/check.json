@@ -36,7 +36,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line. Add a test that passes text that is not JSON."}
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
@@ -45,12 +45,12 @@
         {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `safeParse`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line. Add a test that passes text that is not JSON.", "local flow reaches constructed field: result = null (line 6)", "related test tests/safe.test.js:5 parses valid json uses strong exact value oracle: assert.deepStrictEqual(...)", "missing discriminator result == null: changed TypeScript field/object value at line 6 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `safeParse`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.", "local flow reaches constructed field: result = null (line 6)", "related test tests/safe.test.js:5 parses valid json uses strong exact value oracle: assert.deepStrictEqual(...)", "missing discriminator result == null: changed TypeScript field/object value at line 6 lacks a concrete preview discriminator"],
       "flow_sinks": [
         {"kind":"struct_field","text":"result = null","line":6}
       ],
-      "evidence": ["owner: safeParse", "missing_discriminator: result == null", "typescript_oracle_observed: safeParse('{\"a\":1}')", "typescript_oracle_expected: { a: 1 }", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/safe.test.js:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `result == null` in the related test, shaped like `expect(safeParse('{\"a\":1}')).toBe(expected)`", "raw_evidence_ref: file=src/safe.js;line=6;kind=typescript_preview_probe;source_id=probe:src_safe.js:typescript_preview:5e30c851;owner=safeParse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/safe.test.js"],
-      "missing": ["The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line. Add a test that passes text that is not JSON."],
+      "evidence": ["owner: safeParse", "missing_discriminator: result == null", "typescript_oracle_observed: safeParse('{\"a\":1}')", "typescript_oracle_expected: { a: 1 }", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/safe.test.js:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`", "raw_evidence_ref: file=src/safe.js;line=6;kind=typescript_preview_probe;source_id=probe:src_safe.js:typescript_preview:5e30c851;owner=safeParse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/safe.test.js"],
+      "missing": ["The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON."],
       "assertion_texts": {
       },
       "activation": {
@@ -110,7 +110,7 @@
           "name": "parses valid json"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `expect(safeParse('{\"a\":1}')).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
@@ -123,7 +123,7 @@
         "allowed_edit_surface": [
           "tests/safe.test.js"
         ],
-        "assertion_shape": "expect(safeParse('{\"a\":1}')).toBe(expected)",
+        "assertion_shape": "assert.strictEqual(safeParse('{\"a\":1}'), expected)",
         "authority_boundary": "preview_advisory_only",
         "canonical_gap_id": "gap:typescript:typescript_preview:5e30c851",
         "file": "src/safe.js",
@@ -143,7 +143,7 @@
           "Do not treat preview-language evidence as gate authority."
         ],
         "owner": "safeParse",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:5e30c851 --verify-command 'node --test tests/safe.test.js' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-5e30c851.json",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:5e30c851 --verify-command 'node --test tests/safe.test.js' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A5e30c851.json'",
         "repair_kind": "AddValueAssertion",
         "schema_version": "0.5",
         "source": "typescript_preview_projection",
@@ -170,7 +170,7 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `expect(safeParse('{\"a\":1}')).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },

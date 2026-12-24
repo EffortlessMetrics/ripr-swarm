@@ -884,21 +884,21 @@ Updated:
 ## Pending — python_boundary_gap (42)
 
 Reason:
-RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
 
 Command:
 `cargo xtask goldens bless python_boundary_gap --reason "..."`
 
 Updated:
-- `expected/github.txt`
+- `expected/human.txt`
 
 ## Pending — python_boundary_gap (43)
 
 Reason:
-RIPR-SPEC-0008: GitHub annotation canonical gap ids are quoted in backticks so the closing period is not copied with the id (#17342)
+RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
 
-Command:
-`cargo xtask goldens bless python_boundary_gap --reason "..."`
+Operation:
+Scoped mechanical transformation of only the retired verify-confidence line; unrelated active wording migrations were not swept.
 
 Updated:
-- `expected/github.txt`
+- `expected/human.txt`

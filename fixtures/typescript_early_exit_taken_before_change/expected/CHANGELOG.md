@@ -16,7 +16,7 @@ Updated:
 ## Pending — typescript_early_exit_taken_before_change (2)
 
 Reason:
-RIPR-SPEC-0246: unentered guard, early-exit and catch-arm notes use static wording instead of claiming the line never runs (#17342)
+RIPR-SPEC-0027: a TypeScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705)
 
 Command:
 `cargo xtask goldens bless typescript_early_exit_taken_before_change --reason "..."`
