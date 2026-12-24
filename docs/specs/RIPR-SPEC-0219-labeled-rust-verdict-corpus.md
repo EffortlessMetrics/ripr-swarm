@@ -179,7 +179,9 @@ relation ripr's reach stage treats as reaching the owner
 function. A removed line that sat on a line of a function item with a body
 in the old file (from its first attribute or keyword to its closing brace)
 and has no owner in the current tree was function-bodied, so that relation
-is dropped for it (#20220). Proximity, name, import, fixture, and seam-callee relations do not
+is dropped for it (#20220). Removed lines that share a new-side line and
+their text share one answer: a module-level row whose text repeats a removed
+function line of the same hunk loses the relation too. Proximity, name, import, fixture, and seam-callee relations do not
 reach. A relation string ripr does not recognize counts as reaching. The rule
 reads the listed rows (at most eight, highest relation confidence first), so
 a reaching row ranked below the window goes uncounted.

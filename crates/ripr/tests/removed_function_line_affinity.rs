@@ -12,7 +12,9 @@
 //! Recorded limit: a removed override of a trait's default method, pinned by
 //! a test that spells the override's expression, now reads as unreached. The
 //! token match was the only evidence, and it cannot tell that test from one
-//! that never ran the function.
+//! that never ran the function. A module-level row loses the relation too
+//! when it shares a line with a function, or when a removed function line
+//! of the same hunk has the same text.
 //!
 //! Seen on real mutants: a whole-body replacement of semver's `Deserialize`
 //! impls removed a local visitor's `string.parse().map_err(Error::custom)`,
