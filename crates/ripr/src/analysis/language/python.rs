@@ -2631,7 +2631,7 @@ impl PythonAdapter {
             );
             let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();
-            old_docstring_ranges.extend(old_export_ranges);
+            old_docstring_ranges.extend(old_export_ranges.iter().cloned());
             let old_docstring_ranges = old_docstring_ranges;
             let import_ranges = import_ranges_by_file
                 .get(&changed.path)
@@ -2647,6 +2647,12 @@ impl PythonAdapter {
                 },
                 &mut counterparts,
             );
+            // Code that a quiet export line stands on was deleted, not
+            // edited, so it keeps its own base-side record (#20256).
+            counterparts.retain(|added, removed| {
+                line_is_in_ranges(*added, &new_export_ranges)
+                    == line_is_in_ranges(removed.line, &old_export_ranges)
+            });
             let counterparts = counterparts;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,

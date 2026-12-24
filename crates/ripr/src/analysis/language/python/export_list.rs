@@ -7,8 +7,8 @@
 //!
 //! The reading fails closed. Every `__all__` binding on both sides must be a
 //! top-level literal list or tuple of strings (or a `+=` of one) on lines of
-//! its own, no old name may be missing from the new list, and the file may
-//! not mention `__all__` anywhere else, because code that reads the list can
+//! its own, no old name may be missing from the new list, an annotation must
+//! stay as it was, and the file may not mention `__all__` anywhere else, because code that reads the list can
 //! act on a new entry. A file that gains its first `__all__` keeps its finding
 //! unless the file itself is new: the list can hide names that a star import
 //! used to bind.
@@ -17,16 +17,17 @@ use super::reexports::literal_export_statements;
 use super::related_tests::is_python_identifier_char;
 use super::source_facts::parse_module_result;
 use super::source_utils::SourceText;
-use rustpython_parser::ast::{Mod, Ranged};
+use rustpython_parser::ast::{Mod, Ranged, Stmt};
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-/// One side's `__all__`: the lines of its statements and the names it lists
-/// once they have all run.
+/// One side's `__all__`: the lines and annotations of its statements and the
+/// names it lists once they have all run.
 #[derive(Default)]
 struct ExportList {
     lines: Vec<RangeInclusive<usize>>,
+    annotations: Vec<String>,
     names: HashSet<String>,
 }
 
@@ -46,9 +47,9 @@ pub(super) fn quiet_export_lines(
         } else {
             export_list(file, old_source)?
         };
-        old.names
-            .is_subset(&new.names)
-            .then_some((new.lines, old.lines))
+        // An annotation runs at import, so an edit to one is not quiet.
+        let same_annotations = old.lines.is_empty() || old.annotations == new.annotations;
+        (same_annotations && old.names.is_subset(&new.names)).then_some((new.lines, old.lines))
     };
     read().unwrap_or_default()
 }
@@ -68,6 +69,7 @@ fn export_list(file: &Path, source: &str) -> Option<ExportList> {
     };
     let mut list = ExportList {
         lines: Vec::new(),
+        annotations: Vec::new(),
         names: names.into_iter().collect(),
     };
     for statement in statements {
@@ -80,6 +82,11 @@ fn export_list(file: &Path, source: &str) -> Option<ExportList> {
         });
         if shares_a_line {
             return None;
+        }
+        if let Stmt::AnnAssign(assign) = statement {
+            let range = assign.annotation.range();
+            let annotation = source.get(range.start().into()..range.end().into())?;
+            list.annotations.push(annotation.to_string());
         }
         list.lines.push(lines);
     }

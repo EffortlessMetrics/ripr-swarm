@@ -1728,12 +1728,15 @@ line replaced by a newly introduced docstring remain analyzable.
 
 A line of a module's `__all__` is read the same way when the edit only lists
 more names (#20256). On both sides every `__all__` binding must be a top-level
-literal list or tuple of strings, or a `+=` of one, on lines of its own; every
-old name must still be listed after the last of them; and the file may not name `__all__` anywhere
-else, comments and strings included, because code that reads the list can act
-on a new entry. A removed or renamed entry, a computed list, and the first
-`__all__` of a file that already had code keep their findings, since each can
-change what `from module import *` binds.
+literal list or tuple of strings, or a `+=` of one, on lines of its own, and a
+list may not be added to a tuple, which raises. Every old name must still be
+listed after the last of them, and an annotation must stay as it was. The file
+may not name `__all__` anywhere else, comments and strings included, because
+code that reads the list can act on a new entry. A removed or renamed entry, a
+computed list, and the first `__all__` of a file that already had code keep
+their findings, since each can change what `from module import *` binds. Other
+code removed where a quiet line now stands keeps its own finding. The reading
+does not check that a newly listed name exists in the module.
 
 The adapter must not emit a probe for the one-line `def` header of a new
 function (no removed counterpart) whose body holds another added behavior

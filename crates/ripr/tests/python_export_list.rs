@@ -136,6 +136,16 @@ fn listing_one_more_name_is_not_a_finding() -> Result<(), String> {
             "__all__ = (\"first\",)\n__all__ += (\"second\",)\n",
         ),
         ("a reflow", "__all__ = [\"first\", \"second\"]\n", TWO),
+        (
+            "a tuple added to a list",
+            "__all__ = [\"first\"]\n",
+            "__all__ = [\"first\"]\n__all__ += (\"second\",)\n",
+        ),
+        (
+            "an annotated list",
+            "__all__: list[str] = [\"first\"]\n",
+            "__all__: list[str] = [\"first\", \"second\"]\n",
+        ),
     ] {
         assert_eq!(edit(old, new)?, Vec::<String>::new(), "{name}");
     }
@@ -150,6 +160,19 @@ fn a_new_function_is_the_finding_not_its_export() -> Result<(), String> {
     assert_eq!(findings(&format!("{ONE}{first}"), &new)?, ["return 2"]);
     // A file that is new as a whole hides nothing a star import used to bind.
     assert_eq!(findings("", &new)?, ["return 1", "return 2"]);
+    Ok(())
+}
+
+#[test]
+fn code_removed_where_an_export_line_now_stands_keeps_its_finding() -> Result<(), String> {
+    let list = "__all__ = [\"first\"]\n";
+    let old = format!("{list}STRICT = True\nMODE = 1\n");
+    let new = format!("{list}__all__ += [\"second\"]\nMODE = 2\n");
+    assert_eq!(edit(&old, &new)?, ["MODE = 2", "STRICT = True"]);
+    // The mirror: code that lands on a removed export line is new code.
+    let old = format!("{list}__all__ += [\"second\"]\nMODE = 1\n");
+    let new = "__all__ = [\"first\", \"second\"]\nSTRICT = True\nMODE = 2\n";
+    assert_eq!(edit(&old, new)?, ["MODE = 2", "STRICT = True"]);
     Ok(())
 }
 
@@ -204,6 +227,24 @@ fn an_export_edit_that_may_do_more_keeps_its_finding() -> Result<(), String> {
             "LIMIT = 1\n".to_string(),
             "LIMIT = 1\n__all__ = [\"first\"]\n".to_string(),
             "__all__ = [\"first\"]",
+        ),
+        (
+            "a list added to a tuple",
+            "__all__ = (\"first\",)\n".to_string(),
+            "__all__ = (\"first\",)\n__all__ += [\"second\"]\n".to_string(),
+            "__all__ += [\"second\"]",
+        ),
+        (
+            "a changed annotation",
+            "__all__: list = [\"first\"]\n".to_string(),
+            "__all__: print(1) = [\"first\", \"second\"]\n".to_string(),
+            "__all__: print(1) = [\"first\", \"second\"]",
+        ),
+        (
+            "a second target",
+            "names = __all__ = [\"first\"]\n".to_string(),
+            "names = __all__ = [\"first\", \"second\"]\n".to_string(),
+            "names = __all__ = [\"first\", \"second\"]",
         ),
         (
             "another statement on the line",

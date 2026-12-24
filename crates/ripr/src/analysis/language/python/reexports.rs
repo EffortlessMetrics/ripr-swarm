@@ -772,21 +772,30 @@ pub(super) fn star_export_names(owners: &[PythonOwner]) -> HashSet<&str> {
 
 /// The top-level statements that bind `__all__` alone to a literal list or
 /// tuple of strings, or add one, and the names it lists after the last of
-/// them. None when the declaration is anything else ([`all_declaration_of`]).
+/// them. None when the declaration is anything else ([`all_declaration_of`]),
+/// or adds a list to a tuple, which raises.
 pub(super) fn literal_export_statements(body: &[Stmt]) -> Option<(Vec<&Stmt>, Vec<String>)> {
     let AllDeclaration::Names(names) = all_declaration_of(body) else {
         return None;
     };
     let mut statements = Vec::new();
+    let mut is_tuple = false;
     for stmt in body {
         match stmt {
             Stmt::Assign(assign) if assign.targets.iter().any(is_all_name) => {
                 if assign.targets.len() != 1 {
                     return None;
                 }
+                is_tuple = assign.value.is_tuple_expr();
             }
-            Stmt::AnnAssign(assign) if is_all_name(&assign.target) => {}
-            Stmt::AugAssign(assign) if is_all_name(&assign.target) => {}
+            Stmt::AnnAssign(assign) if is_all_name(&assign.target) => {
+                is_tuple = assign.value.as_ref()?.is_tuple_expr();
+            }
+            Stmt::AugAssign(assign) if is_all_name(&assign.target) => {
+                if is_tuple && !assign.value.is_tuple_expr() {
+                    return None;
+                }
+            }
             _ => continue,
         }
         statements.push(stmt);
