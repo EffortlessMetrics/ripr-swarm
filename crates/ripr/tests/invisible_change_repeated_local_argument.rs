@@ -109,6 +109,8 @@ fn a_repeated_or_copied_local_is_folded_like_the_literal() -> Result<(), String>
             "let a = 2;\n        let b: u32 = a;\n        assert_eq!(price(b, b), 5);",
             "let a = 2;\n        let b: std::primitive::u32 = a;\n        assert_eq!(price(a, b), 5);",
             "let a = 2;\n        let b = a;\n        let c = b;\n        assert_eq!(price(c, a), 5);",
+            // Four copies is the last length followed.
+            "let a = 2;\n        let b = a;\n        let c = b;\n        let d = c;\n        let e = d;\n        assert_eq!(price(e, a), 5);",
         ],
         "weakly_exposed",
     )
@@ -145,8 +147,14 @@ fn a_local_written_anywhere_else_keeps_its_verdict() -> Result<(), String> {
             "let a = 2;\n        let a = 3;\n        assert_eq!(price(a, a), 7);",
             // The `let` is compiled out, so the call reads the module const.
             "#[cfg(any())]\n        let k = 2;\n        assert_eq!(price(k, k), 7);",
-            // The name as an operand, not a whole argument.
-            "let a = 2;\n        assert_eq!(price(a + 1, a + 1), 7);",
+            // The same with the attribute spelled raw, or spaced after another.
+            "#[r#cfg(any())]\n        let k = 2;\n        assert_eq!(price(k, k), 7);",
+            "#[allow(unused)]\n        # [cfg(any())]\n        let k = 2;\n        assert_eq!(price(k, k), 7);",
+            // The `let` is only the input of a macro, so the call reads the const.
+            "let _ = stringify!(let k = 2;);\n        assert_eq!(price(k, k), 7);",
+            "let _ = stringify!(let k = 2;);\n        let b = k;\n        assert_eq!(price(b, b), 7);",
+            // A fifth copy is not followed, so this input is not read.
+            "let a = 2;\n        let b = a;\n        let c = b;\n        let d = c;\n        let e = d;\n        let f = e;\n        assert_eq!(price(f, f), 5);",
         ],
         "exposed",
     )

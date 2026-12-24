@@ -11,7 +11,7 @@
 //! withhold credit. A name is resolved under a deliberately narrow rule, so
 //! every other spelling keeps the unread fold and today's verdict.
 
-use super::{block_stays_open, is_ident_byte, whole_integer_literal};
+use super::{is_ident_byte, whole_integer_literal};
 
 /// `arguments` with each plain name replaced by the integer literal its one
 /// immutable `let` binds in `body`. A name [`bound_integer_literal`] does not
@@ -80,19 +80,17 @@ fn bound_integer_literal(
         return None;
     }
     // A `let` under a `cfg` attribute may be compiled out, and the name is
-    // then whatever else is in scope (#20188 review).
-    let mut attributed = keyword.trim_end();
-    while let Some(head) = attributed.strip_suffix(']') {
-        let open = head.rfind("#[")?;
-        let attribute: String = head
-            .get(open + 2..)?
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect();
-        if attribute.starts_with("cfg(") || attribute.starts_with("cfg_attr(") {
-            return None;
-        }
-        attributed = head.get(..open)?.trim_end();
+    // then whatever else is in scope. The attributes stand between the end of
+    // the previous statement and the `let`, however they are spelled.
+    let attributes = match keyword.rfind([';', '{', '}']) {
+        Some(end) => keyword.get(end + 1..)?,
+        None => keyword,
+    };
+    if ["cfg", "cfg_attr"]
+        .iter()
+        .any(|attribute| name_offsets(attributes, attribute).next().is_some())
+    {
+        return None;
     }
     let after_name = binder + name.len();
     let statement_end = after_name + masked.get(after_name..)?.find(';')?;
@@ -110,19 +108,23 @@ fn bound_integer_literal(
     if initializer.starts_with('=') {
         return None;
     }
-    let mut uses: Vec<usize> = Vec::new();
-    for at in occurrences {
-        if at < statement_end || !block_stays_open(masked.get(statement_end..at)?) {
-            return None;
-        }
-        if !is_copy_initializer(masked, at, name) {
-            uses.push(at);
-        }
-    }
     let expected = arguments
         .iter()
         .filter(|argument| argument.as_str() == name)
         .count();
+    let mut uses: Vec<usize> = Vec::new();
+    let mut scope = 0;
+    let mut read_to = statement_end;
+    for at in occurrences {
+        scope = scope_depth(masked.get(read_to..at)?, scope)?;
+        read_to = at;
+        if !is_copy_initializer(masked, at, name) {
+            uses.push(at);
+            if uses.len() > expected {
+                return None;
+            }
+        }
+    }
     if uses.len() != expected {
         return None;
     }
@@ -151,6 +153,21 @@ fn bound_integer_literal(
         return None;
     }
     bound_integer_literal(body, masked, source, arguments, depth - 1)
+}
+
+/// The delimiter depth after `text`, entered at `depth`, or `None` once a
+/// delimiter opened before the `let` closes. Every kind counts: a `}` ends the
+/// block that holds the `let`, and a `)` or `]` ends the macro input that only
+/// spells it (`stringify!(let k = 2;)`).
+fn scope_depth(text: &str, mut depth: usize) -> Option<usize> {
+    for byte in text.bytes() {
+        match byte {
+            b'{' | b'(' | b'[' => depth += 1,
+            b'}' | b')' | b']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    Some(depth)
 }
 
 /// Whether the occurrence of `name` at `at` is the whole initializer of a
