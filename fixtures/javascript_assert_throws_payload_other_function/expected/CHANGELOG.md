@@ -29,7 +29,44 @@ Updated:
 ## Pending — javascript_assert_throws_payload_other_function (3)
 
 Reason:
-RIPR-SPEC-0243: a raw exact message assertion that does not separate the messages is an unconfirmed observation, not a missing exact oracle (#6594)
+RIPR-SPEC-0243 rule 4 (#19535): name payload callback mismatch in preview advice
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — javascript_assert_throws_payload_other_function (4)
+
+Reason:
+RIPR-SPEC-0243 rule 4 (#19535): related-test row shows `broad_error` / weak when the displayed error payload does not observe the edited owner
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+## Pending — javascript_assert_throws_payload_other_function (5)
+
+Reason:
+RIPR-SPEC-0243 rule 4 (#19535): restore exact_error_variant related-test row; callback-mismatch missing unchanged
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — javascript_assert_throws_payload_other_function (6)
+
+Reason:
+RIPR-SPEC-0243: the observation says the exact assertion checks a callback that does not call the edited function, and confidence reads the observation as unconfirmed (#6594)
 
 Command:
 `cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`

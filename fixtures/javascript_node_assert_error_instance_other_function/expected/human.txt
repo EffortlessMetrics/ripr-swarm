@@ -32,15 +32,14 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: throw new TypeError('invalid media-type')
-  Missing check (1 of 2): Related test reaches `parse` with broad error evidence; keep it weak until
-    JavaScript preview can establish the thrown or rejected payload and emit a bounded error-path
-    repair packet
+  Missing check (1 of 2): Related test reaches `parse` but the error assertion's callback does not
+    call the edited function; keep it weak until the thrown callback exercises `parse`
   Related test: test/index.test.js:6 parse lowercases and strict rejects empty
-  Next step — JavaScript preview advisory: broad error evidence does not establish the missing check
-    `throws TypeError matching 'invalid media-type'`; pass the exact expected error as the second
-    argument of `assert.throws` / `assert.rejects` (an object such as `{ name, message }` with
-    literal values, or a built-in error such as `new TypeError('<message>')`) and no actionable
-    repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  Next step — JavaScript preview advisory: the error assertion's callback does not call the edited
+    function `parse`, so broad error evidence does not establish the missing check `throws TypeError
+    matching 'invalid media-type'`; assert the thrown error of a call of `parse` in the
+    `assert.throws` / `assert.rejects` callback and no actionable repair packet is emitted until
+    verify, receipt, and edit-boundary fields are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `parse`
     - infection unknown: JavaScript preview adapter does not yet model infection

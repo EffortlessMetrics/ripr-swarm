@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/javascript_node_assert_message_duplicate_throw/input
 config: <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input/ripr.toml
 
-Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 1 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -36,30 +36,29 @@ Language
 Preview actionability
   authority: preview_advisory_only
   gap state: unknown
-  category: incomplete_repair_packet
+  category: missing_target_shape
   repair packet ready: false
-  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
-  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
-  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: index.js:8 (typescript_preview_probe) source=probe:index.js:typescript_preview:53cdf43e owner=parse
 
 Static exposure
-  weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+  reachable_unrevealed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related test(s) found for owner `parse`
-  - infection unknown: JavaScript preview adapter does not yet model infection
+  - infection no: No related test call gets past the early exit to the changed line, which needs `!(header.length === 0) && !header.includes('/')`: observed `parse` calls: `('')`
   - propagation unknown: JavaScript preview adapter does not yet model propagation
-  - observation weak: The extracted `exact_error_variant` assertion does not establish a difference between the two messages. Effective oracle kind: `broad_error` (rank 3)
-  - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`
+  - observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)
+  - discriminator unknown: JavaScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)
   - local flow reaches error variant: throw new TypeError('invalid media-type') (line 8)
   - related test test/index.test.js:6 parse rejects an empty header uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })
 
 Weakness
-  - Related test reaches `parse` with broad error evidence; keep it weak until JavaScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet
-  - missing discriminator throws TypeError matching 'invalid media-type': changed JavaScript thrown or rejected error at line 8 lacks a concrete preview discriminator
+  - The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit
 
 JavaScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -69,12 +68,11 @@ JavaScript preview card (advisory)
   changed behavior: error_path changed at index.js:8: `throw new TypeError('invalid media-type')`
   related test: test/index.test.js:6 parse rejects an empty header
   oracle: exact_error_variant (strong)
-  missing discriminator: throws TypeError matching 'invalid media-type'
-  suggested assertion shape: Exact error payload evidence is present; no repair packet is emitted without strict fields.
+  suggested assertion shape: No related test call gets past the early exit to the changed line, which needs `!(header.length === 0) && !header.includes('/')`: observed `parse` calls: `('')`. Add a test input that exercises the changed behavior.
   verify: node --test test/index.test.js
   repair packet ready: false
-  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,11 +80,11 @@ JavaScript preview card (advisory)
 
 JavaScript repair packet (advisory)
   status: not actionable
-  limitation: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  limitation: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  JavaScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching 'invalid media-type'`; pass the exact expected error as the second argument of `assert.throws` / `assert.rejects` (an object such as `{ name, message }` with literal values, or a built-in error such as `new TypeError('<message>')`) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  JavaScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e

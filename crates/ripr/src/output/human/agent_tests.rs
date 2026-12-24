@@ -14,7 +14,7 @@ use crate::domain::{
 };
 use std::path::PathBuf;
 
-fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
+pub(super) fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
@@ -70,7 +70,7 @@ fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
     }
 }
 
-fn weak_gap(id: &str, line: usize) -> Finding {
+pub(super) fn weak_gap(id: &str, line: usize) -> Finding {
     let mut gap = finding(id, ExposureClass::WeaklyExposed, line);
     gap.activation.missing_discriminators = vec![MissingDiscriminatorFact {
         value: "pct == 50".to_string(),
@@ -98,7 +98,7 @@ fn weak_gap(id: &str, line: usize) -> Finding {
 /// Summary counts are derived from the supplied findings by the producer's
 /// own summarizer, so the full-summary `verify=` counts agree with the
 /// header on every fixture unless a test overrides them deliberately.
-fn output(findings: Vec<Finding>) -> CheckOutput {
+pub(super) fn output(findings: Vec<Finding>) -> CheckOutput {
     let summary = crate::analysis::summary::summarize_findings(1, &findings);
     CheckOutput {
         value_origins: Default::default(),
@@ -128,7 +128,7 @@ fn output(findings: Vec<Finding>) -> CheckOutput {
     }
 }
 
-fn rendered(output: &CheckOutput) -> String {
+pub(super) fn rendered(output: &CheckOutput) -> String {
     render(
         output,
         &RiprConfig::default(),
@@ -158,7 +158,7 @@ fn agent_dispatch(output: &CheckOutput, config: &RiprConfig) -> Result<String, S
     )
 }
 
-fn outcome_output(
+pub(super) fn outcome_output(
     kind: crate::analysis_outcome::AnalysisOutcomeKind,
     findings: Vec<Finding>,
 ) -> Result<CheckOutput, String> {
@@ -3405,6 +3405,9 @@ fn agent_incomplete_run_names_the_triage_selected_explain_route() -> Result<(), 
     }
     Ok(())
 }
+
+#[path = "agent_suppression_policy_tests.rs"]
+mod agent_suppression_policy_tests;
 
 /// #19556: changed files outside a nested `--root` on agent stdout.
 mod outside_root_tests;

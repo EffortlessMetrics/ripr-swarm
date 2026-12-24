@@ -29,7 +29,7 @@ Updated:
 ## Pending — javascript_node_assert_message_duplicate_throw (3)
 
 Reason:
-RIPR-SPEC-0243: a raw exact message assertion that does not separate the messages is an unconfirmed observation, not a missing exact oracle (#6594)
+RIPR-SPEC-0243 (#17972): a leading strict directive no longer hides the test's only call, so `parse('')` is seen to stop at the first guard and the changed throw is never entered (weakly_exposed to reachable_unrevealed)
 
 Command:
 `cargo xtask goldens bless javascript_node_assert_message_duplicate_throw --reason "..."`

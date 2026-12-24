@@ -227,6 +227,45 @@ fn message_advice_requires_two_distinct_readable_messages_and_an_exact_check() -
     Ok(())
 }
 
+/// #19535 beside #6594: when the asserted callback is the gap, the message
+/// may already match only one version, so neither line asks for that.
+#[test]
+fn a_payload_of_another_callback_is_not_called_a_message_miss() -> Result<(), String> {
+    let test_with = |binding: &str, observed: &str| {
+        format!(
+            "import {{ parse }} from \"../src/lib\";\nimport {{ other, wrap }} from \"../src/other\";\n\ntest(\"parse\", () => {{\n  parse(\"a\");\n{binding}  expect({observed}).toThrow(\"blank\");\n}});\n"
+        )
+    };
+    for (label, binding, observed, summary, next_step) in [
+        (
+            "other-callback",
+            "",
+            "() => other(\"\")",
+            "checks a callback that does not call `parse`",
+            "callback does not call the edited function `parse`",
+        ),
+        (
+            "unread-callback",
+            "  const run = wrap();\n",
+            "run",
+            "is not tied to a call of `parse`",
+            "broad error evidence does not establish the missing check",
+        ),
+    ] {
+        let finding =
+            finding_for_change(label, &test_with(binding, observed), Some(REMOVED), ADDED.1)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert_observed_kind(&finding, "broad_error");
+        let observe = &finding.ripr.reveal.observe.summary;
+        assert!(observe.contains(summary), "{label}: {observe}");
+        assert!(!observe.contains("two messages"), "{label}: {observe}");
+        let next = finding.recommended_next_step.as_deref().unwrap_or_default();
+        assert!(next.contains(next_step), "{label}: {next}");
+        assert!(!next.contains("matches only one"), "{label}: {next}");
+    }
+    Ok(())
+}
+
 /// #18987: a template literal with no `${...}` substitution is exactly a
 /// string, so `toThrow(`blank`)` reads as `toThrow("blank")` does, both in
 /// the extractor and in the message-change guard.

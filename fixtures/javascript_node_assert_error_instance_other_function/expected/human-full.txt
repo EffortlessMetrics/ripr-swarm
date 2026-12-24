@@ -52,13 +52,13 @@ Evidence
   - reach yes: 1 related test(s) found for owner `parse`
   - infection unknown: JavaScript preview adapter does not yet model infection
   - propagation unknown: JavaScript preview adapter does not yet model propagation
-  - observation weak: The extracted `exact_error_variant` assertion does not establish a difference between the two messages. Effective oracle kind: `broad_error` (rank 3)
+  - observation weak: The extracted `exact_error_variant` assertion checks a callback that does not call `parse`. Effective oracle kind: `broad_error` (rank 3)
   - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`
   - local flow reaches error variant: throw new TypeError('invalid media-type') (line 5)
   - related test test/index.test.js:6 parse lowercases and strict rejects empty uses strong exact error variant oracle: assert.throws(..., new TypeError('invalid media type'))
 
 Weakness
-  - Related test reaches `parse` with broad error evidence; keep it weak until JavaScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet
+  - Related test reaches `parse` but the error assertion's callback does not call the edited function; keep it weak until the thrown callback exercises `parse`
   - missing discriminator throws TypeError matching 'invalid media-type': changed JavaScript thrown or rejected error at line 5 lacks a concrete preview discriminator
 
 JavaScript preview card (advisory)
@@ -86,7 +86,7 @@ JavaScript repair packet (advisory)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  JavaScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching 'invalid media-type'`; pass the exact expected error as the second argument of `assert.throws` / `assert.rejects` (an object such as `{ name, message }` with literal values, or a built-in error such as `new TypeError('<message>')`) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  JavaScript preview advisory: the error assertion's callback does not call the edited function `parse`, so broad error evidence does not establish the missing check `throws TypeError matching 'invalid media-type'`; assert the thrown error of a call of `parse` in the `assert.throws` / `assert.rejects` callback and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_node_assert_error_instance_other_function/input --diff <cwd>/fixtures/javascript_node_assert_error_instance_other_function/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e
