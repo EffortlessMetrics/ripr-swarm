@@ -1096,7 +1096,8 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
 - `crates/ripr/tests/mcp_stdio.rs::malformed_catalog_cursors_preserve_protocol_validation_and_recover`
   — malformed cursor refusal retains SDK metadata/protocol precedence, bounded
   request-ID refusal, unknown-method routing and same-session recovery.
-- `crates/ripr/src/mcp/protocol/tests.rs` + `server_tests.rs` —
+- `crates/ripr/src/mcp/protocol/tests.rs` +
+  `crates/ripr/src/mcp/server_tests.rs` —
   descriptor and dispatch contracts.
 - `crates/ripr/src/mcp/server_tests.rs::unknown_argument_names_keep_bounded_explicit_diagnostics`
   + `crates/ripr/tests/mcp_stdio.rs::unknown_argument_names_stay_typed_bounded_and_recover`

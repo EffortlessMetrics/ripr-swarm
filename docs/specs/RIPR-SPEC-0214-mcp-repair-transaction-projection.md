@@ -467,7 +467,8 @@ read-only and without execution authority (ADR 0022):
   — one governed inline module is repair-ready with the module confinement
   stated, two candidate modules stay refused, and the lift needs the exact
   admitted file (#5516).
-- `crates/ripr/src/mcp/protocol/tests.rs` + `server_tests.rs` —
+- `crates/ripr/src/mcp/protocol/tests.rs` +
+  `crates/ripr/src/mcp/server_tests.rs` —
   descriptors, vocabulary, instructions, dispatch-edge rejections, and
   pre-refresh typed failures.
 - `crates/ripr/tests/mcp_sdk.rs`, `crates/ripr/tests/mcp_stdio.rs` —

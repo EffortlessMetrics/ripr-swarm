@@ -244,7 +244,8 @@ and without execution authority (ADR 0022):
   refusal wire spellings, the shared-join binding rule (producer-shaped
   binds, witnessless binds, unambiguous-claim retention), and the
   owner-discrimination binding rule.
-- `crates/ripr/src/mcp/protocol/tests.rs` + `server_tests.rs` —
+- `crates/ripr/src/mcp/protocol/tests.rs` +
+  `crates/ripr/src/mcp/server_tests.rs` —
   descriptors, output schema, instructions, status surface lists, failure
   vocabulary, dispatch-edge rejections, and pre-refresh typed failures.
 - `crates/ripr/tests/mcp_sdk.rs`, `crates/ripr/tests/mcp_stdio.rs` —

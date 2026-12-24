@@ -5260,7 +5260,8 @@ assertions. This repair shares the existing callback without that larger migrati
   (`a_helper_comparing_its_parameters_pins_the_arguments_the_test_passes`,
   `a_direct_template_rendering_pins_a_scalar_owner`,
   `decoy_helper_arguments_lend_no_pin`); unit
-  `crates/ripr/src/analysis/classify/owner_pin/helper_arguments/tests.rs` (`reads_only_a_bare_call_statement`,
+  `crates/ripr/src/analysis/classify/owner_pin/helper_arguments/tests.rs`
+  (`reads_only_an_exact_bare_or_propagated_call_statement`,
   `reads_a_template_around_one_placeholder`,
   `reads_parameter_types_without_spacing`,
   `reads_only_literal_expected_values`, `compares_only_one_by_value_type`);

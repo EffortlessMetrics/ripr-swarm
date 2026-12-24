@@ -345,9 +345,9 @@ existed with no way to begin the attempt.
   `python_refused_variant_is_offered_no_gap_bound_start`.
 - `crates/ripr/src/app/navigation/tests.rs`:
   `commit_prerequisite_commits_literal_paths_from_a_decoy_directory`;
-  `crates/ripr/src/app/task_first.rs`:
+  `crates/ripr/src/app/task_first/tests.rs`:
   `dirty_paths_outside_surface_mirror_the_start_premise_check`,
-  `commit_hint_paths_are_relative_to_the_analyzed_root`;
+  `commit_hint_paths_are_relative_to_a_subdirectory_root`;
   `crates/ripr/src/app/agent_status/tests.rs`:
   `pilot_routing_messages_name_the_commit_before_a_start_on_a_dirty_tree`;
   `crates/ripr/src/output/human/tests.rs`:

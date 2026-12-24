@@ -189,7 +189,7 @@ blocked ledger. A `no_records` ledger stays admissible.
 - `crates/ripr/src/output/gate.rs`: the shared refusal-identity predicates.
 - `crates/ripr/src/output/gate/input.rs`: reader wiring after the existing
   typed checks.
-- `crates/ripr/src/output/gap_decision_ledger/tests.rs`: the ledger-side refusal
+- `crates/ripr/src/output/gap_decision_ledger.rs`: the ledger-side refusal
   landing.
 
 ## Metrics
