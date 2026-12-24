@@ -14556,13 +14556,26 @@ enum BuilderPattern {
 
 impl BuilderPattern {
     /// Classify a line; `None` when it is not a method-call line at all.
+    ///
+    /// `builder` and `with_` are matched on whole names (#20534):
+    /// `Request::builder()`, `order_builder.total(5)` and `.with_limit(5)`
+    /// count, `rebuilder.run(1)` and `.forthwith_send(1)` do not.
+    ///
+    /// The named setters stay exact method spellings (`.amount(`). Whether
+    /// such a method belongs to a builder cannot be read from one line of
+    /// text, so a user method with one of these names is still read as a
+    /// setter. That only makes the line's values candidates for what the
+    /// test passes; it never credits an assertion.
     fn of(line: &str) -> Option<Self> {
         if !(line.contains('.') && line.contains('(')) {
             return None;
         }
-        if line.contains("builder") {
+        let mut names = line
+            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .filter(|name| !name.is_empty());
+        if line.contains("builder") && names.clone().any(name_has_builder_segment) {
             Some(Self::BuilderCall)
-        } else if line.contains("with_") {
+        } else if line.contains("with_") && names.any(|name| name.starts_with("with_")) {
             Some(Self::WithSetter)
         } else if [".amount(", ".token(", ".threshold("]
             .iter()
@@ -14573,6 +14586,12 @@ impl BuilderPattern {
             None
         }
     }
+}
+
+fn name_has_builder_segment(name: &str) -> bool {
+    super::decision::name_segments(name)
+        .into_iter()
+        .any(|segment| matches!(segment, "builder" | "builders"))
 }
 
 fn looks_like_builder_method(line: &str) -> bool {

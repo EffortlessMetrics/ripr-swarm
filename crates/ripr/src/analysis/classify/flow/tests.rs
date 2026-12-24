@@ -2035,6 +2035,32 @@ fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
     }
 }
 
+/// #20534: a name needle counts only where it starts a name segment.
+#[test]
+fn flow_effect_kind_matches_name_needles_on_segment_starts() {
+    for (expression, expected_kind) in [
+        ("app_config.reload();", Some(FlowEffectKind::Config)),
+        ("self.appConfig.reload();", Some(FlowEffectKind::Config)),
+        ("Settings.apply(theme);", Some(FlowEffectKind::Config)),
+        ("reconfig.apply(theme);", None),
+        ("misconfig.count();", None),
+        ("catalog::lookup(id);", None),
+        ("dialog::open(id);", None),
+        ("bus.emit(value);", Some(FlowEffectKind::Event)),
+        // Still a persistence kind: the text cannot say whose `store` it is.
+        (
+            "atomic.store(1, Ordering::SeqCst);",
+            Some(FlowEffectKind::Persistence),
+        ),
+    ] {
+        assert_eq!(
+            FlowEffectKind::from_text(expression),
+            expected_kind,
+            "{expression}"
+        );
+    }
+}
+
 #[test]
 fn call_deletion_flow_distinguishes_return_value() {
     let probe = probe(ProbeFamily::CallDeletion, "return Ok(total);", 2);
