@@ -951,6 +951,18 @@ fn plan_stub_decision(
         // (#6298). Print the line that stub is for, and only when asking for
         // that line resolves to the same seam, so the command shown is the
         // command that produces the stub it promises (#8444).
+        // #20570: the nearest gap can be an unchanged line the tests already
+        // check (rust-hex: a changed `val(..)?` call routed to the
+        // `return Err(OddLength)` above it). A stub for it passes on the old
+        // and the new code alike, so name that instead of offering it.
+        Ok(_)
+            if resolution.at_note.is_some()
+                && resolution.grip_class == Some(SeamGripClass::StronglyGripped) =>
+        {
+            StubRouteDecision::Refused {
+                reason: checked_neighbor_reason(&file, resolution.seam_line),
+            }
+        }
         Ok(_) if resolution.at_note.is_some() => {
             let seam_line = verified_seam_line(root, config, &file, kind, &resolution, seam_index)?;
             StubRouteDecision::Stub {
@@ -965,6 +977,14 @@ fn plan_stub_decision(
         },
     };
     Some(PendingStubDecision::Known(decision))
+}
+
+/// Why `check` offers no stub when the changed line holds no stub target and
+/// the nearest one in the function is already discriminated by tests.
+fn checked_neighbor_reason(file: &str, seam_line: usize) -> String {
+    format!(
+        "the changed line has no spot a stub can target, and the nearest one in this function ({file}:{seam_line}) is one existing tests already appear to check, so a stub there would not check your change"
+    )
 }
 
 /// The line to print for a substituted `--at` resolution: the seam's own line,

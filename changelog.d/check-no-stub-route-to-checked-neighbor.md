@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` no longer prints a `Write a test for it: ripr agent stub --at ...` command that targets a different, unchanged line the tests already check. When the changed line holds no stub target, the route falls back to the nearest one in the function; on rust-hex `decode_in_slice` that was the `return Err(OddLength)` above a changed `val(..)?` call, and the stub it produced passed on the old and the new code alike. `check` now says so and prints the by-hand step instead. A nearest target that is a real gap keeps its command (#20570).

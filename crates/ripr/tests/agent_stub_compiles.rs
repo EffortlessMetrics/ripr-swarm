@@ -1148,6 +1148,63 @@ fn check_routes_a_continuation_line_finding_to_the_line_the_stub_targets() -> Re
     scratch.cleanup()
 }
 
+/// #20570 (rust-hex `decode_in_slice`): the changed `val(..)?` line holds no
+/// stub target, and the nearest one in the function is an unchanged
+/// `return Err(..)` that a test already pins. A stub for that line passes on
+/// the old and the new code alike, so `check` names it and gives the by-hand
+/// step instead of the command. With that test gone the neighbor is a real
+/// gap and the route is printed as before.
+#[test]
+fn check_prints_no_route_to_a_neighbor_line_tests_already_check() -> Result<(), String> {
+    const OWNER: &str = "#[derive(Debug, PartialEq)]\npub enum DecodeError {\n    Odd,\n    Bad(usize),\n}\n\nfn val(byte: u8, index: usize) -> Result<u8, DecodeError> {\n    if byte > 9 { Err(DecodeError::Bad(index)) } else { Ok(byte) }\n}\n\npub fn decode(data: &[u8]) -> Result<u8, DecodeError> {\n    if data.len() % 2 != 0 {\n        return Err(DecodeError::Odd);\n    }\n    let byte = val(data[0], 1)?;\n    Ok(byte)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n";
+    const PINS_NEIGHBOR: &str = "\n    #[test]\n    fn odd_length_is_refused() {\n        assert_eq!(decode(&[1]), Err(DecodeError::Odd));\n    }\n";
+    const REACHES: &str = "\n    #[test]\n    fn even_length_decodes() {\n        assert_eq!(decode(&[1, 2]), Ok(1));\n    }\n}\n";
+    for (neighbor_test, neighbor_checked) in [(PINS_NEIGHBOR, true), ("", false)] {
+        let scratch = Scratch::new()?;
+        let root = scratch.directory.clone();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"stub_neighbor\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join("src/lib.rs"),
+            format!("{OWNER}{neighbor_test}{REACHES}"),
+        )
+        .map_err(|error| error.to_string())?;
+        let diff = scratch.directory.join("neighbor.diff");
+        std::fs::write(
+            &diff,
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -15 +15 @@\n-    let byte = val(data[0], 0)?;\n+    let byte = val(data[0], 1)?;\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let stdout = check_human(&root, &diff)?;
+        assert!(
+            stdout.contains("File: ./src/lib.rs:15"),
+            "the finding is on line 15: {stdout}"
+        );
+        let args = printed_stub_args(&stdout);
+        if neighbor_checked {
+            assert_eq!(args, None, "no command for a checked neighbor: {stdout}");
+            assert!(
+                stdout.contains(
+                    "No test stub here: the changed line has no spot a stub can target, and the nearest one in this function (src/lib.rs:13) is one existing tests already appear to check, so a stub there would not check your change\nWrite this test by hand: "
+                ),
+                "the refusal names the neighbor and the by-hand step follows: {stdout}"
+            );
+        } else {
+            let args = args.ok_or_else(|| format!("an open neighbor keeps its route: {stdout}"))?;
+            assert!(
+                args.iter().any(|arg| arg == "src/lib.rs:13"),
+                "the route names the neighbor gap: {args:?}"
+            );
+            assert!(!stdout.contains("already appear to check"), "{stdout}");
+        }
+        scratch.cleanup()?;
+    }
+    Ok(())
+}
+
 /// #8444: a continuation-line return_value finding gets a direct stub route on
 /// its own line even when two return seams would make nearest-gap substitution
 /// ambiguous.
