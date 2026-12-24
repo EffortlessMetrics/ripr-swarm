@@ -461,6 +461,7 @@ interface StartRepairAction {
 export interface RiprLanguageClient {
   onNotification(method: string, handler: (params: unknown) => void): vscode.Disposable;
   sendRequest(method: string, params: unknown): Promise<unknown>;
+  sendNotification?(method: string, params: unknown): Promise<void>;
   setTrace(trace: Trace): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -944,8 +945,11 @@ export class RiprClientController {
           }
         }
       },
+      // No `configurationSection`: the library's own listener would send
+      // didChangeConfiguration to a client a restart-triggering change is
+      // about to stop, and report the failed send as an error popup.
+      // notifyConfigurationChanged() owns that notification.
       synchronize: {
-        configurationSection: 'ripr',
         fileEvents: this.runtime.createFileSystemWatcher(
           new vscode.RelativePattern(this.workspaceRoot, '**/{Cargo.toml,ripr.toml}')
         )
@@ -1039,6 +1043,9 @@ export class RiprClientController {
       this.output.appendLine('ripr server start completed but stop() ran during startup; aborting setup.');
       return;
     }
+    // A settings change that landed during start() may have missed the
+    // server's first configuration pull; ask it to pull again.
+    void this.notifyConfigurationChanged();
     await this.refreshSetupStatusFiles();
     if (this.startGeneration !== startGeneration) {
       return;
@@ -1068,6 +1075,32 @@ export class RiprClientController {
     this.resetCrashRecoveryForExplicitRestart();
     await this.stop();
     await this.start();
+  }
+
+  /**
+   * Tell the running server that `ripr.*` settings changed, so it pulls them
+   * again. Callers must not call this for a change that restarts the server:
+   * the replacement session reads the settings when it starts.
+   */
+  async notifyConfigurationChanged(): Promise<void> {
+    const client = this.client;
+    if (!client?.sendNotification || this.stoppingClient
+      || (client.state !== undefined && client.state !== State.Running)) {
+      return;
+    }
+    const resource = this.workspaceRoot ? vscode.Uri.file(this.workspaceRoot) : undefined;
+    try {
+      await client.sendNotification('workspace/didChangeConfiguration', {
+        settings: { ripr: vscode.workspace.getConfiguration(undefined, resource).get('ripr') }
+      });
+    } catch (error) {
+      // A stop or restart that overtook the send makes it moot.
+      if (this.client !== client || this.stoppingClient) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.output.appendLine(`ripr could not send the changed settings to the server: ${message}`);
+    }
   }
 
   /**

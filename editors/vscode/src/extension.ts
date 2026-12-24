@@ -44,6 +44,45 @@ export function configurationChangeRequiresRestart(
   );
 }
 
+/**
+ * The one response to a settings change: restart the server, or apply the
+ * change to the running session. Never both, so nothing is sent to a client
+ * the restart is stopping.
+ */
+export async function applyConfigurationChange(
+  affectsConfiguration: (section: string) => boolean,
+  currentController:
+    | Pick<RiprClientController,
+      'start' | 'stop' | 'initializedSettingWasUnset' | 'setTraceFromConfig' | 'notifyConfigurationChanged'>
+    | undefined,
+  output: Pick<vscode.OutputChannel, 'appendLine'>
+): Promise<void> {
+  if (
+    configurationChangeRequiresRestart(
+      affectsConfiguration,
+      () => currentController?.initializedSettingWasUnset() === true
+    )
+  ) {
+    try {
+      await restartServerOnce(currentController);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      output.appendLine(`ripr server restart after configuration change failed: ${message}`);
+    }
+    return;
+  }
+  if (affectsConfiguration('ripr.trace')) {
+    // Trace applies live (#2082): a full restart would drop every
+    // published diagnostic and force a full re-analysis. When a
+    // restart-triggering key changed in the same event, the restart
+    // above already applied the new trace level at start().
+    currentController?.setTraceFromConfig();
+  }
+  if (affectsConfiguration('ripr')) {
+    await currentController?.notifyConfigurationChanged();
+  }
+}
+
 let lifecycleCoordinator = new ExtensionLifecycleCoordinator();
 
 /** Test-only reset for suites that exercise activation-scoped helpers with
@@ -416,27 +455,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       { providedCodeActionKinds: WithheldFindingsCodeActionProvider.providedCodeActionKinds }
     ),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
-      if (
-        configurationChangeRequiresRestart(
-          (section) => event.affectsConfiguration(section),
-          () => controller?.initializedSettingWasUnset() === true
-        )
-      ) {
-        try {
-          await restartServerOnce(controller);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          output.appendLine(`ripr server restart after configuration change failed: ${message}`);
-        }
-        return;
-      }
-      if (event.affectsConfiguration('ripr.trace')) {
-        // Trace applies live (#2082): a full restart would drop every
-        // published diagnostic and force a full re-analysis. When a
-        // restart-triggering key changed in the same event, the restart
-        // above already applied the new trace level at start().
-        controller?.setTraceFromConfig();
-      }
+      await applyConfigurationChange(
+        (section) => event.affectsConfiguration(section),
+        controller,
+        output
+      );
     })
   );
 

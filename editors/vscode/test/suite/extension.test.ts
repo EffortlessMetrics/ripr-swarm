@@ -15,7 +15,11 @@ import {
   validatedAgentLoopCommand
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
-import { configurationChangeRequiresRestart } from '../../src/extension';
+import {
+  applyConfigurationChange,
+  configurationChangeRequiresRestart,
+  resetLifecycleCoordinatorForTests
+} from '../../src/extension';
 import {
   SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
@@ -461,6 +465,50 @@ suite('Extension Smoke', () => {
       unset.seamDiagnostics = undefined;
       assert.strictEqual(context.controller.initializedSettingWasUnset(), false);
     });
+  });
+
+  test('a restart setting sends the stopping client no configuration notification', async () => {
+    resetLifecycleCoordinatorForTests();
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      // The library's own `ripr` listener races the restart and reports the
+      // failed send as an error popup; the controller sends it instead.
+      const options = context.clientOptions() as { synchronize?: { configurationSection?: unknown } };
+      assert.strictEqual(options.synchronize?.configurationSection, undefined);
+
+      const change = async (changed: string) => {
+        context.client.lifecycle.length = 0;
+        await applyConfigurationChange(
+          (section) => changed === section || changed.startsWith(`${section}.`),
+          context.controller,
+          { appendLine: (line) => context.outputLines.push(line) }
+        );
+        return context.client.lifecycle;
+      };
+      for (const setting of [
+        'ripr.enabled',
+        'ripr.server.path',
+        'ripr.server.args',
+        'ripr.check.mode',
+        'ripr.baseRef'
+      ]) {
+        // One restart, and the notification only to the session it started.
+        assert.deepStrictEqual(
+          await change(setting),
+          ['stop', 'start', 'workspace/didChangeConfiguration'],
+          setting
+        );
+      }
+      // Live settings reach the running server without a restart.
+      for (const setting of ['ripr.diagnosticProfile', 'ripr.trace']) {
+        assert.deepStrictEqual(await change(setting), ['workspace/didChangeConfiguration'], setting);
+      }
+      assert.deepStrictEqual(await change('editor.fontSize'), []);
+    } finally {
+      await context.dispose();
+      resetLifecycleCoordinatorForTests();
+    }
   });
 
   test('restarts for a removed session setting but not for a changed one', () => {
@@ -7552,6 +7600,8 @@ class FakeLanguageClient {
   readonly requests: Array<{ method: string; params: unknown }> = [];
   receivedInitializationOptions?: Record<string, unknown>;
   startCalls = 0;
+  /** Stop, start and outbound notification calls, in order. */
+  readonly lifecycle: string[] = [];
   private readonly notificationHandlers = new Map<string, Array<(params: unknown) => void>>();
 
   constructor(private readonly options: ControllerTestOptions) {}
@@ -7580,9 +7630,14 @@ class FakeLanguageClient {
     }
   }
 
+  async sendNotification(method: string): Promise<void> {
+    this.lifecycle.push(method);
+  }
+
   setTrace(): void {}
 
   async start(): Promise<void> {
+    this.lifecycle.push('start');
     this.startCalls += 1;
     if (this.options.startupError) {
       throw this.options.startupError;
@@ -7590,6 +7645,7 @@ class FakeLanguageClient {
   }
 
   async stop(): Promise<void> {
+    this.lifecycle.push('stop');
     if (this.options.beforeClientStop) {
       await this.options.beforeClientStop();
     }
