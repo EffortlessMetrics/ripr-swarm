@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::super::admission::TypeScriptAssertionAdmission;
 use super::super::types::{TypeScriptImport, TypeScriptMethodKind};
 use super::*;
@@ -18,6 +19,7 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         mocks_in_file: Default::default(),
         imports_in_file: imports.into(),
         unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
@@ -26,6 +28,8 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -59,10 +63,11 @@ fn owner(name: &str) -> TypeScriptOwner {
         params: Vec::new(),
         method_kind: TypeScriptMethodKind::Ordinary,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,

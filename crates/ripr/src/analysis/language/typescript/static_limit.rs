@@ -19,6 +19,8 @@
 
 use super::*;
 
+mod omitted_assertion;
+
 /// A named TypeScript limitation derived from a real detected TypeScript construct.
 ///
 /// Each limitation carries the taxonomy `name` (the `typescript_limitation: <name>`
@@ -114,6 +116,29 @@ pub(crate) fn conditional_assertion_credit_limitation(
     }
 }
 
+/// Build the `typescript_conditional_assertion_withheld` named limitation from
+/// one site whose assertions the collector withheld (#17987): an `if`,
+/// early `return` or `switch` on the process environment, or a loop over an
+/// empty array literal (`environment_gate`).
+///
+/// Fail-closed: the assertions earn no credit, so a finding that consults the
+/// test can read `weakly_exposed` where an unconditional assertion would have
+/// been credited. Nothing is promoted by it.
+pub(crate) fn conditional_assertion_withheld_limitation(
+    gap: &TypeScriptConditionalCreditGap,
+) -> TypeScriptNamedLimitation {
+    TypeScriptNamedLimitation {
+        name: "typescript_conditional_assertion_withheld",
+        sample_source: format!("{}:{}", normalized_path(&gap.file), gap.sample_line),
+        why_not_actionable: format!(
+            "the recognized test file `{}` holds an assertion under `{condition}`, which depends on the process environment or never runs; static analysis cannot tell that the assertion executes, so it earns no credit",
+            normalized_path(&gap.file),
+            condition = gap.condition,
+        ),
+        repair_route: "analysis/typescript-conditional-assertion-credit",
+    }
+}
+
 /// Build the `typescript_conditional_registration` named limitation from one
 /// test registered under an unevaluated `if` condition (#10438).
 ///
@@ -132,13 +157,26 @@ fn conditional_registration_named(
     line: usize,
     condition: &str,
 ) -> TypeScriptNamedLimitation {
+    if condition.contains(super::focused_registration::FOCUSED_ELSEWHERE) {
+        return TypeScriptNamedLimitation {
+            name: "typescript_conditional_registration",
+            sample_source: format!("{}:{}", normalized_path(file), line),
+            why_not_actionable: format!(
+                "the recognized test file `{}` holds a focused `.only` registration, so the runner skips the file's other tests; a skipped test is indexed for reach but its assertions earn no credit",
+                normalized_path(file),
+            ),
+            repair_route: "analysis/typescript-conditional-registration",
+        };
+    }
     TypeScriptNamedLimitation {
         name: "typescript_conditional_registration",
         sample_source: format!("{}:{}", normalized_path(file), line),
-        why_not_actionable: format!(
+        // #17986: a file the `node --test` script leaves out has its own text.
+        why_not_actionable: super::node_test_selection::why_not_actionable(file, condition)
+            .unwrap_or_else(|| format!(
             "the recognized test file `{}` registers a test under the unevaluated condition or loop `{condition}` (e.g. a platform or environment guard, or a loop over data static analysis cannot enumerate); static analysis cannot tell whether, or how many times, that registration runs, so the test is indexed for reach but its assertions earn no credit",
             normalized_path(file),
-        ),
+        )),
         repair_route: "analysis/typescript-conditional-registration",
     }
 }
@@ -152,13 +190,21 @@ fn conditional_registration_named(
 /// language-agnostic and do not have a TS-specific named limitation in the
 /// PR 4 taxonomy.
 ///
-/// `file` and `line` are the changed source location used as the `sample_source`.
+/// `file` and `line` are the changed source location used as the fallback
+/// `sample_source` when no mock call site is recorded.
 pub(crate) fn named_limitation_for_static_limit(
     limit: &TypeScriptStaticLimit,
     file: &Path,
     line: usize,
+    kept_mock_paths: &[String],
+    related_candidates: &[TypeScriptRelatedCandidate<'_>],
 ) -> Option<TypeScriptNamedLimitation> {
-    let sample_source = format!("{}:{}", normalized_path(file), line);
+    let sample_source = match limit.kind {
+        StaticLimitKind::MockedModule => {
+            mocked_module_limitation_sample_source(kept_mock_paths, related_candidates, file, line)
+        }
+        _ => format!("{}:{}", normalized_path(file), line),
+    };
     match limit.kind {
         StaticLimitKind::MockedModule => Some(TypeScriptNamedLimitation {
             name: "typescript_mock_only_observer",
@@ -174,6 +220,43 @@ pub(crate) fn named_limitation_for_static_limit(
         }),
         _ => None,
     }
+}
+
+/// Sample location for a kept `mocked_module` limit: the declaring mock call
+/// (`file:line` at the `vi.mock` / `jest.mock` site), not the changed line.
+/// When several kept mocks apply, pick the first by `(file, line)`. When no
+/// mock call site is known, fall back to the changed line.
+pub(crate) fn mocked_module_limitation_sample_source(
+    kept_mock_paths: &[String],
+    related_candidates: &[TypeScriptRelatedCandidate<'_>],
+    fallback_file: &Path,
+    fallback_line: usize,
+) -> String {
+    if kept_mock_paths.is_empty() {
+        return format!("{}:{}", normalized_path(fallback_file), fallback_line);
+    }
+    let kept: std::collections::BTreeSet<&str> =
+        kept_mock_paths.iter().map(String::as_str).collect();
+    let mut sites: Vec<(String, usize)> = Vec::new();
+    for candidate in related_candidates {
+        for mock in &candidate.test.mocks_in_file {
+            if !kept.contains(mock.specifier.as_str()) || mock.line == 0 {
+                continue;
+            }
+            let file = if mock.file.as_os_str().is_empty() {
+                normalized_path(&candidate.test.file)
+            } else {
+                normalized_path(&mock.file)
+            };
+            sites.push((file, mock.line));
+        }
+    }
+    sites.sort();
+    sites.dedup();
+    sites
+        .first()
+        .map(|(file, line)| format!("{file}:{line}"))
+        .unwrap_or_else(|| format!("{}:{}", normalized_path(fallback_file), fallback_line))
 }
 
 /// Build the `typescript_owner_extraction_partial` named limitation from one
@@ -199,6 +282,15 @@ pub(crate) fn owner_extraction_partial_limitation(
         ),
         repair_route: "analysis/typescript-owner-extraction-shapes",
     }
+}
+
+/// The recovery line for a changed line inside an owner shape the extractor
+/// does not index (#17565). No static finding exists for that line, so the
+/// action the user can take now is to run the tests that cover it.
+pub(crate) fn owner_extraction_partial_recovery(shape: &str) -> String {
+    format!(
+        "ripr cannot trace into this {shape}, so the changed line has no static finding. Run the tests that cover it to check the change."
+    )
 }
 
 /// Collect `typescript_relative_import_unresolved` limitations from tests
@@ -328,15 +420,8 @@ fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path
         && let Some((stem, ext)) = name.rsplit_once('.')
         && !stem.is_empty()
     {
-        let rewrite_targets: &[&str] = match ext {
-            "js" => &["ts", "tsx"],
-            "jsx" => &["tsx"],
-            "mjs" => &["mts"],
-            "cjs" => &["cts"],
-            _ => &[],
-        };
         let parent = base.parent().unwrap_or(Path::new(""));
-        for target in rewrite_targets {
+        for target in typescript_rewrite_targets(ext) {
             candidates.push(parent.join(format!("{stem}.{target}")));
         }
     }
@@ -474,6 +559,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
     owner_was_credited: impl Fn(&TypeScriptTest) -> bool,
     alias_map: Option<&TsAliasMap>,
     alias_unavailable: Option<&TsAliasMapLoadGap>,
+    workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
     for test in all_tests {
         if owner_was_credited(test) {
@@ -483,6 +569,12 @@ pub(crate) fn alias_gap_for_unresolved_import(
         for import in &test.imports_in_file {
             // Only non-relative specifiers are candidates for alias gap.
             if is_relative_specifier(&import.source) {
+                continue;
+            }
+            // Runner imports are never workspace path aliases to a production owner
+            // (#16971; token coincidence such as `describe` from `vitest` vs a method
+            // named `describe` is not owner-plausible).
+            if super::admission::is_runner_module_source(&import.source) {
                 continue;
             }
             // Name-matched: the imported symbol must match the owner's name.
@@ -545,6 +637,21 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     None => alias_map.and_then(|map| map.workspace_package_dir_for(&import.source)),
                 }
             };
+            // A tsconfig/import map that resolves the specifier to a concrete workspace
+            // module (including a same-named decoy) is not an unresolved alias gap.
+            if package_dir.is_none() {
+                match super::related_tests::import_source_resolution(
+                    &test.file,
+                    &import.source,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ) {
+                    super::related_tests::ImportSourceResolution::OwnerModule
+                    | super::related_tests::ImportSourceResolution::OtherModule => continue,
+                    super::related_tests::ImportSourceResolution::Unresolved => {}
+                }
+            }
             let tsconfig_map = nested_map.or_else(|| alias_map.filter(|map| map.has_tsconfig()));
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
                 _ if nested_unavailable => (
@@ -637,12 +744,12 @@ impl TsAliasGapDisclosure {
         )
     }
 
-    /// No-reach next step: the typed recovery first, then the ordinary
-    /// add-a-test route for the case where the import is not the owner.
-    pub(crate) fn no_static_path_recommendation(&self) -> String {
+    /// Preview advisory when the unresolved import caps the verdict at
+    /// `static_unknown` (#16971).
+    pub(crate) fn static_unknown_recommendation(&self) -> String {
         format!(
-            "TypeScript preview advisory: test `{}` imports `{}` through `{}`, which ripr did not resolve; {}. If that import does not target the changed owner, add a test that calls the owner and asserts the changed behavior with `toBe` / `toEqual`.",
-            self.test_name, self.imported, self.specifier, self.recovery_hint
+            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which ripr did not resolve because {}; {}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
+            self.test_name, self.imported, self.specifier, self.cause, self.recovery_hint
         )
     }
 }
@@ -650,7 +757,7 @@ impl TsAliasGapDisclosure {
 /// Collect `typescript_spy_fabricated_observer` limitations from tests that
 /// spy on the owner and fabricate its return value (#4103 shape 4).
 ///
-/// Real producer: `related_tests::test_spies_owner_with_fabrication_for_owner` detects
+/// Real producer: `related_tests::test_fabricates_owner_spy` detects
 /// `vi.spyOn(module, 'ownerName')` / `jest.spyOn(...)` combined with a
 /// `.mockReturnValue(...)`/`.mockImplementation(...)` family call in the same
 /// test body. Assertions on the spied name observe the fabricated value, not
@@ -663,14 +770,14 @@ impl TsAliasGapDisclosure {
 pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     owner: &TypeScriptOwner,
     candidates: &[&TypeScriptTest],
+    reexport_index: &ReExportIndex,
 ) -> Vec<TypeScriptNamedLimitation> {
     let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
     // #10028: spy fabrication names the owner in the test body (the
     // fabricated-call string literal or a default-import binding), so the
     // indexed candidates are a sound superset of potential producers.
     for &test in candidates {
-        if test_spies_owner_with_fabrication_for_owner(test, &owner.name, owner.exported_as_default)
-        {
+        if test_fabricates_owner_spy(test, owner, reexport_index) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -688,8 +795,11 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         if !matches!(
             owner.owner_kind,
             OwnerKind::Method | OwnerKind::ClassMethod | OwnerKind::ModuleFunction
-        ) && super::function_replacement::owner_function_replaced_in_file(test, owner)
-        {
+        ) && super::function_replacement::owner_function_replaced_in_file(
+            test,
+            owner,
+            reexport_index,
+        ) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -801,6 +911,7 @@ pub(crate) fn named_limitations_for_oracle_candidates(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     probe_family: &ProbeFamily,
+    argument_witnesses: &[bool],
 ) -> Vec<TypeScriptNamedLimitation> {
     // Only consider oracle-eligible candidates (direct call, imported call, etc.)
     // Heuristic-only (name/proximity) links are not oracle-eligible and cannot
@@ -815,7 +926,11 @@ pub(crate) fn named_limitations_for_oracle_candidates(
 
     let mut saw_conditional_registration = false;
 
-    for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
+    for (index, candidate) in candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.relation.uses_oracle())
+    {
         // #10438: a registration under an unevaluated `if` reaches the owner
         // but earns no credit; its emptied assertion list is not a helper-
         // gated or unresolved oracle, so name the real cause instead.
@@ -833,7 +948,14 @@ pub(crate) fn named_limitations_for_oracle_candidates(
             }
             continue;
         }
-        if !saw_oracle_helper_gated
+        if candidate.test.assertions.is_empty()
+            && let Some(gap) = omitted_assertion::limitation(owner, candidate.test)
+        {
+            saw_custom_matcher |= gap.name == "typescript_custom_matcher_unresolved";
+            if !limitations.iter().any(|existing| existing.name == gap.name) {
+                limitations.push(gap);
+            }
+        } else if !saw_oracle_helper_gated
             && candidate.test.assertions.is_empty()
             && let Some((helper_name, helper_line)) =
                 oracle_helper_gated_call(owner, candidate.test)
@@ -933,6 +1055,7 @@ pub(crate) fn named_limitations_for_oracle_candidates(
             // condition scopes the dynamic-assertion limitation only; the
             // table-case limitation below keeps its original rule.
             if assertion.has_dynamic_matcher_arg
+                && argument_witnesses.get(index) != Some(&true)
                 && assertion.expected_object_const.is_none()
                 && !saw_dynamic_assertion
             {
@@ -1323,7 +1446,7 @@ impl MockedChangedCallee {
 pub(crate) fn changed_line_callee_mocked_by_every_file(
     line_text: &str,
     owner: &TypeScriptOwner,
-    test_files: &[&TypeScriptTest],
+    test_files: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<MockedChangedCallee> {
@@ -1340,17 +1463,23 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
     // callees, each file still runs the others for real.
     callees.iter().find_map(|import| {
         let mut first: Option<MockedChangedCallee> = None;
-        for test in test_files {
-            let mock = test.mocks_in_file.iter().find(|mock| {
-                mock_names_import_module(
-                    mock,
-                    &test.file,
-                    import,
-                    &owner.file,
-                    alias_map,
-                    workspace_root,
-                )
-            })?;
+        for candidate in test_files {
+            let test = candidate.test;
+            let (_, mock) = test
+                .mocks_in_file
+                .iter()
+                .enumerate()
+                .find(|(index, mock)| {
+                    mock_names_import_module(
+                        mock.specifier(),
+                        &test.file,
+                        import,
+                        &owner.file,
+                        alias_map,
+                        workspace_root,
+                        *index < candidate.local_mock_count,
+                    )
+                })?;
             if first.is_none() {
                 first = Some(MockedChangedCallee {
                     symbol: if import.namespace {
@@ -1359,7 +1488,7 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
                         import.local.clone()
                     },
                     source: import.source.clone(),
-                    mock: mock.clone(),
+                    mock: mock.specifier().to_string(),
                     test_file: test.file.clone(),
                 });
             }
@@ -1371,9 +1500,11 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
 /// `true` when the mock specifier `mock` (written in `test_file`) may name
 /// the module `import` (written in `owner_file`) loads. Fail-closed: an
 /// unreadable specifier matches; an unresolved non-relative specifier
-/// matches a resolved import whose last path segment it ends with, or an
-/// unresolved import with the same text; a root-relative specifier matches
-/// any whole-segment suffix (the runner's root is not modelled).
+/// in a test file (`file_local`) matches a resolved import whose last path
+/// segment it ends with, while one inherited from runner setup needs a
+/// resolved path or the same import text; an unresolved import matches the
+/// same text; a root-relative specifier matches any whole-segment suffix (the
+/// runner's root is not modelled).
 pub(crate) fn mock_names_import_module(
     mock: &str,
     test_file: &Path,
@@ -1381,6 +1512,7 @@ pub(crate) fn mock_names_import_module(
     owner_file: &Path,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    file_local: bool,
 ) -> bool {
     if mock == UNRESOLVED_MOCK_SPECIFIER {
         return true;
@@ -1401,7 +1533,9 @@ pub(crate) fn mock_names_import_module(
                 || imported
                     .strip_suffix("/index")
                     .is_some_and(|module| root_relative_mock_names_module(mock, module))
-                || (!mock.starts_with('/') && unresolved_specifier_tail_matches(mock, &imported))
+                // A setup-file package affects every test. With no alias resolution,
+                // a matching basename alone cannot identify it as a relative module.
+                || (file_local && !mock.starts_with('/') && unresolved_specifier_tail_matches(mock, &imported))
         }
         (None, None) => specifier_text(mock) == specifier_text(&import.source),
         // A relative mock path names a workspace file; an unresolved
@@ -1413,7 +1547,7 @@ pub(crate) fn mock_names_import_module(
 /// `true` when the last path segment of an unresolved non-relative
 /// specifier (`@/fees`, `~lib/fees.js`) names the resolved module's file or
 /// directory (`src/fees`, `src/fees/index`).
-fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
+pub(crate) fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
     let text = specifier_text(mock);
     let Some(tail) = text.rsplit('/').find(|segment| !segment.is_empty()) else {
         return false;
