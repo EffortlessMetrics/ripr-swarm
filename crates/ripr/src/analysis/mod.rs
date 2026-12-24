@@ -281,6 +281,15 @@ pub(crate) fn workspace_preview_language_files(
     workspace::discover_preview_language_files(root)
 }
 
+/// Budgeted [`workspace_preview_language_files`] that also skips virtualenv
+/// and tool-cache directories.
+pub(crate) fn workspace_preview_language_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> Vec<(language::LanguageId, PathBuf)> {
+    workspace::discover_preview_language_files_bounded(root, max_entries)
+}
+
 /// Source files in languages no ripr adapter reads, counted per language
 /// name in stable name order; see `workspace::discover_unanalyzed_source_files_bounded`.
 pub(crate) fn workspace_unanalyzed_source_languages(root: &Path) -> Vec<(&'static str, usize)> {

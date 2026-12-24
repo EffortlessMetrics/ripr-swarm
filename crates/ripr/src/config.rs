@@ -892,12 +892,19 @@ pub(crate) fn generated_init_config_for_root(root: &Path) -> String {
 /// The `[languages] enabled` list `ripr init` writes for `root`: the detected
 /// preview languages, with `rust` first only when Rust is detected (the same
 /// authority the `ripr check` enable hint uses,
-/// [`crate::domain::enablement_tip_keeps_rust`]). Nothing detected keeps the
-/// built-in `["rust"]`.
+/// [`crate::domain::enablement_tip_keeps_rust`]). When nothing is detected in a
+/// repository with no Rust, the preview languages whose source is present are
+/// listed instead ([`init_census_preview_languages`]); otherwise the built-in
+/// `["rust"]` stays.
 pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
     let detected = init_detected_preview_languages(root);
     if detected.is_empty() {
-        return vec![LanguageId::Rust];
+        let present = init_census_preview_languages(root);
+        return if present.is_empty() {
+            vec![LanguageId::Rust]
+        } else {
+            present
+        };
     }
     if crate::domain::enablement_tip_keeps_rust(root) {
         let mut enabled = vec![LanguageId::Rust];
@@ -906,6 +913,66 @@ pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
     } else {
         detected
     }
+}
+
+/// Directory entries the [`init_census_preview_languages`] walk may visit.
+const INIT_CENSUS_ENTRY_CAP: usize = 50_000;
+
+/// Preview languages whose source a Rust-free repository holds in a layout the
+/// project markers miss (#20301), such as `mypkg/price.py` with no
+/// `pyproject.toml`. Empty when the repository has Rust, so a stray script
+/// beside a crate enables nothing. Hidden, `docs`, dependency and build-output
+/// directories, generated files, declarations and tooling or build scripts do
+/// not count.
+fn init_census_preview_languages(root: &Path) -> Vec<LanguageId> {
+    // A recognized Python project keeps the marker reading, so a build without
+    // `lang-python` does not enable TypeScript for its static assets.
+    if crate::domain::enablement_tip_keeps_rust(root) || detect_python_project(root) {
+        return Vec::new();
+    }
+    let mut python = false;
+    let mut typescript = false;
+    for (language, path) in
+        crate::analysis::workspace_preview_language_files_bounded(root, INIT_CENSUS_ENTRY_CAP)
+    {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let dirs = || {
+            path.parent()
+                .into_iter()
+                .flat_map(Path::components)
+                .filter_map(|component| component.as_os_str().to_str())
+        };
+        if dirs().any(|dir| dir.starts_with('.') || dir == "docs") {
+            continue;
+        }
+        match language {
+            LanguageId::Python => {
+                python |= is_detectable_python_source_name(name)
+                    && !dirs().any(is_python_excluded_dir_everywhere);
+            }
+            LanguageId::TypeScript | LanguageId::JavaScript => {
+                typescript |= is_detectable_package_source_name(name)
+                    && !is_typescript_non_product_path(&path)
+                    && !dirs().any(is_typescript_excluded_dir_everywhere);
+            }
+            LanguageId::Rust | LanguageId::Perl => {}
+        }
+    }
+    let mut present = Vec::new();
+    if python && LanguageId::Python.is_available() {
+        present.push(LanguageId::Python);
+    }
+    if typescript && LanguageId::TypeScript.is_available() {
+        present.push(LanguageId::TypeScript);
+    }
+    // Last, because this walk is only worth paying for when it can change the
+    // answer: it sees Rust below the depth the shallow markers read.
+    if !present.is_empty() && crate::analysis::workspace_has_rust_source(root) {
+        present.clear();
+    }
+    present
 }
 
 pub(crate) fn config_fingerprint(source_text: &str) -> String {
