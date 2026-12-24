@@ -45,7 +45,7 @@ Evidence
   - observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)
   - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `raises TypeError matching "File should be opened in binary mode"`
   - local flow reaches error variant: raise TypeError("File should be opened in binary mode") from None (line 6)
-  - related test tests/test_loader.py:8 test_load uses no oracle
+  - related test tests/test_loader.py:8 test_load uses exact value oracle, not graded against this probe: self.assertEqual(load(BytesIO(b"x=1")), "x=1"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/test_loader.py:11 test_incorrect_load uses weak broad error oracle: self.assertRaises(TypeError); misses: assertion too weak to tell the old behavior from the new
 
 Weakness

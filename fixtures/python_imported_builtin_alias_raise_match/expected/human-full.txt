@@ -45,7 +45,7 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
   - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches error variant: raise InvalidVersion("invalid version") (line 7)
-  - related test tests/test_version.py:12 test_parses_digits uses no oracle
+  - related test tests/test_version.py:12 test_parses_digits uses exact value oracle, not graded against this probe: assert parse_release("1.2") == (1, 2); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/test_version.py:7 test_rejects_letters uses strong exact error variant oracle: pytest.raises(InvalidVersion, match="invalid version"); misses: no assertion pins `pytest.raises(InvalidVersion) on a class distinct from ValueError`
 
 Weakness
