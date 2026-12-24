@@ -1170,6 +1170,7 @@ fn an_array_length_counts_elements_and_not_commas() {
         ("['a\\',b', 'c', 2]", false, true),
         ("[`${`a,b`}`, 2]", true, false),
         ("[<T,>(x: T) => x, 1]", true, false),
+        ("[await ready, new Set<string>(), 'a\\n']", false, true),
         ("[...a, /,/]", false, false),
         ("[/,/, , 2]", false, false),
         ("[/,/, 1", false, false),
@@ -1192,6 +1193,7 @@ fn an_array_length_counts_elements_and_not_commas() {
     for (file, argument, then_arm, else_arm) in [
         ("f.test.ts", "[make<a, b>(c), 1]", true, false),
         ("f.test.js", "[make<a, b>(c), 1]", false, true),
+        ("f.test.cjs", "[await /a,b/g, 1]", true, false),
         ("f.test.tsx", "[<li>a, b</li>, <br />]", true, false),
         ("f.test.ts", "[<li>a, b</li>, <br />]", false, false),
     ] {
@@ -1212,9 +1214,8 @@ fn an_array_length_counts_elements_and_not_commas() {
 fn a_template_literal_holding_a_carriage_return_is_not_read() {
     assert_eq!(parse_literal("`a\nb`"), Some(Lit::Str("a\nb".to_string())));
     assert_eq!(parse_literal("`a\r\nb`"), None);
-    // `a\nb` has length 3, so `x.length > 3` is closed; the CRLF spelling
-    // counted 4 and read the arm as entered either way, but must not
-    // exclude the arm that needs the guard false.
+    // `a\nb` has length 3, so `x.length > 3` is closed; counting the
+    // CRLF spelling as 4 would wrongly close the `else` arm instead.
     let source = "function f(x) {\n  if (x.length > 3) {\n    a();\n  } else {\n    b();\n  }\n}\n";
     assert!(excludes_plain(source, 3, "a();", &["`a\nb`"]));
     assert!(!excludes_plain(source, 5, "b();", &["`a\nb`"]));

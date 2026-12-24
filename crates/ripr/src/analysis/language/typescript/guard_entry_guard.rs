@@ -2025,7 +2025,9 @@ fn commas_separate_elements(inner: &str) -> bool {
 /// literal.
 fn parsed_array_length(file: &Path, argument: &str) -> Option<usize> {
     parse_on_worker(file, argument, |file, source, allocator| {
-        let expression = Parser::new(allocator, source, source_type_for(file))
+        // An `await` element is an expression only in a module's grammar.
+        let source_type = source_type_for(file).with_module(true);
+        let expression = Parser::new(allocator, source, source_type)
             .parse_expression()
             .ok()?;
         let Expression::ArrayExpression(array) = expression else {
