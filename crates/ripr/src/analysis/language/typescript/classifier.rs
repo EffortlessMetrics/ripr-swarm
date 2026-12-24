@@ -1892,13 +1892,15 @@ fn ts_effect_observed_may_reach_changed_statement(
         && let Some((receiver, method)) = ts_spied_method_of_local(test, &root)
         && ts_identifier_occurrences(&test.body_text, receiver.split('.').next().unwrap_or("")) == 1
     {
-        let source =
-            workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+        let source = workspace_root
+            .and_then(|root| super::read_source_text(&root.join(&owner.file)))
+            .map(super::bounded_read::normalize_crlf);
         // The test file's hooks, helpers and module statements must not be
         // able to forward a sibling method to the spied one.
         let receiver_root = receiver.split('.').next().unwrap_or("");
         let test_file_is_quiet = workspace_root
-            .and_then(|root| std::fs::read_to_string(root.join(&test.file)).ok())
+            .and_then(|root| super::read_source_text(&root.join(&test.file)))
+            .map(super::bounded_read::normalize_crlf)
             .is_some_and(|text| {
                 effect_target::receiver_is_only_spied_in_test_file(&text, receiver_root, &root)
                     && super::spy_test_file_names::file_names_are_known(
@@ -1971,8 +1973,9 @@ fn ts_effect_observed_may_reach_changed_statement(
             None => effect_target::ObservedRoot::Opaque,
         }
     };
-    let source =
-        workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    let source = workspace_root
+        .and_then(|root| super::read_source_text(&root.join(&owner.file)))
+        .map(super::bounded_read::normalize_crlf);
     effect_target::observed_may_reach_changed_statement(
         observed,
         binding,
@@ -14788,7 +14791,8 @@ fn ts_passed_closure(
         return None;
     }
     let owner = context.owner;
-    let source = std::fs::read_to_string(root.join(&owner.file)).ok()?;
+    let source =
+        super::bounded_read::normalize_crlf(super::read_source_text(&root.join(&owner.file))?);
     super::passed_closure_guard::changed_line_in_passed_closure(
         &owner.file,
         &source,

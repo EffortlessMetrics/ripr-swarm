@@ -89,6 +89,7 @@ fixtures/python_empty_sink_module_comparison/input/pyproject.toml|fixture_input|
 fixtures/python_operator_method_helper_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python operator-method helper-reach honesty control needs a dependency-free project marker as analyzed input (#17472).
 fixtures/python_empty_sink_observed_short_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python genuine short-function observation control needs the original project marker as analyzed input (#7526).
 fixtures/python_empty_sink_unrelated_short_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python unrelated short-function oracle honesty control needs the original project marker as analyzed input (#7526).
+fixtures/python_environment_membership_member_no_credit/input/pyproject.toml|fixture_input|analysis-fixtures|Python environment membership honesty case needs a dependency-free project marker as analyzed input (#17643).
 fixtures/python_property_membership_getter/input/pyproject.toml|fixture_input|analysis-fixtures|Python property-getter membership fixture needs a dependency-free project marker as analyzed input (#15490).
 fixtures/python_src_layout_repair_gap/input/pyproject.toml|fixture_input|analysis-fixtures|Python src-layout repair-routing fixture needs a project marker as analyzed input.
 fixtures/python_class_export_constant_boundary/input/svc/a/pyproject.toml|fixture_input|analysis-fixtures|Python class-export constant honesty witness needs a dependency-free nested project marker as analyzed input (#14035).
