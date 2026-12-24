@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::PythonFramework;
-use super::super::bool_oracle::mark_repair_blocked_by_runtime_rewrite;
+use super::super::bool_oracle::{closure_fact_reads, mark_repair_blocked_by_runtime_rewrite};
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::{
     PythonRelatedCandidate, PythonRelationKind, python_repair_placement,
@@ -524,6 +524,96 @@ fn runtime_rewrite_placement(sources: &BTreeMap<PathBuf, &str>) -> Result<Option
         None,
     )
     .map(|placement| placement.suggested_test_name))
+}
+
+/// `class.method` of every owner in `pkg/mod.py` the scan marks.
+fn runtime_rewrite_blocked(sources: &BTreeMap<PathBuf, &str>) -> Result<Vec<String>, String> {
+    let mut owners = extract_owners(
+        Path::new("pkg/mod.py"),
+        sources.get(Path::new("pkg/mod.py")).ok_or("owner source")?,
+    );
+    mark_repair_blocked_by_runtime_rewrite(&mut owners, &|path| sources.get(path).copied());
+    Ok(owners
+        .iter()
+        .filter(|owner| owner.class_facts.repair_blocked_by_runtime_rewrite)
+        .map(|owner| format!("{}.{}", owner.class_path, owner.name))
+        .collect())
+}
+
+const TWO_CLASSES: &str = concat!(
+    "class C:",
+    "\n    def f(self):\n        return 1\n    def g(self):\n        return 2\n",
+    "class D:",
+    "\n    def f(self):\n        return 3\n",
+);
+
+#[test]
+fn runtime_rewrite_blocks_only_the_written_method_of_the_written_class() -> Result<(), String> {
+    // #20335: one closure answers every class and method of the owner file,
+    // so each answer must still be about its own class and method name.
+    let mut sources = BTreeMap::from([
+        (PathBuf::from("pkg/mod.py"), TWO_CLASSES),
+        (PathBuf::from("pkg/__init__.py"), "from . import sib\n"),
+        (
+            PathBuf::from("pkg/sib.py"),
+            "from pkg.mod import C as K\nK.g = lambda self: 0\n",
+        ),
+    ]);
+    assert_eq!(runtime_rewrite_blocked(&sources)?, ["C.g"]);
+    // A dunder write on the class blocks each of its methods, not the
+    // other class's.
+    sources.insert(
+        PathBuf::from("pkg/sib.py"),
+        "from pkg.mod import C as K\nK.__getattribute__ = None\n",
+    );
+    assert_eq!(runtime_rewrite_blocked(&sources)?, ["C.f", "C.g"]);
+    // `setattr` beside an import of one class blocks that class only.
+    sources.insert(
+        PathBuf::from("pkg/sib.py"),
+        "from pkg.mod import D\nsetattr(D, chr(102), None)\n",
+    );
+    assert_eq!(runtime_rewrite_blocked(&sources)?, ["D.f"]);
+    // The owner file's own writes are not this scan's to read.
+    sources.insert(PathBuf::from("pkg/sib.py"), "x = 1\n");
+    sources.insert(
+        PathBuf::from("pkg/mod.py"),
+        concat!(
+            "class C:",
+            "\n    def f(self):\n        return 1\n",
+            "C.f = None\n"
+        ),
+    );
+    assert_eq!(runtime_rewrite_blocked(&sources)?, [""; 0]);
+    Ok(())
+}
+
+#[test]
+fn runtime_rewrite_reads_each_closure_file_once_for_every_class() -> Result<(), String> {
+    // #20335: the scan covers every method owner of the workspace. Reading a
+    // closure once per class held one parsed copy of up to 256 files per
+    // class and exhausted memory on a real repository.
+    let mut module = String::new();
+    for index in 0..40 {
+        module.push_str(&format!(
+            "class C{index}:\n    def f(self):\n        return {index}\n"
+        ));
+    }
+    let sources = BTreeMap::from([
+        (PathBuf::from("pkg/mod.py"), module.as_str()),
+        (
+            PathBuf::from("pkg/__init__.py"),
+            "from . import sib, other\n",
+        ),
+        (
+            PathBuf::from("pkg/sib.py"),
+            "from pkg.mod import C7\nC7.f = lambda self: 99\n",
+        ),
+        (PathBuf::from("pkg/other.py"), "x = 1\n"),
+    ]);
+    let before = closure_fact_reads();
+    assert_eq!(runtime_rewrite_blocked(&sources)?, ["C7.f"]);
+    assert_eq!(closure_fact_reads() - before, 4);
+    Ok(())
 }
 
 #[test]
