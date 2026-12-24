@@ -183,12 +183,12 @@ second stage vocabulary.
    stderr.
 3. `--format sarif` and `--format github` with and without `--quiet` produce
    identical stdout.
-4. `--diff` pointing at a missing file exits non-zero, prints the real error,
+4. `--diff` pointing at a missing file, or a diff ripr cannot use (supplied
+   or read from Git; malformed, combined or conflict-marked, exit 2 with
+   `unsupported_input`, #17342), exits non-zero, prints the real error,
    projects no `failed` line (the path is input the user can fix, #9922), and
-   never `completed`. An unusable `--diff` (a malformed, combined or
-   conflict-marked diff, exit 2 with `unsupported_input`), an unresolvable
-   base, unusable root, or invalid config or suppression policy behaves the
-   same, as does a `ripr context` or
+   never `completed`. An unresolvable base, unusable root, or invalid config
+   or suppression policy behaves the same, as does a `ripr context` or
    `ripr explain` selector miss (#9244, #13239); genuine internal failures
    still project `ripr progress: failed`.
 5. A TTY run that finishes under 250ms emits no stage spray.
