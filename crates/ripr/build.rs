@@ -35,6 +35,24 @@ fn main() {
     println!("cargo:rerun-if-changed=src/build_compiler_record.rs");
     println!("cargo:rerun-if-env-changed=RUSTC");
     select_lib_test_areas();
+    // The packed Linux readers hash hundreds of integration harnesses.
+    // Leave library tests, the CLI, other profiles and extracted packages alone.
+    println!("cargo:rerun-if-env-changed=RIPR_PACKED_TESTS_ROOT");
+    if let Some(root) = std::env::var_os("RIPR_PACKED_TESTS_ROOT")
+        && Path::new(&root).is_absolute()
+        && std::env::var_os("CARGO_MANIFEST_DIR") == Some(root)
+        && std::env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu")
+        && std::env::var("PROFILE").as_deref() == Ok("debug")
+        && fs::read_dir("tests").is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.file_name().to_str().is_some_and(|name| {
+                    !name.starts_with('.') && name.ends_with(".rs") && entry.path().is_file()
+                })
+            })
+        })
+    {
+        println!("cargo:rustc-link-arg-tests=-Wl,-s");
+    }
     // Cargo passes its resolved compiler, including build.rustc selection.
     // The scoreboard consumes this record from Cargo's build-script-executed
     // JSON, which also retains the record for up-to-date build artifacts.

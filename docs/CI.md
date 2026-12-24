@@ -898,7 +898,13 @@ and single-platform CI was the root cause enabling both.
   freezes the CLI used by the SARIF, mixed-language, scoreboard and pilot
   tests. Nextest then captures the workspace graph and binaries including
   xtask. The job sets
-  `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. A cached
+  `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. For this
+  checkout only, `RIPR_PACKED_TESTS_ROOT` selects symbol stripping at link
+  time for RIPR integration tests on x86-64 GNU/Linux. The manifest and
+  native listing check bind the root. Library tests, the CLI and package
+  copies keep their usual link settings. Panic text and source locations
+  remain available. For named backtrace frames, rerun locally without the
+  opt-in. A cached
   dependency never substitutes for executing tests. Only an already selected
   manual main qualification can save `ripr-swarm-rust-shards`. The 45-minute
   build and 90-minute job limits remain hang guards (#19632). The readers

@@ -74,6 +74,7 @@ jobs:
     env:
       RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}
       RIPR_LIB_TEST_AREAS: ''
+      RIPR_PACKED_TESTS_ROOT: ${{ github.workspace }}/crates/ripr
       CARGO_PROFILE_DEV_DEBUG: "0"
       RIPR_GUIDE_PREPARED_HELP: "1"
     steps:

@@ -165,6 +165,7 @@ fn verify_manifest(manifest: &Value, before: &Snapshot, workspace: &str) -> Resu
         || subject["cargo"] != before.cargo
         || subject["rustc"] != before.rustc
         || subject["build_settings"]["RIPR_LIB_TEST_AREAS"] != ""
+        || subject["build_settings"]["RIPR_PACKED_TESTS_ROOT"] != format!("{workspace}/crates/ripr")
         || manifest["files"]["Cargo.lock"]["sha256"] != before.summary["lock_sha256"]
         || proof["schema"] != "ripr-workspace-preparation-v1"
         || proof["cargo_exit"] != 0
@@ -574,7 +575,8 @@ mod tests {
         subject["cargo"] = json!(before.cargo);
         subject["rustc"] = json!(before.rustc);
         subject["workspace"] = json!("/ws");
-        subject["build_settings"] = json!({"RIPR_LIB_TEST_AREAS":""});
+        subject["build_settings"] =
+            json!({"RIPR_LIB_TEST_AREAS":"","RIPR_PACKED_TESTS_ROOT":"/ws/crates/ripr"});
         let manifest = json!({
             "subject":subject,"ripr_library_cfgs":[],"compiler_artifacts_sha256":"c".repeat(64),
             "workspace_preparation":{"schema":"ripr-workspace-preparation-v1","cargo_argv":WORKSPACE_ARGS,"cargo_exit":0,"nextest_exit":0,
@@ -593,6 +595,7 @@ mod tests {
             "/subject/rustc",
             "/subject/event",
             "/subject/workspace",
+            "/subject/build_settings/RIPR_PACKED_TESTS_ROOT",
             "/subject/build_settings/RIPR_LIB_TEST_AREAS",
             "/files/Cargo.lock/sha256",
             "/workspace_preparation/cargo_exit",

@@ -424,6 +424,35 @@ else:
             with self.assertRaises(ValueError): MODULE.select(pages,self.expected,'proof',self.run)
 
 
+class PackedLink(unittest.TestCase):
+    def test_real_build_script_limits_link_arg_to_opted_in_linux_tests(self):
+        # Compile just the Cargo build script. No workspace or CLI build.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            driver = root / "build-script"
+            subprocess.run(["rustc", "--edition=2024", ROOT / "crates/ripr/build.rs", "-o", driver],
+                           check=True, timeout=30)
+            env = dict(PATH=os.environ["PATH"], CARGO_MANIFEST_DIR=str(root),
+                       TARGET="x86_64-unknown-linux-gnu", PROFILE="debug", RIPR_PACKED_TESTS_ROOT=str(root))
+
+            def flags(**changes):
+                out = subprocess.check_output([driver], cwd=root, text=True, env={**env, **changes}, timeout=5)
+                self.assertIn("cargo:rerun-if-env-changed=RIPR_PACKED_TESTS_ROOT", out.splitlines())
+                return [line for line in out.splitlines() if "rustc-link-arg" in line]
+
+            self.assertEqual(flags(), [])  # package without test targets
+            (root / "tests").mkdir()
+            self.assertEqual(flags(), [])
+            (root / "tests/.ignored.rs").touch()
+            self.assertEqual(flags(), [])
+            (root / "tests/integration.rs").write_text("#[test] fn present() {}")
+            self.assertEqual(flags(), ["cargo:rustc-link-arg-tests=-Wl,-s"])
+            self.assertEqual(flags(RIPR_PACKED_TESTS_ROOT=""), [])
+            self.assertEqual(flags(RIPR_PACKED_TESTS_ROOT=str(root / "nested")), [])
+            self.assertEqual(flags(TARGET="aarch64-apple-darwin"), [])
+            self.assertEqual(flags(PROFILE="release"), [])
+
+
 class PackedNextest(unittest.TestCase):
     """Drive the actual adapter. Only the native tools and their output are fixtures."""
 
@@ -449,7 +478,8 @@ class PackedNextest(unittest.TestCase):
                         GITHUB_OUTPUT=str(root / "output"), GITHUB_REPOSITORY="fixture/repo",
                         GITHUB_RUN_ID="17", GITHUB_RUN_ATTEMPT="2", RIPR_PLAN_DIGEST="a" * 64,
                         GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(root / "event"),
-                        CARGO_TERM_COLOR="always", RIPR_LIB_TEST_AREAS="")
+                        CARGO_TERM_COLOR="always", RIPR_LIB_TEST_AREAS="",
+                        RIPR_PACKED_TESTS_ROOT=str(self.cwd / "crates/ripr"))
         for args in [["init", "-q"], ["add", "."], ["-c", "user.name=fixture", "-c",
                      "user.email=fixture@localhost", "commit", "-qm", "fixture"]]:
             subprocess.run(["git", *args], cwd=self.cwd, env=self.env, check=True)
@@ -513,6 +543,12 @@ esac
         self.invoke("produce", ok=False)
         self.assertFalse((self.prepared / "producer.json").exists())
 
+    def test_foreign_integration_root_refused_before_package_build(self):
+        for root in ("", "crates/ripr", str(self.cwd / "foreign/ripr")):
+            with self.subTest(root=root):
+                self.invoke("produce", ok=False, RIPR_PACKED_TESTS_ROOT=root)
+                self.assertFalse(self.prepared.exists())
+
     def test_package_build_failure_cannot_fall_back_to_workspace_cli(self):
         (self.calls.parent / "package").write_text('{"reason":"build-finished","success":false}\n')
         self.invoke("produce", ok=False)
@@ -547,6 +583,7 @@ esac
         self.assertEqual((self.cwd / "target/debug/ripr").read_bytes(), b"workspace")
         for key, value in [("GITHUB_RUN_ATTEMPT", "3"), ("PACKED_PRODUCER", "f"*64),
                            ("RIPR_PLAN_DIGEST", "b"*64), ("CARGO_PROFILE_DEV_DEBUG", "2"),
+                           ("RIPR_PACKED_TESTS_ROOT", str(self.cwd / "elsewhere")),
                            ("RIPR_LIB_TEST_AREAS", "none"), ("RUSTFLAGS", "--cfg ripr_lib_tests")]:
             with self.subTest(key=key):
                 self.invoke("read", "2", "run", ok=False, **{key:value})

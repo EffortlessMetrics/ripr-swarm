@@ -1371,6 +1371,8 @@ fn packed_steps_are_closed(shards: &str) -> bool {
     if !job["strategy"].is_badvalue()
         || !job["if"].is_badvalue()
         || job["env"]["RIPR_LIB_TEST_AREAS"].as_str() != Some("")
+        || job["env"]["RIPR_PACKED_TESTS_ROOT"].as_str()
+            != Some("${{ github.workspace }}/crates/ripr")
         || job["env"]["RIPR_PLAN_DIGEST"].as_str() != Some("${{ inputs.plan-digest }}")
         || job["outputs"]["producer"].as_str()
             != Some("${{ steps.dependency-build.outputs.producer }}")
@@ -1462,6 +1464,7 @@ fn native_discovery_hook_preserves_calls_and_scope() {
         "--plan-digest",
         "run-packed-partitions.sh parallel",
         "RIPR_LIB_TEST_AREAS: ''",
+        "RIPR_PACKED_TESTS_ROOT: ${{ github.workspace }}/crates/ripr",
     ] {
         let changed = SHARDS.replace(needle, "changed");
         assert_ne!(changed, SHARDS);

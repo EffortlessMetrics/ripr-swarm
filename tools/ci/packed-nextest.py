@@ -34,6 +34,8 @@ def output(*args):
 
 
 def checkout_id():
+    require(os.environ.get("RIPR_PACKED_TESTS_ROOT") == str(Path.cwd() / "crates/ripr"),
+            "missing or foreign packed integration test root")
     require(os.environ.get("RIPR_LIB_TEST_AREAS") == "", "packed workspace requires all ripr library test areas")
     require(re.fullmatch("[0-9a-f]{64}", os.environ["RIPR_PLAN_DIGEST"]), "invalid qualification plan digest")
     checkout = output("git", "rev-parse", "--verify", "HEAD")
@@ -45,7 +47,7 @@ def checkout_id():
 
 
 def subject():
-    keys = {"RIPR_LIB_TEST_AREAS", "CARGO_HOME", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTFLAGS",
+    keys = {"RIPR_PACKED_TESTS_ROOT", "RIPR_LIB_TEST_AREAS", "CARGO_HOME", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_BUILD_RUSTFLAGS",
             "RUSTFLAGS", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"}
     settings = {k: v for k, v in os.environ.items()
                 if k in keys or k.startswith(("CARGO_PROFILE_", "CARGO_TARGET_"))}
