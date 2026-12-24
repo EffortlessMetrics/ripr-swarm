@@ -8,3 +8,6 @@ tests = [
   "crates/ripr/src/analysis/language/python/classify/tests.rs::assertin_membership_fails_closed_for_unrelated_exception_read",
   "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_bound_exception_compared_by_value_pins_the_error",
 ]
+fixtures = [
+  "fixtures/python_error_message_repair_targets_exception_test",
+]

@@ -19,9 +19,10 @@ pin when only the old message is among literal members.
 ## Then
 
 The finding is `exposed` (literal membership discriminates the message edit).
-The repair placement and repair card name
-`test_incorrect_load`, the related test that already expects the error, not
-`test_load`, whose exact return-value assertion sorts first.
+No repair card is printed, because `test_incorrect_load` already tells the old
+message from the new one. The twin
+`python_error_message_repair_card_names_exception_test` leaves the message
+unpinned and checks which test the card names.
 
 ```expected-classes
 probe:src_loader.py:python_preview:v1-50de886c -> exposed
@@ -29,5 +30,5 @@ probe:src_loader.py:python_preview:v1-50de886c -> exposed
 
 ## Must Not
 
-Suggest adding an exception assertion to `test_load`, which never enters the
-changed raise, or promote the finding.
+Print a repair card, or credit `test_load`, which never enters the changed
+raise.
