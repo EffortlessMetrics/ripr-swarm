@@ -467,7 +467,8 @@ class PackedNextest(unittest.TestCase):
         self.tools.mkdir()
         cli = target / "debug/ripr"
         cli.parent.mkdir(parents=True)
-        for path in (cli, target / "debug/xtask", target / "debug/test"):
+        tool_test = target / "debug/tool-test"
+        for path in (cli, target / "debug/xtask", target / "debug/test", tool_test):
             path.write_bytes(path.name.encode())
             path.chmod(0o755)
         (self.cwd / ".config").mkdir()
@@ -514,6 +515,9 @@ class PackedNextest(unittest.TestCase):
         package = [units[0], dep, units[-1], dict(reason="build-finished", success=True)]
         (root / "package").write_text("".join(json.dumps(u) + "\n" for u in package))
         units.append(dict(dep, features=["sibling"]))
+        units.append(dict(units[1], package_id="tool", executable=str(tool_test)))
+        bins["rust-binaries"]["xtask::bin/xtask"] = {
+            "binary-id":"xtask::bin/xtask", "binary-path":str(tool_test), "package-id":"tool"}
         (root / "units").write_text("".join(json.dumps(u) + "\n" for u in units))
         (root / "inventory").write_text(json.dumps(bins))
         self.calls = root / "calls"
@@ -636,10 +640,11 @@ esac
                 f"{key} = {{value = {json.dumps(str(tmp))}, relative = false, force = true}}\n"
                 for key in ("TMPDIR", "TMP", "TEMP")))
             for operation in (["list", "all", "run"] if partition == "1" else ["list", "run"]):
-                image = self.cwd / "target/debug/test"
-                before = image.stat()
+                images = [self.cwd / "target/debug" / name for name in ("test", "tool-test")]
+                before = [image.stat().st_ino for image in images]
                 self.invoke("read", partition, operation)
-                self.assertEqual(before.st_ino != image.stat().st_ino, operation == "run")
+                self.assertEqual([ino != image.stat().st_ino for ino, image in zip(before, images)],
+                                 [operation == "run"] * len(images))
         calls = self.calls.read_text().splitlines()
         self.assertEqual(len(calls), 7)
         self.assertEqual(calls[0], "build --locked --offline -p ripr --bin ripr --message-format=json-render-diagnostics")
