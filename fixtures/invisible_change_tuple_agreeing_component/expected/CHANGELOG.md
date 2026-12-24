@@ -70,10 +70,12 @@ Updated:
 ## Pending — invisible_change_tuple_agreeing_component (7)
 
 Reason:
-RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+RIPR-SPEC-0197: tuple-tail predicate reaches returned tuple; weakly_exposed not propagation_unknown (#16006 item 1)
 
 Command:
 `cargo xtask goldens bless invisible_change_tuple_agreeing_component --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

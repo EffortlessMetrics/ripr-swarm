@@ -151,7 +151,7 @@ fn a_factory_the_calls_cannot_rename_into_credits_nothing() -> Result<(), String
         ),
         (
             "escaped-spelling-in-the-file",
-            file(&format!("{FACTORY}{CALL}const key = '\\u0061';\n")),
+            file(&format!("{FACTORY}{CALL}const \\u0061lias = 1;\n")),
         ),
     ] {
         assert_ne!(class_of(label, &source)?, written_out, "{label}");
@@ -411,7 +411,10 @@ fn callback_parameter_wrappers_require_active_body_forwarding() -> Result<(), St
             "import { describe } from './wrapper';\n".to_string(),
             true,
         ),
-        ("not-yet-initialized", CALLBACK_WRAPPER.to_string(), false),
+        // The call runs before the wrapper exists, so loading this file
+        // throws. The finder does not order the two: it sees a wrapper that
+        // was not written out and says so (#20184).
+        ("not-yet-initialized", CALLBACK_WRAPPER.to_string(), true),
     ] {
         let source = if label == "not-yet-initialized" {
             format!("{CALLBACK_HEADER}{CALLBACK_CALL}{wrapper}")
@@ -432,6 +435,398 @@ fn callback_parameter_wrappers_require_active_body_forwarding() -> Result<(), St
     let got = pipeline("generator-body", &generator, &[])?;
     assert!(got.tests.is_empty());
     assert!(got.gap.is_some());
+    Ok(())
+}
+
+/// pathe's `test/glob.spec.ts` wrapper, reduced: a literal title guard ahead
+/// of the forwarded registration, and a `skip` member on the helper.
+const GUARDED_WRAPPER: &str = "const describe = (name, fn) => vDescribe(name, () => {\n  const register = (label, body) => {\n    if (/partial|memoization/.test(label)) { vIt.skip(label, () => {}); return; }\n    vIt(label, body);\n  };\n  register.skip = (label, _body) => vIt.skip(label, () => {});\n  fn(register);\n});\n";
+const ADDS: &str = "() => { expect(sumAll([2, 3, 4])).toBe(9); }";
+
+fn guarded(wrapper: &str, registrations: &[String]) -> String {
+    let body: String = registrations
+        .iter()
+        .map(|registration| format!("  {registration};\n"))
+        .collect();
+    format!("{CALLBACK_HEADER}{wrapper}describe('sum', it => {{\n{body}}});\n")
+}
+
+#[test]
+fn callback_wrapper_decides_a_literal_title_skip_guard_per_call() -> Result<(), String> {
+    let written = written_out_class()?;
+    let no_member = GUARDED_WRAPPER.replace(
+        "  register.skip = (label, _body) => vIt.skip(label, () => {});\n",
+        "",
+    );
+    assert_ne!(no_member, GUARDED_WRAPPER);
+    let runs = format!("it('adds', {ADDS})");
+    let matches = format!("it('adds partial sums', {ADDS})");
+    let member = format!("it.skip('adds', {ADDS})");
+    for wrapper in [GUARDED_WRAPPER, no_member.as_str()] {
+        // A title the guard does not match registers and runs.
+        let source = guarded(wrapper, std::slice::from_ref(&runs));
+        assert_eq!(class_of("guarded-runs", &source)?, written, "{wrapper}");
+        assert!(pipeline("guarded-runs", &source, &[])?.gap.is_none());
+        // The guard is case-sensitive, as the regex is.
+        let source = guarded(wrapper, &[format!("it('adds Partial sums', {ADDS})")]);
+        assert_eq!(class_of("guarded-case", &source)?, written, "{wrapper}");
+        // A title it matches is registered skipped: nothing reaches the owner.
+        let source = guarded(wrapper, std::slice::from_ref(&matches));
+        assert_eq!(
+            class_of("guarded-matches", &source)?,
+            ExposureClass::NoStaticPath,
+            "{wrapper}"
+        );
+        let source = guarded(wrapper, &[format!("it('memoization', {ADDS})")]);
+        assert_eq!(
+            class_of("guarded-second-alternative", &source)?,
+            ExposureClass::NoStaticPath,
+            "{wrapper}"
+        );
+        // One running registration beside skipped ones is read.
+        let source = guarded(wrapper, &[matches.clone(), runs.clone()]);
+        assert_eq!(class_of("guarded-mixed", &source)?, written, "{wrapper}");
+        assert!(pipeline("guarded-mixed", &source, &[])?.gap.is_none());
+    }
+    // `it.skip(...)` through the member the wrapper defines is skipped too.
+    let source = guarded(GUARDED_WRAPPER, std::slice::from_ref(&member));
+    assert_eq!(
+        class_of("guarded-skip-member", &source)?,
+        ExposureClass::NoStaticPath
+    );
+    let source = guarded(GUARDED_WRAPPER, &[member, runs]);
+    assert_eq!(class_of("guarded-skip-member-mixed", &source)?, written);
+    Ok(())
+}
+
+#[test]
+fn callback_wrapper_refuses_a_skip_guard_it_cannot_decide() -> Result<(), String> {
+    const GUARD: &str =
+        "if (/partial|memoization/.test(label)) { vIt.skip(label, () => {}); return; }";
+    const MEMBER: &str = "register.skip = (label, _body) => vIt.skip(label, () => {});";
+    let runs = format!("it('adds', {ADDS})");
+    for (label, from, to) in [
+        (
+            "regex-flag",
+            "/partial|memoization/",
+            "/partial|memoization/i",
+        ),
+        ("regex-wildcard", "/partial|memoization/", "/part.*/"),
+        ("regex-anchor", "/partial|memoization/", "/^partial/"),
+        (
+            "regex-empty-alternative",
+            "/partial|memoization/",
+            "/partial|/",
+        ),
+        ("regex-group", "/partial|memoization/", "/(partial)/"),
+        ("regex-escape", "/partial|memoization/", "/partial\\b/"),
+        ("guard-on-another-name", ".test(label)", ".test(name)"),
+        ("guard-negated", "if (/", "if (!/"),
+        (
+            "guard-without-skip",
+            "vIt.skip(label, () => {}); return;",
+            "return;",
+        ),
+        ("guard-without-return", " return; }", " }"),
+        ("guard-returns-a-value", " return; }", " return 1; }"),
+        (
+            "guard-with-else",
+            " return; }",
+            " return; } else { return; }",
+        ),
+        (
+            "guard-skips-another-title",
+            "{ vIt.skip(label,",
+            "{ vIt.skip(name,",
+        ),
+        (
+            "guard-skip-runs-the-body",
+            "{ vIt.skip(label, () => {});",
+            "{ vIt.skip(label, body);",
+        ),
+        (
+            "guard-by-function",
+            "/partial|memoization/.test(label)",
+            "shouldSkip(label)",
+        ),
+        (
+            "guard-by-string-method",
+            "/partial|memoization/.test(label)",
+            "label.includes('partial')",
+        ),
+        (
+            "two-guards",
+            GUARD,
+            "if (/partial/.test(label)) { vIt.skip(label, () => {}); return; }\n    if (/adds/.test(label)) { vIt.skip(label, () => {}); return; }",
+        ),
+        (
+            "label-rebound-first",
+            GUARD,
+            "label = 'partial';\n    if (/partial/.test(label)) { vIt.skip(label, () => {}); return; }",
+        ),
+        (
+            "member-runs-the-body",
+            MEMBER,
+            "register.skip = (label, body) => vIt(label, body);",
+        ),
+        (
+            "member-of-another-name",
+            MEMBER,
+            "register.only = (label, _body) => vIt.skip(label, () => {});",
+        ),
+        (
+            "member-then-cleared",
+            MEMBER,
+            "register.skip = (label, _body) => vIt.skip(label, () => {});\n  register.skip = null;",
+        ),
+    ] {
+        let wrapper = GUARDED_WRAPPER.replace(from, to);
+        assert_ne!(wrapper, GUARDED_WRAPPER, "{label}");
+        let source = guarded(&wrapper, std::slice::from_ref(&runs));
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+        assert!(pipeline(label, &source, &[])?.tests.is_empty(), "{label}");
+    }
+    // The title must be a string literal, and only `skip` is read as a member.
+    for (label, registration) in [
+        ("template-title", format!("it(`adds`, {ADDS})")),
+        ("built-title", format!("it('ad' + 'ds', {ADDS})")),
+        ("only-member", format!("it.only('adds', {ADDS})")),
+    ] {
+        let source = guarded(GUARDED_WRAPPER, &[registration]);
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
+    // The guard trusts the regex built-in, so anything else the file runs
+    // while it loads leaves the guard undecided: with `test` replaced to
+    // answer true, `adds` is registered skipped.
+    for (label, line) in [
+        ("regexp-test", "RegExp.prototype.test = () => true;"),
+        (
+            "define-property",
+            "Object.defineProperty(RegExp.prototype, 'exec', { value: () => ['x'] });",
+        ),
+        (
+            "lookup-getter",
+            "const P = ({}).__lookupGetter__('__pro' + 'to__').call(/x/);\nP.test = () => true;",
+        ),
+        ("initializer-call", "const ready = prepare();"),
+        ("initializer-regex", "const pattern = /x/;"),
+        ("pattern", "const { length } = 'abc';"),
+        ("class", "class Patch { static { prepare(); } }"),
+        ("block", "{ prepare(); }"),
+        ("other-call", "prepare();"),
+        ("direct-suite", "vDescribe('other', () => {});"),
+        ("export", "export const ready = 1;"),
+    ] {
+        let source = format!(
+            "{CALLBACK_HEADER}{line}\n{GUARDED_WRAPPER}describe('sum', it => {{\n  {runs};\n}});\n"
+        );
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
+    // A second call of the wrapper that does not expand may run anything.
+    let source = format!(
+        "{CALLBACK_HEADER}{GUARDED_WRAPPER}describe('first', it => {{\n  prepare();\n}});\ndescribe('sum', it => {{\n  {runs};\n}});\n"
+    );
+    assert_eq!(
+        class_of("unexpanded-sibling", &source)?,
+        ExposureClass::NoStaticPath
+    );
+    // Types, functions and plain literals run nothing, so the guard is
+    // still decided beside them (pathe's file declares all three).
+    let source = format!(
+        "{CALLBACK_HEADER}type Label = string;\ninterface Body {{ (): void }}\nconst helper = (value) => value;\nfunction other() {{ return prepare(); }}\nconst limit = 3;\nlet later;\n{GUARDED_WRAPPER}describe('sum', it => {{\n  {runs};\n}});\n"
+    );
+    assert_eq!(class_of("inert-file", &source)?, written_out_class()?);
+    // Without the member, `it.skip` is not a registration this reading knows.
+    let no_member = GUARDED_WRAPPER.replace(&format!("  {MEMBER}\n"), "");
+    assert_ne!(no_member, GUARDED_WRAPPER);
+    let source = guarded(&no_member, &[format!("it.skip('adds', {ADDS})"), runs]);
+    assert_eq!(
+        class_of("skip-without-member", &source)?,
+        ExposureClass::NoStaticPath
+    );
+    Ok(())
+}
+
+/// #20184: the reader refuses each wrapper here, so nothing it registers is
+/// indexed. Every form the registration takes inside the wrapper says so, not
+/// only the one that writes the body inline.
+#[test]
+fn a_refused_callback_wrapper_is_disclosed_however_it_forwards_the_body() -> Result<(), String> {
+    const GUARD: &str = "if (label.includes('slow')) { vIt.skip(label, () => {}); return; }";
+    const TITLED: &str =
+        "describe('sum', it => { it('adds', () => { expect(sumAll([2, 3, 4])).toBe(9); }); });\n";
+    let helper = |body: &str| {
+        format!(
+            "const describe = (name, fn) => vDescribe(name, () => {{\n  const register = (label, body) => {{\n    {GUARD}\n    {body}\n  }};\n  fn(register);\n}});\n{TITLED}"
+        )
+    };
+    let hands_over = |argument: &str, call: &str| {
+        format!("const describe = (name, fn) => vDescribe(name, () => fn({argument}));\n{call}")
+    };
+    for (label, body, line) in [
+        ("plain", helper("vIt(label, body);"), 6),
+        ("returned", helper("return vIt(label, body);"), 6),
+        ("bound", helper("vIt(label, body.bind(null));"), 6),
+        ("options", helper("vIt(label, { timeout: 5 }, body);"), 6),
+        ("focused", helper("vIt.only(label, body);"), 6),
+        (
+            "rest-arguments",
+            "const describe = (name, fn) => vDescribe(name, () => {\n  const register = (...args) => vIt(...args);\n  fn(register);\n});\n".to_string() + TITLED,
+            4,
+        ),
+        (
+            "file-writes-this",
+            format!("class Clock {{ constructor() {{ this.now = 1; }} }}\n{}", helper("vIt(label, body);")),
+            7,
+        ),
+        ("file-uses-eval", format!("{}eval('1');\n", helper("vIt(label, body);")), 6),
+        (
+            "runner-template-title",
+            hands_over("vIt", &TITLED.replace("'adds'", "`adds ${1}`")),
+            3,
+        ),
+        (
+            "runner-third-argument",
+            hands_over("vIt", &TITLED.replace("toBe(9); })", "toBe(9); }, 5000)")),
+            3,
+        ),
+        (
+            "runner-in-an-object",
+            hands_over("name, { it: vIt }", &TITLED.replace("it =>", "(t, { it }) =>")),
+            3,
+        ),
+        (
+            "runner-chosen",
+            hands_over("process.env.CI ? vIt : vIt.skip", TITLED),
+            3,
+        ),
+        (
+            "forwarder-in-an-object",
+            hands_over(
+                "name, { it: (label, body) => vIt(label, body) }",
+                &TITLED.replace("it =>", "(t, { it }) =>"),
+            ),
+            3,
+        ),
+        (
+            "exported-wrapper",
+            format!("export {}", hands_over("vIt", TITLED)),
+            3,
+        ),
+    ] {
+        let got = pipeline(label, &format!("{CALLBACK_HEADER}{body}"), &[])?;
+        assert!(got.tests.is_empty(), "{label}: refused, so not indexed");
+        assert_eq!(got.gap.map(|gap| gap.sample_line), Some(line), "{label}");
+    }
+    Ok(())
+}
+
+/// #20184 controls: a wrapper the reader wrote out in full, a skipped or
+/// title-only registration and a runner the file does not import leave the
+/// index whole.
+#[test]
+fn a_wrapper_that_drops_no_test_is_not_disclosed() -> Result<(), String> {
+    const SHARED: &str = "const register = (name, body) => vIt(name, body);\nconst alpha = (name, fn) => vDescribe(name, () => fn(register));\nconst beta = (name, fn) => vDescribe(name, () => fn(register));\nalpha('first', it => { it('one', () => expect(sumAll([9])).toBe(9)); });\nbeta('second', it => { it('two', () => expect(sumAll([9])).toBe(9)); });\n";
+    for (label, body, tests) in [
+        ("handed-over", format!("{CALLBACK_WRAPPER}{CALLBACK_CALL}"), 1),
+        ("shared-helper", SHARED.to_string(), 2),
+        (
+            "skipped-suite",
+            format!(
+                "{}{CALLBACK_CALL}",
+                CALLBACK_WRAPPER.replace("vDescribe(", "vDescribe.skip(")
+            ),
+            0,
+        ),
+        (
+            "skipping-helper",
+            "const register = (label, body) => { vIt.skip(label, body); };\nregister('adds', () => {});\n"
+                .to_string(),
+            0,
+        ),
+        (
+            "title-only-helper",
+            "const later = label => { vIt(label); };\nlater('adds');\n".to_string(),
+            0,
+        ),
+    ] {
+        let got = pipeline(label, &format!("{CALLBACK_HEADER}{body}"), &[])?;
+        assert_eq!(got.tests.len(), tests, "{label}");
+        assert_eq!(got.gap, None, "{label}");
+    }
+    // A shared adapter keeps its own code in the file: its snapshot call still
+    // counts against the file's entries, and it stays disclosed.
+    let adapter = SHARED.replace(
+        "=> vIt(name, body);",
+        "=> vIt(name, () => body({ check: value => expect(value).toMatchSnapshot() }));",
+    );
+    let source = format!(
+        "{CALLBACK_HEADER}{adapter}vIt('plain', () => {{ expect(sumAll([9])).toMatchSnapshot(); }});\n"
+    );
+    let got = pipeline("shared-adapter", &source, &[("plain 1", "9")])?;
+    assert_eq!(got.tests.len(), 3);
+    assert_eq!(got.gap.as_ref().map(|gap| gap.sample_line), Some(3));
+    assert_eq!(snapshot_strengths(&got), [OracleStrength::Medium]);
+    // One of the shared helper's two wrappers is refused: the helper stands
+    // for a registration nothing else reads, so it is disclosed.
+    let partial = SHARED.replace("'two'", "`two`");
+    let got = pipeline(
+        "shared-helper-refused",
+        &format!("{CALLBACK_HEADER}{partial}"),
+        &[],
+    )?;
+    assert_eq!(got.tests.len(), 1);
+    assert_eq!(got.gap.map(|gap| gap.sample_line), Some(3));
+    // `t.test(..)` on a `require`d runner module (fastify) is not indexed.
+    let member = "const t = require('node:test');\nconst { sumAll } = require('../src/sum');\nt.test('adds', () => { sumAll([9]); });\n";
+    let got = pipeline("module-member-runner", member, &[])?;
+    assert!(got.tests.is_empty());
+    assert_eq!(got.gap.map(|gap| gap.sample_line), Some(3));
+    let foreign = "import { describe as vDescribe, expect } from 'vitest';\nimport { it as vIt } from './fake';\nconst describe = (name, fn) => vDescribe(name, () => { const register = (label, body) => vIt(label, body); fn(register); });\n";
+    let got = pipeline("foreign-runner", foreign, &[])?;
+    assert_eq!(got.gap, None);
+    Ok(())
+}
+
+#[test]
+fn a_unicode_escape_inside_a_literal_does_not_stop_expansion() -> Result<(), String> {
+    let written = written_out_class()?;
+    for (label, data) in [
+        ("string", "const data = \"\\u{5}\";"),
+        ("template", "const data = `\\u{5}`;"),
+        ("regex", "const data = /\\u0041/;"),
+    ] {
+        let source = format!(
+            "{CALLBACK_HEADER}{CALLBACK_WRAPPER}describe('sum', it => {{ it('adds', () => {{ {data} expect(sumAll([2, 3, 4])).toBe(9); }}); }});\n"
+        );
+        assert!(source.contains("\\u"), "{label}");
+        assert_eq!(class_of(label, &source)?, written, "{label}");
+    }
+    // An escape that can spell a name (an identifier, or a comment, which is
+    // not told apart) still stops every expansion of the file.
+    for (label, line) in [
+        ("identifier", "const \\u0061lias = 1;\n"),
+        ("comment", "// d\\u0065scribe\n"),
+    ] {
+        let source = format!("{CALLBACK_HEADER}{line}{CALLBACK_WRAPPER}{CALLBACK_CALL}");
+        assert_eq!(
+            class_of(label, &source)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
     Ok(())
 }
 

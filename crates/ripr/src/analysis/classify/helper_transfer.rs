@@ -50,6 +50,8 @@ mod returned_ledger;
 pub(crate) use returned_ledger::{ReturnedLedger, returned_ledger};
 #[cfg(test)]
 mod asserting_entry_tests;
+#[cfg(test)]
+mod closure_shadow_tests;
 mod field_projection;
 #[cfg(test)]
 mod method_hop_tests;
@@ -345,7 +347,8 @@ pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
     if tests_enter_uniqueness_stop(chain, index, stop_name, owner) {
         return Some(stop_name);
     }
-    let mut extras: Vec<&str> = direct_callers(stop_name, index)
+    let callee_id = owner.map(|function| &function.id);
+    let mut extras: Vec<&str> = direct_callers(stop_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
             !callee_is_unique(&caller.name, index)
@@ -484,7 +487,7 @@ fn tests_call_matching(
                                         let_bindings: &test.let_bindings,
                                     },
                                     name,
-                                    call.line,
+                                    call,
                                 ));
                         !free_shadowed && kind_matches(kind)
                     })
@@ -509,8 +512,8 @@ fn source_imports_foreign_entry_among(
     // Pure in the source, the name and the package names, and asked once per
     // (probe, helper chain, test), each time re-parsing the whole test file;
     // two files that were fast alone took 37 s together (#9086). Each
-    // classification worker scope (rayon `map_init` in the Rust language
-    // analysis, not one scope per run) computes each answer once.
+    // classification worker's scope (one per worker of the Rust language
+    // analysis, not one per run) computes each answer once.
     let query = format!(
         "{name}\0{}",
         package_names
@@ -553,23 +556,46 @@ fn local_binding_shadows(
     index: &RustIndex,
     subject: LocalBindingSubject<'_>,
     name: &str,
-    call_line: usize,
+    call: &crate::analysis::facts::CallFact,
 ) -> bool {
-    let body_line = call_line.saturating_sub(subject.start_line);
+    let body_line = call.line.saturating_sub(subject.start_line);
+    let call_offset = crate::analysis::extract::direct_call_start_offset_in_body(
+        subject.body,
+        body_line,
+        name,
+        call.text.as_ref(),
+    );
     let lexical = index
         .files()
         .get(subject.file)
         .is_some_and(|facts| facts.used_lexical_fallback);
-    if lexical {
-        let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
-        crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
-            .body_shadows_callee_at_line(&masked, name, body_line)
-    } else {
-        crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
-            nested_fn_names: subject.nested_fn_names,
-            let_bindings: subject.let_bindings,
+    match call_offset {
+        Some(offset) => {
+            if lexical {
+                let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
+                crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
+                    .body_shadows_call_at(&masked, name, offset, body_line)
+            } else {
+                crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
+                    nested_fn_names: subject.nested_fn_names,
+                    let_bindings: subject.let_bindings,
+                }
+                .body_shadows_call_at("", name, offset, body_line)
+            }
         }
-        .body_shadows_callee_at_line("", name, body_line)
+        None => {
+            if lexical {
+                let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
+                crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
+                    .body_shadows_callee_at_line(&masked, name, body_line)
+            } else {
+                crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
+                    nested_fn_names: subject.nested_fn_names,
+                    let_bindings: subject.let_bindings,
+                }
+                .body_shadows_callee_at_line("", name, body_line)
+            }
+        }
     }
 }
 
@@ -602,7 +628,7 @@ fn caller_invokes_named_entry(
                                 let_bindings: &caller.let_bindings,
                             },
                             stop_name,
-                            call.line,
+                            call,
                         ));
                 !free_shadowed && kind_is_workspace_entry(index, stop_name, kind)
             })
@@ -877,7 +903,7 @@ fn chain_lookup_callee<'a>(callee_name: &str, index: &'a RustIndex) -> Option<&'
     production_chain_callee_in(&functions, callee_name, index).or_else(|| {
         functions
             .iter()
-            .find(|function| function.name == callee_name)
+            .find(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
     })
 }
 
@@ -968,19 +994,24 @@ pub(crate) fn inherent_entry_is_unique(entry: &FunctionSummary, index: &RustInde
             .is_some_and(|ty| inherent_method_unique_for_type_name(&entry.name, ty, index))
 }
 
-/// The functions that call `callee_name` directly. Recursion
-/// (`function.name == callee_name`) is excluded here and named by the
-/// resolver — a self-recursive helper is a bound, not a transfer.
+/// The functions that call `callee_name` directly. The callee itself
+/// (`exclude_caller_id`) is omitted when it self-calls; a distinct
+/// same-named forwarder is kept (#19605).
 pub(crate) fn direct_callers<'a>(
     callee_name: &str,
+    exclude_caller_id: Option<&crate::domain::SymbolId>,
     index: &'a RustIndex,
 ) -> Vec<&'a FunctionSummary> {
+    let plain = unraw_identifier(callee_name);
     index
         .functions()
         .iter()
         .filter(|function| {
-            unraw_identifier(&function.name) != unraw_identifier(callee_name)
-                && function.calls.iter().any(|call| call.name == callee_name)
+            exclude_caller_id.is_none_or(|id| function.id != *id)
+                && function
+                    .calls
+                    .iter()
+                    .any(|call| unraw_identifier(&call.name) == plain)
         })
         .collect()
 }
@@ -1165,6 +1196,22 @@ pub(crate) fn call_sites(
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
         if is_direct_call_site(&call.text, callee_name) {
+            // #19913: a bare call may name a local closure or binding, not the
+            // workspace function the chain resolves by name alone.
+            if local_binding_shadows(
+                index,
+                LocalBindingSubject {
+                    file: &caller.file,
+                    body: caller.body.as_str(),
+                    start_line: caller.start_line,
+                    nested_fn_names: &caller.nested_fn_names,
+                    let_bindings: &caller.let_bindings,
+                },
+                callee_name,
+                call,
+            ) {
+                continue;
+            }
             let arguments = direct_call_paren(&call.text, callee_name).and_then(|name_start| {
                 // `direct_call_paren` is where the callee name starts.
                 call_arguments(caller, call, name_start + callee_name.len())
@@ -1921,21 +1968,23 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// crate (`pricing::discount(..)` beside the workspace `discount`) is not a
 /// caller either, so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
+    let callee_plain = unraw_identifier(callee_name);
     let callee = chain_lookup_callee(callee_name, index);
+    let callee_id = callee.map(|function| &function.id);
     let callee_is_free = callee.is_some_and(|function| {
         function.item.container == crate::analysis::facts::FunctionContainer::Free
     });
     let callee_is_crate_private = std::cell::OnceCell::new();
     // One pass over the tests, taken only when a free callee has a caller.
     let tests_by_site = std::cell::OnceCell::new();
-    direct_callers(callee_name, index)
+    direct_callers(callee_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
             !callee_is_free
                 || caller
                     .calls
                     .iter()
-                    .filter(|call| call.name == callee_name)
+                    .filter(|call| unraw_identifier(&call.name) == callee_plain)
                     .any(|call| !mentions_only_as_receiver_call(&call.text, callee_name))
         })
         .filter(|caller| {
