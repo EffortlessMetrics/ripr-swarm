@@ -2887,9 +2887,12 @@ idx + 1 });` got no pin and read as a gap although
    no line, yet the old exit may have built the pinned error
    (`fixtures/err_early_return_appended_conversion_control`), so without the
    diff's lines the exit is not read either, nor when a line the diff adds to
-   the owner holds `/*` or `*/`. Limit: `Type::Sibling` may have been an
-   associated constant before the diff, which is not detected. Every exit
-   above must read the same with its comments blanked.
+   the owner holds `/*` or `*/`. Limit: declarations outside the owner are
+   read only as the diff leaves them. `Type::Sibling` may have been an
+   associated constant before the diff, or `str` a workspace type the diff
+   removes, and neither is detected; nor is a derive or attribute macro that
+   emits a type named `str`. Every exit above must read the same with its
+   comments blanked.
    The gate reads only the new owner, so every error-variant pin (early
    return, tail arm or chain arm) also refuses when the diff removes lines
    of the owner other than the changed line's own old text: a removed arm or
