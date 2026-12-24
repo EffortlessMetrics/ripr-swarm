@@ -1105,13 +1105,41 @@ fn wrong_type_message(name: &str, expected: &str, value: &Value) -> String {
 /// spelling of the canonical root still resolves); any other absolute path is refused
 /// with the form to send. The refusal is the same whether or not the path
 /// exists and never echoes a host path.
+///
+/// On Windows the root is the canonical analysis root, which is the verbatim
+/// form `\\?\C:\repo`, while a client sends `C:\repo\src\lib.rs`,
+/// `C:/repo/src/lib.rs` or the lower-case drive a VS Code URI carries. A
+/// component-wise `strip_prefix` rejects all three, so the Windows rule
+/// strips the root as text through the shared verbatim- and case-tolerant
+/// owner, and a relative filter has `\` unified to the `/` item paths use
+/// (#20653). Neither applies on Unix, where `\` is a file-name character.
 fn workspace_relative_file_filter(
     file: String,
     root: Option<&std::path::Path>,
 ) -> Result<String, ErrorData> {
+    workspace_relative_file_filter_on(file, root, cfg!(windows))
+}
+
+/// [`workspace_relative_file_filter`] with the host named, so the Windows
+/// rule is tested on every host. With `windows` false this is the native
+/// rule and never reads a Windows spelling.
+fn workspace_relative_file_filter_on(
+    file: String,
+    root: Option<&std::path::Path>,
+    windows: bool,
+) -> Result<String, ErrorData> {
     let path = std::path::Path::new(&file);
-    if !path.is_absolute() {
-        return Ok(file);
+    let absolute = if windows {
+        crate::output::path::is_absolute_on(&file, true)
+    } else {
+        path.is_absolute()
+    };
+    if !absolute {
+        return Ok(if windows {
+            file.replace('\\', "/")
+        } else {
+            file
+        });
     }
     let refuse = |message: &str| {
         ErrorData::invalid_params(
@@ -1123,6 +1151,22 @@ fn workspace_relative_file_filter(
         )
     };
     let relative = root.and_then(|root| {
+        if windows {
+            // Lexical only, like the native rule on this host: resolving a
+            // caller path could contact a UNC share before containment is
+            // known. A root-equal path strips to nothing and is refused
+            // below as the root itself.
+            let root_text = root.to_string_lossy();
+            return crate::output::path::strip_windows_root_prefix_text(&root_text, &file)
+                .map(PathBuf::from)
+                .or_else(|| {
+                    crate::output::path::strip_windows_root_prefix_text(
+                        &root_text,
+                        &format!("{file}/."),
+                    )
+                    .map(PathBuf::from)
+                });
+        }
         path.strip_prefix(root)
             .map(std::path::Path::to_path_buf)
             .ok()
