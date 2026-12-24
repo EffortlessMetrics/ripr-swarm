@@ -5770,6 +5770,8 @@ equal-value summary, when all of the following hold:
    one-parameter closures and a listed set of integer, `char`, text, slice,
    iterator and `Option` methods
    (`test_grip_evidence/value_contradiction/evaluated_std_call/methods.rs`).
+   At least one version calls a method or a macro: a change to a plain
+   comparison or constant is left to the readings above.
    `format!` reads literal fill, alignment, sign, zero flag, width and
    precision, and the `x`, `X`, `o` and `b` types; not `{:?}`, `#` or a `$`
    width.

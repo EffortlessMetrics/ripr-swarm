@@ -61,6 +61,9 @@ pub(in crate::analysis) fn std_call_change_is_invisible<'s>(
     let Some((changed, unchanged)) = Version::read(current).zip(Version::read(&baseline)) else {
         return false;
     };
+    if !changed.calls_std() && !unchanged.calls_std() {
+        return false;
+    }
     let mut calls = Vec::new();
     for test in tests {
         let Some(found) = owner_calls(test, &owner.name, &changed.parameters) else {
@@ -112,8 +115,8 @@ impl PartialEq for Integer {
 
 impl Integer {
     /// `value` when `ty` holds it. An unsuffixed literal takes the type of
-    /// what it meets, so nothing bounds it yet. A pointer-sized type is read only where a
-    /// 32-bit and a 64-bit target agree.
+    /// what it meets, so nothing bounds it yet. A pointer-sized type is read
+    /// only where a 32-bit and a 64-bit target agree.
     fn new(value: i128, ty: Option<&'static str>) -> Option<Self> {
         if let Some(ty) = ty {
             let (low, high) = Self::range(ty)?;
@@ -264,6 +267,14 @@ impl Version {
         Some(Self {
             parameters,
             body: function.body()?,
+        })
+    }
+
+    /// Whether the body calls a method or a macro. A change to a plain
+    /// comparison or constant belongs to the readings before this one.
+    fn calls_std(&self) -> bool {
+        self.body.syntax().descendants().any(|node| {
+            ast::MethodCallExpr::can_cast(node.kind()) || ast::MacroCall::can_cast(node.kind())
         })
     }
 
