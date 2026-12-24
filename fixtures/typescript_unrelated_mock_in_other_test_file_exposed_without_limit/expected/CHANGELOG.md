@@ -25,3 +25,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_unrelated_mock_in_other_test_file_exposed_without_limit (3)
+
+Reason:
+RIPR-SPEC-0243 (#18083): the mock-scope line says the deciding files declare no local module mock, since they may inherit one from runner setup
+
+Command:
+`cargo xtask goldens bless typescript_unrelated_mock_in_other_test_file_exposed_without_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

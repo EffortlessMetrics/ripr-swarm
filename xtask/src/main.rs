@@ -23453,8 +23453,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")
+            || path.ends_with(".mts")
+            || path.ends_with(".cts")
             || path.ends_with(".js")
             || path.ends_with(".jsx")
+            || path.ends_with(".mjs")
+            || path.ends_with(".cjs")
             || path.ends_with(".py"))
     {
         return Some(
@@ -23548,6 +23552,8 @@ fn is_process_policy_candidate(path: &str) -> bool {
 
 fn is_network_policy_candidate(path: &str) -> bool {
     path.ends_with(".rs")
+        // #15786: Node CommonJS surfaces (.cjs) hold real transports too.
+        || path.ends_with(".cjs")
         || path.ends_with(".ts")
         || path.ends_with(".tsx")
         || path.ends_with(".py")
@@ -23622,6 +23628,11 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("url", "open"),
         concat!("import so", "cket"),
         concat!("http.", "client"),
+        // Node core transports (#15786): the http/https module request API
+        // and raw tls/net sockets were invisible to the gate.
+        concat!("http.", "request("),
+        concat!("tls.", "connect("),
+        concat!("net.", "connect("),
     ]
     .iter()
     .map(|value| value.to_string())

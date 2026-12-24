@@ -101,6 +101,9 @@ shows through its diagnostics and commands, are in the
   Install Command and the `cargo install ripr` route. Installing ripr on PATH
   is what fixes it, and the message offered only settings, diagnostics and
   retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- `ripr: Start Current Repair` says why it opened a related test when the spot
+  has no repair to start, and names that test
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
 
 - Status bar: every state now has its own words. Three first-action states
   all read `ripr: first action` and differed only by icon and background;
@@ -130,6 +133,14 @@ shows through its diagnostics and commands, are in the
   agent loop command is available". A double-quoted span is accepted only on
   Windows, only in the server's exact form, and never with `$`, a backtick,
   `%`, a line break or a typographic quote inside it (#2769).
+
+- `ripr.check.mode`, `ripr.includeUnchangedTests`, `ripr.seamDiagnostics` and
+  `ripr.diagnosticProfile` default to `inherit`, which uses `ripr.toml`. The
+  Settings editor can now save every concrete choice, including `draft`, on,
+  and `actionable`. Before, it dropped a choice equal to the old default, so an
+  opposing `ripr.toml` value stayed in force while the setting showed the
+  user's choice. `true` and `false` in `settings.json` keep their meaning
+  ([#15930](https://github.com/EffortlessMetrics/ripr-swarm/issues/15930)).
 
 - Show `$(warning) ripr: language off` and name the language when changed
   files of a language whose adapter is not enabled were skipped, instead of

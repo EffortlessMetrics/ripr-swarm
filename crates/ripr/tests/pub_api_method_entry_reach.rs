@@ -64,6 +64,9 @@ fn matches_caret(cmp: &Comparator, ver: &Version) -> bool {{
 struct TempRepo {
     root: PathBuf,
     changed_line: usize,
+    /// The directory that holds `root` when [`TempRepo::below_work_tree`]
+    /// nested it, removed with it.
+    outer: Option<PathBuf>,
 }
 
 impl TempRepo {
@@ -109,7 +112,11 @@ index 1111111..2222222 100644
             ),
         )
         .map_err(|error| format!("write diff failed: {error}"))?;
-        Ok(Self { root, changed_line })
+        Ok(Self {
+            root,
+            changed_line,
+            outer: None,
+        })
     }
 
     /// Add one more file below the crate root (#19134 controls).
@@ -163,6 +170,39 @@ index 1111111..2222222 100644
         Ok(self)
     }
 
+    /// Move `m/src/eval.rs` into a second workspace member `n/` (#20001
+    /// control): the changed helper then lives in another package than the
+    /// `VersionReq::matches` caller and the test.
+    fn with_eval_moved_to_other_member(self) -> Result<Self, String> {
+        let member_eval = self.root.join("m/src/eval.rs");
+        let other = self.root.join("n/src");
+        std::fs::create_dir_all(&other)
+            .map_err(|error| format!("create other member directory failed: {error}"))?;
+        std::fs::rename(&member_eval, other.join("eval.rs"))
+            .map_err(|error| format!("move eval.rs into the other member failed: {error}"))?;
+        std::fs::write(
+            self.root.join("n/Cargo.toml"),
+            "[package]\nname = \"otherreq\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .map_err(|error| format!("write other member manifest failed: {error}"))?;
+        std::fs::write(
+            other.join("lib.rs"),
+            "mod eval;\n\npub struct Version {\n    pub major: u64,\n}\n\npub struct Comparator {\n    pub major: u64,\n}\n",
+        )
+        .map_err(|error| format!("write other member lib.rs failed: {error}"))?;
+        std::fs::write(
+            self.root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m\", \"n\"]\nresolver = \"2\"\n",
+        )
+        .map_err(|error| format!("write workspace manifest failed: {error}"))?;
+        let diff_path = self.root.join("diff.patch");
+        let diff = std::fs::read_to_string(&diff_path)
+            .map_err(|error| format!("read diff failed: {error}"))?;
+        std::fs::write(&diff_path, diff.replace("m/src/eval.rs", "n/src/eval.rs"))
+            .map_err(|error| format!("write diff failed: {error}"))?;
+        Ok(self)
+    }
+
     /// Every finding the changed line produced.
     fn findings(&self) -> Result<Vec<Finding>, String> {
         let output = check_workspace(CheckInput {
@@ -192,11 +232,39 @@ index 1111111..2222222 100644
         }
         Ok(findings)
     }
+
+    /// The same package moved to `top/pkg`, where `top/` is a git work tree
+    /// (a `.git` entry) that also holds each `(path, text)` of `outer`; the
+    /// analysis root stays the package (#19993).
+    fn below_work_tree(mut self, outer: &[(&str, &str)]) -> Result<Self, String> {
+        let top = self.root.with_extension("top");
+        // Set first, so `Drop` also removes the work tree when setup fails.
+        self.outer = Some(top.clone());
+        let package = top.join("pkg");
+        std::fs::create_dir_all(top.join(".git"))
+            .map_err(|error| format!("create work tree failed: {error}"))?;
+        std::fs::rename(&self.root, &package)
+            .map_err(|error| format!("move package below the work tree failed: {error}"))?;
+        self.root = package;
+        for (relative, text) in outer {
+            let path = top.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("create {relative} directory failed: {error}"))?;
+            }
+            std::fs::write(&path, text)
+                .map_err(|error| format!("write {relative} failed: {error}"))?;
+        }
+        Ok(self)
+    }
 }
 
 impl Drop for TempRepo {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        if let Some(outer) = &self.outer {
+            let _ = std::fs::remove_dir_all(outer);
+        }
     }
 }
 
@@ -482,6 +550,127 @@ fn a_factory_named_new_does_not_establish_the_returned_receiver() -> Result<(), 
         "#[test]\nfn foreign_factory() {\n    let req = VersionReq::new();\n    assert!(req.matches(&Version { major: 5 }));\n}\n",
     );
     assert_unrelated(&TempRepo::create(&lib, &tests)?)
+}
+
+#[test]
+fn a_qualified_constructor_return_must_name_the_impl_type() -> Result<(), String> {
+    let lib =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/src/lib.rs");
+    let tests =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/tests/api.rs");
+    for (signature, call, fallible) in [
+        ("create()", "create()", false),
+        ("default()", "default()", false),
+        ("from(_: u8)", "from(0)", false),
+        ("try_from(_: u8)", "try_from(0).unwrap()", true),
+    ] {
+        let tests = tests.replace("String::create()", &format!("String::{call}"));
+        for (ty, value, reaches) in [
+            (
+                "crate::sibling::String",
+                "std::string::String::from(\"match\")",
+                false,
+            ),
+            (
+                "crate::String",
+                "Self { comparators: vec![Comparator { major: 1 }] }",
+                true,
+            ),
+        ] {
+            let (ty, value) = if fallible {
+                (format!("Result<{ty}, u8>"), format!("Ok({value})"))
+            } else {
+                (ty.to_owned(), value.to_owned())
+            };
+            let lib = lib
+                .replace(
+                    "create() -> crate::sibling::String",
+                    &format!("{signature} -> {ty}"),
+                )
+                .replace("std::string::String::from(\"match\")", &value);
+            let findings = TempRepo::create(&lib, &tests)?.findings()?;
+            if reaches {
+                assert_eq!(
+                    tests_by(&findings, RelationReason::HelperOwnerCall),
+                    ["from_factory"],
+                    "{call}: {findings:?}"
+                );
+            } else {
+                assert!(call_related(&findings).is_empty(), "{call}: {findings:?}");
+            }
+            assert_no_exposed(&findings);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn trait_constructor_fallback_requires_distinct_competing_impls() -> Result<(), String> {
+    let fixture =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/src/lib.rs");
+    let tests =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/tests/api.rs")
+            .replace("String::create()", "String::default()");
+    let (types, _) = fixture
+        .split_once("impl String {\n    pub fn create()")
+        .ok_or_else(|| "the fixture library lost its `impl String` constructor".to_owned())?;
+    let factory =
+        "pub fn default() -> crate::sibling::String { std::string::String::from(\"match\") }";
+    for header in [
+        "impl r#String",
+        "type Alias = String;\nimpl Alias",
+        "use self::String as Alias;\nimpl Alias",
+    ] {
+        let lib = format!("{types}{header} {{ {factory} }}\n");
+        assert_unrelated(&TempRepo::create(&lib, &tests)?)?;
+    }
+
+    // A member of a different type never competes with the standard trait,
+    // whether or not it takes `self`, and whether or not that type is generic.
+    let own_default = "impl Default for String {\n    fn default() -> Self { Self { comparators: vec![Comparator { major: 1 }] } }\n}\n";
+    for other in [
+        format!("pub struct Other;\nimpl Other {{ {factory} }}\n"),
+        "pub struct Other;\nimpl Other { pub fn default(&self) -> u8 { 0 } }\n".to_owned(),
+        "pub struct Other<T>(pub T);\nimpl<T: Copy> Other<T> { pub fn default(value: T) -> Other<T> { Other(value) } }\n"
+            .to_owned(),
+        "pub struct Other<'a>(pub &'a str);\nimpl<'a> Other<'a> { pub fn default(value: &'a str) -> Other<'a> { Other(value) } }\n"
+            .to_owned(),
+    ] {
+        let lib = format!("{types}{other}{own_default}");
+        let findings = TempRepo::create(&lib, &tests)?.findings()?;
+        assert_eq!(
+            tests_by(&findings, RelationReason::HelperOwnerCall),
+            ["from_factory"],
+            "{other}"
+        );
+        assert_no_exposed(&findings);
+    }
+
+    // The other type may carry a custom derive or sit in a gated module.
+    let lib = format!("{types}mod extra;\n{own_default}");
+    let findings = TempRepo::create(&lib, &tests)?
+        .with_file(
+            "src/extra.rs",
+            "#[derive(serde::Serialize)]\npub struct Other<T>(pub T);\nimpl<T> Other<T> { pub fn default(value: T) -> Other<T> { Other(value) } }\n#[cfg(test)]\nmod tests {\n    struct Fake;\n    impl Fake { fn default() -> u8 { 0 } }\n}\n",
+        )?
+        .findings()?;
+    assert_eq!(
+        tests_by(&findings, RelationReason::HelperOwnerCall),
+        ["from_factory"]
+    );
+    assert_no_exposed(&findings);
+
+    // Neither a namesake in another module nor a gated declaration says what
+    // the impl's own name means.
+    let gated = format!(
+        "{types}#[cfg(feature = \"wide\")]\npub struct Other;\n#[cfg(not(feature = \"wide\"))]\npub type Other = String;\nimpl Other {{ {factory} }}\n"
+    );
+    assert_unrelated(&TempRepo::create(&gated, &tests)?)?;
+    let lib = format!(
+        "{types}pub struct Other<T>(pub T);\npub mod nested {{\n    pub type Other = super::String;\n    impl Other {{ {factory} }}\n}}\n"
+    );
+    assert_unrelated(&TempRepo::create(&lib, &tests)?)?;
+    Ok(())
 }
 
 #[test]
@@ -1639,6 +1828,29 @@ fn twin_repo(tests: &str, twin: &str, build_script: &str) -> Result<TempRepo, St
         .with_file("build.rs", build_script)
 }
 
+/// #19993: Cargo reads `.cargo/config.toml` in every directory above the
+/// one it runs in. A narrowed analysis root below a config that sets the
+/// name reads the build that config compiles, up to the work-tree top.
+#[test]
+fn a_cargo_config_above_the_analysis_root_decides_the_twin_build() -> Result<(), String> {
+    let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
+    let flags = "[build]\nrustflags = [\"--cfg\", \"test_node\"]\n";
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?
+        .below_work_tree(&[(".cargo/config.toml", flags)])?;
+    assert_still_unrelated(&repo, "config at the work-tree top sets the name")?;
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.below_work_tree(&[(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"pkg\"]\n\n[profile.test]\nrustflags = [\"--cfg\", \"test_node\"]\n",
+    )])?;
+    assert_still_unrelated(&repo, "workspace manifest above the root passes flags")?;
+    // Inert configuration above the root keeps the view.
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?
+        .below_work_tree(&[(".cargo/config.toml", "[alias]\nx = \"run -p x --\"\n")])?;
+    assert_related(&repo, "alias-only config above the root")?;
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.below_work_tree(&[])?;
+    assert_related(&repo, "nothing above the root")
+}
+
 const MANIFEST_HEAD: &str =
     "[package]\nname = \"verreq\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
 
@@ -1810,22 +2022,33 @@ fn a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated() -> Result<(), Strin
     assert_still_unrelated(&repo, "default build names the twin")
 }
 
-/// #19992: the same crates as a workspace member, analysed from the
+/// #20001: the same crates as a workspace member, analysed from the
 /// workspace root. The module-qualified hop (`eval::matches_req(..)`) binds
-/// only between items of the root package's library (RIPR-SPEC-0159), so the
-/// helper chain stops below `VersionReq::matches` and the method-entry route
-/// never applies, twin or not. The twin case reads the same as the plain one:
-/// the default-build view is not what declines here (its member reading is
-/// pinned in `default_build_view/tests.rs`). When the hop learns member
-/// libraries, both cases must turn related together.
+/// between items of the member's own library, so the method-entry route
+/// applies from the workspace root just as it does for the root package.
+/// The twin case turns related together with the plain one: the
+/// default-build view's member reading is pinned in
+/// `default_build_view/tests.rs`.
 #[test]
-fn a_workspace_member_stays_outside_the_root_library_entry_route() -> Result<(), String> {
+fn a_workspace_member_reaches_the_helper_through_the_public_method() -> Result<(), String> {
     let plain = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?.into_workspace_member()?;
-    assert_still_unrelated(&plain, "member without a twin")?;
+    assert_related(&plain, "member without a twin")?;
     let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
     let twin = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.into_workspace_member()?;
-    assert_still_unrelated(&twin, "member with a twin behind a declared custom cfg")?;
+    assert_related(&twin, "member with a twin behind a declared custom cfg")?;
     // Control: the same files as the root package keep the route.
     let root = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?;
     assert_related(&root, "root package with the same twin")
+}
+
+/// #20001 control: the qualified hop binds only within the caller's own
+/// package. When `matches_req` lives in a different member's `eval` module,
+/// the member's `eval::matches_req(..)` call names that other member's
+/// module, not its own, so the chain stops and the test stays unrelated.
+#[test]
+fn a_same_named_module_in_another_member_does_not_satisfy_the_hop() -> Result<(), String> {
+    let repo = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?
+        .into_workspace_member()?
+        .with_eval_moved_to_other_member()?;
+    assert_still_unrelated(&repo, "callee in another member's eval module")
 }
