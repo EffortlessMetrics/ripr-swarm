@@ -1400,6 +1400,7 @@ fn background_disk_removal_is_confirmed_before_tests(shards: &str) -> bool {
         && confirm["if"].as_str() == Some("${{ !cancelled() }}")
         && confirm["continue-on-error"] == yaml_rust2::Yaml::BadValue
         && confirm_run.contains("state=\"$RUNNER_TEMP/ripr-free-disk\"")
+        && confirm_run.contains("if [ ! -d \"$state\" ]; then")
         && confirm_run.contains(&format!("while [ ! -f {status} ]"))
         && confirm_run.contains("::warning::")
         && confirm_run.contains("df -h /")
@@ -1425,7 +1426,9 @@ fn background_disk_removal_keeps_its_wait_and_report_before_the_tests() -> Resul
     assert_ne!(early, removed, "control must move the confirm step");
     assert!(!background_disk_removal_is_confirmed_before_tests(&early));
     // Confirmed only after the tests.
-    let late = format!("{removed}\n{step}");
+    let upload = "      - name: Upload shard results\n";
+    let late = removed.replacen(upload, &format!("{step}{upload}"), 1);
+    assert_ne!(late, removed, "control must move the confirm step");
     assert!(!background_disk_removal_is_confirmed_before_tests(&late));
     for (from, to) in [
         ("< /dev/null &\n", "< /dev/null\n"),
@@ -1434,6 +1437,7 @@ fn background_disk_removal_keeps_its_wait_and_report_before_the_tests() -> Resul
             "timeout-minutes: 6",
         ),
         ("while [ ! -f \"$state/status\" ]", "while false"),
+        ("if [ ! -d \"$state\" ]; then", "if false; then"),
         (
             "name: Confirm the runner disk removal finished\n",
             "name: Confirm the runner disk removal finished\n        continue-on-error: true\n",

@@ -132,11 +132,12 @@ jobs:
       #
       # The removal runs beside the build instead of before it. It took 58 to
       # 131 seconds of each shard in three merge-group runs on 2026-12-24
-      # while the build waited, and both shards are on the queue run's
-      # critical path. The build starts from the image's 85 GB free and needs
-      # the extra space only once the test binaries link, minutes after the
-      # removal ends; the step after the build waits for the removal and
-      # prints the result, so a slow or failed removal is still reported.
+      # while the build waited, and in those runs the slower shard and the
+      # gates job finished within 35 seconds of each other (#20606). The
+      # build starts from the image's 85 GB free and needs the extra space
+      # only once the test binaries link, minutes after the removal ends; the
+      # step after the build waits for the removal and prints the result, so
+      # a slow or failed removal is still reported.
       - name: Free runner disk beside the test build
         run: |
           df -h /
@@ -255,6 +256,10 @@ jobs:
         timeout-minutes: 6
         run: |
           state="$RUNNER_TEMP/ripr-free-disk"
+          if [ ! -d "$state" ]; then
+            echo "The unused SDK removal never started in this job; nothing to wait for."
+            exit 0
+          fi
           waited=0
           while [ ! -f "$state/status" ] && [ "$waited" -lt 300 ]; do sleep 5; waited=$((waited + 5)); done
           if [ ! -f "$state/status" ]; then
