@@ -5797,9 +5797,9 @@ enum ReturnPathGate {
         qualifier: String,
         variant: String,
         siblings: Vec<String>,
-        /// #15274: the `map_err` / `ok_or` / `ok_or_else` methods the
-        /// remaining exits end in ([`converting_exit`]).
-        converters: BTreeSet<&'static str>,
+        /// #15274: the remaining exits that end in `map_err`, `ok_or` or
+        /// `ok_or_else` ([`converting_exit`]).
+        converters: Vec<converting_exit::ConvertedExit>,
     },
     /// #6692: a field of a hand-written `Clone::clone`'s returned struct
     /// literal. The pinned value must be the clone's own receiver
@@ -6516,8 +6516,9 @@ impl OwnerReturnPin {
             return if owner.name == "clone" {
                 Self::establish_clone_field(probe, owner, index)
             } else {
-                Self::establish_whole_value_field(probe, owner, index)
-                    .or_else(|| Self::establish_err_variant_field(probe, owner, index))
+                Self::establish_whole_value_field(probe, owner, index).or_else(|| {
+                    Self::establish_err_variant_field(probe, owner, index, owner_file_changed_lines)
+                })
             };
         }
         if !owner.item.has_body {
@@ -6693,7 +6694,7 @@ impl OwnerReturnPin {
                     qualifier,
                     variant,
                     siblings: Vec::new(),
-                    converters: BTreeSet::new(),
+                    converters: Vec::new(),
                 },
                 None => ReturnPathGate::Head("Err"),
             },
@@ -6706,9 +6707,12 @@ impl OwnerReturnPin {
             converters,
         } = &path
             && (!error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
-                || converters
-                    .iter()
-                    .any(|method| converting_exit::converter_may_be_redefined(method, index)))
+                || !converting_exit::exits_established(
+                    converters,
+                    owner,
+                    index,
+                    owner_file_changed_lines,
+                ))
         {
             return None;
         }
@@ -7155,6 +7159,7 @@ impl OwnerReturnPin {
         probe: &Probe,
         owner: &FunctionSummary,
         index: &RustIndex,
+        owner_file_changed_lines: Option<&[usize]>,
     ) -> Option<Self> {
         if !owner.item.has_body
             || index
@@ -7195,7 +7200,7 @@ impl OwnerReturnPin {
         }
         let (siblings, converters) =
             match return_path_gate_from(&owner.body, statement, None, changed_line)? {
-                ReturnPathGate::Head("Err") => (Vec::new(), BTreeSet::new()),
+                ReturnPathGate::Head("Err") => (Vec::new(), Vec::new()),
                 ReturnPathGate::ErrVariant {
                     siblings,
                     converters,
@@ -7204,9 +7209,12 @@ impl OwnerReturnPin {
                 _ => return None,
             };
         if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index)
-            || converters
-                .iter()
-                .any(|method| converting_exit::converter_may_be_redefined(method, index))
+            || !converting_exit::exits_established(
+                &converters,
+                owner,
+                index,
+                owner_file_changed_lines,
+            )
         {
             return None;
         }
@@ -11607,13 +11615,16 @@ fn return_path_gate_from(
     if changed.is_empty() {
         return None;
     }
-    let spans_changed_line = |start: usize, end: usize| {
+    // The body lines an exit's own text sits on, counted from the first.
+    let exit_lines = |start: usize, end: usize| {
         let line_of = |offset: usize| body[..open + 1 + offset].matches('\n').count();
         let text = &inner_text[start..end];
         let first = start + (text.len() - text.trim_start().len());
         let last = start + text.trim_end().len();
-        (line_of(first)..=line_of(last)).contains(&changed_line)
+        line_of(first)..=line_of(last)
     };
+    let spans_changed_line =
+        |start: usize, end: usize| exit_lines(start, end).contains(&changed_line);
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
     // Comments between the last statement and the tail (`// SAFETY: ..`
     // before an `unsafe` block) are not part of the tail, so the tail is
@@ -11654,7 +11665,9 @@ fn return_path_gate_from(
             return None;
         }
         return early_return_gate(body, inner, inner_text, changed, &spans_changed_line)
-            .or_else(|| err_variant_gate(body, inner, inner_text, changed, &spans_changed_line))
+            .or_else(|| {
+                err_variant_gate(body, inner, inner_text, changed, changed_line, &exit_lines)
+            })
             .or_else(|| {
                 scalar_early_return_gate(body, inner, inner_text, changed, &spans_changed_line)
             });
@@ -11968,12 +11981,21 @@ fn err_variant_gate(
     inner: &str,
     inner_text: &str,
     changed: &str,
-    spans_changed_line: &dyn Fn(usize, usize) -> bool,
+    changed_line: usize,
+    exit_lines: &dyn Fn(usize, usize) -> std::ops::RangeInclusive<usize>,
 ) -> Option<ReturnPathGate> {
     // #18602: rustfmt spells a long exit over several lines
     // (`Err(\n    E::V(8),\n)`); every exit and the changed value are read
     // in their one-line form, so the trailing comma does not hide a variant.
-    let one_line = super::text::one_line_call_text;
+    // Comments are blanked first: on one line a `//` would hide the code of
+    // the lines below it (`Err(E::A) // note` over `.or(retry())`).
+    let one_line = |text: &str| {
+        super::arm_selection::without_comments(text)
+            .map(|text| super::text::one_line_call_text(&text))
+            .unwrap_or_default()
+    };
+    let spans_changed_line =
+        |start: usize, end: usize| exit_lines(start, end).contains(&changed_line);
     let changed = one_line(changed);
     let changed = changed.as_str();
     constructor_call_span(changed, "Err")?;
@@ -11987,8 +12009,8 @@ fn err_variant_gate(
     // `Some` when `value` is an exit that cannot build the changed variant,
     // `None` when it may.
     let siblings = std::cell::RefCell::new(BTreeSet::new());
-    let converters = std::cell::RefCell::new(BTreeSet::new());
-    let other_exit = |value: &str| {
+    let converters = std::cell::RefCell::new(Vec::new());
+    let other_exit = |value: &str, (start, end): (usize, usize)| {
         if constructor_call_span(value, "Ok").is_some() {
             return true;
         }
@@ -11997,7 +12019,13 @@ fn err_variant_gate(
         let (converter, key) = match error_variant_key(value) {
             Some(key) => (None, Some(key)),
             None => match converting_exit::converted_variant(value) {
-                Some((method, key)) => (Some(method), Some(key)),
+                Some((method, key)) => (
+                    Some(converting_exit::ConvertedExit {
+                        method,
+                        lines: exit_lines(start, end),
+                    }),
+                    Some(key),
+                ),
                 None => (None, None),
             },
         };
@@ -12016,7 +12044,7 @@ fn err_variant_gate(
         let value_end = value_start + inner[value_start..].find(';')?;
         let value = one_line(&inner_text[value_start..value_end]);
         let value = value.trim();
-        if other_exit(value) {
+        if other_exit(value, (value_start, value_end)) {
             continue;
         }
         if value != changed || !spans_changed_line(offset, value_end) {
@@ -12025,7 +12053,8 @@ fn err_variant_gate(
         changed_returns += 1;
     }
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
-    let tail = one_line(&inner_text[after_semicolon.max(after_brace)..]);
+    let tail_span = (after_semicolon.max(after_brace), inner_text.len());
+    let tail = one_line(&inner_text[tail_span.0..]);
     // #15274: the changed `Err(Type::Variant ..)` is one arm of the owner's
     // tail `if C1 { A } else if C2 { B } .. else { Z }`, and no `return`
     // builds it. Every other arm must then be an exit that cannot build the
@@ -12037,7 +12066,7 @@ fn err_variant_gate(
         let mut changed_arms = 0usize;
         for span in arms {
             let value = arm(span);
-            if other_exit(value.trim()) {
+            if other_exit(value.trim(), span) {
                 continue;
             }
             if value != changed || !spans_changed_line(span.0, span.1) {
@@ -12048,7 +12077,7 @@ fn err_variant_gate(
         (changed_arms == 1).then_some(())
     };
     let exits_agree = match changed_returns {
-        1 => other_exit(tail.trim()),
+        1 => other_exit(tail.trim(), tail_span),
         0 => tail_arm().is_some(),
         _ => false,
     };

@@ -11,13 +11,29 @@
 //!
 //! The reading is a parse of the whole exit, not a suffix match, so an
 //! operator, a cast or a further method around the conversion refuses.
+//!
+//! The exit is read in the new owner only, so [`exits_established`] also asks
+//! that the diff left its lines alone: a conversion the diff appends
+//! (`.map_err(|_| E::Other)` under `.map_err(|_| E::Invalid(0))`) removes no
+//! line, yet the old exit built another error.
 
 use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs};
 use ra_ap_syntax::{AstNode, SyntaxKind};
 
+use std::ops::RangeInclusive;
+
 use super::{error_variant_key, local_variant_path, mask_comments_and_strings, whole_word_offsets};
 use crate::analysis::classify::owner_value_sink::parse_expression;
-use crate::analysis::rust_index::RustIndex;
+use crate::analysis::rust_index::{FunctionSummary, RustIndex};
+
+/// One exit read as the variant it converts to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ConvertedExit {
+    /// The converting method, one of [`CONVERTERS`].
+    pub(super) method: &'static str,
+    /// The owner's body lines the exit spans, counted from the body's first.
+    pub(super) lines: RangeInclusive<usize>,
+}
 
 /// The converting methods, each an inherent method of `Result` or `Option`.
 const CONVERTERS: [&str; 3] = ["map_err", "ok_or", "ok_or_else"];
@@ -70,21 +86,43 @@ pub(super) fn converted_variant(exit: &str) -> Option<(&'static str, (String, St
     Some((method, key))
 }
 
+/// Whether every converted exit reads the same in the old owner and calls the
+/// standard method. `changed_lines` are the lines of the owner's file the diff
+/// adds, or removes at; without them the old exit is not known.
+pub(super) fn exits_established(
+    exits: &[ConvertedExit],
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    changed_lines: Option<&[usize]>,
+) -> bool {
+    exits.iter().all(|exit| {
+        changed_lines.is_some_and(|changed| {
+            !changed.iter().any(|line| {
+                line.checked_sub(owner.start_line)
+                    .is_some_and(|line| exit.lines.contains(&line))
+            })
+        }) && !converter_may_be_redefined(exit.method, index)
+    })
+}
+
 /// Whether an indexed file may define its own `method`, which could return any
 /// error. Every spelling of the name in code must follow a `.` or a `::`: a
 /// `fn map_err`, a `map_err` handed to a macro or a binding of the name does
 /// not.
 pub(super) fn converter_may_be_redefined(method: &str, index: &RustIndex) -> bool {
-    let definition = |text: &str| {
+    // A `.` or `::` on the name's own line. Text before a line break may end a
+    // comment (`fn // like Result.`), so only masked text is read across one.
+    let definition = |text: &str, across_lines: bool| {
         whole_word_offsets(text, method).into_iter().any(|offset| {
-            let before = text[..offset].trim_end();
-            let before = before.strip_suffix("r#").unwrap_or(before).trim_end();
-            !before.ends_with('.') && !before.ends_with("::")
+            let raw = text[..offset].strip_suffix("r#").unwrap_or(&text[..offset]);
+            let before = raw.trim_end();
+            !(before.ends_with('.') || before.ends_with("::"))
+                || !across_lines && raw[before.len()..].contains('\n')
         })
     };
     index.files().iter().any(|(_, facts)| {
-        // A comment or a string may spell the bare name; only then is the
-        // file masked and read again.
-        definition(&facts.source) && definition(&mask_comments_and_strings(&facts.source))
+        // Most files only call the method, which their raw text settles.
+        definition(&facts.source, false)
+            && definition(&mask_comments_and_strings(&facts.source), true)
     })
 }

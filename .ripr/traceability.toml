@@ -16808,6 +16808,7 @@ fixtures = [
   "fixtures/err_early_return_converted_tail_exact_pin",
   "fixtures/err_early_return_converted_same_variant_control",
   "fixtures/err_early_return_workspace_map_err_control",
+  "fixtures/err_early_return_appended_conversion_control",
   "fixtures/err_tail_if_arm_exact_pin",
   "fixtures/err_tail_if_arm_same_variant_control",
   "fixtures/err_else_if_arm_exact_pin",

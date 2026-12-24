@@ -16599,6 +16599,7 @@ fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned
         "s.chars().next().map(u32::from).ok_or(E::Other)",
         "s.find('x').map(size).ok_or_else(|| E::Other { at: s.len() })",
         "s.parse().map_err(|_| crate::E::Other)",
+        "s.parse() // Any text.\n        .map_err(|_| E::Other) // Not a number.",
     ] {
         assert!(reads(tail), "{tail}");
     }
@@ -16616,7 +16617,10 @@ fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned
         "s.parse().map_err(|_| if s.is_empty() { E::Other } else { E::Invalid(0) })",
         "s.parse().map_err(|_| external::E::Other)",
         "s.parse().map_err(|_| F::Other)",
-        // The conversion is not the whole exit.
+        // The conversion is not the whole exit, also below a comment.
+        "s.parse().map_err(|_| E::Other) // fallback\n        .map_err(|_| E::Invalid(0))",
+        "s.parse().map_err(|_| E::Other) // fallback\n        .or(Err(E::Invalid(0)))",
+        "Err(E::Other) // fallback\n        .or(Err(E::Invalid(0)))",
         "s.parse().map_err(|_| E::Other).or(retry(s))",
         "s.parse().map_err(|_| E::Other) | retry(s)",
         "retry(s.parse().map_err(|_| E::Other))",
@@ -16637,6 +16641,30 @@ fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned
     }
 }
 
+/// #15274: a converted exit is read in the new owner only, so a diff that
+/// touches one of its lines, or no diff at all, leaves it unestablished.
+#[test]
+fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> {
+    let lib = "pub fn f(s: &str) -> Result<u32, E> {\n    if s.is_empty() {\n        return Err(E::Invalid(0));\n    }\n    s.parse()\n        .map_err(|_| E::Other)\n}\n";
+    let index = index(&[(LIB, lib)]);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|owner| owner.name == "f")
+        .ok_or("owner")?;
+    let exit = [converting_exit::ConvertedExit {
+        method: "map_err",
+        lines: 4..=5,
+    }];
+    let established = |changed| converting_exit::exits_established(&exit, owner, &index, changed);
+    assert!(established(Some(&[2, 3, 4])));
+    assert!(!established(Some(&[2, 3, 4, 6])));
+    assert!(!established(Some(&[5])));
+    assert!(!established(None));
+    assert!(converting_exit::exits_established(&[], owner, &index, None));
+    Ok(())
+}
+
 /// #15274: a workspace definition of `map_err` may return any error; a call,
 /// a path, a comment or a string that only spells the name defines nothing.
 #[test]
@@ -16649,6 +16677,8 @@ fn a_workspace_definition_of_the_converter_name_withdraws_the_conversion_reading
         "impl D { pub fn map_err(self) -> u8 { 1 } }\n",
         "impl D { pub fn r#map_err(self) -> u8 { 1 } }\n",
         "define!(map_err);\n",
+        "impl D { pub fn // Mirrors Result.\n    map_err(self) -> u8 { 1 } }\n",
+        "impl D { pub fn // see D::\n    map_err(self) -> u8 { 1 } }\n",
     ] {
         assert!(redefined(source), "{source}");
     }
@@ -16657,6 +16687,7 @@ fn a_workspace_definition_of_the_converter_name_withdraws_the_conversion_reading
         "fn f() { let g = Result::<u8, u8>::map_err; }\n",
         "/// map_err converts.\nfn f() -> &'static str { \"fn map_err\" }\n",
         "fn map_error() {}\n",
+        "fn f(s: &str) { s.parse::<u8>().\n    map_err(drop); }\n",
     ] {
         assert!(!redefined(source), "{source}");
     }

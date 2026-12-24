@@ -27995,6 +27995,15 @@
       "probe_family": "error_path",
       "assertions": [
         {
+      "id": "rust_err_early_return_appended_conversion_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/err_early_return_appended_conversion_control",
+      "vector": "early_error_return_beside_a_conversion_the_diff_appends",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "error_path",
+      "assertions": [
+        {
           "type": "expected_finding_count",
           "count": 1
         },
