@@ -6202,7 +6202,7 @@ fn collect_exit_records(expression: &ast::Expr, records: &mut Vec<ast::RecordExp
     }
 }
 
-/// #20273: whether a changed early `return Err(..);` may share its value
+/// #20273: whether an added early `return Err(..);` may share its value
 /// with another exit of `owner`, so that an assertion naming the variant
 /// does not show the changed exit ran. `false` when the RIPR-SPEC-0197
 /// early `Err` gates read it as the owner's only source of that value
@@ -6213,27 +6213,41 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
     probe: &Probe,
     owner: &FunctionSummary,
 ) -> bool {
-    if !matches!(
-        probe.family,
-        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
-    ) || !probe
-        .expression
-        .trim()
-        .strip_prefix("return")
-        .is_some_and(|value| value.trim_start().starts_with("Err("))
+    // Only an added exit: a changed one (`E::A` to `E::B`) runs for the same
+    // inputs in both versions and returns its own old value there, whatever
+    // the other exits build.
+    if probe.before.is_some()
+        || !matches!(
+            probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        )
+        || !probe
+            .expression
+            .trim()
+            .strip_prefix("return")
+            .is_some_and(|value| value.trim_start().starts_with("Err("))
     {
         return false;
     }
-    let Some(changed_line) = probe.location.line.checked_sub(owner.start_line) else {
-        return false;
+    // The probe's line can sit off the statement (a diff whose hunk lines
+    // name the function's first line), so the changed exit is the body's
+    // one line that spells it, else the probe's line.
+    let expression = probe.expression.trim();
+    let mut spelled = owner
+        .body
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == expression)
+        .map(|(offset, _)| offset);
+    let changed_line = match (spelled.next(), spelled.next()) {
+        (Some(offset), None) => offset,
+        _ => match probe.location.line.checked_sub(owner.start_line) {
+            Some(offset) => offset,
+            None => return false,
+        },
     };
-    return_path_gate_from(
-        &owner.body,
-        &probe.expression,
-        probe.before.as_deref(),
-        changed_line,
-    )
-    .is_none()
+    // Which exits can build the value does not depend on the old text.
+    return_path_gate_from(&owner.body, expression, None, changed_line).is_none()
 }
 
 /// A changed whole returned closure can confirm observation only through
