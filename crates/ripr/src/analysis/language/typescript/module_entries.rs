@@ -276,9 +276,6 @@ struct CallText<'s> {
 #[derive(Default)]
 struct ModuleValues<'s> {
     names: BTreeSet<&'s str>,
-    /// A computed numeric const is immutable even when passed to other code.
-    /// Its unshadowed references support only closure reach (#11137).
-    arithmetic: BTreeSet<&'s str>,
     /// Parsed offset of each binding identifier.
     decl_starts: BTreeMap<&'s str, usize>,
     /// Values an immediately invoked function builds (#15928).
@@ -346,7 +343,6 @@ pub(crate) fn module_entries_and_outbound<'a>(
     );
     let ModuleValues {
         names: mut values,
-        mut arithmetic,
         decl_starts,
         built,
         classes,
@@ -370,21 +366,28 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .filter(|token| !token.is_empty())
         })
         .collect();
-    // An exported `const` value another module may import and mutate is no
-    // followable node, but a function that references it (in its body or a
-    // default parameter) may observe it: such a value is a closure target
-    // only, so its readers' entries read unknown and never more. A mutation
-    // through the value or an alias leaves that reading unknown too, so no
-    // mutation scan is needed: `extract_owners` (owners.rs) reads every entry
-    // of an owner outside `value_names` as a closure entry. A bare rebinding
-    // of the name anywhere in the module (`reassigned`) removes the edge, so
-    // the reading falls back to `no_static_path`. A call-built value is a
-    // node of its own (#18431).
-    let exported_read_values: BTreeSet<&str> = values
+    // A value a function references outside the read-only allowlist below may
+    // still be observed by that function (in its body or a default
+    // parameter): an exported value another module may import and mutate
+    // (#18431), or a module-private one the function aliases
+    // (`a ?? DEFAULT`, `const r = X`), casts, computes with or passes along
+    // (#11137, #18675). Such a value is a closure target only, so its
+    // readers' entries read unknown and never more. A mutation through the
+    // value or an alias leaves that reading unknown too, so no mutation scan
+    // is needed: `extract_owners` (owners.rs) reads every entry of an owner
+    // outside `value_names` as a closure entry, and a followable value
+    // reached only along a closure edge gets a closure entry from
+    // `reachable_through_closures`. A bare rebinding of the name anywhere in
+    // the module (`reassigned`) removes the edge, so the reading falls back
+    // to `no_static_path`. A call-built value is a node of its own. An export
+    // list or `export default y` records the local name in the export map
+    // without marking its declaration as exported; such a name stays with
+    // the read-only rule.
+    let mut referenced_values: BTreeSet<&str> = values
         .iter()
         .copied()
         .filter(|name| {
-            exported_values.contains(name)
+            (exported_values.contains(name) || !exports.contains_key(*name))
                 && !nodes.contains_key(name)
                 && !built.contains_key(name)
                 && mentioned.contains(name)
@@ -393,12 +396,6 @@ pub(crate) fn module_entries_and_outbound<'a>(
     values.retain(|name| {
         !nodes.contains_key(name) && !exported_values.contains(name) && mentioned.contains(name)
     });
-    // As for other value bindings, exported names and ambiguous code stay
-    // outside the graph. The stricter read-only scan below still determines
-    // whether a value deserves a call edge.
-    // An export list or `export default y` records the local name in the
-    // export map without marking its declaration as exported.
-    arithmetic.retain(|name| values.contains(name) && !exports.contains_key(*name));
     // The whole-module mask is built only when a value or class needs it.
     let mut method_nodes_of_classes = Vec::new();
     if !values.is_empty() || !classes.is_empty() {
@@ -408,7 +405,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         // text scan cannot see, so the module follows none of them.
         if runs_dynamic_or_escaped_code(&masked_source) {
             values.clear();
-            arithmetic.clear();
+            referenced_values.retain(|name| exported_values.contains(name));
         }
         values.retain(|name| {
             never_mutated_in_module(
@@ -619,9 +616,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .copied()
                 .filter(|target| {
                     target != name
-                        && (nodes.contains_key(target)
-                            || arithmetic.contains(target)
-                            || exported_read_values.contains(target))
+                        && (nodes.contains_key(target) || referenced_values.contains(target))
                         && !reassigned.contains(target)
                         && !calls.is_some_and(|calls| calls.contains(target))
                 })
@@ -1098,15 +1093,6 @@ fn collect_variables<'a>(
         let add_value = |values: &mut ModuleValues<'a>| {
             values.names.insert(name);
             values.decl_starts.insert(name, start);
-            // Unlike addition, these operators cannot concatenate strings.
-            // The result, if evaluation completes, is a number or bigint.
-            if is_const
-                && let Expression::BinaryExpression(binary) = unwrap_type_wrappers(init)
-                && binary.operator.is_arithmetic()
-                && binary.operator != oxc_ast::ast::BinaryOperator::Addition
-            {
-                values.arithmetic.insert(name);
-            }
         };
         match unwrap_type_wrappers(init) {
             Expression::ArrowFunctionExpression(arrow) => {

@@ -11,7 +11,9 @@
 //!   module edge (`#[path]` included) and the scope holding that declaration
 //!   is read (an inline declaring module's own items, not the file root), or,
 //!   when an inline declaring module records no provenance edge, when exactly
-//!   one indexed inline declaration's file layout names the test file, or, for
+//!   one indexed inline declaration's file layout names the test file (a
+//!   declaring file directly under `src/bin/` resolves as a binary crate
+//!   root, not from a stem directory), or, for
 //!   a test module inline in the owner's file, the module enclosing the
 //!   innermost `mod` that holds the glob;
 //! - every `use` item with the line range of its enclosing module or block, so
@@ -21,7 +23,10 @@
 //! A parent that cannot be established leaves today's reading unchanged.
 
 use super::{UsePath, flattened_use_paths};
-use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, SyntaxKind, SyntaxNode, ast,
+    ast::{HasAttrs, HasName},
+};
 
 /// One `use` item: its flattened paths and the 1-based inclusive line range
 /// of the module or block holding it (`None` at the file root).
@@ -47,6 +52,10 @@ pub(super) struct ParentModule {
     consts: Vec<String>,
     /// The names of the modules it declares (`mod std;` rebinds `std`).
     modules: Vec<String>,
+    /// The module defines a `macro_rules!` item and invokes that macro at
+    /// module level, so the invocation may generate a `const`/`static` or
+    /// `use` binding that the items above do not show (#20056).
+    invokes_defined_macro: bool,
     /// The same file layout is declared under more than one crate root
     /// (for example `lib.rs` and `main.rs`) with differing immediate
     /// parent scopes, so no single parent module is established (#20074).
@@ -193,15 +202,7 @@ impl ParentModule {
                 scopes.clear();
             }
             inline_names.reverse();
-            // The text reading is kept as it landed; reading the attribute
-            // itself is the open part of #20074.
-            let text = node.text().to_string();
-            let path_literal = text.find("#[path").and_then(|at| {
-                let rest = &text[at..];
-                let start = rest.find('"')? + 1;
-                let end = rest[start..].find('"')? + start;
-                Some(rest[start..end].to_string())
-            });
+            let path_literal = parsed_path_literal(&module);
             declarations.push(MountedDeclaration {
                 name,
                 line: line_of(usize::from(node.text_range().start())),
@@ -230,6 +231,8 @@ impl ParentModule {
 
     fn of_scope(scope: &SyntaxNode) -> Self {
         let mut module = Self::default();
+        let mut defined_macros: Vec<String> = Vec::new();
+        let mut invoked_macros: Vec<String> = Vec::new();
         for child in scope.children() {
             if let Some(item) = ast::Use::cast(child.clone()) {
                 module.uses.extend(
@@ -248,12 +251,25 @@ impl ParentModule {
                 module
                     .consts
                     .extend(item.name().map(|name| plain(name.text())));
+            } else if let Some(item) = ast::MacroRules::cast(child.clone()) {
+                defined_macros.extend(item.name().map(|name| plain(name.text())));
+            } else if let Some(item) = ast::MacroCall::cast(child.clone()) {
+                // The invoked macro's own name is the path's last segment;
+                // only an invocation of a macro this module defines can
+                // expand here to a binding the items above do not show.
+                invoked_macros.extend(item.path().map(|path| {
+                    let text = path.syntax().text().to_string();
+                    plain(text.rsplit("::").next().unwrap_or("").trim())
+                }));
             } else if let Some(item) = ast::Module::cast(child) {
                 module
                     .modules
                     .extend(item.name().map(|name| plain(name.text())));
             }
         }
+        module.invokes_defined_macro = defined_macros
+            .iter()
+            .any(|defined| invoked_macros.iter().any(|invoked| invoked == defined));
         module
     }
 }
@@ -413,6 +429,13 @@ impl TestFileScopes {
 /// name that does not come from the enum, or a module glob when no import of
 /// the module brings the name in as the enum's variant.
 fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
+    // A `macro_rules!` the module defines and invokes at module level may
+    // expand to a `const`/`static` or `use` of the input's name, which the
+    // direct items do not show, so the name is not read as the variant
+    // (#20056). A macro that is only defined expands nothing here.
+    if module.invokes_defined_macro {
+        return true;
+    }
     let uses = module.uses.as_slice();
     // `mod std;`, `use other as alloc;` or `use other::core;` in the module
     // makes a bare `std::*` name the workspace's own module.
@@ -492,6 +515,43 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
                 })
                 && !(matches!(root, "std" | "core" | "alloc") && (extern_root || !rebound(root)))
         })
+}
+
+/// The `#[path = "..."]` literal on a parsed module declaration, when present.
+/// Only a real `path` attribute counts: a doc comment that mentions
+/// `#[path = ".."]` is a `doc` attribute, so its text is never read as a path.
+fn parsed_path_literal(module: &ast::Module) -> Option<String> {
+    for attr in module.attrs() {
+        let is_path = attr
+            .path()
+            .and_then(|path| path.segment())
+            .is_some_and(|segment| {
+                segment
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .trim()
+                    .trim_start_matches("r#")
+                    == "path"
+            });
+        if !is_path {
+            continue;
+        }
+        for element in attr.syntax().descendants_with_tokens() {
+            let Some(token) = element.as_token() else {
+                continue;
+            };
+            if token.kind() == SyntaxKind::STRING {
+                let text = token.text();
+                let start = text.find('"')?;
+                let end = text.rfind('"')?;
+                if end > start {
+                    return Some(text[start + 1..end].to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn line_starts(source: &str) -> Vec<usize> {

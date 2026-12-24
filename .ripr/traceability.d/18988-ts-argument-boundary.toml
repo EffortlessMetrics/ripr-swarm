@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_argument_boundary.rs::literal_cases_discriminate_both_changed_comparisons",
+  "crates/ripr/tests/typescript_argument_boundary.rs::the_call_must_fill_the_same_buffer_with_exactly_the_expected_bytes",
+  "crates/ripr/tests/typescript_argument_boundary.rs::a_state_table_must_reach_the_boundary_and_distinguish_the_two_results",
+]

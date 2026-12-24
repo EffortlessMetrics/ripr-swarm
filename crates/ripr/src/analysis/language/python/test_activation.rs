@@ -449,6 +449,12 @@ const TEST_SWITCH_UNRESOLVED: &str = "pytest.collection(__test__ unresolved)";
 /// Marks a test whose class may be a hidden unittest `TestCase`; see
 /// [`mark_unresolved_class_base`].
 const UNRESOLVED_CLASS_BASE: &str = "test class with a base outside this file";
+/// A test inherited from another module whose classes may change how it runs
+/// (`mixin_run_hooks.rs`).
+const INHERITED_RUN_UNREAD: &str = "inherited test whose class may change how it runs";
+/// A class that defines the assertion, `fail` or `run` its test depends on
+/// without provably handing it on (`replaced_checks.rs`).
+const REPLACED_CHECK: &str = "test class that replaces the check or run method";
 /// Marks a test whose own decorators include one that is neither a pytest
 /// mark nor a unittest decorator; see [`with_wrapping_decorator_marker`].
 const WRAPPING_DECORATOR: &str = "test decorator that may replace the marked function";
@@ -645,7 +651,7 @@ fn has_starred(args: &[Expr]) -> bool {
     args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
 }
 
-fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> {
+pub(super) fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> {
     let (root, tail) = decorator.split_once('.').unwrap_or((decorator, ""));
     // Avoid resolving ordinary fixture/parametrization metadata at every query.
     if !tail.is_empty()
@@ -1047,7 +1053,7 @@ impl<'a> LaterBindings<'a> {
 
 /// Every name `stmt` could rebind in [`rebinds`]; a superset, since `rebinds`
 /// also checks what the binding reads.
-fn names_rebound_by<'a>(stmt: &'a Stmt, out: &mut Vec<&'a str>) {
+pub(super) fn names_rebound_by<'a>(stmt: &'a Stmt, out: &mut Vec<&'a str>) {
     fn target<'a>(expr: &'a Expr, out: &mut Vec<&'a str>) {
         match expr {
             Expr::Name(bound) => out.push(bound.id.as_str()),
@@ -1186,6 +1192,26 @@ pub(super) fn apply_module_controls(
     tests: &mut [PythonTest],
 ) {
     apply_body_importorskip(source, statements, imports, tests);
+    let controls = module_controls(source, statements, imports, names, unresolved_case_id);
+    apply_named_mark_controls(statements, imports, tests);
+    if controls.is_empty() {
+        return;
+    }
+    for test in tests {
+        test.activation_controls.extend(controls.iter().cloned());
+    }
+}
+
+/// The module-level controls [`apply_module_controls`] gives every test of
+/// the module; also read for a class whose inherited tests are written in
+/// another module (`imported_mixins.rs`).
+pub(super) fn module_controls(
+    source: &str,
+    statements: &[Stmt],
+    imports: &[PythonImport],
+    names: &PythonModuleNames<'_>,
+    unresolved_case_id: bool,
+) -> Vec<PythonActivationControl> {
     let mut controls: Vec<PythonActivationControl> = statements
         .iter()
         .flat_map(|stmt| module_statement_controls(stmt, imports, names))
@@ -1200,13 +1226,19 @@ pub(super) fn apply_module_controls(
         settle_switch(test_switch(statements), source),
         DeclarationSite::Module,
     ));
-    apply_named_mark_controls(statements, imports, &mut controls, tests);
-    if controls.is_empty() {
-        return;
-    }
-    for test in tests {
-        test.activation_controls.extend(controls.iter().cloned());
-    }
+    let aliases = mark_aliases(statements, imports);
+    controls.extend(
+        statements
+            .iter()
+            .filter_map(pytestmark_marks)
+            .flatten()
+            .filter_map(|mark| aliased_mark_control(mark, &aliases))
+            .map(|name| PythonActivationControl {
+                name,
+                site: DeclarationSite::Module,
+            }),
+    );
+    controls
 }
 
 /// A direct optional import at the start of a test can prevent every
@@ -1292,7 +1324,7 @@ fn apply_body_importorskip(
 /// `slow = unittest.skip("slow")`), with the control each stands for. A name
 /// the module may bind twice, or a mark whose literal condition never
 /// triggers, is not one.
-fn mark_aliases(statements: &[Stmt], imports: &[PythonImport]) -> Vec<(String, String)> {
+pub(super) fn mark_aliases(statements: &[Stmt], imports: &[PythonImport]) -> Vec<(String, String)> {
     statements
         .iter()
         .filter_map(|stmt| {
@@ -1359,6 +1391,53 @@ fn function_decorators(stmt: &Stmt) -> Option<(String, &[Expr])> {
     }
 }
 
+/// The control an inherited test takes when `mixin_run_hooks.rs` cannot rule
+/// out that a class it runs through keeps its assertions from the runner.
+pub(super) fn inherited_run_control() -> PythonActivationControl {
+    PythonActivationControl {
+        name: INHERITED_RUN_UNREAD.to_string(),
+        site: DeclarationSite::Class,
+    }
+}
+
+/// The control a test takes when `replaced_checks.rs` cannot show that its
+/// class's own assertion or run method still reports a failure.
+pub(super) fn replaced_check_control() -> PythonActivationControl {
+    PythonActivationControl {
+        name: REPLACED_CHECK.to_string(),
+        site: DeclarationSite::Class,
+    }
+}
+
+/// The skip marks a class puts on every test it collects through a
+/// module-level alias (`@requires_backend`) or a class-body `pytestmark`.
+pub(super) fn class_mark_controls(
+    class: &ast::StmtClassDef,
+    imports: &[PythonImport],
+    aliases: &[(String, String)],
+) -> Vec<PythonActivationControl> {
+    class
+        .decorator_list
+        .iter()
+        .filter_map(|decorator| aliased_mark_control(decorator, aliases))
+        .chain(
+            class
+                .body
+                .iter()
+                .filter_map(pytestmark_marks)
+                .flatten()
+                .filter_map(|mark| {
+                    direct_mark_control(mark, imports)
+                        .or_else(|| aliased_mark_control(mark, aliases))
+                }),
+        )
+        .map(|name| PythonActivationControl {
+            name,
+            site: DeclarationSite::Class,
+        })
+        .collect()
+}
+
 /// #17963: a skip mark reached through a module-level name, and a class-body
 /// `pytestmark`, control the tests they apply to the way the inline spelling
 /// does. `@requires_backend` on a test or its class, `pytestmark = alias` (or
@@ -1370,7 +1449,6 @@ fn function_decorators(stmt: &Stmt) -> Option<(String, &[Expr])> {
 fn apply_named_mark_controls(
     statements: &[Stmt],
     imports: &[PythonImport],
-    module_controls: &mut Vec<PythonActivationControl>,
     tests: &mut [PythonTest],
 ) {
     let aliases = mark_aliases(statements, imports);
@@ -1399,18 +1477,8 @@ fn apply_named_mark_controls(
             );
         } else if let Stmt::ClassDef(class) = stmt {
             let prefix = format!("{}.", class.name);
-            let mut class_controls = aliased(&class.decorator_list, DeclarationSite::Class);
             for member in &class.body {
-                if let Some(marks) = pytestmark_marks(member) {
-                    class_controls.extend(marks.into_iter().filter_map(|mark| {
-                        direct_mark_control(mark, imports)
-                            .or_else(|| aliased_mark_control(mark, &aliases))
-                            .map(|name| PythonActivationControl {
-                                name,
-                                site: DeclarationSite::Class,
-                            })
-                    }));
-                } else if let Some((name, decorators)) = function_decorators(member) {
+                if let Some((name, decorators)) = function_decorators(member) {
                     let qualified_name = format!("{prefix}{name}");
                     extend(
                         &|qualified| qualified == qualified_name,
@@ -1418,14 +1486,10 @@ fn apply_named_mark_controls(
                     );
                 }
             }
-            extend(&|qualified| qualified.starts_with(&prefix), class_controls);
-        } else if let Some(marks) = pytestmark_marks(stmt) {
-            module_controls.extend(marks.into_iter().filter_map(|mark| {
-                aliased_mark_control(mark, &aliases).map(|name| PythonActivationControl {
-                    name,
-                    site: DeclarationSite::Module,
-                })
-            }));
+            extend(
+                &|qualified| qualified.starts_with(&prefix),
+                class_mark_controls(class, imports, &aliases),
+            );
         }
     }
 }
