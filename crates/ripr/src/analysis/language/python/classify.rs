@@ -1847,6 +1847,7 @@ fn classify_change_for_owner_inner<'a>(
             }
             let read = |candidates: &[PythonRelatedCandidate<'_>]| {
                 python_boundary_evidence(
+                    Some(line),
                     line_text,
                     old_line_text,
                     owner,
@@ -2200,6 +2201,29 @@ fn classify_change_for_owner_inner<'a>(
         }
         (gap, _) => gap,
     };
+    // #20271: an earlier arm of the chain can take every input first.
+    let guarded_arm_gap = guarded_arm_gap.or_else(|| {
+        let source = owner_source.filter(|_| {
+            static_limit.is_none()
+                && boundary_gap.is_none()
+                && inactive_term.is_none()
+                && !no_behavior.multi_line_def_header_line
+                && matches!(
+                    family,
+                    ProbeFamily::ReturnValue
+                        | ProbeFamily::FieldConstruction
+                        | ProbeFamily::SideEffect
+                        | ProbeFamily::ErrorPath
+                )
+        })?;
+        super::boundary::condition_reach::earlier_arm_gap(
+            owner,
+            source,
+            line,
+            &related_candidates,
+            &focus,
+        )
+    });
     // #19169: a test of an enclosing function can miss the nested call or
     // discard its result. Keep the ordinary guard and observation reporting.
     let nested_gap = (static_limit.is_none()

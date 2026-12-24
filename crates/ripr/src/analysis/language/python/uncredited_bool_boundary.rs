@@ -101,6 +101,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         })
         .collect();
     let evidence = python_boundary_evidence(
+        None,
         line_text,
         old_line_text,
         owner,

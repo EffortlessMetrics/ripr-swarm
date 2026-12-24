@@ -42,6 +42,7 @@ pub(super) fn python_compound_atom_boundary_evidence(
         return None;
     }
     let evidence = match python_boundary_evidence(
+        None,
         &synthetic_predicate_line(&new_atom),
         Some(&synthetic_predicate_line(&old_atom)),
         owner,

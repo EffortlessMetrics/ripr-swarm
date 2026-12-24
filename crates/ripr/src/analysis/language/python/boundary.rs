@@ -308,6 +308,7 @@ impl PythonBoundaryEvidence {
 /// existing classification untouched. `relational_operators` still skips
 /// `==`/`!=` so returned equalities stay return-value probes.
 pub(super) fn python_boundary_evidence(
+    line: Option<usize>,
     line_text: &str,
     old_line_text: Option<&str>,
     owner: &PythonOwner,
@@ -316,6 +317,7 @@ pub(super) fn python_boundary_evidence(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let mut evidence = boundary_evidence_from_test_calls(
+        line,
         line_text,
         old_line_text,
         owner,
@@ -351,6 +353,7 @@ pub(super) fn python_boundary_evidence(
 }
 
 fn boundary_evidence_from_test_calls(
+    line: Option<usize>,
     line_text: &str,
     old_line_text: Option<&str>,
     owner: &PythonOwner,
@@ -476,16 +479,26 @@ fn boundary_evidence_from_test_calls(
             }
         }
     }
+    // #20271: a call that never gets to the changed line is no witness,
+    // whatever its argument equals.
+    let reach = line.zip(owner_source).and_then(|(line, source)| {
+        condition_reach::ConditionReach::read(owner, source, line, &constants, related_candidates)
+    });
+    let unreached: Vec<Option<condition_reach::Unreached>> = rows
+        .iter()
+        .map(|row| reach.as_ref().and_then(|reach| reach.unreached(row)))
+        .collect();
     if let (Some((left, right)), Some(old)) = (&operands, old_line_text)
         && reversing_flip(&condition, old, left, right)
-        && rows.iter().any(|row| {
-            matches!(
-                (
-                    resolve_gate_operand(left, row, &constants),
-                    resolve_gate_operand(right, row, &constants),
-                ),
-                (Some(l), Some(r)) if literals_equal(&l, &r) == Some(false)
-            )
+        && rows.iter().zip(&unreached).any(|(row, unreached)| {
+            unreached.is_none()
+                && matches!(
+                    (
+                        resolve_gate_operand(left, row, &constants),
+                        resolve_gate_operand(right, row, &constants),
+                    ),
+                    (Some(l), Some(r)) if literals_equal(&l, &r) == Some(false)
+                )
         })
     {
         // A reversing flip (`a > b` -> `a < b`) changes the result for every
@@ -829,9 +842,11 @@ fn boundary_evidence_from_test_calls(
     // (#18250). A unit-step walk passes every value up to the bound, so it
     // keeps the equality rule. A discarded call places an input the test does
     // not observe (#18243).
-    let observed_rows: Vec<&CallRow> = rows
+    let observed_rows: Vec<(&CallRow, Option<&condition_reach::Unreached>)> = rows
         .iter()
-        .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
+        .zip(&unreached)
+        .filter(|(row, _)| !discarded_call::result_is_discarded(row, related_candidates))
+        .map(|(row, unreached)| (row, unreached.as_ref()))
         .collect();
     let moved = (!equality_gate && walk.is_none())
         .then(|| {
@@ -859,7 +874,7 @@ fn boundary_evidence_from_test_calls(
         // new line draws. A call between the bounds (`99.5`) still does.
         .filter(|moved| {
             !moved.same_on_integers()
-                || observed_rows.iter().any(|row| {
+                || observed_rows.iter().any(|(row, _)| {
                     candidates(&moved.variable, row)
                         .iter()
                         .any(|value| moved.splits(value) == Some(true))
@@ -870,11 +885,15 @@ fn boundary_evidence_from_test_calls(
         let mut values = Vec::new();
         let mut unread = gaps;
         let mut observed = false;
-        for row in &observed_rows {
+        let mut kept_off = None;
+        for &(row, unreached) in &observed_rows {
             let found = candidates(&moved.variable, row);
             unread |= found.is_empty();
             for value in &found {
                 match moved.splits(value) {
+                    Some(true) if unreached.is_some() => {
+                        kept_off.get_or_insert((row, unreached, value.clone()));
+                    }
                     Some(true) => {
                         observed = true;
                         record_observed(row);
@@ -907,6 +926,14 @@ fn boundary_evidence_from_test_calls(
             format!(
                 "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
             )
+        } else if let Some((row, Some(why), value)) = &kept_off {
+            kept_off_reason(
+                owner,
+                row,
+                why,
+                &format!("{} equal to {value}", moved.variable),
+                &condition,
+            )
         } else if values.is_empty() {
             format!(
                 "static evidence cannot bind `{}` to a test input, so the boundary cannot become a repair target",
@@ -933,14 +960,20 @@ fn boundary_evidence_from_test_calls(
             } else {
                 BoundaryActivation::Missing
             },
-            discriminator: (observed || !(unread || unplaced_operand))
-                .then(|| format!("{} == {}", moved.variable, moved.separating_bound())),
+            discriminator: (observed
+                || !(unread
+                    || unplaced_operand
+                    || reach.as_ref().is_some_and(|reach| {
+                        reach.excludes_value(&moved.variable, &moved.separating_bound())
+                    })))
+            .then(|| format!("{} == {}", moved.variable, moved.separating_bound())),
             observed_values,
             reason,
         });
     }
     let mut same_result = false;
-    for row in &rows {
+    let mut kept_off = None;
+    for (row, unreached) in rows.iter().zip(&unreached) {
         // A call whose result no strong assertion reads places an input the
         // test does not observe (#18243).
         if discarded_call::result_is_discarded(row, related_candidates) {
@@ -1011,6 +1044,13 @@ fn boundary_evidence_from_test_calls(
         } else {
             true
         };
+        if witness
+            && let Some(why) = unreached
+            && (placed_new.is_some() || placed_old.is_some())
+        {
+            kept_off.get_or_insert((row, why));
+        }
+        let witness = witness && unreached.is_none();
         if witness && let Some((left_value, right_value)) = placed_new {
             observed_new = true;
             record_observed(row);
@@ -1070,10 +1110,11 @@ fn boundary_evidence_from_test_calls(
                 && old_line_text.is_some_and(|old| integer_equivalent_rewrite(line_text, old))
         })
         .filter(|step| {
-            !rows.iter().any(|row| {
-                candidates(&step.variable, row)
-                    .iter()
-                    .any(|value| literals_equal(value, &step.value) == Some(true))
+            !rows.iter().zip(&unreached).any(|(row, unreached)| {
+                unreached.is_none()
+                    && candidates(&step.variable, row)
+                        .iter()
+                        .any(|value| literals_equal(value, &step.value) == Some(true))
             })
         });
     if let Some(step) = step {
@@ -1128,11 +1169,21 @@ fn boundary_evidence_from_test_calls(
             (static_operand(operand, &constants).is_none() && values.is_empty())
                 .then(|| operand.to_owned())
         });
-    let discriminator = if observed || (unresolved_operand.is_none() && !unplaced_call) {
-        discriminator
-    } else {
-        None
-    };
+    // No added input places a value the path to the line already excludes.
+    let infeasible = reach.as_ref().is_some_and(|reach| {
+        [(&left, &right), (&right, &left)]
+            .into_iter()
+            .any(|(operand, other)| {
+                static_operand(other, &constants)
+                    .is_some_and(|value| reach.excludes_value(operand, &value))
+            })
+    });
+    let discriminator =
+        if observed || (unresolved_operand.is_none() && !unplaced_call && !infeasible) {
+            discriminator
+        } else {
+            None
+        };
     let reason = if observed_new {
         format!("A strong related test call places {left} equal to {right}")
     } else if let Some((old_left, old_right)) = &old_equality_operands
@@ -1142,6 +1193,14 @@ fn boundary_evidence_from_test_calls(
     } else if let Some(channel) = &setup_side {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+        )
+    } else if let Some((row, why)) = kept_off {
+        kept_off_reason(
+            owner,
+            row,
+            why,
+            &format!("{left} equal to {right}"),
+            &condition,
         )
     } else if let Some(operand) = unresolved_operand.as_deref() {
         format!(
@@ -1206,6 +1265,22 @@ fn boundary_evidence_from_test_calls(
         observed_values,
         reason,
     })
+}
+
+/// Why the call that places the boundary values does not count (#20271).
+fn kept_off_reason(
+    owner: &PythonOwner,
+    row: &CallRow,
+    why: &condition_reach::Unreached,
+    places: &str,
+    condition: &str,
+) -> String {
+    format!(
+        "The related test call `{}` at line {} places {places} but does not reach the changed predicate `{condition}`: {}",
+        row.text.trim(),
+        row.line,
+        why.describe(&owner.name)
+    )
 }
 
 /// The owner parameter `local` measures when its single binding in the owner
@@ -3516,6 +3591,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     text.get(colon + 1..)
 }
 
+pub(super) mod condition_reach;
 mod constructor_rows;
 mod derived_numeric_local;
 mod moved_bound;
