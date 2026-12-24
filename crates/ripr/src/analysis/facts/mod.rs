@@ -36,7 +36,8 @@ mod invisible_owners;
 mod local_test_alias;
 mod macro_generated_owners;
 pub(in crate::analysis) use macro_generated_owners::{
-    macro_generated_owner, macro_generated_owner_before,
+    GeneratedOwnerChange, generated_owner_change, macro_generated_owner,
+    macro_generated_owner_before,
 };
 mod macro_generated_tests;
 pub(crate) mod macro_visibility;

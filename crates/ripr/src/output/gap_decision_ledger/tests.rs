@@ -5504,7 +5504,7 @@ fn parse_gap_records_json_enriches_legacy_regeneration_strings_idempotently() ->
             "ripr reports gap-ledger --repo-exposure repo.json --out ledger.json --out-md ledger.md", std::path::Path::new(".")
         )
         .ok_or("canonical gap-ledger route was not recoverable")?;
-    producer_spec.command_id = "ripr:producer:gap-ledger".to_string();
+    producer_spec.command_id = crate::testing::fixture_command_id("ripr:producer:gap-ledger");
     let producer = serde_json::json!([{
         "gap_id": "gap:producer-regen",
         "kind": "MissingValueAssertion",

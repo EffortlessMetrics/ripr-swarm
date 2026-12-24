@@ -1066,10 +1066,20 @@ fn push_unlisted_language_not_analyzed(
         .unavailable_adapter
         .not_enabled_language(&relative, snapshot.language_view.as_ref())
     {
+        let nested_suffix = snapshot
+            .unavailable_adapter
+            .nested_python_disclosure(&snapshot.root)
+            .map(|disclosure| disclosure.lsp_notice_suffix());
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         diagnostics.push(language_not_analyzed_diagnostic(
             language,
             &relative.to_string_lossy().replace('\\', "/"),
             &super::config::LspAnalysisConfig::default(),
+            suffix,
         ));
     }
 }
@@ -2628,6 +2638,9 @@ fn append_unavailable_language_diagnostics(
     view: Option<&LanguageCompletenessView>,
     grouped: &mut BTreeMap<Uri, Vec<Diagnostic>>,
 ) {
+    let nested_suffix = coverage
+        .nested_python_disclosure(root)
+        .map(|disclosure| disclosure.lsp_notice_suffix());
     for path in &coverage.named_paths {
         let Some(language) = coverage.not_enabled_language(Path::new(path), view) else {
             continue;
@@ -2635,10 +2648,17 @@ fn append_unavailable_language_diagnostics(
         let Ok(uri) = file_uri_for_path(&root.join(path)) else {
             continue;
         };
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         grouped
             .entry(uri)
             .or_default()
-            .push(language_not_analyzed_diagnostic(language, path, config));
+            .push(language_not_analyzed_diagnostic(
+                language, path, config, suffix,
+            ));
     }
 }
 
@@ -2796,8 +2816,10 @@ pub(super) fn language_not_analyzed_diagnostic(
     language: LanguageId,
     path: &str,
     config: &super::config::LspAnalysisConfig,
+    nested_python_suffix: Option<&str>,
 ) -> Diagnostic {
     let recovery = super::backend::language_adapter_not_enabled_recovery(language, Some(config), 1);
+    let nested = nested_python_suffix.unwrap_or("");
     let name = language.as_str();
     Diagnostic {
         range: Range::default(),
@@ -2808,7 +2830,7 @@ pub(super) fn language_not_analyzed_diagnostic(
         source: Some("ripr".to_string()),
         message: format!(
             "ripr did not analyze this file: the {name} adapter is not enabled, so having no \
-             findings here does not mean it is clean. Fix: {recovery}."
+             findings here does not mean it is clean. Fix: {recovery}.{nested}"
         ),
         data: Some(serde_json::json!({
             // Producer delivery stamp (#4325 model): the governed code is an

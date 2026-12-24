@@ -16,9 +16,8 @@ use super::super::rust_index::{
 };
 use super::text::is_rust_whitespace;
 use crate::analysis::extract::{
-    ShadowAuthority, fact_body_defines_callee_fn, fact_body_let_shadow_line,
-    mask_comments_and_strings, string_literal_spans, test_body_defines_callee_fn,
-    test_body_let_shadow_line,
+    ShadowAuthority, direct_call_start_offset_in_body, mask_comments_and_strings,
+    string_literal_spans,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
 use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
@@ -949,6 +948,27 @@ fn wrapper_seam_callee(probe: &Probe) -> Option<(String, Option<String>)> {
     })
 }
 
+/// Whether a same-named local definition or `let` binding defeats this call
+/// site under the active shadow authority (#3727, #19929).
+fn call_site_shadows_callee(
+    shadow_authority: ShadowAuthority<'_>,
+    masked_body: &str,
+    stored_body: &str,
+    start_line: usize,
+    callee: &str,
+    call: &crate::analysis::facts::CallFact,
+) -> bool {
+    let body_line = call.line.saturating_sub(start_line);
+    let call_offset =
+        direct_call_start_offset_in_body(stored_body, body_line, callee, call.text.as_ref());
+    match call_offset {
+        Some(offset) => {
+            shadow_authority.body_shadows_call_at(masked_body, callee, offset, body_line)
+        }
+        None => shadow_authority.body_shadows_callee_at_line(masked_body, callee, body_line),
+    }
+}
+
 /// Whether a captured call's explicit qualifier conflicts with the wrapper's
 /// qualified callee. A call with no qualifier, or the same qualifier, does
 /// not conflict; a different qualifier names another function (#5335).
@@ -1843,19 +1863,6 @@ fn find_related_tests_with_candidates<'a>(
                 // authority ignores the masked body: its facts came from
                 // real syntax, so comments and strings never became facts.
                 let body = mask_comments_and_strings(&test.body);
-                let (fn_shadows, let_shadow_line) = match shadow_authority {
-                    ShadowAuthority::ParserBodyFacts {
-                        nested_fn_names,
-                        let_bindings,
-                    } => (
-                        fact_body_defines_callee_fn(nested_fn_names, callee),
-                        fact_body_let_shadow_line(let_bindings, callee),
-                    ),
-                    ShadowAuthority::LexicalMaskedBody => (
-                        test_body_defines_callee_fn(&body, callee),
-                        test_body_let_shadow_line(&body, callee),
-                    ),
-                };
                 test.calls.iter().any(|call| {
                     call.name == *callee
                         // A call with an explicit qualifier that differs from
@@ -1866,15 +1873,14 @@ fn find_related_tests_with_candidates<'a>(
                             callee,
                             qualifier.as_deref(),
                         )
-                        // Defeat only when a shadow PRECEDES the call: fn
-                        // items hoist (whole body), `let` bindings are
-                        // positional (shadow at or before the call line;
-                        // `CallFact` carries no column, so a same-line
-                        // initializer stays conservatively defeated).
-                        && !(fn_shadows
-                            || let_shadow_line.is_some_and(|shadow_line| {
-                                test.start_line + shadow_line <= call.line
-                            }))
+                        && !call_site_shadows_callee(
+                            shadow_authority,
+                            &body,
+                            &test.body,
+                            test.start_line,
+                            callee,
+                            call,
+                        )
                 })
             });
         // #3296 review: the test-to-entry edge must also be a direct
@@ -1892,12 +1898,13 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             &hop.caller,
                             call.line,
-                        )) || own_crate_qualified_entry_call(
-                            index,
-                            test,
-                            &hop.caller,
-                            call.line,
-                        ))
+                        )) || (member_entry_shares_the_owners_package(&hop.caller, owner_fn)
+                            && own_crate_qualified_entry_call(
+                                index,
+                                test,
+                                &hop.caller,
+                                call.line,
+                            )))
                         // #6780 Devin review: a test-local closure or nested
                         // fn named like the hop caller shadows it, so the
                         // call never reaches the helper.
@@ -3454,6 +3461,19 @@ fn own_crate_qualified_entry_call(
     own_crate_qualified_entry_path(index, test, caller, call_line).is_some()
 }
 
+/// #20001: whether a workspace member's entry `caller` may relate its own
+/// tests to `owner`: only when both are items of one package. A chain that
+/// crosses into another member forwards no result this analysis reads, so
+/// relating the test would replace the named reach limit with a gap the test
+/// may already close. The root package's entries keep their existing reading.
+fn member_entry_shares_the_owners_package(
+    caller: &FunctionSummary,
+    owner: Option<&FunctionSummary>,
+) -> bool {
+    let package = package_prefix(&caller.file);
+    package.is_none() || owner.is_some_and(|owner| package_prefix(&owner.file) == package)
+}
+
 /// [`own_crate_qualified_entry_call`] with the established spelling: the
 /// `<crate>::<module path>::<entry>` path the call at `call_line` writes,
 /// which the helper-transfer entry pin (#9638) reads as the entry's operand.
@@ -3466,25 +3486,42 @@ pub(super) fn own_crate_qualified_entry_path(
     if !super::call_identity::under_tests_dir(&test.file)
         || path_is_absolute_form(&test.file)
         || path_is_absolute_form(&caller.file)
-        || package_prefix(&test.file).is_some()
-        || package_prefix(&caller.file).is_some()
+        || package_prefix(&test.file) != package_prefix(&caller.file)
     {
         return None;
     }
-    // The entry is an item of the root package's library: at the crate root,
+    // The entry is an item of its package's library: at the crate root,
     // or (#8999) in a `src/` file module or inline module whose path is read
     // from the layout with no `#[path]` remap in the package and no binary
-    // sharing the module.
+    // sharing the module. #20001: the package may be a workspace member, so
+    // the library root is that member's own `src/lib.rs`.
+    let caller_package = package_prefix(&caller.file);
+    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
     let composes_under_library_root =
         super::owner_pin::target_root(&caller.file, index, &BTreeSet::new())
-            .is_some_and(|root| root == Path::new("src/lib.rs"));
+            .is_some_and(|root| root == library_root);
     let module = super::call_identity::root_library_item_module_path(index, caller)
         .filter(|_| composes_under_library_root)?;
     let facts = index.files().get(&test.file)?;
     // The one identifier the package's library is imported as: `[lib] name`
     // when set, else the package name (hyphens folded). The package name is
-    // not a second spelling when `[lib] name` differs.
-    let crate_name = index.root_library_name.as_deref()?;
+    // not a second spelling when `[lib] name` differs. For the root package
+    // this is the root manifest's name; for a member it is the one import
+    // name the member's manifest gives this test (#20001).
+    let member_crate_name;
+    let crate_name = match &caller_package {
+        None => index.root_library_name.as_deref()?,
+        Some(_) => {
+            let names = index.member_crates.import_names(&test.file, &library_root);
+            match names.as_slice() {
+                [only] => {
+                    member_crate_name = only.clone();
+                    member_crate_name.as_str()
+                }
+                _ => return None,
+            }
+        }
+    };
     let masked_file = mask_comments_and_strings(&facts.source);
     let code_line = call_line
         .checked_sub(1)
@@ -3749,7 +3786,16 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
     crate_name: &str,
 ) -> bool {
     let normalized_test = normalize_path(file);
-    let test_segments: Vec<&str> = normalized_test.split('/').collect();
+    // #20001: read the shape package-relative, so a workspace member's
+    // `m/tests/<name>.rs` is a test-crate root just as the root package's is.
+    let package_relative = match package_prefix(file) {
+        Some(package) => normalized_test
+            .strip_prefix(&package)
+            .unwrap_or(&normalized_test)
+            .to_string(),
+        None => normalized_test.clone(),
+    };
+    let test_segments: Vec<&str> = package_relative.split('/').collect();
     is_test_crate_root_shape(&test_segments)
         && crate_name_unshadowed_in_file(index, file, body, crate_name)
 }

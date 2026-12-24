@@ -643,6 +643,7 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
         LanguageId::Python,
         "src/lib.py",
         &LspAnalysisConfig::default(),
+        None,
     );
     let Some(NumberOrString::String(unsupported_code)) = unsupported.code.as_ref() else {
         return Err(format!(
