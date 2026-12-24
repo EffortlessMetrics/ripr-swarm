@@ -792,7 +792,7 @@ fn rival_definition_index(
         if names.is_empty() {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(root.join(relative)) else {
+        let Ok(source) = crate::analysis::source_text::read_lf(&root.join(relative)) else {
             continue;
         };
         // A file that never spells an imported name cannot define it; any
@@ -815,7 +815,8 @@ fn load_facts_with_source(
     relative: &Path,
 ) -> Result<(PythonSourceFacts, String), String> {
     let absolute = root.join(relative);
-    let source = std::fs::read_to_string(&absolute).map_err(|err| format!("read_error: {err}"))?;
+    let source = crate::analysis::source_text::read_lf(&absolute)
+        .map_err(|err| format!("read_error: {err}"))?;
     let facts = extract_source_facts(relative, &source);
     debug_assert!(source_fact_snapshot_observation(&facts) > 0);
     match source_facts_parse_error(&facts) {
@@ -855,7 +856,11 @@ fn build_production_file_evidence(
     let mut items_per_owner: Vec<Vec<PythonRepoBehaviorItem>> = vec![Vec::new(); file_owners.len()];
     // Relations are matched once per owner (facts built once), then reused
     // by every behavior item of that owner.
-    let owner_relations: Vec<(Vec<PythonRelatedCandidate<'_>>, Vec<RelatedTest>)> = file_owners
+    let owner_relations: Vec<(
+        Vec<PythonRelatedCandidate<'_>>,
+        Vec<RelatedTest>,
+        Vec<String>,
+    )> = file_owners
         .iter()
         .map(|owner| {
             (
@@ -868,6 +873,7 @@ fn build_production_file_evidence(
                 // one row per test for every line of the owner, and no single
                 // family describes them all.
                 find_related_tests(owner, all_tests, None),
+                super::super::sink_alignment::owner_global_names(source, owner),
             )
         })
         .collect();
@@ -883,16 +889,12 @@ fn build_production_file_evidence(
         else {
             continue;
         };
-        let (candidates, _) = &owner_relations[index];
-        let item = build_behavior_item(
-            relative,
-            owner,
-            line,
-            &text,
-            candidates,
-            all_tests,
-            file_owners,
-        );
+        let behavior_ctx = BehaviorItemContext {
+            owner_source: source,
+            owner_bundle: &owner_relations[index],
+            owners: file_owners,
+        };
+        let item = build_behavior_item(relative, owner, line, &text, all_tests, &behavior_ctx);
         if let Some(kind) = item.static_limit {
             limitations.push(PythonRepoLimitation::StaticLimit {
                 file: normalized_path(relative),
@@ -944,7 +946,7 @@ fn build_production_file_evidence(
         .iter()
         .enumerate()
         .map(|(index, owner)| {
-            let (candidates, related) = &owner_relations[index];
+            let (candidates, related, _) = &owner_relations[index];
             let mut behavior_items = std::mem::take(&mut items_per_owner[index]);
             behavior_items.sort_by_key(|item| item.line);
             let related_tests = candidates
@@ -975,6 +977,17 @@ fn build_production_file_evidence(
         .collect()
 }
 
+/// Per-owner inputs shared by every behavior item on one production file.
+struct BehaviorItemContext<'a> {
+    owner_source: &'a str,
+    owner_bundle: &'a (
+        Vec<PythonRelatedCandidate<'a>>,
+        Vec<RelatedTest>,
+        Vec<String>,
+    ),
+    owners: &'a [PythonOwner],
+}
+
 /// Build one behavior item from the shared authorities: probe shape, gap
 /// identity, sink alignment, static limit, and strongest related oracle.
 fn build_behavior_item(
@@ -982,16 +995,32 @@ fn build_behavior_item(
     owner: &PythonOwner,
     line: usize,
     text: &str,
-    candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
-    owners: &[PythonOwner],
+    ctx: &BehaviorItemContext<'_>,
 ) -> PythonRepoBehaviorItem {
+    let (candidates, _, module_globals) = ctx.owner_bundle;
     let (family, delta) = classify_probe_shape(text);
     // Same family-selected assertion identity the classifier uses for this
     // line (#5572); repo mode has no old line.
     let focus = PythonAssertionFocus::for_change(family.clone(), text, None);
     let related = related_tests_for_candidates(candidates, Some(&focus));
     let related = related.as_slice();
+    let result_selectors = super::super::method_result_local::changed_result_selectors(
+        Some(ctx.owner_source),
+        owner,
+        line,
+        text,
+        None,
+    );
+    let feeds_return = matches!(
+        owner.owner_kind,
+        Some(crate::domain::OwnerKind::Method | crate::domain::OwnerKind::ClassMethod)
+    ) && matches!(family, crate::domain::ProbeFamily::Predicate)
+        && super::super::owner_method_result::changed_line_feeds_return(
+            ctx.owner_source,
+            owner,
+            line,
+        );
     let alignment = classify_sink_alignment_with_old(
         owner,
         text,
@@ -999,7 +1028,14 @@ fn build_behavior_item(
         related,
         all_tests,
         Default::default(),
-        super::super::sink_alignment::AlignmentSite::default(),
+        super::super::sink_alignment::AlignmentSite {
+            literal_pair: None,
+            result_selectors: result_selectors.as_deref(),
+            module_globals: module_globals.as_slice(),
+            feeds_return,
+            unreturned_field_store: false,
+            self_returned_fields: &[],
+        },
     );
     // The same credited test the finding classifier sees, so a live reader
     // beside a rebinding test is not limited here while its finding is
@@ -1025,7 +1061,7 @@ fn build_behavior_item(
     .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, candidates))
     .or_else(|| {
         super::super::static_limits::module_helper_dunder_caller_dispatch_limit(
-            owner, owners, all_tests, candidates,
+            owner, ctx.owners, all_tests, candidates,
         )
     })
     .map(|limit| limit.kind);
