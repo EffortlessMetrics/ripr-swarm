@@ -15203,7 +15203,8 @@ code = [
   "crates/ripr/src/analysis/witness/parity.rs",
   "crates/ripr/src/analysis/test_grip_evidence/summary.rs",
   "crates/ripr-contract/src/domain/finding_test_evidence.rs",
-  "crates/ripr-contract/src/domain/test_evidence_summary.rs",
+  "crates/ripr-contract/src/domain/test_evidence_summary/mod.rs",
+  "crates/ripr-contract/src/domain/test_evidence_summary/adapter.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
 ]

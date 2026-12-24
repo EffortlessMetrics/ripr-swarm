@@ -7,6 +7,10 @@
 //! (`TestGripSummaryV1`) waits on cargo-allow #2191 to freeze the
 //! cross-tool contract. See #1783.
 
+mod adapter;
+
+pub use adapter::{RelatedTestEvidenceFacts, TestEvidenceSummaryAnchor};
+
 use super::test_evidence_identity::{
     canonicalize_missing_discriminators, encode_missing_discriminators,
 };
@@ -26,6 +30,18 @@ pub struct TestEvidenceEntry {
     pub oracle_strength: String,
     /// The relation reason (direct_owner_call, weak_token_substring, etc.).
     pub relation_reason: String,
+    /// Confidence in the producer relation (`high`, `medium`, `low`, `opaque`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub relation_confidence: String,
+    /// Producer-owned normalized assertion/oracle shape label.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assertion_shape: String,
+    /// Exact assertion source text only when the producer retained it verbatim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_assertion_text: Option<String>,
+    /// Portable test-target identity when target authority exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_target_identity: Option<String>,
     /// True when a producer-owned test target identity exists.
     pub has_test_target: bool,
 }
@@ -37,10 +53,28 @@ pub struct TestEvidenceEntry {
 pub struct TestEvidenceSummary {
     /// The canonical gap/seam identifier when available.
     pub seam_id: String,
+    /// Changed-behavior family (`predicate_boundary`, `error_variant`, …).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub behavior_family: String,
+    /// Expected observable sink for the seam.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expected_sink: String,
+    /// Owner symbol the seam names.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
     /// The related-test evidence entries, strongest first.
     pub related_tests: Vec<TestEvidenceEntry>,
+    /// Canonical missing-discriminator identities retained on this seam.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_discriminators: Vec<String>,
     /// Count of distinct missing discriminators.
     pub missing_discriminator_count: usize,
+    /// Named static limitations retained by the producer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limitations: Vec<String>,
+    /// Producer-recorded analyzer input subject-set identity when available.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub input_subject_set: String,
     /// The strongest oracle strength among related tests, or "none".
     pub strongest_oracle: String,
     /// A semantic fingerprint that changes when assertion strength or the
@@ -74,10 +108,17 @@ impl TestEvidenceSummary {
             ),
         };
 
+        let strongest_oracle = Self::strongest_oracle_from(&entries);
         Self {
             seam_id: seam_id.into(),
+            behavior_family: String::new(),
+            expected_sink: String::new(),
+            owner: String::new(),
+            missing_discriminators: missing.clone(),
             missing_discriminator_count: missing.len(),
-            strongest_oracle: Self::strongest_oracle_from(&entries),
+            limitations: Vec::new(),
+            input_subject_set: String::new(),
+            strongest_oracle,
             fingerprint,
             related_tests: entries,
         }
