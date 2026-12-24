@@ -5749,7 +5749,8 @@ keys); do not take the next number.
 
   Known limits: a source that reaches the owner without spelling its name (a
   computed key, `Object.values` of the module in another file), a getter or
-  a custom object that a test imports from another file, a caller named only
+  a custom object that a test imports from another file, a stand-in method
+  installed by a logical or destructuring assignment (`o.has ??= ..`), a caller named only
   in markdown, HTML or JSON, an import alias that maps to a pruned or
   generated file without spelling it, and a test inside a pruned directory
   are not seen.
