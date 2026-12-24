@@ -6057,7 +6057,7 @@ fn row_boundary_input_activation(
         // call or getter that reaches the owner with its own input.
         if !arguments
             .iter()
-            .all(|argument| integer_literal_text(argument.trim().trim_start_matches('-')))
+            .all(|argument| integer_literal_text(argument))
         {
             return unresolved;
         }
@@ -6256,9 +6256,30 @@ pub(crate) fn test_file_names_owner_only_outside_inert_text(
     )
 }
 
+/// #17978: [`test_file_names_owner_only_beside_inert_constants`] for a file
+/// whose tests call same-file assertion helpers the extractor inlined
+/// (#9636). The file is read as the extractor read it: each helper call
+/// replaced by the helper's assertions, and the helper declarations dropped
+/// once no call of them remains.
+pub(crate) fn test_file_names_owner_only_beside_inlined_helpers(
+    test: &TypeScriptTest,
+    sibling_tests: &[TypeScriptTest],
+    names: &[&str],
+    root: &Path,
+) -> bool {
+    test_file_names_owner_only_outside(
+        test,
+        sibling_tests,
+        names,
+        root,
+        TestFileSetup::InlinedHelpers,
+    )
+}
+
 enum TestFileSetup<'a> {
     None,
     LiteralConstants,
+    InlinedHelpers,
     Rounding(&'a [String]),
 }
 
@@ -6286,14 +6307,30 @@ fn test_file_names_owner_only_outside(
 ) -> bool {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let Some(file_text) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-        .map(super::bounded_read::normalize_crlf)
+    let Some(mut file_text) =
+        crate::analysis::committed_source::read_source_bytes(root, &test.file)
+            .ok()
+            .flatten()
+            .and_then(super::decode_source_bytes)
+            .map(super::bounded_read::normalize_crlf)
     else {
         return false;
     };
+    if matches!(setup, TestFileSetup::InlinedHelpers) {
+        let inlined =
+            super::parse::parse_on_worker(&test.file, &file_text, |file, text, allocator| {
+                let parsed =
+                    oxc_parser::Parser::new(allocator, text, super::source_type_for(file)).parse();
+                if !parsed.errors.is_empty() {
+                    return None;
+                }
+                super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
+            });
+        let Ok(Some(inlined)) = inlined else {
+            return false;
+        };
+        file_text = inlined;
+    }
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
@@ -6303,7 +6340,7 @@ fn test_file_names_owner_only_outside(
     let mut bodies = bodies;
     let (inert_text, literal_constants) = match setup {
         TestFileSetup::None => (&[][..], false),
-        TestFileSetup::LiteralConstants => (&[][..], true),
+        TestFileSetup::LiteralConstants | TestFileSetup::InlinedHelpers => (&[][..], true),
         TestFileSetup::Rounding(rows) => {
             for index in 0..bodies.len() {
                 let body = bodies[index];
@@ -6711,10 +6748,9 @@ pub(super) fn is_bare_identifier(text: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
 }
 
-/// A plain decimal integer literal token (`100`, `1_000`).
+/// A plain signed or unsigned decimal integer literal token (`-1`, `100`).
 fn integer_literal_text(text: &str) -> bool {
-    text.starts_with(|ch: char| ch.is_ascii_digit())
-        && text.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+    super::boundary_input::integer_literal(text.trim()).is_some()
 }
 
 /// `true` when `text` is exactly one owner call: a call name or an
@@ -8161,7 +8197,8 @@ pub(crate) fn ts_predicate_boundary_limitation(
 
 fn is_boundary_literal(operand: &str) -> bool {
     let operand = operand.trim();
-    numeric_literal_value(operand).is_some()
+    super::boundary_input::integer_literal(operand).is_some()
+        || numeric_literal_value(operand).is_some()
         || matches!(operand, "true" | "false" | "null" | "undefined")
         || (operand.len() >= 2
             && ['"', '\'', '`']
@@ -9399,17 +9436,36 @@ fn numeric_literal_is_bigint(token: &str) -> bool {
     digits.ends_with('n') && numeric_literal_value(token).is_some()
 }
 
+/// Sign and canonical decimal text for a numeric token (`-1`, `5n`, `-0`), or
+/// `None` when the token is not a plain signed decimal / bigint literal.
+/// `-0` and `0` normalize to the same sign so boundary credit treats them alike.
+fn signed_canonical_decimal(token: &str) -> Option<(bool, String)> {
+    let token = token.trim();
+    let (mut negative, rest) = if let Some(rest) = token.strip_prefix('-') {
+        (true, rest.trim())
+    } else if let Some(rest) = token.strip_prefix('+') {
+        (false, rest.trim())
+    } else {
+        (false, token)
+    };
+    let canonical = numeric_literal_value(rest)?;
+    if canonical == "0" {
+        negative = false;
+    }
+    Some((negative, canonical))
+}
+
 /// `true` when the canonical decimal values of two numeric literals match and,
 /// when `strict_numeric_kind` is set, their bigint versus number kind matches
 /// (`4` and `4n` must not match under strict equality).
 fn numeric_literals_match_kind(argument: &str, literal: &str, strict_numeric_kind: bool) -> bool {
-    let Some(expected) = numeric_literal_value(literal) else {
+    let Some((expected_negative, expected)) = signed_canonical_decimal(literal) else {
         return false;
     };
-    let Some(actual) = numeric_literal_value(argument) else {
+    let Some((actual_negative, actual)) = signed_canonical_decimal(argument) else {
         return false;
     };
-    if expected != actual {
+    if expected_negative != actual_negative || expected != actual {
         return false;
     }
     !strict_numeric_kind
@@ -9432,7 +9488,9 @@ fn argument_stands_alone_as_literal(
 ) -> bool {
     let argument = argument.trim();
     let literal = literal.trim();
-    if numeric_literal_value(literal).is_some() {
+    if super::boundary_input::integer_literal(literal).is_some()
+        || numeric_literal_value(literal).is_some()
+    {
         return numeric_literals_match_kind(argument, literal, strict_numeric_kind);
     }
     if let Some(body) = literal
@@ -14792,6 +14850,11 @@ fn ts_excluded_guard_inputs(
             context.all_tests,
             &file_names,
             root,
+        ) && !test_file_names_owner_only_beside_inlined_helpers(
+            test,
+            context.all_tests,
+            &file_names,
+            root,
         ) {
             return None;
         }
@@ -14826,6 +14889,7 @@ fn ts_excluded_guard_inputs(
         {
             return None;
         }
+        let row_bodies = super::table_rows::each_row_bodies(callback.trim());
         let mut calls = 0usize;
         for name in names {
             // An object key spelled like the owner (`name({ name: "bo" })`)
@@ -14842,6 +14906,23 @@ fn ts_excluded_guard_inputs(
             {
                 return None;
             }
+            // #17978: an inline literal `test.each` table runs the callback
+            // once per row, so each row's literals are the call's inputs.
+            let owner_calls = match &row_bodies {
+                Some(rows) => {
+                    let per_row = owner_calls.len();
+                    let mut calls = Vec::new();
+                    for row in rows {
+                        let row_calls = owner_call_arguments(row, name, &receivers);
+                        if row_calls.len() != per_row {
+                            return None;
+                        }
+                        calls.extend(row_calls);
+                    }
+                    calls
+                }
+                None => owner_calls,
+            };
             for arguments in owner_calls {
                 // An actual argument named `undefined` may also bind a local value.
                 // Isolated throws require a numeric argument at every position.
