@@ -1934,14 +1934,21 @@ on its own.
 
 A `cfg` gate may compile the changed owner out for a twin the related tests
 run instead (#15104). Before any direct-return witness completes for a
-changed whole-body constant tail, the classifier asks
+changed whole-body constant tail, a bare-name tail, or a sibling whole-body
+direct-return tail (a `format!` or `concat!` tail, a whole-body tail of fixed
+value such as `Ok(2)` or `u32::MAX`, an admitted `Result::map` rewrite or a
+scalar early return, #15198), the classifier asks
 `diff::owner_may_be_swapped`, the new-side half of the shared base-owner gate
 decision: a `cfg`/`cfg_attr` on the function, an enclosing item or the file,
 a same-path same-name twin, or a gated or changed module declaration on the
 owner's chain. When it answers yes, or when the source or the module
 declarations cannot be read, no witness completes and propagation reads
 `unknown` (`cfg_gated_owner`), so the finding reads no stronger than
-`propagation_unknown`. Ungated owners, an owner beside an unrelated
+`propagation_unknown`. A whole-body tail that computes its value (`x + 1`,
+`x.map(double)`) asks the same question only when the owner's file holds
+another function of the same attribute-free path (#15198): for a gated or
+mounted owner with no such twin, the rules that read its tests and gates
+decide. Ungated owners, an owner beside an unrelated
 `cfg(test)` module and a same-named function on another path keep the
 credit. A `#[path]` module declaration gates the owners it may reach:
 the file its relative literal names, resolved against the declaring file's
@@ -1980,7 +1987,9 @@ two values apart (`{:.0}`, a lossy `Display`) is not settled here, as
 integer division is not for an arithmetic tail. Without this witness
 `assert_eq!(label(4), "w12")` on `fn label(x: u32) -> String { format!("w{}", x * 3) }`
 read as a false `weakly_exposed` gap, because the current-path witness
-refuses any macro in the path.
+refuses any macro in the path. Like a constant tail, a format tail completes
+only when `owner_may_be_swapped` answers no; a `cfg` twin the related tests
+may run instead leaves propagation `unknown` (#15198).
 
 ### Unchanged closures in a returned tail (#6578)
 

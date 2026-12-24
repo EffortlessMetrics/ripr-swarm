@@ -240,6 +240,58 @@ pub(crate) fn owner_may_be_swapped(
             .any(|twin| !gates_settle(twin.syntax(), &enabled, false))
 }
 
+/// Whether `source` holds another function with the attribute-free path of
+/// the innermost function `name` spanning these lines (#15198): the `cfg`
+/// twin a test may run in its place, visible in the file itself. A header is
+/// compared without path qualifiers, so `impl From<A> for B` and
+/// `impl From<crate::A> for B` are twins. An unparsable source or no such
+/// function answers false.
+pub(crate) fn owner_has_same_path_twin(
+    source: &str,
+    name: &str,
+    start_line: usize,
+    end_line: usize,
+) -> bool {
+    let name = unraw(name);
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let root = parse.tree().syntax().clone();
+    let path = |function: &ast::Fn| -> Option<Vec<String>> {
+        let bare = bare_path(source, function)?;
+        Some(
+            bare.iter()
+                .map(|header| without_qualifiers(header))
+                .collect(),
+        )
+    };
+    let Some(owner) = named_functions(&root, name).rfind(|function| {
+        node_lines(source, function.syntax())
+            .is_some_and(|(first, last)| first <= start_line && end_line <= last)
+    }) else {
+        return false;
+    };
+    let Some(owner_path) = path(&owner) else {
+        return false;
+    };
+    named_functions(&root, name).any(|function| {
+        function.syntax() != owner.syntax() && path(&function).as_ref() == Some(&owner_path)
+    })
+}
+
+/// `text` with every `name::` qualifier dropped (`From<crate::A>` reads
+/// `From<A>`).
+fn without_qualifiers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("::") {
+        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        rest = &rest[at + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// #17464: with `on` true, whether every `cfg` on the innermost function
 /// `name` spanning `line` of `source`, its enclosing items and its own inner
 /// attributes is provably on when only `enabled` features may be on (see
