@@ -6908,3 +6908,14 @@ fn operator_edit_rows_at_equality_needs_a_row_off_equality() {
         None
     );
 }
+
+#[test]
+fn a_tuple_field_index_is_not_a_visible_operand() {
+    // #20424
+    for projection in ["p.1", "self.0", "pair().1", "rows[0].1", "p.0.1", "(p).0"] {
+        assert!(visible_operand(projection, None).is_none(), "{projection}");
+    }
+    for literal in ["10", "1.0", "-1.5"] {
+        assert!(visible_operand(literal, None).is_some(), "{literal}");
+    }
+}

@@ -13375,6 +13375,9 @@ fn boundary_constant(
 /// The statically visible value of the right-hand boundary operand: its
 /// literal, or the literal value of the same-file constant it names.
 fn visible_operand(operand: &str, constant: Option<&BoundaryConstant>) -> Option<ExactOperand> {
+    if projects_tuple_field(operand) {
+        return None;
+    }
     if let Some(value) = literal_operand_value(operand) {
         return Some(ExactOperand {
             provenance: format!("literal operand {operand} = {value}"),
@@ -13398,6 +13401,29 @@ fn visible_operand(operand: &str, constant: Option<&BoundaryConstant>) -> Option
     Some(ExactOperand {
         provenance: format!("constant {operand} = {value} (same-file const)"),
         value,
+    })
+}
+
+/// Whether `operand` reads a tuple field (`self.0`, `pair().1`, `rows[0].1`,
+/// `p.0.1`). The index names a field; it is not a value the code compares with
+/// (#20424). The point of a float (`1.0`) follows a number that is not itself
+/// a field index.
+fn projects_tuple_field(operand: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(operand);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    masked.match_indices('.').any(|(dot, _)| {
+        let index = masked[dot + 1..].trim_start();
+        let head = masked[..dot].trim_end();
+        if !index.starts_with(|ch: char| ch.is_ascii_digit()) || head.ends_with('.') {
+            return false;
+        }
+        let word_at = head.trim_end_matches(is_word).len();
+        let word = &head[word_at..];
+        match word.chars().next() {
+            Some(first) if first.is_ascii_digit() => head[..word_at].ends_with('.'),
+            Some(_) => true,
+            None => head.ends_with([')', ']', '}', '?']),
+        }
     })
 }
 
