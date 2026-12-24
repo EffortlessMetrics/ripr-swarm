@@ -2031,6 +2031,16 @@ fn a_test_that_panics_on_the_wrong_boundary_result_checks_the_returned_compariso
         let findings = beside_a_far_pin(&format!("#[test]\nfn edge() {{\n    {body}\n}}"))?;
         assert_both_read(&findings, true, body)?;
     }
+    // Items that hold no exit, one of them a string that spells a rename.
+    for items in [
+        "const NOTE: &str = \"use std::process::exit as quit;\";\nfn quit() { let _ = NOTE; }",
+        "fn ready() {}\nconst QUIT: fn() = ready;\nfn quit() { QUIT() }",
+    ] {
+        let findings = beside_a_far_pin(&format!(
+            "{items}\n\n#[test]\nfn edge() {{\n    quit();\n    if !thr(100) {{ panic!(\"old\"); }}\n}}"
+        ))?;
+        assert_both_read(&findings, true, items)?;
+    }
     Ok(())
 }
 
@@ -2060,6 +2070,12 @@ fn a_panic_the_moved_boundary_does_not_reach_is_no_check() -> Result<(), String>
         "struct Quit;\nimpl std::fmt::Debug for Quit {\n    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) }\n}\n\n#[test]\nfn edge() {\n    if !thr(100) { panic!(\"{:?}\", Quit); }\n}",
         "struct Quit;\nimpl Quit { fn now(&self, n: i32) { if n > 0 { std::process::exit(0) } } }\n\n#[test]\nfn edge() {\n    Quit.now(1);\n    if !thr(100) { panic!(\"unreached\"); }\n}",
         "macro_rules! quit { () => { std::process::exit(0) } }\n\n#[test]\nfn edge() {\n    if thr(500) { quit!(); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "struct Quit;\nimpl std::fmt::Debug for Quit {\n    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) }\n}\n\n#[test]\nfn edge() {\n    let value = Quit;\n    if !thr(100) { panic!(\"{value:?}\"); }\n}",
+        "use std::process::exit as\n    quit;\n\n#[test]\nfn edge() {\n    if thr(500) { quit(0); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "use std::process::exit/**/as/**/quit;\n\n#[test]\nfn edge() {\n    if thr(500) { quit(0); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "const QUIT: fn(i32) -> ! = std::process::exit;\n\n#[test]\nfn edge() {\n    if thr(500) { QUIT(0); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "fn leave() { std::process::exit(0) }\nstatic STEPS: [fn(); 1] = [leave];\n\n#[test]\nfn edge() {\n    STEPS[0]();\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "macro_rules! helper { () => { fn leave() { std::process::exit(0) } } }\nhelper!();\n\n#[test]\nfn edge() {\n    leave();\n    if !thr(100) { panic!(\"unreached\"); }\n}",
     ] {
         assert_both_read(&beside_a_far_pin(test)?, false, test)?;
     }

@@ -89,71 +89,106 @@ fn may_exit_process(test: &TestSummary, index: &RustIndex) -> bool {
         return true;
     }
     let exiting = exiting_names(index);
-    UNNAMED_CALLS.iter().any(|name| exiting.contains(*name))
-        || identifier_tokens(&body)
-            .into_iter()
-            .any(|name| exiting.contains(name))
+    UNNAMED_CALLS.iter().any(|name| exiting.contains(*name)) || names_any(&body, &exiting)
 }
 
 /// The names that may end the process: [`PROCESS_EXITS`], every indexed
-/// function whose body names one of these names, and every name a `use` gives
-/// one of them (`exit as quit`, `pub use leave as stop`).
+/// function whose body names one of these names, and every name an item gives
+/// one of them ([`item_names`]).
 fn exiting_names(index: &RustIndex) -> BTreeSet<String> {
     let mut exiting = PROCESS_EXITS
         .iter()
         .map(ToString::to_string)
         .collect::<BTreeSet<_>>();
-    let renames = index
-        .files()
-        .iter()
-        .filter(|(_, file)| file.source.contains(" as "))
-        .flat_map(|(_, file)| use_renames(&file.source))
-        .collect::<Vec<_>>();
     let mut fresh = exiting.clone();
     while !fresh.is_empty() {
+        let names_fresh = |text: &str| fresh.iter().any(|name| text.contains(name.as_str()));
         let callers = index
             .functions()
             .iter()
             .filter(|function| !exiting.contains(&function.name))
             .filter(|function| {
-                fresh
-                    .iter()
-                    .any(|name| function.body.contains(name.as_str()))
-                    && identifier_tokens(&mask_comments_and_strings(&function.body))
-                        .into_iter()
-                        .any(|name| fresh.contains(name))
+                names_fresh(&function.body)
+                    && names_any(&mask_comments_and_strings(&function.body), &fresh)
             })
             .map(|function| function.name.clone());
-        let renamed = renames
+        let items = index
+            .files()
             .iter()
-            .filter(|(name, alias)| fresh.contains(name) && !exiting.contains(alias))
-            .map(|(_, alias)| alias.clone());
-        fresh = callers.chain(renamed).collect();
+            .filter(|(_, file)| names_fresh(&file.source))
+            .flat_map(|(_, file)| item_names(&mask_comments_and_strings(&file.source), &fresh))
+            .filter(|name| !exiting.contains(name));
+        fresh = callers.chain(items).collect();
         exiting.extend(fresh.iter().cloned());
     }
     exiting
 }
 
-/// The `name as alias` pairs of a file's `use` items, comments and strings
-/// left out. A cast (`exit as i32`) is no rename.
-fn use_renames(source: &str) -> Vec<(String, String)> {
-    let masked = mask_comments_and_strings(source);
-    masked
-        .split(';')
-        .filter_map(|item| {
+fn names_any(masked: &str, names: &BTreeSet<String>) -> bool {
+    identifier_tokens(masked)
+        .into_iter()
+        .any(|token| names.contains(token))
+}
+
+/// The names a file's items give to one of `names`: a rename in a `use`
+/// (`exit as quit`), and a `const`, `static` or `fn` whose text holds one. The
+/// text is read, not the index, so an item written inside a macro counts too.
+fn item_names(masked: &str, names: &BTreeSet<String>) -> Vec<String> {
+    let mut found = Vec::new();
+    for keyword in ["use", "const", "static", "fn"] {
+        for (at, _) in masked.match_indices(keyword) {
+            let before = masked.get(..at).and_then(|head| head.chars().next_back());
+            // `'static` and `*const` begin a type, not an item.
+            if before.is_some_and(|ch| is_identifier_char(ch) || ch == '\'' || ch == '*') {
+                continue;
+            }
+            let Some(tail) = masked.get(at + keyword.len()..) else {
+                continue;
+            };
+            if !tail.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let item = tail.get(..item_end(tail, keyword == "fn")).unwrap_or(tail);
             let tokens = identifier_tokens(item);
-            let start = tokens.iter().rposition(|token| *token == "use")?;
-            Some(
-                tokens
-                    .get(start..)?
-                    .windows(3)
-                    .filter_map(|window| match window {
-                        [name, "as", alias] => Some((name.to_string(), alias.to_string())),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .flatten()
-        .collect()
+            if keyword == "use" {
+                found.extend(tokens.windows(3).filter_map(|window| match window {
+                    [name, "as", alias] if names.contains(*name) => Some(alias.to_string()),
+                    _ => None,
+                }));
+                continue;
+            }
+            let mut tokens = tokens.into_iter().skip_while(|token| *token == "mut");
+            // `const fn` is read at its `fn`.
+            if let Some(name) = tokens.next().filter(|name| *name != "fn")
+                && tokens.any(|token| names.contains(token))
+            {
+                found.push(name.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// Where an item that starts before `tail` ends: at its `;`, at the bracket
+/// that closes what holds it, or, for a function, after its body.
+fn item_end(tail: &str, has_body: bool) -> usize {
+    let mut depth = 0usize;
+    for (at, ch) in tail.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                if depth == 0 || (depth == 1 && ch == '}' && has_body) {
+                    return at;
+                }
+                depth -= 1;
+            }
+            ';' if depth == 0 => return at,
+            _ => {}
+        }
+    }
+    tail.len()
+}
+
+fn is_identifier_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
