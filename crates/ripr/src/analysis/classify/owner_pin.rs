@@ -6711,6 +6711,7 @@ impl OwnerReturnPin {
                     converters,
                     owner,
                     owner_file_changed_lines,
+                    index,
                 ))
         {
             return None;
@@ -7212,6 +7213,7 @@ impl OwnerReturnPin {
                 &converters,
                 owner,
                 owner_file_changed_lines,
+                index,
             )
         {
             return None;

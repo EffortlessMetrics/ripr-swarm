@@ -2873,8 +2873,10 @@ idx + 1 });` got no pin and read as a gap although
    `trim_start`, `trim_end`, `parse`, `find`, `rfind`, `split_once`,
    `rsplit_once`, `strip_prefix`, `strip_suffix` and, after `parse`, `ok`.
    These are inherent methods, which no trait can replace on that receiver.
-   Nothing else in the owner may bind the parameter's name, hand it to a macro
-   or declare an item. Any other receiver, such as a helper call or a value of
+   Nothing else in the owner may bind the parameter's name (`r#name` is the
+   same name), hand it to a macro or declare an item, and no generic, item,
+   import, glob or item macro in the scopes around the owner may take the type
+   name `str`. Any other receiver, such as a helper call or a value of
    a workspace type, refuses
    (`fixtures/err_early_return_workspace_map_err_control`). The exit is parsed
    whole: a converter that builds the changed variant refuses

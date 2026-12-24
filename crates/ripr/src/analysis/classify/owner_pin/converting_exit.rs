@@ -26,8 +26,9 @@ use ra_ap_syntax::{AstNode, SyntaxKind};
 use std::ops::RangeInclusive;
 
 use super::{error_variant_key, local_variant_path};
+use crate::analysis::classify::operand_pin::signature_leaves_primitive_name;
 use crate::analysis::classify::owner_value_sink::parse_expression;
-use crate::analysis::rust_index::FunctionSummary;
+use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use crate::analysis::syntax::parse_clean_source_file;
 
 /// One exit read as the variant it converts to.
@@ -145,12 +146,13 @@ pub(super) fn converted_variant(exit: &str) -> Option<(String, (String, String))
 }
 
 /// Whether every converted exit reads the same in the old owner and starts
-/// from a `&str` parameter. `changed_lines` are the lines of the owner's file
+/// from a parameter of the primitive type `&str`. `changed_lines` are the lines of the owner's file
 /// the diff adds, or removes at; without them the old exit is not known.
 pub(super) fn exits_established(
     exits: &[ConvertedExit],
     owner: &FunctionSummary,
     changed_lines: Option<&[usize]>,
+    index: &RustIndex,
 ) -> bool {
     if exits.is_empty() {
         return true;
@@ -173,12 +175,15 @@ pub(super) fn exits_established(
             !changed.iter().any(|line| exit.lines.contains(line))
                 && names_only_a_str_parameter(&owner.body, &exit.receiver)
         })
+        && signature_leaves_primitive_name("str", owner, index)
 }
 
 /// Whether `name` is a `&str` parameter of the function `text` spells and
 /// nothing else there can bind it: no other pattern has the name, no nested
-/// item is declared, and no macro is handed the name.
+/// item is declared, and no macro is handed the name. `r#name` is that name.
 pub(super) fn names_only_a_str_parameter(text: &str, name: &str) -> bool {
+    let same_name =
+        |spelled: &str| spelled.trim_start_matches("r#") == name.trim_start_matches("r#");
     let read = || {
         let parse = parse_clean_source_file(text)?;
         let function = parse
@@ -188,7 +193,7 @@ pub(super) fn names_only_a_str_parameter(text: &str, name: &str) -> bool {
             .find_map(ast::Fn::cast)?;
         let parameter = function.param_list()?.params().find(|parameter| {
             matches!(parameter.pat(), Some(ast::Pat::IdentPat(pattern))
-                if pattern.name().is_some_and(|bound| bound.text() == name))
+                if pattern.name().is_some_and(|bound| same_name(&bound.text())))
         })?;
         let Some(ast::Type::RefType(reference)) = parameter.ty() else {
             return None;
@@ -200,7 +205,7 @@ pub(super) fn names_only_a_str_parameter(text: &str, name: &str) -> bool {
             .syntax()
             .descendants()
             .filter_map(ast::IdentPat::cast)
-            .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name))
+            .filter(|pattern| pattern.name().is_some_and(|bound| same_name(&bound.text())))
             .count();
         let nested_item =
             function.body()?.syntax().descendants().any(|node| {
@@ -211,7 +216,7 @@ pub(super) fn names_only_a_str_parameter(text: &str, name: &str) -> bool {
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
             .any(|token| {
-                token.text() == name
+                same_name(token.text())
                     && token
                         .parent()
                         .is_some_and(|parent| parent.kind() == SyntaxKind::TOKEN_TREE)

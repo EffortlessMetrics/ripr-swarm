@@ -16667,12 +16667,12 @@ fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> 
         receiver: "s".to_string(),
         lines: 4..=5,
     }];
-    let established = |changed| converting_exit::exits_established(&exit, owner, changed);
+    let established = |changed| converting_exit::exits_established(&exit, owner, changed, &index);
     assert!(established(Some(&[2, 3, 4])));
     assert!(!established(Some(&[2, 3, 4, 6])));
     assert!(!established(Some(&[5])));
     assert!(!established(None));
-    assert!(converting_exit::exits_established(&[], owner, None));
+    assert!(converting_exit::exits_established(&[], owner, None, &index));
     // An added comment delimiter may have uncovered the untouched exit.
     let toggled = FunctionSummary {
         body: owner
@@ -16684,13 +16684,53 @@ fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> 
     assert!(!converting_exit::exits_established(
         &exit,
         &toggled,
-        Some(&[2])
+        Some(&[2]),
+        &index
     ));
     assert!(converting_exit::exits_established(
         &exit,
         &toggled,
-        Some(&[3])
+        Some(&[3]),
+        &index
     ));
+    Ok(())
+}
+
+/// #15274: the parameter's `str` is the primitive only while nothing in the
+/// scopes around the owner takes that name.
+#[test]
+fn a_converted_exit_needs_the_primitive_str() -> Result<(), String> {
+    use crate::analysis::classify::operand_pin::signature_leaves_primitive_name;
+    let plain = "pub fn f(s: &str) -> u8 { 1 }\n";
+    let generic = "pub fn f<str: Tr>(s: &str) -> u8 { 1 }\n";
+    for (lib, expected) in [
+        (plain.to_string(), true),
+        (
+            format!("#[derive(Debug, Other)]\npub enum E {{ A }}\n{plain}"),
+            true,
+        ),
+        (format!("{plain}mod tests {{ use super::*; }}\n"), true),
+        (format!("impl<T> W<T> {{ {plain} }}\n"), true),
+        (generic.to_string(), false),
+        (format!("impl<str> W<str> {{ {plain} }}\n"), false),
+        (format!("struct str;\n{plain}"), false),
+        (format!("type r#str = D;\n{plain}"), false),
+        (format!("use a::D as str;\n{plain}"), false),
+        (format!("use a::*;\n{plain}"), false),
+        (format!("declare!();\n{plain}"), false),
+    ] {
+        let index = index(&[(LIB, lib.as_str())]);
+        let owner = index
+            .functions()
+            .iter()
+            .find(|owner| owner.name == "f")
+            .ok_or("owner")?;
+        assert_eq!(
+            signature_leaves_primitive_name("str", owner, &index),
+            expected,
+            "{lib}"
+        );
+    }
     Ok(())
 }
 
@@ -16717,6 +16757,8 @@ fn a_converted_exit_starts_from_a_str_parameter_bound_once() {
         "fn f(s: &str) -> u8 { let s = Digits(s); 1 }",
         "fn f(s: &str) -> u8 { match g() { Some(s) => 1, None => 2 } }",
         "fn f(s: &str) -> u8 { bind!(s); 1 }",
+        "fn f(s: &str) -> u8 { let r#s = Digits; 1 }",
+        "fn f(s: &str) -> u8 { bind!(r#s); 1 }",
         "fn f(s: &str) -> u8 { struct Digits; 1 }",
     ] {
         assert!(!reads(text), "{text}");
