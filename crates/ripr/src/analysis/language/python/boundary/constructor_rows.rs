@@ -1404,8 +1404,8 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
 /// `__post_init__ = lambda self: None`, a `del __post_init__`, a second
 /// `def` under an `if`, or a decorator rebinds the name the generated
 /// `__init__` looks up, so the body read here may never run. Any other
-/// mention outside quoted text withholds (fail-closed), including one a
-/// rebinding check would let pass.
+/// mention outside quoted text and other methods' bodies withholds
+/// (fail-closed), including one a rebinding check would let pass.
 fn post_init_body_runs(definition: &ast::StmtClassDef, owner_source: &str) -> bool {
     let mut definitions = definition.body.iter().filter(|statement| match statement {
         Stmt::FunctionDef(function) => function.name.as_str() == "__post_init__",
@@ -1418,12 +1418,30 @@ fn post_init_body_runs(definition: &ast::StmtClassDef, owner_source: &str) -> bo
     if !function.decorator_list.is_empty() {
         return false;
     }
+    // A sibling method's body runs only when called, and cannot rebind the
+    // class attribute, so `self.__post_init__()` there (re-validation) keeps
+    // the credit: only its decorators and signature run in the class body.
     let named_elsewhere = definition.body.iter().any(|statement| {
-        !matches!(statement, Stmt::FunctionDef(other) if std::ptr::eq(other, function))
-            && mentions_identifier(
-                &blank_quoted_strings(&text_for_range(owner_source, statement.range())),
-                "__post_init__",
-            )
+        let range = match statement {
+            Stmt::FunctionDef(other) if std::ptr::eq(other, function) => return false,
+            Stmt::FunctionDef(other) => method_header_range(
+                &other.decorator_list,
+                statement,
+                &other.args,
+                other.returns.as_deref(),
+            ),
+            Stmt::AsyncFunctionDef(other) => method_header_range(
+                &other.decorator_list,
+                statement,
+                &other.args,
+                other.returns.as_deref(),
+            ),
+            _ => statement.range(),
+        };
+        mentions_identifier(
+            &blank_quoted_strings(&text_for_range(owner_source, range)),
+            "__post_init__",
+        )
     });
     if named_elsewhere {
         return false;
@@ -1433,6 +1451,45 @@ fn post_init_body_runs(definition: &ast::StmtClassDef, owner_source: &str) -> bo
         yields |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
     });
     !yields
+}
+
+/// The source of a method's decorators and signature (parameters, their
+/// defaults and annotations, and the return annotation): the part that runs
+/// when the class body runs. A comment in the body is not part of it.
+fn method_header_range(
+    decorators: &[Expr],
+    statement: &Stmt,
+    args: &ast::Arguments,
+    returns: Option<&Expr>,
+) -> rustpython_parser::text_size::TextRange {
+    let start = decorators
+        .iter()
+        .map(|decorator| decorator.range().start())
+        .fold(statement.range().start(), std::cmp::min);
+    let parameters = args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs);
+    let signature_exprs = parameters
+        .flat_map(|parameter| {
+            [
+                parameter.default.as_deref(),
+                parameter.def.annotation.as_deref(),
+            ]
+        })
+        .chain(
+            [args.vararg.as_deref(), args.kwarg.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(|parameter| parameter.annotation.as_deref()),
+        )
+        .chain([returns])
+        .flatten();
+    let end = signature_exprs
+        .map(|expression| expression.range().end())
+        .fold(start, std::cmp::max);
+    rustpython_parser::text_size::TextRange::new(start, end)
 }
 
 /// The line of the sole top-level `class <class>` header with no bases,

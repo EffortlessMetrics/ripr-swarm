@@ -4068,8 +4068,9 @@ fn a_post_init_that_does_not_run_on_construction_gets_no_raise_credit() -> Resul
 /// #20167 item 2: a class body that rebinds or deletes `__post_init__` after
 /// its `def`, defines it again under an `if`, or decorates it, leaves the
 /// generated `__init__` calling something other than the body read here, so
-/// no raise runs on construction and none is credited. A quoted mention and
-/// an unrelated method keep the credit.
+/// no raise runs on construction and none is credited. A quoted mention, an
+/// unrelated method and a sibling method whose body calls or names the hook
+/// keep the credit.
 #[test]
 fn a_rebound_post_init_gets_no_constructor_raise_credit() -> Result<(), String> {
     let body = "    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
@@ -4083,6 +4084,10 @@ fn a_rebound_post_init_gets_no_constructor_raise_credit() -> Result<(), String> 
         "",
         "\n    note = \"__post_init__ checks retries\"\n",
         "\n    def describe(self):\n        return str(self.retries)\n",
+        // A sibling method that calls the hook again (re-validation) runs
+        // only when called and cannot rebind it (#20232 review).
+        "\n    def again(self):\n        self.__post_init__()\n",
+        "\n    def describe(self):\n        # see __post_init__\n        return str(self.retries)\n",
     ] {
         let owner = format!("{header}{body}{tail}");
         let finding = classify_finding_with_source(&owner, 10, old, &test, false, Some(&owner))?;
@@ -4106,6 +4111,8 @@ fn a_rebound_post_init_gets_no_constructor_raise_credit() -> Result<(), String> 
         "\n    del __post_init__\n",
         "\n    if True:\n        def __post_init__(self):\n            pass\n",
         "\n    __post_init__ = property(lambda self: None)\n",
+        // A sibling method's signature does run in the class body.
+        "\n    def describe(self, hook=(__post_init__ := None)):\n        return hook\n",
     ] {
         withheld.push((format!("{header}{body}{tail}"), 10));
     }
