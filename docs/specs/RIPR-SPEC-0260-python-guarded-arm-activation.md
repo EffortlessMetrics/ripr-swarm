@@ -73,6 +73,13 @@ bind:
   under `grade(95)`). The walk stops at a less-indented line that is not a
   block header, and it never reads an exit nested in another block, so a
   `raise` inside a `try` body is not an exit for the code after that `try`.
+  The reason states only what holds for the observed inputs (#17848): it says
+  each input exits only when every one does. When some calls exit and the
+  others fail a guard, it says each input does one or the other and names both
+  condition lists. It names an exit only when some call takes it, and a guard
+  only when some call fails it. It says no input satisfies a guard only when
+  every call provably fails that guard, so a guard ripr cannot evaluate is
+  never called unsatisfied.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -194,6 +201,14 @@ an `and` chain (split outside quotes and brackets) may be:
   constants (bound once, no `global` writer, no attribute write, no dynamic
   namespace write). Arithmetic over another name (`MB = KB * 1024`) is not
   read;
+- `NAME.startswith(ARG)` / `NAME.endswith(ARG)` (`str_affix_guard.rs`,
+  #17965), where `ARG` is one plain string literal or a tuple of them and the
+  call row binds `NAME` to a plain string literal. A `str` instance's methods
+  cannot be replaced, so the call is the builtin one and changes nothing
+  another conjunct reads. A start or end index, a keyword, a name or call in
+  the argument, a prefixed, escaped, triple-quoted or concatenated literal, a
+  receiver that is not a bare name, and a binding that is not a plain string
+  are not read: the conjunct keeps its call, and the row keeps its credit;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the
