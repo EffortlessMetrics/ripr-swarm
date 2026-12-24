@@ -367,6 +367,8 @@ fn a_helper_that_never_reads_its_argument_masks_the_owner_value_in_diff_scope() 
         // #17711: a binding whose scope does not hold the call.
         "let _ = |ignore: u8| ignore; assert_eq!(ignore(over(10)), true);",
         "match Some(1) { Some(ignore) => { let _ = ignore; } None => {} } assert_eq!(ignore(over(10)), true);",
+        // #14508: a closure parameter is not a second `let` of the local.
+        "let r = ignore(over(10)); let _ = |r: u8| r; assert_eq!(r, true);",
         // The two-argument control already reads masked (#14206).
         "assert_eq!(first(true, over(10)), true);",
     ] {
