@@ -943,7 +943,10 @@ Each assertion expression is tried in this order; the first match wins:
 3. execution-context receiver `<first param>.<method>(...)`, only when
    the callback has a first parameter that does not shadow an imported
    assertion binding;
-4. `node:assert` or chai `assert` through an imported binding.
+4. `node:assert` or chai `assert` through an imported binding. A value
+   import of the `assert` export of `vitest` is chai's `assert` (Vitest
+   re-exports it, #20504); a type-only import, a re-export and another
+   export under that name are not.
 
    An un-awaited, un-returned statement `expect(..).resolves|rejects..`
    collects nothing and reads `static_unknown` (#11535): the promise settles
