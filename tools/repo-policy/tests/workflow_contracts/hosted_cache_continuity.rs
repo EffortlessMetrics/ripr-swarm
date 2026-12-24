@@ -7,8 +7,11 @@
 const CALLER: &str = include_str!("../../../../.github/workflows/routed-rust.yml");
 const GATES: &str = include_str!("../../../../.github/workflows/rust-gates.yml");
 const SHARDS: &str = include_str!("../../../../.github/workflows/rust-test-shards.yml");
-const REQUIRED_TEST_COMMAND: &str =
-    "        run: bash tools/ci/run-packed-partitions.sh parallel\n";
+const REQUIRED_TEST_COMMAND: &str = concat!(
+    "          cargo nextest --tool-config-file \"ripr-ci:$tool_config\"",
+    " run --workspace --profile ci --partition hash:${{ matrix.shard }}/2\n",
+);
+
 fn block<'a>(source: &'a str, name: &str, indent: usize) -> Option<&'a str> {
     let marker = format!("{}{name}:", " ".repeat(indent));
     let mut start = 0;
@@ -57,9 +60,6 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
             findings.push("selected hosted producer binding changed");
         }
     }
-    if block(shards, "rust-test-shard", 2).is_none_or(|job| job.contains("matrix:")) {
-        findings.push("cache save requires exactly one packed test producer");
-    }
     for (source, key, guard, scratch) in [
         (
             gates,
@@ -70,7 +70,7 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
         (
             shards,
             "ripr-swarm-rust-shards-${{ runner.os }}",
-            "${{ github.ref == 'refs/heads/main' }}",
+            "${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}",
             false,
         ),
     ] {
@@ -124,11 +124,11 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
         (
             shards,
             "Build the test binaries one memory-heavy crate at a time",
-            "build_phase workspace python3 -I tools/ci/packed-nextest.py produce",
+            "build_phase workspace cargo test --no-run --locked --workspace",
         ),
         (
             shards,
-            "Required Rust tests (concurrent native partitions)",
+            "Required Rust tests (shard ${{ matrix.shard }} of 2)",
             REQUIRED_TEST_COMMAND,
         ),
     ] {
@@ -177,7 +177,7 @@ fn neither_gate_nor_shard_can_broaden_write_authority() {
         (
             GATES.to_owned(),
             SHARDS.replace(
-                "save-if: ${{ github.ref == 'refs/heads/main' }}",
+                "save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 1 }}",
                 "save-if: ${{ github.event_name == 'merge_group' }}",
             ),
         ),
@@ -220,7 +220,10 @@ fn hit_or_miss_never_substitutes_for_compilation_or_tests() {
             SHARDS,
             "Build the test binaries one memory-heavy crate at a time",
         ),
-        (SHARDS, "Required Rust tests (concurrent native partitions)"),
+        (
+            SHARDS,
+            "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+        ),
     ] {
         let needle = format!("      - name: {name}\n");
         let changed = source.replace(
@@ -249,11 +252,11 @@ fn supervised_test_selection_remains_mandatory() {
             "          printf '%s\\n' '{}'\n",
             REQUIRED_TEST_COMMAND.trim()
         ),
-        REQUIRED_TEST_COMMAND.replace("parallel", "1"),
-        REQUIRED_TEST_COMMAND.replace("parallel", "2"),
-        REQUIRED_TEST_COMMAND.replace("parallel", "probe"),
-        REQUIRED_TEST_COMMAND.replace("bash ", "echo "),
-        REQUIRED_TEST_COMMAND.replace("parallel", "parallel || true"),
+        REQUIRED_TEST_COMMAND.replace("--workspace", "-p ripr"),
+        REQUIRED_TEST_COMMAND.replace("--profile ci", "--profile default"),
+        REQUIRED_TEST_COMMAND.replace("hash:${{ matrix.shard }}/2", "hash:1/4"),
+        REQUIRED_TEST_COMMAND.replace("--tool-config-file \"ripr-ci:$tool_config\" ", ""),
+        REQUIRED_TEST_COMMAND.replace("ripr-ci:$tool_config", "other:$tool_config"),
     ] {
         let changed = SHARDS.replace(REQUIRED_TEST_COMMAND, &command);
         assert_ne!(changed, SHARDS);
@@ -268,7 +271,7 @@ fn supervised_test_selection_remains_mandatory() {
 #[test]
 fn absent_proof_or_rebound_caller_is_not_cache_continuity() {
     let no_build = SHARDS.replace(
-        "build_phase workspace python3 -I tools/ci/packed-nextest.py produce",
+        "build_phase workspace cargo test --no-run --locked --workspace",
         "true",
     );
     assert!(!findings(CALLER, GATES, &no_build).is_empty());

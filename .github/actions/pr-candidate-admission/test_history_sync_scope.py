@@ -6,11 +6,9 @@ protected check publication is involved (#12437, #8198).
 """
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 import re
-import runpy
 import shutil
 import subprocess
 import tempfile
@@ -90,7 +88,7 @@ class WorkflowFixture(unittest.TestCase):
         names = re.findall(r'\$\{?([A-Z][A-Z0-9_]*)', self.result)
         values = dict.fromkeys(names, '')
         values.update(ADMISSION_RESULT='success', ADMISSION_STATUS='admitted',
-                      PROOF_PHASE='qualification', PLAN_RESULT='success', TRUSTED_ADMISSION_GENERATION='',
+                      PROOF_PHASE='qualification', TRUSTED_ADMISSION_GENERATION='',
                       REQUEST_BASE_REF='main',
                       SOURCE_REVIEW_RESULT='success',
                       ADMISSION_REASON='admitted', ADMISSION_CUT_STATUS='inactive',
@@ -230,11 +228,6 @@ class HistorySyncScopeTests(WorkflowFixture):
         self.assert_result(self.synced(GITHUB_PR_EVIDENCE='generated'), False,
                            'requires github to record PR evidence')
 
-    def test_product_success_cannot_cover_a_missing_or_rejected_plan(self) -> None:
-        for outcome in ('', 'cancelled', 'skipped', 'failure', 'neutral'):
-            with self.subTest(outcome=outcome):
-                self.assert_result(self.results(PLAN_RESULT=outcome), False, 'qualification plan')
-
     def test_ordinary_hosted_product_still_passes(self) -> None:
         self.assert_result(self.results(), True, 'selected implementation job succeeded')
 
@@ -291,7 +284,7 @@ class NativeAdmissionTests(WorkflowFixture):
         return execute(step_block(self.source, 'Select native proof phase'), values)
 
     def admitted(self, **overrides: str) -> tuple[int, str, str]:
-        values = dict(PROOF_PHASE='admission', PLAN_RESULT='skipped',
+        values = dict(PROOF_PHASE='admission',
                       TRUSTED_ADMISSION_GENERATION='native-h-admission-v1',
                       GITHUB_RESULT='skipped', GITHUB_TESTS_RESULT='skipped',
                       DOCS_GATE_RESULT='skipped', VSCODE_SELECT_RESULT='skipped',
@@ -613,77 +606,6 @@ cargo() {
         self.assert_result(self.results(), True, 'proof phase: `qualification`')
 
 
-class IssuedPlanTests(WorkflowFixture):
-    def qualification(self, docs=False):
-        fixture = runpy.run_path(str(Path(__file__).with_name("test_qualification_result.py")))
-        plan, jobs, env = fixture["packet"](docs)
-        tmp = tempfile.TemporaryDirectory(prefix="ripr-qualified-")
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        controller = root / ".admission-trusted"
-        path = controller / ".github/actions/pr-candidate-admission"
-        path.mkdir(parents=True)
-        for name in ("qualification_result.py", "qualification_inventory.py"):
-            shutil.copyfile(Path(__file__).with_name(name), path / name)
-
-        def git(*args):
-            return subprocess.check_output(["git", "-c", "core.autocrlf=false", "-C", str(controller),
-                                            *args], text=True).strip()
-
-        git("init", "-q")
-        git("add", "-f", ".github")
-        git("-c", "user.name=fixture", "-c", "user.email=test@localhost",
-            "-c", "commit.gpgsign=false", "commit", "-qm", "accepted reader")
-        base = git("rev-parse", "HEAD")
-        plan["scope"].update(protected_main=base, event_base=base)
-        plan.update(tree="c" * 40, reason="candidate_current_unique_bounded", constituents=[],
-                    selection=dict(docs_only=docs, rust=not docs, vscode=False,
-                                   docs_markdown=False, docs_capability=False))
-        (root / "issued").mkdir()
-        (root / "issued/qualification.json").write_bytes(fixture["encoded"](plan, env))
-        (root / "jobs.json").write_bytes(json.dumps(jobs).encode())
-        sha = env["PLAN_SHA"]
-        repo = env["GITHUB_REPOSITORY"]
-        env.update(PROTECTED_MAIN=base, GROUP_BASE=base, RUNNER_TEMP=root.as_posix(),
-                   GITHUB_WORKSPACE=root.as_posix(), ARTIFACT_ID="10", DOWNLOAD="success",
-                   PLAN_TREE=plan["tree"], NATIVE_FRAME="success", MEMBERS="[]", PR_HEAD=HEAD,
-                   PLAN_ID=f"plan-v1:{repo}:{base}:{HEAD}:{plan['tree']}:123:1:{sha}",
-                   ADMISSION_REASON=plan["reason"], DOCS_ONLY=str(docs).lower(), VSCODE="false",
-                   DOCS_MARKDOWN="false", DOCS_CAPABILITY="false", EDITOR="skipped",
-                   GATES="skipped" if docs else "success", DOCS="success" if docs else "skipped",
-                   TESTS="skipped" if docs else "success", PRODUCER="", ONE="", TWO="", VERIFIED="", EVIDENCE="")
-        if not docs:
-            producer = "d" * 64
-            env.update(PRODUCER=producer, ONE="11", TWO="12", EVIDENCE="produced",
-                       VERIFIED=f"verified-v1:{repo}:{HEAD}:123:1:{sha}:{producer}:11:12:13")
-        return step_block(self.source, "Match qualified jobs to the issued plan"), env
-
-    def test_qualified_rust_requires_exact_attempt_and_disjoint_native_outputs(self):
-        script, env = self.qualification()
-        status, summary, log = execute(script, env)
-        self.assertEqual(status, 0, log)
-        self.assertIn("Verified qualification plan", summary)
-        for key, value in (("GITHUB_RUN_ATTEMPT", "2"), ("GROUP_BASE", HEAD), ("VERIFIED", ""),
-                           ("PRODUCER", "e" * 64), ("ONE", "12"), ("TWO", "10"),
-                           ("ARTIFACT_ID", "13"), ("NATIVE_FRAME", "failure"),
-                           ("DOWNLOAD", "skipped"), ("EVIDENCE", "skipped"),
-                           ("GATES", "cancelled"), ("EDITOR", "success"), ("TESTS", "skipped")):
-            with self.subTest(key=key):
-                self.assertNotEqual(execute(script, {**env, key: value})[0], 0)
-        path = Path(env["RUNNER_TEMP"]) / ".admission-trusted/.github/actions/pr-candidate-admission"
-        (path / "qualification_result.py").write_bytes(b"raise SystemExit(0)\n")
-        self.assertNotEqual(execute(script, env)[0], 0)
-
-    def test_qualified_docs_refuse_product_evidence(self):
-        script, env = self.qualification(docs=True)
-        status, summary, log = execute(script, env)
-        self.assertEqual(status, 0, log)
-        self.assertIn("Verified qualification plan", summary)
-        for key in ("ONE", "PRODUCER", "VERIFIED", "EVIDENCE"):
-            with self.subTest(key=key):
-                self.assertNotEqual(execute(script, {**env, key: "unexpected"})[0], 0)
-
-
 class FormattingPreflightTests(WorkflowFixture):
     @classmethod
     def setUpClass(cls) -> None:
@@ -737,8 +659,7 @@ cargo() {
     def check_wiring(self, source: str) -> None:
         admission = source.split('\n  admission:\n', 1)[1].split('\n  rust-github:\n', 1)[0]
         names = ('Isolate formatting toolchain', 'Install formatting toolchain',
-                 'Verify formatting toolchain', 'Compile and bind the protected qualification plan',
-                 'Preserve the issued plan for Result', 'Format admitted integration before allocation')
+                 'Verify formatting toolchain', 'Format admitted integration before allocation')
         condition = ("        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && "
                      "steps.scope.outputs.docs_only == 'false' }}")
         previous = admission.index('      - name: Select native proof phase\n')
@@ -749,13 +670,11 @@ cargo() {
             self.assertGreater(position, previous)
             previous = position
             block = admission[position:].split('\n      - ', 1)[0]
-            guard = (condition if name.startswith('Format admitted') else
-                     "        if: steps.phase.outputs.proof_phase == 'qualification'\n")
-            self.assertEqual(block.count(guard), 1)
+            self.assertEqual(block.count(condition), 1)
             self.assertNotIn('continue-on-error:', block)
             self.assertNotIn('working-directory:', block)
         self.assertIn('          toolchain: 1.100.0\n          components: rustfmt\n', admission)
-        self.assertIn('uses: ./.admission-trusted/.github/actions/verify-hosted-rustup', admission)
+        self.assertIn('uses: ./.github/actions/verify-hosted-rustup', admission)
         self.assertIn('          EXPECTED_FORMATTING_SHA: ${{ github.sha }}', admission)
         self.assertIn('      formatting_receipt: ${{ steps.formatting.outputs.receipt }}', admission)
         self.assertEqual(source.count('          cargo fmt --check\n'), 1)
@@ -899,7 +818,7 @@ class DocsGateBaseTests(unittest.TestCase):
         (self.root / 'change.md').write_text('Changelog only')
         self.head = self.commit('docs candidate')
         self.git('update-ref', 'refs/remotes/origin/main', self.old)
-        self.env.update(BASE_SHA=self.base, EXPECTED_G=self.head, CONTROLLER=self.base)
+        self.env.update(BASE_SHA=self.base, EXPECTED_G=self.head)
 
     def git(self, *args):
         return subprocess.run(['git', *args], cwd=self.root, env=self.env,
@@ -927,18 +846,11 @@ class DocsGateBaseTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'origin/main'), self.old)
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.head)
 
-    def test_main_advancing_after_allocation_does_not_shrink_scope(self):
-        result = self.execute_gate(CONTROLLER=self.old)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.outputs.read_text().splitlines(),
-                         [f'protected_main={self.old}', f'base={self.base}', f'head={self.head}'])
-
     def test_binding_does_not_hide_real_rust_changes(self):
         # A speculative event base is not accepted main. The Rust scope owner
         # consumes both identities and tests the full per-entry union directly.
         self.git('--git-dir', str(self.remote), 'update-ref', 'refs/heads/main', self.old)
-        self.assertNotEqual(self.execute_gate().returncode, 0)
-        result = self.execute_gate(CONTROLLER=self.old)
+        result = self.execute_gate()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.outputs.read_text().splitlines(),
                          [f'protected_main={self.old}', f'base={self.base}', f'head={self.head}'])
@@ -947,8 +859,7 @@ class DocsGateBaseTests(unittest.TestCase):
     def test_workflow_binds_event_base_and_checked_out_integration(self):
         source = WORKFLOW.read_text()
         job = source.split('  docs-gate:\n', 1)[1].split('\n  result:', 1)[0]
-        self.assertIn('BASE_SHA: ${{ github.event.merge_group.base_sha || needs.admission.outputs.trusted_sha }}', job)
-        self.assertIn('CONTROLLER: ${{ needs.admission.outputs.trusted_sha }}', job)
+        self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}', job)
         self.assertIn('EXPECTED_G: ${{ github.sha }}', job)
         self.assertIn('timeout-minutes: 90', job)
         self.assertLess(job.index('Freeze docs qualification identities'), job.index('cargo fetch'))

@@ -152,7 +152,9 @@ def inventories(root, env, mutate=lambda doc: None):
         files["/deps/"+name] = {"sha256":"3"*64}
     binaries = json.dumps(native).encode()
     files["target/nextest/ci/prepared/binaries.json"] = {"sha256":digest(binaries)}
-    producer = json.dumps(dict(files=files, ripr_library_cfgs=[])).encode()
+    package = dict(transfer="16:" + "b" * 64, sha256="c" * 64)
+    env["CLI_BINDING"] = package["transfer"] + ":" + package["sha256"]
+    producer = json.dumps(dict(files=files, ripr_library_cfgs=[], package_cli=package)).encode()
     (policy / "binaries.json").write_bytes(binaries)
     (policy / "producer.json").write_bytes(producer)
     env["PRODUCER"] = digest(producer)
@@ -181,14 +183,35 @@ def inventories(root, env, mutate=lambda doc: None):
 
 
 class InventoryTests(unittest.TestCase):
-    def check_pair(self, mutate=lambda doc: None, **overrides):
+    def check_pair(self, mutate=lambda doc: None, oversized=None, damage=None, **overrides):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "issued").mkdir()
             env = dict(packet()[2], PLAN_TREE="c" * 40, PLAN_SHA="e" * 64, PRODUCER="d" * 64,
                        ONE="11", TWO="12", ARTIFACT_ID="10", VERIFIED="verified:13")
             inventories(root, env, mutate)
+            if damage:
+                filename, missing = damage
+                path = root / "policy" / filename
+                if missing:
+                    path.unlink()
+                else:
+                    path.write_bytes(path.read_bytes() + b" ")
+            if oversized:
+                with (root / "policy" / f"file-policy-native-{oversized}.json").open("r+b") as stream:
+                    stream.truncate(64 * 1024 * 1024 + 1)
             return inventory["verify"](ledger, root / "policy", {**env, **overrides})
+
+    def test_manifests_must_be_present_and_unchanged(self):
+        for filename in ("producer.json", "binaries.json"):
+            for missing in (False, True):
+                with self.subTest(filename=filename, missing=missing), self.assertRaises(ValueError):
+                    self.check_pair(damage=(filename, missing))
+
+    def test_oversized_receipts_refused_before_decoding(self):
+        for side in ("gate", "ripr"):
+            with self.subTest(side=side), self.assertRaisesRegex(ValueError, "oversized native policy inventory"):
+                self.check_pair(oversized=side)
 
     def test_both_inventories_required_and_bound_to_production(self):
         self.assertEqual(self.check_pair(), 5)

@@ -1149,7 +1149,7 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
         "ripr_library_cfgs": [],
         "cli":"/target/debug/ripr",
         "package_cli": {
-            "cargo_argv":["build","--locked","-p","ripr","--bin","ripr","--message-format=json-render-diagnostics"],
+            "cargo_argv":["build","--locked","--offline","-p","ripr","--bin","ripr","--message-format=json-render-diagnostics"],
             "cargo_exit":0, "sha256":"c".repeat(64),
             "units":[{"target":{"name":"ripr"},"executable":"/target/debug/ripr","profile":{"test":false},"fresh":true}]
         },
@@ -1173,6 +1173,18 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
     fs::write(&graph, "different").map_err(|e| e.to_string())?;
     assert!(!verify(&pin));
     fs::write(&graph, "{}").map_err(|e| e.to_string())?;
+    let mut online = manifest.clone();
+    online["package_cli"]["cargo_argv"] = serde_json::json!([
+        "build",
+        "--locked",
+        "-p",
+        "ripr",
+        "--bin",
+        "ripr",
+        "--message-format=json-render-diagnostics"
+    ]);
+    fs::write(&manifest_file, online.to_string()).map_err(|e| e.to_string())?;
+    assert!(!verify(&sha(online.to_string().as_bytes())));
     for key in ["cargo_argv", "units", "cargo_exit", "sha256"] {
         let mut missing = manifest.clone();
         missing["package_cli"][key] = serde_json::Value::Null;

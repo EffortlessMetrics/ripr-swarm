@@ -66,7 +66,6 @@ BUILD_ENV = {
 }
 GENERATION_FILES = (
     "tools/ci/dependency-seed.py", "tools/ci/main-qualification.py",
-    "tools/ci/packed-nextest.py", "tools/ci/run-packed-partitions.sh",
     ".github/workflows/rust-test-shards.yml", ".github/workflows/rust-gates.yml",
     ".github/workflows/routed-rust.yml",
 )
@@ -692,10 +691,7 @@ def landed_native(api, sha):
     jobs = NATIVE.job_inventory(api, run, sha)
     result = NATIVE.native_result(api, run, jobs, sha)
     verdict, _ = NATIVE.judge(run, jobs, result)
-    # The native judge verifies the complete selected Rust layout, including
-    # packed partition controls. A green docs-only route still cannot seed Rust.
-    rust_producer = NATIVE.SHARDS <= set(jobs) or NATIVE.PACKED in jobs
-    require(verdict == "green" and rust_producer, "producer_not_qualified_shards")
+    require(verdict == "green" and NATIVE.SHARDS <= set(jobs), "producer_not_qualified_shards")
     require(NATIVE.run_identity(api.get(f"actions/runs/{run['id']}"), sha) == identity
             and NATIVE.run_identity(NATIVE.inventory(api, sha), sha) == identity,
             "native_attempt_superseded")

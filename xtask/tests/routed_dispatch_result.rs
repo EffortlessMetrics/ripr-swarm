@@ -133,7 +133,8 @@ fn runs_page(total: u64, runs: &[serde_json::Value]) -> String {
 fn queue_guard_jobs(failed_lanes: &[&str]) -> String {
     let lanes = [
         "Ripr Rust Small on GitHub Hosted / Rust gates",
-        "Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 1 of 2",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 2 of 2",
     ];
     let jobs: Vec<_> = lanes
         .iter()
@@ -209,7 +210,6 @@ fn run_result(
         ("ADMISSION_STATUS", status),
         ("ADMISSION_REASON", "fixture"),
         ("PROOF_PHASE", "qualification"),
-        ("PLAN_RESULT", "success"),
         // The H-only policy preflight (#17438) is skipped in every qualification.
         ("ADMISSION_POLICY_RESULT", "skipped"),
         ("TRUSTED_ADMISSION_GENERATION", ""),
@@ -759,7 +759,8 @@ fn hosted_result_requires_both_gates_and_complete_sharded_tests() -> Result<(), 
 fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<(), String> {
     let lanes = [
         "Ripr Rust Small on GitHub Hosted / Rust gates",
-        "Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 1 of 2",
+        "Ripr Rust Small tests on GitHub Hosted / Rust tests shard 2 of 2",
     ];
     let superseded = queue_guard_jobs(&lanes);
     let mut superseded_value: serde_json::Value =
@@ -794,12 +795,12 @@ fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<
         "{report}"
     );
     assert!(
-        report.contains("- queue supersession: `superseded:2:2040:guard_only`"),
+        report.contains("- queue supersession: `superseded:3:3060:guard_only`"),
         "{report}"
     );
-    assert!(report.contains("2 lane(s) stopped"), "{report}");
+    assert!(report.contains("3 lane(s) stopped"), "{report}");
     assert!(
-        report.contains("last-current-to-withheld window: 2040 runner-second(s)"),
+        report.contains("last-current-to-withheld window: 3060 runner-second(s)"),
         "{report}"
     );
     assert!(!report.contains("GitHub-hosted job result was"), "{report}");
@@ -876,7 +877,7 @@ fn superseded_merge_group_is_not_reported_as_hosted_product_failure() -> Result<
         "an exact-tree failure remains primary, with supersession separate: {report}"
     );
     assert!(
-        report.contains("- queue supersession: `superseded:2:2040:product_or_lane_failure`"),
+        report.contains("- queue supersession: `superseded:3:3060:product_or_lane_failure`"),
         "{report}"
     );
 

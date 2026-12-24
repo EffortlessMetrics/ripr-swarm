@@ -345,6 +345,46 @@ count as reach too, since a macro can turn data into test names. Over-reaching o
 build. Hosted `ci-policy` and the standalone `cargo xtask check-file-policy`
 build and list every applicable selector.
 
+### Rule 10 — Complementary native inventories in Linux qualification
+
+This rule applies when the packed route is selected. Until its activation,
+the installed workflow continues to run the full standalone policy.
+
+`ci-policy-native gate` runs the hosted policy composition. Before Cargo
+enumeration it validates every selector declaration and the ordinary source
+and path rules. It enumerates all entries except the applicable explicit
+`cargo test -p ripr` library and integration selectors supported by the
+packed reader. Other packages, forms such as doctests and host exclusions
+retain their normal treatment. The gate checks the common packet subjects,
+reports `full_proof_pending` and withholds the retained coverage sidecar.
+Environment settings cannot select this mode for `ci-policy`,
+`check-file-policy` or local `precommit`.
+
+The packed producer clears `RIPR_LIB_TEST_AREAS` before its build. On the
+same runner, verify the packed producer and runtime closure before invoking
+`target/debug/xtask ci-policy-native ripr`. This command repeats the ledger
+partition, checks the producer's subject and executable digests and uses
+Cargo's original package, target and filter arguments for every distinct
+native listing. Cargo reports JSON compiler events from that very listing.
+The compiler wrapper admits toolchain queries only. A dirty unit, a different
+recursive feature set, profile, package or executable, an ambiguous selector
+or a failed listing stops qualification. The native packet subjects remain
+mandatory. One successful exact listing may serve repeated declarations.
+Every declaration retains its ledger line and host, including Linux.
+
+Each command has a 1,170 second work budget and preserves the existing
+child timeout and bounded lock retries within it. Cleanup errors propagate.
+The commands publish separate `file-policy-native-{gate,ripr}.json` reports
+under `target/ripr/reports`, using exclusive temporary files, and write
+`native_inventory` to the step output only after validation. The protected
+result requires both current successful jobs, matching ordered declaration
+digests and counts, ledger, lockfile, repository, checkout, tree, run,
+attempt and plan digest. The packed summary also binds the producer digest.
+Standalone diagnostic receipts and previous-attempt listings carry no
+authority here. Test execution, shard verification and doctests remain
+separate requirements. Rollback restores the complete `ci-policy` command
+and removes the complementary result requirement in the same change.
+
 ## Decisions
 
 1. **Bound by attempts and by summed duration.** Adopted: both
@@ -365,23 +405,26 @@ build and list every applicable selector.
    already skips local Clippy, with the skip written into both reports.
    Rejected: enumerating on every local run (the build does not fit a 15 GB
    container), and skipping silently or on an incomplete change set.
-5. **Resolve library selectors in source locally, disclosed.** Adopted: a
+6. **Resolve library selectors in source locally, disclosed.** Adopted: a
    narrow grammar with a fall back to the build for anything else, and a row
    that cannot be read as a listing. Rejected: dropping the selector from
    local runs (a renamed module would pass), and moving the tests to an
    integration target (they exercise private items).
-6. **Cap jobs from host memory, overridable.** Adopted: an environment
+7. **Cap jobs from host memory, overridable.** Adopted: an environment
    variable on the children, so recorded commands are unchanged and an
    explicit `CARGO_BUILD_JOBS` wins. One job, because two jobs was
    measured to pass once and fail once. Rejected: relying on each session to
    remember the variable, and two jobs.
-7. **Skip unreached packages by the same premise, disclosed.** Adopted:
+8. **Skip unreached packages by the same premise, disclosed.** Adopted:
    Rule 6's premise per package, with `#[path]`/`include!` reach followed and
    read conservatively as text. Rejected: skipping by the Cargo dependency
    graph alone (a dependent's names do not change with its dependency's
    source, but a `#[path]` into it can), and resolving every binary and
    integration-test selector in source (a substring filter over a whole
    target needs the complete module tree, which macros hide).
+9. **Require package-native compatibility.** The same named test can occur
+   in a workspace unit with different dependency features. Cargo must select
+   the prepared unit in the package-specific invocation without a build.
 
 ## Required Evidence
 
@@ -491,6 +534,10 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    `package_unreached_by_local_change`; the `ripr` selectors are built and
    listed. With `crates/ripr/src/agent/loop_commands.rs` changed instead,
    `xtask` (which compiles that file through `#[path]`) is listed too.
+13. In hosted qualification, a Linux declaration and two Unix declarations
+    with the same command retain three independent ledger identities. A
+    Windows-only declaration remains inapplicable. A reused executable with
+    a changed transitive feature, stale run or narrowed library is refused.
 
 Source resolution precedes combined preparation: only the native remainder may
 reuse preparation, source-resolved rows remain explicitly not listed, and the
@@ -498,6 +545,12 @@ combined observations retain declaration order. Local Cargo job caps remain in
 effect and form part of the effective preparation context.
 
 ## Test Mapping
+
+- `xtask/src/policy/file_policy_native_receipt_tests.rs` checks Rule 10
+  across the current ledger, host applicability, packet subjects, deadlines
+  and publication failure.
+- `xtask/src/policy/file_policy_prepared.rs` checks the compiler stream,
+  producer context, target and executable identities for Rule 10.
 
 - `xtask/tests/file_policy_packet_acceptance.rs`: invalid source removes stale
   inventory evidence and starts no Cargo child; the repaired fixture enumerates.

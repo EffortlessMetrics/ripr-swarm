@@ -59,19 +59,17 @@ together; retain discriminating tests for the propositions.
    its complete obligations remain pending on H and required on G. Carry them
    into G's plan. Prove cold admission makes no product or product-test compiler
    invocation, and that failed source checks refuse admission.
-2. **Verify the active plan.** The landed controller runs
-   `cargo policy qualification-plan` and verifies its output before
-   allocating product jobs. Result reads the same bytes and checks the
-   native job and step records for this attempt.
+2. **Connect the staged plan.** Integrate `cargo policy qualification-plan`
+   with the trusted controller so `ProductGatePlan` emits
+   the producer/consumer graph and expected finalizer rows before allocation.
    Bind the protected starting base, complete membership, actual G/tree,
    accepted controller generation and effective build domains. Runtime files,
    generated inputs, subprocess owners and absent-file dependencies participate
    in scope. Candidate policy changes receive predecessor selection plus tests
    of their new behavior.
-3. **Prepare once and consume.** Both default partitions now read one
-   workspace preparation with private writable state. #14501 connects the
-   compatible file-policy listings. Its accepted receipt reader is staged
-   first so the activating change can qualify on the same route. Remove hidden
+3. **Prepare once and consume.** Prepare the default test graph and its native
+   inventory once. Feed both logical partitions and compatible policy/CLI
+   consumers from that product, with private writable state. Remove hidden
    builders in gates and ordinary tests as well as the duplicate shard builds.
    A miss may cause one explicit charged preparation attempt, never an invisible
    build in every reader. Retain distinct package/compiler fixture obligations.

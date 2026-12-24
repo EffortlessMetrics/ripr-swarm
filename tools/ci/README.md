@@ -1,25 +1,9 @@
-# Required Linux test partitions
-
-`packed-nextest.py produce` binds the Cargo graph, binaries, libraries, build settings,
-plan, checkout and attempt. Each `read` and `verify-product` checks `PACKED_PRODUCER`
-without compiling. Before Nextest replaces the CLI, the producer freezes a distinct
-`cargo build --locked -p ripr --bin ripr` with units, digest, command, exit and duration.
-SARIF, mixed-language, pilot and both scoreboard tests use it. The standalone harness builds its own.
-
-`run-packed-partitions.sh parallel` uses sudo on one runner for private mount and PID
-namespaces with copy-on-write workspace, target and Git state at the original paths.
-Both readers execute candidate code without privileges or capabilities. The parent
-reaps both, keeps separate receipts and cleans scratch. Only queue failures stop a sibling.
-On a fresh Linux Actions runner without credentials, create `target` and run
-`bash tools/ci/run-packed-partitions.sh probe` to test concurrent writes, UID,
-capabilities, NoNewPrivs and cleanup. Verify coverage and cancellation separately.
-
-## Shard verifier executable transport
+# Shard verifier executable transport
 
 `shard-verifier-artifact.py` is the unprivileged executable handoff in
 `rust-test-shards.yml` (#14580). It adds no build or workflow trigger.
 
-The producer retains its stripped `xtask` and an identity document containing the
+Shard 1 retains its stripped `xtask` and an identity document containing the
 repository, run, producer attempt, actual checkout SHA and binary SHA-256.
 It stages those two files in a fresh `RUNNER_TEMP` directory and passes that
 exact path to the upload step; restored build-cache payloads cannot be reused.
@@ -27,11 +11,6 @@ The verifier resolves a complete same-run artifact inventory, chooses the
 highest canonical positive attempt at or below its current attempt, then
 re-reads that artifact by exact ID. Ambiguous, future, expired or malformed
 candidates refuse; a bad newest candidate never falls back to an older one.
-
-For packed runs the launcher checks both distinct partition IDs against
-the repository, run, checkout, attempt and names. After verification of
-all four combined files and a successful upload, `verified-v1` binds this
-identity, plan and producer digests and all three report IDs.
 
 The ZIP is downloaded by that ID and checked against GitHub's SHA-256 digest.
 Its only members must be regular `xtask` and `identity.json` files. The producer
@@ -54,10 +33,9 @@ source binding and authoritative producer job/attempt supersession remain
 that a newer producer never failed or was cancelled. Current attempt is
 reobserved before launch, but this is not an atomic finalization transaction.
 
-Packed verification requires the current producer attempt for the executable
-and both result artifacts. Rerun the complete producer and verifier together.
-Only legacy callers support a previous attempt with the identity format above.
-Old-format or expired artifacts fail closed.
+Earlier-attempt reuse is supported only when that artifact has the identity
+format above. Old-format or expired artifacts fail closed: rerun the producer
+through the normal authorized route instead of falling back to arbitrary files.
 The changed workflow is itself an existing shard evidence input, so mixed old
 and new producer generations do not silently qualify.
 
@@ -80,7 +58,7 @@ local transport controls, not observed hosted downloads or queue qualification.
 ## Landed dependency seed
 
 `dependency-seed.py` (#7827) adds an opportunistic reader and a producer inside
-the required hosted test job. The hosted gate job also reads the same
+the already required hosted shard jobs. The hosted gate job also reads the same
 qualified dependency domain before its first target-producing Cargo build;
 `cargo fmt` runs earlier. It never supplies workspace binaries,
 test executables, source trees, incremental state, credentials or test receipts.
@@ -122,12 +100,12 @@ bounded cold miss. Writer presence alone does not establish continuity under
 concurrent queue load; acceptance requires a distinct compatible full group to
 report an actual validated hit and pass.
 
-Only the single producer on merge-group attempt 1 may write. After a cold build it freezes
+Only shard 1 of merge-group attempt 1 may produce. After a cold build it freezes
 units identified by Cargo's actual JSON messages and locked metadata as crates.io
 registry dependencies, before tests can modify runtime state. Explicit library,
 proc-macro and dependency build-script units retain their opaque fingerprint,
 regular-file bytes, modes and nanosecond timestamps. Workspace/path packages,
-namespace collisions, links and unknown layout refuse. The successful producer
+namespace collisions, links and unknown layout refuse. The successful shard
 uploads its immutable candidate after required work; consumers additionally
 require the complete native group to succeed and land. PRs never produce seeds,
 and ordinary Actions cache save guards stay unchanged.
@@ -178,7 +156,7 @@ has read-only contents/actions/checks permissions; Cargo children lose token
 environment variables. No schedule, warmer, settings change or extra job is
 introduced. A cache observation is never qualification authority.
 
-The hosted gate caller and both preparation commands use three Cargo build jobs.
+The hosted gate caller and both shard preparations use three Cargo build jobs.
 The gate reader inherits that real job environment; it does not override its
 compatibility key independently of compilation. Scratch execution retains its
 configured capacity. `rust-gates.yml` participates in the same generation hash

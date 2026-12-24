@@ -7,9 +7,9 @@ meaning and applicability without selecting a runner, invoking a provider, or
 changing required-check routing.
 
 For the implementation sequence, source owners and acceptance boundaries, see
-[Implement the CI replacement](CI_REPLACEMENT.md). The routed workflow uses the
-qualification command below for allocation and Result. The native queue
-retains landing authority.
+[Implement the CI replacement](CI_REPLACEMENT.md). The current pure plan is a
+starting point for that work; it is not yet the operational allocation or Result
+authority described there.
 
 The shared authority can be compiled independently of the RIPR product.
 `xtask/src/product_gate_plan.rs` re-exports it for the existing parity and
@@ -19,7 +19,7 @@ and documentation checks remain in xtask. This extraction is a prefix of
 
 ## Hosted qualification plan
 
-The routed workflow invokes the `qualification-plan` command for #8197.
+The `qualification-plan` command stages the allocation contract for #8197.
 Run it in a clean checkout of the accepted controller at protected main.
 Supply a separate complete Git history containing that commit, the native
 event base and the exact integration. A bare, blobless history suffices.
@@ -64,13 +64,7 @@ cannot hide a pending Rust or editor change, even if another pending
 commit reverts it. A history import always selects Rust proof. A verified
 mechanical relocation requires an isolated composition. An unreadable
 history, missing build configuration or contradictory membership refuses
-allocation.
-
-Admission issues the checked plan from the landed controller. Result verifies
-the artifact ID, bytes and admission inputs. `qualification_result.py` checks
-the complete current-attempt Actions job listing for every selected step on
-the expected hosted job and checkout, including preparation and both uploads.
-Independent workflow publisher enforcement remains open in #4834.
+allocation. Workflow activation and native verification remain with #14500.
 
 ## Current producer inventory
 
@@ -136,13 +130,27 @@ render green. A change to the nextest config, the workflow, or `Cargo.lock`
 changes the blob identities recorded in `run-context.txt`, so an older receipt
 cannot be read as evidence for the new inputs.
 
-Hosted sharded form (#10507, hash layout #12777). With `test-shards: 2`,
-`rust-gates.yml` delegates this row to two isolated concurrent readers of one build
-in `rust-test-shards.yml`. Both run `cargo nextest run --workspace --profile ci --partition hash:N/2`.
-`rust-test-shards-verify` runs `xtask verify-test-shards --packed` on current-attempt
-uploads by ID. Both must match repository, checkout, run, attempt, profile,
-plan and producer. Each exit must be successful and each complete green JUnit
-must match its exact partition. Their disjoint union must equal the full list. Each
+Hosted sharded form (#10507, hash layout #12777). On the GitHub-hosted route the same row runs as
+two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs in
+`rust-test-shards.yml`, started by `routed-rust.yml` in parallel with the hosted
+`rust-gates.yml` job (every other gate, doctests and PR evidence). The gates
+job is called with `test-shards: 2`, so its own `rust-tests` step is skipped, the
+single `if: inputs.test-shards == 1` condition `xtask/src/product_gate_plan.rs` allows on
+that row. The self-hosted routes keep the unpartitioned step in their gates job.
+A partitioned run selects exactly the tests of the unpartitioned command because
+`rust-test-shards-verify` runs `xtask verify-test-shards` (the binary shard 1 built), which fails the
+hosted result unless each shard retained status 0, a run context naming this
+repository, checkout, run, attempt, profile, partition and command with
+`nextest_exit=0`, and a complete JUnit report with no failure whose testcases
+are exactly that shard's partition list, and the partition lists are pairwise
+disjoint and equal to the full workspace list; and `routed-rust.yml`'s
+`result` job fails unless that job passed (also after a self-hosted tempfail
+fallback). A missing, cancelled or red shard is a failure, never a pass. After
+a partial "re-run failed jobs", each shard's evidence is its latest artifact
+for this run at or below the verifying attempt (#10605), and the combined
+context discloses `verified_attempts` whenever any accepted shard's evidence
+comes from an attempt other than the verifying attempt, so reused results are
+never presented as fresh. Each
 shard retains its own `junit.xml` and `run-context.txt` (the context names the
 partition and the blob identities of this workflow too), and the verifier writes
 the combined `junit.xml` and `run-context.txt` plus `shards-summary.txt` under
