@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "build_identity"))]
 use super::*;
 
 const SHA: &str = "e4da2d4a0c1b2d3e4f5a6b7c8d9e0f1a2b3c4d5e";

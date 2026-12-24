@@ -341,6 +341,8 @@ struct DiagnosticsInputWatch {
     armed: bool,
     /// The effective root the registration was last synchronized with.
     synced_root: Option<PathBuf>,
+    /// Root-anchored pytest glob registrations depend on saved project configuration.
+    python_doctest_patterns: Vec<String>,
     /// Only acknowledged registrations have an ID to release on a root change.
     ordinary_registered: bool,
     /// The ordinary registration is attempted once per root, as before the
@@ -1003,6 +1005,11 @@ impl Backend {
     }
 
     #[cfg(test)]
+    pub(super) fn set_analysis_config_for_test(&self, config: LspAnalysisConfig) {
+        self.set_analysis_config(config);
+    }
+
+    #[cfg(test)]
     pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
         self.last_requested_config
             .lock()
@@ -1067,10 +1074,14 @@ impl Backend {
         if !watch.armed {
             return;
         }
-        if watch.synced_root != root {
+        let root_changed = watch.synced_root != root;
+        let doctest_patterns = self.python_doctest_patterns(root.as_deref());
+        if root_changed || watch.python_doctest_patterns != doctest_patterns {
             let removals = [
                 (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
-                (watch.ref_registered, GIT_REF_WATCH_ID),
+                // A doctest-pattern change re-registers only the ordinary
+                // watchers; the git ref watch depends on the root alone.
+                (root_changed && watch.ref_registered, GIT_REF_WATCH_ID),
             ]
             .into_iter()
             .filter(|(registered, _)| *registered)
@@ -1094,11 +1105,14 @@ impl Backend {
             }
             watch.ordinary_registered = false;
             watch.ordinary_attempted = false;
-            watch.ref_registered = false;
-            watch.ref_paths = None;
-            self.set_registered_git_ref_paths(Vec::new());
-            watch.checkout = None;
-            watch.synced_root = root.clone();
+            watch.python_doctest_patterns = doctest_patterns;
+            if root_changed {
+                watch.ref_registered = false;
+                watch.ref_paths = None;
+                self.set_registered_git_ref_paths(Vec::new());
+                watch.checkout = None;
+                watch.synced_root = root.clone();
+            }
         }
         let Some(root) = root else { return };
         let relative = self
@@ -1106,7 +1120,11 @@ impl Backend {
             .load(Ordering::SeqCst);
         if !watch.ordinary_attempted {
             watch.ordinary_attempted = true;
-            let watchers = match Self::root_input_watchers(&root, relative) {
+            let watchers = match Self::root_input_watchers(
+                &root,
+                relative,
+                &watch.python_doctest_patterns,
+            ) {
                 Ok(watchers) => watchers,
                 Err(reason) => {
                     self.client
@@ -1158,8 +1176,14 @@ impl Backend {
     fn root_input_watchers(
         root: &Path,
         relative_pattern_support: bool,
+        python_doctest_patterns: &[String],
     ) -> Result<Vec<LSPAny>, String> {
         let mut watchers = diagnostics_input_watchers(root, relative_pattern_support)?;
+        watchers.extend(anchored_input_watchers(
+            root,
+            relative_pattern_support,
+            python_doctest_patterns.iter().map(String::as_str),
+        )?);
         // #14099: sources the committed snapshot analyzed change outside the
         // editor too. `diagnostics_input_watchers` succeeding means the root
         // is anchorable (a URI, or a glob-safe absolute path).
@@ -2098,15 +2122,26 @@ impl Backend {
             *shown = current;
             fresh
         };
+        let nested_suffix = self.latest_analysis.lock().ok().and_then(|snapshot| {
+            snapshot.as_ref().and_then(|value| {
+                value
+                    .unavailable_adapter
+                    .nested_python_disclosure(&value.root)
+                    .map(|disclosure| disclosure.lsp_notice_suffix())
+            })
+        });
         for (language, file_count) in fresh {
+            let mut notice =
+                unavailable_language_notice(self.analysis_config().as_ref(), &language, file_count);
+            if language == "python"
+                && let Some(suffix) = nested_suffix.as_deref()
+            {
+                notice.push_str(suffix);
+            }
             self.client
                 .send_notification::<ShowMessage>(ShowMessageParams {
                     typ: MessageType::WARNING,
-                    message: bounded_failure_message(&unavailable_language_notice(
-                        self.analysis_config().as_ref(),
-                        &language,
-                        file_count,
-                    )),
+                    message: bounded_failure_message(&notice),
                 })
                 .await;
         }
@@ -3345,6 +3380,7 @@ impl Backend {
             };
             kinds.diagnostics_input_changed |= kind == WorkspaceInputKind::DiagnosticsInput;
         }
+        kinds.python_doctest_input_changed = self.python_doctest_event(changes);
         kinds.diagnostics_input_changed |= self.watched_events_drift_committed_sources(changes);
         if !kinds.config_changed
             && let Some(root) = self.effective_root()
@@ -4320,7 +4356,7 @@ impl Backend {
                 .collect();
             // A line-level diagnostic covers its whole line, so it must not
             // shadow a column-precise one the cursor is on.
-            overlapping.sort_by_key(|d| super::hover::is_line_level_range(&d.range));
+            overlapping.sort_by_key(|d| super::hover::is_line_level_diagnostic(d));
             for diagnostic in &overlapping {
                 if let Some(seam) = snapshot.classified_seam_for_diagnostic(diagnostic) {
                     return Some(with_status(
@@ -4416,6 +4452,8 @@ pub(super) struct WatchedFileChanges {
     /// the analysis input is invalidated and refreshed even if the reloaded
     /// configuration is unchanged.
     pub(super) typescript_input_changed: bool,
+    /// A saved pytest collection input can change evidence on another Python file.
+    pub(super) python_doctest_input_changed: bool,
     /// A non-buffer diagnostics input changed without changing configuration
     /// or the Cargo graph: only a diagnostics refresh is needed (#4896).
     pub(super) diagnostics_input_changed: bool,
@@ -4559,7 +4597,7 @@ fn nested_package_input_kind(_root: &Path, _path: &Path) -> Option<WorkspaceInpu
 
 /// Package-led JavaScript form of [`path_is_detectable_source_dir_typescript`]:
 /// a detectable JS/TS source file directly at the root or below a root
-/// `src`/`test`/`tests` directory, outside dot-directories and the excluded
+/// `src`/`lib`/`test`/`tests`/`__tests__` directory, outside dot-directories and the excluded
 /// directories, exactly as `detect_javascript_led_root` walks. Presence-only.
 fn path_is_detectable_package_source(root: &Path, path: &Path) -> bool {
     let Some(relative) = root_relative_components(root, path) else {
@@ -4689,7 +4727,9 @@ fn root_relative_components_on(
             continue;
         }
         if name == ".." {
-            relative.pop();
+            // A `..` with nothing left to pop climbs above the root (for a
+            // relative root such as `..` or ``): not under it (#19173).
+            relative.pop()?;
             continue;
         }
         relative.push(name.clone());
@@ -4940,6 +4980,7 @@ fn git_ref_path_matches(watched: &super::git_ref_watch::RefWatchPath, path: &Pat
 mod flat_python_watch_tests;
 #[cfg(test)]
 mod git_ref_watch_tests;
+mod python_doctest_watch;
 
 #[cfg(test)]
 mod workspace_input_tests;
@@ -5427,6 +5468,9 @@ pub(super) fn deletion_only_scope_disclosure(
         requested_base,
         &deleted,
     )?;
+    if let Some(initial) = sentence.get_mut(..1) {
+        initial.make_ascii_uppercase();
+    }
     sentence.push_str(". ");
     sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
     Some(sentence)
@@ -6291,16 +6335,27 @@ impl LanguageServer for Backend {
         if changes.config_changed {
             self.reload_repository_config().await;
         }
-        if changes.workspace_graph_changed || changes.typescript_input_changed {
+        if changes.workspace_graph_changed
+            || changes.typescript_input_changed
+            || changes.python_doctest_input_changed
+        {
             let reason = if changes.workspace_graph_changed {
                 "workspace_manifest_or_lockfile_changed"
-            } else {
+            } else if changes.typescript_input_changed {
                 "typescript_project_input_changed"
+            } else {
+                "python_doctest_input_changed"
             };
             self.invalidate_analysis_input_and_end_queued_progress(reason)
                 .await;
             self.publish_analysis_status().await;
-            self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
+            let refresh_reason =
+                if changes.workspace_graph_changed || changes.typescript_input_changed {
+                    RefreshReason::ConfigReload
+                } else {
+                    RefreshReason::WatchedInput
+                };
+            self.refresh_diagnostics(RefreshScope::Interactive, refresh_reason)
                 .await;
         } else if changes.diagnostics_input_changed {
             // A rewritten gap ledger or a branch checkout changes published
@@ -6600,6 +6655,9 @@ impl LanguageServer for Backend {
             && session_has_analysis
             && !differed_at_open
             && !self.opened_file_differs_from_committed_snapshot(&uri)
+            // Doctest text has no committed source digest. A clean open may
+            // be the first event advertising a newly persisted example.
+            && !self.opened_python_doctest(&uri)
             && self.configuration_failure().is_none()
         {
             return;
@@ -7481,14 +7539,23 @@ impl Backend {
             }
             let seam = snapshot.classified_seam_by_id(seam_id)?;
             let (causal_projection, causal_projection_warning) =
-                crate::app::causal_projection::CausalDeltaArtifact::load_optional(&snapshot.root);
+                crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+                    &snapshot.root,
+                    crate::app::causal_projection::CausalDeltaSubject::checkout_head(
+                        &snapshot.root,
+                    )
+                    .as_ref(),
+                );
             if let Some(warning) = causal_projection_warning {
                 // Client-visible warning, not hidden stderr (#1997): the
                 // bounded/redacted message goes to the standard log channel.
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        super::component_outcome::bounded_message(&warning),
+                        super::component_outcome::bounded_message_with_recovery(
+                            crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
+                            &warning,
+                        ),
                     )
                     .await;
             }
@@ -7497,6 +7564,9 @@ impl Backend {
                     std::slice::from_ref(seam),
                     None,
                     causal_projection.as_ref(),
+                    self.analysis_config()
+                        .as_ref()
+                        .map(|config| config.repo_config()),
                 );
             return serde_json::from_str(&packet).ok();
         }
@@ -7564,7 +7634,12 @@ impl Backend {
             return Some(self.stale_seam_evidence_response(args, reason));
         }
         let seam = snapshot.classified_seam_by_id(seam_id)?;
-        Some(evidence_context_packet(snapshot, seam))
+        let config = self.analysis_config();
+        Some(evidence_context_packet(
+            snapshot,
+            seam,
+            config.as_ref().map(|config| config.repo_config()),
+        ))
     }
 
     fn seam_command_stale_reason(
@@ -8999,14 +9074,27 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
     let repair_kind = artifact
         .gap_state()
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
-    serde_json::json!({
+    let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,
         "file": file,
         "line": serde_json::Value::Null,
         "repair_kind": repair_kind,
         "verify_command": verify_command,
         "receipt_command": receipt_command,
-    })
+    });
+    // #18020: a nested project's verify command is relative to its
+    // `verify_cwd`; the top packet names it, like the gap diagnostic and
+    // copy action already do. Root-level artifacts omit the field and keep
+    // their previous packet byte-identically.
+    if let Some(cwd) = artifact.verify_cwd()
+        && let Some(object) = packet.as_object_mut()
+    {
+        object.insert(
+            "verify_cwd".to_string(),
+            serde_json::Value::String(cwd.to_string()),
+        );
+    }
+    packet
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -9590,7 +9678,11 @@ impl Backend {
         collect_repair_packet_from_ledger(&root, config.repo_config(), &ledger_path, gap_id)
             // Neither source holds a packet: say so and name the route,
             // instead of a null the client can only render as "no response".
-            .or_else(|| Some(repair_packet_sentinel(&no_repair_packet_reason(gap_id))))
+            .or_else(|| {
+                Some(repair_packet_sentinel(&no_repair_packet_reason(
+                    &root, gap_id,
+                )))
+            })
     }
 
     fn collect_top_limitation(&self) -> Option<LSPAny> {

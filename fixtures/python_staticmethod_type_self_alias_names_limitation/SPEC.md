@@ -17,16 +17,22 @@ class alias.
 
 ## Then
 
-The finding stays `no_static_path` with no related tests, and it names
-`static_limit_kind = python_transitive_reach_unresolved` through the
-same-class route: the test related to `bump_prerelease` may reach
-`_increment_prerelease` through the `cls = type(self)` alias.
+The finding reads `weakly_exposed`: the test calls `bump_prerelease` on an
+instance of the owner's class, `bump_prerelease` reaches
+`_increment_prerelease` through the `cls = type(self)` alias (#17472), and
+RIPR-SPEC-0201 slice 2 relates that test to the owner as a reach-only
+`helper_owner_call` row through `bump_prerelease`. The row carries no
+oracle credit: the assertion is listed as unconfirmed, the observation and
+assertion stages stay weak, and no strong discriminator is claimed.
 
 ```expected-classes
-probe:src_version.py:python_preview:993826eb -> no_static_path
+probe:src_version.py:python_preview:993826eb -> weakly_exposed
 ```
 
 ## Must Not
 
-Promote the finding, list the caller's test as a related test, or tell the
-user that no Python test references the changed method.
+Promote the finding to `exposed`, grade the `== "rc.1"` assertion as
+observing the changed `".2"` value through the helper chain, or tell the
+user that no Python test references the changed method. A local bound to
+the class of another value stays no edge (see
+`python_staticmethod_type_of_argument_alias_control`).

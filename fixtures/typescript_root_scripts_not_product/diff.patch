@@ -1,0 +1,9 @@
+diff --git a/scripts/rollup/createRollupConfig.js b/scripts/rollup/createRollupConfig.js
+--- a/scripts/rollup/createRollupConfig.js
++++ b/scripts/rollup/createRollupConfig.js
+@@ -1,4 +1,4 @@
+ export function createRollupConfig(options) {
+-  const extName = options.format === "esm" ? "mjs" : "js";
++  const extName = options.format === "esm" ? "mjs" : "cjs";
+   return { output: { file: `dist/${options.name}.${options.format}.${extName}` } };
+ }

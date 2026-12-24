@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 //! Behaviour of the step summary the generated workflow prints.
 //!
 //! These replace the text pins on the retired shell step. The complete
@@ -783,7 +784,7 @@ fn given_ci_summary_why_markup_when_rendered_then_one_literal_span() -> TestResu
 
 /// Legacy field spelling is retained outside the explicitly repaired fields.
 #[test]
-fn field_values_are_escaped_into_one_inline_code_span() -> TestResult {
+fn field_values_are_fenced_into_one_inline_code_span() -> TestResult {
     let fixture = Fixture::new("inline")?;
     fixture.json(
         "target/ripr/reports/first-useful-action.json",
@@ -791,8 +792,11 @@ fn field_values_are_escaped_into_one_inline_code_span() -> TestResult {
     )?;
     let summary = fixture.render(&[])?;
     let first_run = block(&summary, "#### First-run status");
-    // Trailing newlines drop, inner ones become spaces, backticks escape.
-    assert!(first_run.contains("- Title: `a \\`b\\` c `"), "{first_run}");
+    // Trailing newlines drop and inner ones become spaces. A backslash does
+    // not escape a backtick inside a code span, so the value takes a fence
+    // longer than its own backtick runs instead (#17514).
+    assert!(first_run.contains("- Title: ``a `b` c ``"), "{first_run}");
+    assert!(!first_run.contains("\\`"), "{first_run}");
     assert!(first_run.contains("- Why: `7`"));
     assert!(
         first_run.contains("- Safe next action: `[   \"x\" ]`"),
@@ -821,8 +825,10 @@ fn malformed_and_mistyped_artifacts_keep_their_fallbacks() -> TestResult {
     assert!(gate.contains("- Mode: `unknown`"));
     assert!(gate.contains("- Counts: blocking=`0`, acknowledged=`0`"));
     assert!(gate.contains("- Active PR labels: `unknown`"));
-    // jq printed nothing for an empty input and succeeded.
-    assert!(block(&summary, "### Waiver aging").contains("- Status: ``"));
+    // jq printed nothing for an empty input and succeeded. An empty value
+    // renders as `markdown::code_span("")`, a one-space span: a bare pair of
+    // backticks is not a code span in CommonMark and shows as literal text.
+    assert!(block(&summary, "### Waiver aging").contains("- Status: ` `"));
     let zero = block(&summary, "### RIPR Zero status");
     assert!(zero.contains("- State: `unknown`"), "{zero}");
     assert!(zero.contains("- Visible unresolved: `0`"));
@@ -991,7 +997,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
     assert!(sarif.starts_with("- Diff SARIF: generated\n- Repo seam SARIF: generated\n- Badge JSON: generated\n- Badge Shields JSON: missing or skipped\n"), "{sarif}");
     // An uploaded diff SARIF becomes code-scanning review comments that
     // `RIPR_COMMENT_MODE` does not control; the summary says so.
-    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
+    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge, and findings that tests appear to notice, are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
     assert!(sarif.contains(CODE_SCANNING), "{sarif}");
     let disabled = fixture.render_with(&[], "false", "", "plan`x")?;
     let disabled_sarif = block(&disabled, "### SARIF and badge status");
@@ -1013,7 +1019,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
         "{no_diff_sarif}"
     );
     let comments = block(&disabled, "### PR inline comments");
-    assert!(comments.starts_with("- Mode: `plan\\`x`\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
+    assert!(comments.starts_with("- Mode: ``plan`x``\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
 
     let empty = Fixture::new("settings-empty")?;
     let without = empty.render_with(&[], "", "", "")?;
@@ -1300,6 +1306,31 @@ fn check_finding(language: &str, classification: &str, file: &str, line: u64) ->
 }
 
 #[test]
+fn context_rows_do_not_make_changed_preview_files_clean() -> TestResult {
+    // #17806 with #17884: context rows no longer block a clean headline, so
+    // the preview-language caveat alone must keep it from reading clean, and
+    // the unchanged-code line comes after the preview lines.
+    let fixture = Fixture::new("headline-preview-context")?;
+    let mut report = preview_only_report();
+    report["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    report["summary"] = json!({"comments": 0, "summary_only": 1});
+    fixture.json("target/ripr/review/comments.json", &report)?;
+    fixture.json(
+        "target/ripr/pr/check.json",
+        &json!({"findings": [check_finding("python", "weakly_exposed", "src/app.py", 9)]}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(!head.contains("No changed-behavior spot"), "{head}");
+    let preview = head.find("- First: `src/app.py:9`").ok_or("preview line")?;
+    let context = head
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context line")?;
+    assert!(preview < context, "{head}");
+    Ok(())
+}
+
+#[test]
 fn changed_python_or_typescript_files_are_never_reported_as_clean() -> TestResult {
     // #17884: a Python pull request with one weakly exposed change read
     // "No changed-behavior spot with weak test evidence", because the review
@@ -1429,8 +1460,42 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     )?;
     let summary = unfinished.render(&[])?;
     let head = block(&summary, HEADLINE);
-    assert!(head.contains("reported subset"), "{head}");
+    assert!(head.contains("may be incomplete"), "{head}");
     assert!(!head.contains("No changed-behavior spot"), "{head}");
+    Ok(())
+}
+
+/// #17926: a gap-ledger report's card has no seam or owner; the headline
+/// names its placement and the missing check instead of `unknown:0`.
+#[test]
+fn a_gap_ledger_card_heads_the_summary_at_its_placement() -> TestResult {
+    let fixture = Fixture::new("headline-gap-ledger")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "analysis_scope": {"scope": "gap_ledger_artifact"},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [{
+                "source": "gap_decision_ledger",
+                "gap_id": "gap:pr:gap:python:src/calc.py:discount",
+                "kind": "MissingBoundaryAssertion",
+                "placement": {"path": "src/calc.py", "line": 2, "mode": "gap_record_anchor"},
+                "missing_discriminator": "predicate_boundary changed at src/calc.py:2",
+            }],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**1 changed-behavior spot where the tests may not notice a wrong result.**"),
+        "{head}"
+    );
+    assert!(head.contains("- First: `src/calc.py:2`\n"), "{head}");
+    assert!(
+        head.contains("- Missing check: `predicate_boundary changed at src/calc.py:2`"),
+        "{head}"
+    );
+    assert!(!head.contains("did not complete"), "{head}");
     Ok(())
 }
 
@@ -2425,5 +2490,136 @@ fn a_compact_page_prints_one_repair_command_when_the_headline_names_one() -> Tes
     assert_eq!(compact.matches(REPAIR_DISPLAY).count(), 1, "{compact}");
     assert!(!compact.contains(carried), "{compact}");
     assert!(!compact.contains("- Start repair: "), "{compact}");
+    Ok(())
+}
+
+/// A FIFO or a link to `/dev/zero` at a summary artifact path must fail closed
+/// without blocking render (#19218).
+#[cfg(unix)]
+#[test]
+fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let refusal = || {
+        json!({
+            "analysis_scope": {
+                "scope": "diff",
+                "run_status": "diff_scope_oversized",
+                "downstream_consumable": false,
+                "repair_route": "analysis/diff-scope-budget"
+            },
+            "run_limitations": [{
+                "category": "diff_scope_oversized",
+                "run_status": "diff_scope_oversized",
+                "downstream_consumable": false,
+                "message": "diff_scope_oversized: 2878 changed Rust lines exceed the limit (2000); analysis was not run.",
+                "repair_route": "analysis/diff-scope-budget"
+            }]
+        })
+    };
+
+    let render_for_fixture = |root: &PathBuf| -> Result<String, String> {
+        let input = CiSummaryInput {
+            root: root.clone(),
+            base_ref: "main".to_string(),
+            event_name: "pull_request".to_string(),
+            upload_sarif: false,
+            pull_request: true,
+            gate_baseline: false,
+            gate_configured: false,
+            gate_mode: String::new(),
+            comment_mode: "off".to_string(),
+            configured_languages: Vec::new(),
+        };
+        String::from_utf8(render_ci_summary(&input, true))
+            .map_err(|err| format!("ci summary render is not utf-8: {err}"))
+    };
+
+    let fixture = Fixture::new("non-regular-artifacts")?;
+    let absent_baseline = render_for_fixture(&fixture.root)?;
+    for (path, plant) in [
+        ("target/ripr/pr/check.json", "fifo"),
+        ("target/ripr/reports/gate-decision.json", "zero"),
+    ] {
+        let target = fixture.root.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let _ = fs::remove_file(&target);
+        if plant == "fifo" {
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&target)
+                    .status()?
+                    .success()
+            );
+        } else {
+            std::os::unix::fs::symlink("/dev/zero", &target)?;
+        }
+        let (tx, rx) = mpsc::channel();
+        let root = fixture.root.clone();
+        std::thread::spawn(move || {
+            let rendered = render_for_fixture(&root);
+            let _ = tx.send(rendered);
+        });
+        let with_non_regular = rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|err| format!("render blocked on {path}: {err}"))?
+            .map_err(|err| format!("render failed on {path}: {err}"))?;
+        assert_eq!(
+            with_non_regular, absent_baseline,
+            "non-regular {path} must match the absent-artifact baseline"
+        );
+        let _ = fs::remove_file(&target);
+    }
+
+    let comments = fixture.root.join("target/ripr/review/comments.json");
+    if let Some(parent) = comments.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _ = fs::remove_file(&comments);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&comments)
+            .status()?
+            .success()
+    );
+    let (tx, rx) = mpsc::channel();
+    let root = fixture.root.clone();
+    std::thread::spawn(move || {
+        let rendered = render_for_fixture(&root);
+        let _ = tx.send(rendered);
+    });
+    let with_fifo_comments = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("render blocked on comments.json fifo: {err}"))?
+        .map_err(|err| format!("render failed on comments.json fifo: {err}"))?;
+    assert_eq!(
+        block(&with_fifo_comments, "### PR guidance annotations"),
+        block(&absent_baseline, "### PR guidance annotations"),
+        "fifo comments.json must fail closed like a missing guidance report"
+    );
+    assert!(
+        !with_fifo_comments.contains(HEADLINE),
+        "fifo comments.json must not credit parseable guidance:\n{with_fifo_comments}"
+    );
+    let _ = fs::remove_file(&comments);
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({"summary": {"comments": 1}, "comments": [card()]}),
+    )?;
+    assert!(
+        fixture.render(&[])?.contains(HEADLINE),
+        "regular comments.json must drive the PR findings headline"
+    );
+
+    // A readable refusal envelope must change the summary; a non-regular path must not.
+    fixture.json("target/ripr/pr/check.json", &refusal())?;
+    let with_refusal = fixture.render(&[])?;
+    assert!(
+        with_refusal.contains("#### PR analysis did not run"),
+        "producer refusal must surface in the summary:\n{with_refusal}"
+    );
     Ok(())
 }

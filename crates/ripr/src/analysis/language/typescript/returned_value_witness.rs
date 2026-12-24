@@ -45,11 +45,14 @@ fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
 /// the assertion passes on one version and fails on the other. An unparsed
 /// predicate may use any resolved import. A returned-value observation here
 /// requires a call through an authenticated renamed default property.
+///
+/// The second value is the index in `candidates` of the first test holding
+/// such an assertion.
 #[allow(
     clippy::too_many_arguments,
     reason = "structurally distinct finding inputs; bundling them would allocate"
 )]
-pub(crate) fn ts_changed_return_separating_pins(
+fn separating_pins_and_first_observer(
     family: &ProbeFamily,
     line: usize,
     line_text: &str,
@@ -59,25 +62,26 @@ pub(crate) fn ts_changed_return_separating_pins(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
-) -> PinFacts {
+) -> (PinFacts, Option<usize>) {
     let mut facts = PinFacts::default();
+    let mut first_observer = None;
     if !single_line_replacement
         || !matches!(
             owner.owner_kind,
             OwnerKind::Function | OwnerKind::ArrowFunction
         )
     {
-        return facts;
+        return (facts, first_observer);
     }
     let Some((old_expression, new_expression)) =
         plain_changed_return(line, line_text, old_line_text, owner, workspace_root)
     else {
-        return facts;
+        return (facts, first_observer);
     };
     if !changed_return_runs_unconditionally(line, owner, workspace_root)
         || !changed_return_is_first_statement(line, owner, workspace_root)
     {
-        return facts;
+        return (facts, first_observer);
     }
     // The evaluator folds `String`, `JSON` and `Math` as the built-in
     // globals and cannot see a module binding that rebinds one, so a grant
@@ -87,7 +91,7 @@ pub(crate) fn ts_changed_return_separating_pins(
             .any(|token| matches!(token, "String" | "JSON" | "Math"))
     };
     if mentions_global(old_expression) || mentions_global(new_expression) {
-        return facts;
+        return (facts, first_observer);
     }
     let separates = |assertion: &TypeScriptAssertion| {
         matches!(assertion.oracle_kind, OracleKind::ExactValue)
@@ -100,9 +104,12 @@ pub(crate) fn ts_changed_return_separating_pins(
                 .as_deref()
                 .is_some_and(|expected| is_scalar_literal(expected.trim()))
     };
-    for candidate in candidates
+    // Every candidate is counted before filtering, so the index also names
+    // the corresponding related-test row.
+    for (index, candidate) in candidates
         .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
+        .enumerate()
+        .filter(|(_, candidate)| candidate.relation.uses_oracle())
     {
         let test = candidate.test;
         if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
@@ -193,14 +200,79 @@ pub(crate) fn ts_changed_return_separating_pins(
             ) == Some(true)
             {
                 facts.credit(&test.file, assertion);
+                first_observer.get_or_insert(index);
                 if *family == ProbeFamily::Predicate {
                     // The predicate decision only needs one boundary witness.
-                    return facts;
+                    return (facts, first_observer);
                 }
             }
         }
     }
-    facts
+    (facts, first_observer)
+}
+
+/// The pins of [`separating_pins_and_first_observer`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
+pub(crate) fn ts_changed_return_separating_pins(
+    family: &ProbeFamily,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> PinFacts {
+    separating_pins_and_first_observer(
+        family,
+        line,
+        line_text,
+        old_line_text,
+        single_line_replacement,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
+    .0
+}
+
+/// Index of the first test whose exact assertion distinguishes the two
+/// one-line returns when a predicate has no single readable boundary.
+/// The asserted call must supply literal inputs, and the expected value
+/// must equal exactly one result. `Some` exactly when
+/// [`ts_changed_return_separating_pins`] credits a pin for the predicate
+/// family, so the witness decision and the named observer cannot disagree.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
+pub(crate) fn ts_changed_return_observer_index(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<usize> {
+    separating_pins_and_first_observer(
+        &ProbeFamily::Predicate,
+        line,
+        line_text,
+        old_line_text,
+        single_line_replacement,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
+    .1
 }
 
 /// Whether the changed `return` is the owner's first statement: only
@@ -208,7 +280,7 @@ pub(crate) fn ts_changed_return_separating_pins(
 /// changed line, so no earlier statement can throw, rebind a parameter or
 /// change what the return reads. A `{` in the signature (a default `{}` or an
 /// object type) leaves code after the first brace and refuses.
-fn changed_return_is_first_statement(
+pub(super) fn changed_return_is_first_statement(
     line: usize,
     owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
@@ -280,5 +352,174 @@ fn argument_at_compared_literal(
             }
         }
         false
+    })
+}
+
+/// RIPR-SPEC-0027 (#18984). An unchanged inline guard can still guard a
+/// changed literal return. Require the same direct `if` in the owner body,
+/// with only the array replaced and a different length on the two sides.
+fn inline_array_change(
+    owner: &TypeScriptOwner,
+    line: usize,
+    current: &str,
+    old: &str,
+) -> Option<(String, String)> {
+    let source = owner.source_text.as_deref()?;
+    let offset = line.checked_sub(owner.source_start_line())?;
+    if !current.contains('[') || source.lines().nth(offset)?.trim() != current.trim() {
+        return None;
+    }
+    let old = old.trim().to_owned();
+    parse_on_worker(&owner.file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !parsed.errors.is_empty() || parsed.panicked {
+            return None;
+        }
+        let function = match parsed.program.body.as_slice() {
+            [Statement::FunctionDeclaration(function)] => function,
+            [Statement::ExportNamedDeclaration(export)] => {
+                let Declaration::FunctionDeclaration(function) = export.declaration.as_ref()?
+                else {
+                    return None;
+                };
+                function
+            }
+            _ => return None,
+        };
+        if function.r#async || function.generator {
+            return None;
+        }
+        let source_line = source.lines().nth(offset)?.trim();
+        let statement = function.body.as_ref()?.statements.iter().find(|stmt| {
+            stmt.span().source_text(source) == source_line
+                && source[..stmt.span().start as usize].matches('\n').count() == offset
+        })?;
+        let Statement::IfStatement(branch) = statement else {
+            return None;
+        };
+        let Statement::ReturnStatement(ret) = &branch.consequent else {
+            return None;
+        };
+        let Expression::ArrayExpression(array) = ret.argument.as_ref()? else {
+            return None;
+        };
+        if branch.alternate.is_some() || !literal_array_elements(array) {
+            return None;
+        }
+        let prefix = source.get(branch.span.start as usize..array.span.start as usize)?;
+        let previous = old.strip_prefix(prefix)?.trim_end_matches(';').trim_end();
+        let Expression::ArrayExpression(base) =
+            Parser::new(allocator, previous, source_type_for(file))
+                .parse_expression()
+                .ok()?
+        else {
+            return None;
+        };
+        if base.span.source_text(previous) != previous
+            || !literal_array_elements(&base)
+            || base.elements.len() == array.elements.len()
+        {
+            return None;
+        }
+        // A pin for [] cannot distinguish two arms that both return [].
+        // Refuse even a possible tie on the length of another literal.
+        struct OtherArray(usize, bool);
+        impl<'a> oxc_ast_visit::Visit<'a> for OtherArray {
+            fn visit_return_statement(&mut self, statement: &oxc_ast::ast::ReturnStatement<'a>) {
+                if let Some(value) = &statement.argument
+                    && let Expression::ArrayExpression(array) = value.get_inner_expression()
+                    && array.elements.len() == self.0
+                {
+                    self.1 = true;
+                }
+            }
+        }
+        let mut other = OtherArray(base.elements.len(), false);
+        oxc_ast_visit::Visit::visit_function_body(&mut other, function.body.as_ref()?);
+        (!other.1).then(|| {
+            (
+                branch.test.span().source_text(source).to_owned(),
+                previous.to_owned(),
+            )
+        })
+    })
+    .ok()
+    .flatten()
+}
+
+/// Require a whole-result deep equality against the old array. Another
+/// returned value or an input known to skip the arm cannot supply this pin.
+pub(super) fn inline_array_return_witnessed(
+    owner: &TypeScriptOwner,
+    line: usize,
+    current: &str,
+    old: &str,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    use super::guard_entry_guard::{
+        CallInputs, GuardCondition, call_excludes_arm, parameter_defaults,
+    };
+    let Some((condition, previous)) = inline_array_change(owner, line, current, old) else {
+        return false;
+    };
+    let Some(source) = owner.source_text.as_deref() else {
+        return false;
+    };
+    let Some(defaults) = parameter_defaults(source, &owner.params) else {
+        return false;
+    };
+    let guard = GuardCondition::inline(condition);
+    candidates.iter().any(|candidate| {
+        let test = candidate.test;
+        if !candidate.relation.uses_oracle()
+            || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+            || !test.imports_in_file.iter().any(|import| {
+                !import.namespace
+                    && import.local == owner.name
+                    && import.imported.as_deref() == Some(owner.name.as_str())
+                    && import_source_matches_owner(
+                        import,
+                        &test.file,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    )
+            })
+        {
+            return false;
+        }
+        let code: String = ts_mask_literals_and_comments(&test.body_text)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if code.contains(".resolves") || code.contains(".rejects") {
+            return false;
+        }
+        test.assertions.iter().any(|assertion| {
+            if !matches!(assertion.matcher.as_str(), "toEqual" | "toStrictEqual")
+                || assertion.oracle_kind != OracleKind::ExactValue
+                || assertion.oracle_strength != OracleStrength::Strong
+                || assertion.expected_value_or_variant.as_deref() != Some(previous.as_str())
+            {
+                return false;
+            }
+            let Some(arguments) =
+                ts_observed_owner_call_arguments(test, assertion, &[&owner.name], owner, &[])
+            else {
+                return false;
+            };
+            let inputs = CallInputs {
+                owner_source: source,
+                params: &owner.params,
+                defaults: &defaults,
+                options: &[],
+                arguments: &arguments,
+            };
+            arguments.len() == owner.params.len()
+                && arguments.iter().all(|arg| is_scalar_literal(arg.trim()))
+                && !call_excludes_arm(&inputs, std::slice::from_ref(&guard))
+        })
     })
 }

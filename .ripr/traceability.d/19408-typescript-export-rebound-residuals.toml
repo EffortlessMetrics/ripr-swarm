@@ -1,0 +1,19 @@
+# #19408 residuals: ESM rebound export slots and js/ts sibling shadow honesty (#17992).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_rebound_export_tests.rs::an_export_name_bound_to_another_value_does_not_credit_the_declaration",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_rebound_export_tests.rs::an_export_name_bound_to_the_declaration_still_credits_it",
+  "crates/ripr/src/analysis/language/typescript/tests/js_sibling_shadow_tests.rs::a_committed_js_sibling_blocks_credit_for_an_explicit_js_import",
+  "crates/ripr/src/analysis/language/typescript/tests/js_sibling_shadow_tests.rs::a_committed_js_sibling_blocks_credit_for_an_extensionless_import",
+  "crates/ripr/src/analysis/language/typescript/tests/js_sibling_shadow_tests.rs::without_the_js_sibling_the_ts_owner_stays_exposed",
+  "crates/ripr/src/analysis/language/typescript/rebound_export_names/tests.rs::a_slot_bound_to_another_value_is_rebound",
+]
+fixtures = [
+  "fixtures/typescript_js_sibling_shadows_ts_owner",
+  "fixtures/typescript_js_sibling_shadows_ts_control",
+  "fixtures/typescript_esm_rebound_export_dual_alias",
+  "fixtures/evidence-promotion-honesty-corpus/cases/19408-typescript-js-sibling-shadows-ts.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/19408-typescript-js-sibling-shadows-ts-control.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/19408-typescript-esm-rebound-dual-alias.json",
+]

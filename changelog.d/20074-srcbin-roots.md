@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: the parent-module read for a bare match-arm input under `use super::*` now tries `src/bin/<name>.rs` binary crate roots as declaring files for a mounted test file. An inline module in a binary root resolves its mounted test file from `src/bin/` (for example `src/bin/outer/tests.rs`), so a constant the inline parent imports is no longer read as the scrutinee's variant and the changed arm no longer reads `exposed`; a variant the parent imports keeps `exposed`, and two binary roots declaring the same inline layout establish no parent (#20074).
