@@ -5982,6 +5982,161 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('copyContext says which line has a finding when the cursor line has none', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const relativePath = 'src/palette-nofinding.rs';
+    const context = createControllerTestContext({
+      runRiprHandler: () => {
+        throw new Error(`ripr: no finding matched "${relativePath}:1"; run \`ripr check --json\` to list available finding ids. `
+          + `No finding is at line 1, but this run has a finding at another line of that file: it is at ${relativePath}:2. Retry with one of those locations`);
+      },
+    });
+    try {
+      await withCursorFindings(relativePath, new vscode.Position(0, 0), [], async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.deepStrictEqual(context.warningMessages, []);
+        assert.deepStrictEqual(context.infoMessages, [
+          `No ripr finding on line 1 of ${relativePath}. This file has a finding on line 2.`
+        ]);
+        assert.deepStrictEqual(context.clipboardWrites, []);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  // A palette run of a diagnostic-scoped command takes what the cursor line's
+  // Quick Fix or CodeLens carries.
+  async function withCursorLine(
+    relativePath: string,
+    code: string,
+    offers: { actions?: vscode.CodeAction[]; lenses?: vscode.Command[] },
+    body: () => Promise<void>
+  ): Promise<void> {
+    const uri = workspaceFileUri(relativePath);
+    const collection = vscode.languages.createDiagnosticCollection('ripr-cursor-line');
+    const disposables: vscode.Disposable[] = [collection];
+    const selector = { scheme: 'file', pattern: `**/${path.basename(relativePath)}` };
+    try {
+      await writeWorkspaceFile(relativePath, 'pub fn gate(a: u8) -> bool {\n    a >= 1\n}\n');
+      const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+      editor.selection = new vscode.Selection(1, 4, 1, 4);
+      const diagnostic = new vscode.Diagnostic(new vscode.Range(1, 4, 1, 10), 'gap', vscode.DiagnosticSeverity.Warning);
+      diagnostic.source = 'ripr';
+      diagnostic.code = code;
+      collection.set(uri, [diagnostic]);
+      disposables.push(vscode.languages.registerCodeActionsProvider(selector, {
+        provideCodeActions: () => offers.actions ?? []
+      }));
+      disposables.push(vscode.languages.registerCodeLensProvider(selector, {
+        provideCodeLenses: () => (offers.lenses ?? []).map((command) =>
+          new vscode.CodeLens(new vscode.Range(1, 0, 1, 0), command))
+      }));
+      await body();
+    } finally {
+      for (const disposable of disposables) {
+        disposable.dispose();
+      }
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  }
+
+  function quickFix(title: string, command: string, argument: unknown): vscode.CodeAction {
+    const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+    action.command = { title, command, arguments: [argument] };
+    return action;
+  }
+
+  test('palette targeted-test commands run what the cursor line offers', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      await withCursorLine('src/cursor-offers.rs', 'ripr-seam-weakly-gripped', {
+        actions: [
+          quickFix('assertion', 'ripr.copySuggestedAssertion', { assertion: 'assert!(gate(1));' }),
+          quickFix('brief', 'ripr.copyTargetedTestBrief', { brief: 'the brief' }),
+        ]
+      }, async () => {
+        await context.controller.copySuggestedAssertion();
+        await context.controller.copyTargetedTestBrief();
+        assert.deepStrictEqual(context.clipboardWrites, ['assert!(gate(1));', 'the brief']);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('palette Open Best Related Test opens the test the CodeLens names', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({});
+    const related = 'tests/cursor-related.rs';
+    try {
+      await writeWorkspaceFile(related, '#[test]\nfn gate_opens() {}\n');
+      await context.controller.start();
+      await withCursorLine('src/cursor-lens.rs', 'weakly_exposed', {
+        lenses: [{
+          title: 'open gate_opens',
+          command: 'ripr.openRelatedTest',
+          arguments: [{ uri: workspaceFileUri(related).toString(), line: 2, test_name: 'gate_opens' }]
+        }]
+      }, async () => {
+        assert.strictEqual(await context.controller.openRelatedTest(), true, context.infoMessages.join(' | '));
+        assert.ok(vscode.window.activeTextEditor?.document.uri.fsPath.endsWith('cursor-related.rs'));
+      });
+    } finally {
+      await context.dispose();
+      await removeWorkspacePath(related);
+    }
+  });
+
+  test('a cursor line that does not offer an action says so instead of pointing at Quick Fix entries', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      for (const [code, expected] of [
+        ['weakly_exposed', 'for the finding on this line'],
+        ['ripr-diagnostic-preview-withheld', 'The default actionable profile hides the ripr findings on this line'],
+      ]) {
+        context.infoMessages.length = 0;
+        await withCursorLine('src/cursor-absent.rs', code, {}, async () => {
+          await context.controller.copySuggestedAssertion();
+          await context.controller.copyAgentLoopCommand(undefined, 'ripr.copyAgentVerifyCommand');
+          await context.controller.openRelatedTest();
+          assert.strictEqual(context.infoMessages.length, 3);
+          for (const message of context.infoMessages) {
+            assert.ok(message.includes(expected), message);
+            assert.ok(!message.includes('pick the'), message);
+          }
+        });
+      }
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('copyRepairPacketAtCursor names the repair start the cursor line offers', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      await withCursorLine('src/cursor-packet.rs', 'weakly_exposed', {
+        actions: [quickFix('Start repair: copy repair command', 'ripr.copyAgentRepairCommand', { label: 'agent_repair' })]
+      }, async () => {
+        await context.controller.copyRepairPacketAtCursor();
+        assert.deepStrictEqual(context.infoMessages, [
+          'There is no repair packet to copy for this line. Its Quick Fix (Ctrl+. or Cmd+.) offers "Start repair: copy repair command" instead.'
+        ]);
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('copyContext falls back to CLI when seam LSP returns null', async () => {
     const context = createControllerTestContext({
       lspResult: null,

@@ -32,7 +32,6 @@ import type { WorkspaceRootPickItem } from './workspaceHelpers';
 import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
 import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
 import { RiprStatusBarController } from './statusBar';
-import { repairUnavailableMessage } from './repairUnavailableMessage';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
@@ -518,7 +517,7 @@ export interface RiprClientRuntime {
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
   writeClipboard(text: string): Promise<void>;
   isWorkspaceTrusted(): boolean;
-  showInformationMessage(message: string): Thenable<string | undefined>;
+  showInformationMessage(message: string, ...items: string[]): Thenable<string | undefined>;
   showWarningMessage(message: string, ...items: string[]): Thenable<string | undefined>;
   showErrorMessage(message: string, ...items: string[]): Thenable<string | undefined>;
   waitForLifecycle?: RiprClientLifecycleWait;
@@ -564,7 +563,7 @@ const defaultRuntime: RiprClientRuntime = {
     await writeTestClipboardCapture(text);
   },
   isWorkspaceTrusted: () => vscode.workspace.isTrusted,
-  showInformationMessage: (message) => vscode.window.showInformationMessage(message),
+  showInformationMessage: (message, ...items) => vscode.window.showInformationMessage(message, ...items),
   showWarningMessage: (message, ...items) => vscode.window.showWarningMessage(message, ...items),
   showErrorMessage: (message, ...items) => vscode.window.showErrorMessage(message, ...items)
 };
@@ -1966,8 +1965,8 @@ export class RiprClientController {
     return this.agentHandoff.copyTargetedTestBrief(target);
   }
 
-  async copyAgentLoopCommand(target?: RiprAgentLoopCommandTarget): Promise<void> {
-    return this.agentHandoff.copyAgentLoopCommand(target);
+  async copyAgentLoopCommand(target?: RiprAgentLoopCommandTarget, commandId?: string): Promise<void> {
+    return this.agentHandoff.copyAgentLoopCommand(target, commandId);
   }
 
   async copyCurrentRepairPacket(): Promise<void> {
@@ -2057,13 +2056,7 @@ export class RiprClientController {
     }
     const diagnostic = containingGapDiagnostic(editor);
     if (!diagnostic) {
-      this.runtime.showInformationMessage(repairUnavailableMessage(
-        vscode.languages.getDiagnostics(editor.document.uri),
-        editor.selection.active.line,
-        'copy',
-        'No ripr repair gap diagnostic contains the active selection.',
-        editor.document.isDirty
-      ));
+      await this.agentHandoff.explainNoRepairPacket(editor, 'No ripr repair gap diagnostic contains the active selection.');
       return;
     }
 
@@ -2088,7 +2081,7 @@ export class RiprClientController {
         (firstArgumentLabelIs(command, 'first_repair_packet') || firstArgumentLabelIs(command, 'gap_repair_packet'))
       );
     if (!packetCommand) {
-      this.runtime.showInformationMessage('No validated ripr repair packet is available for the diagnostic at the cursor.');
+      await this.agentHandoff.explainNoRepairPacket(editor, 'No validated ripr repair packet is available for the diagnostic at the cursor.');
       return;
     }
     await vscode.commands.executeCommand(packetCommand.command, ...(packetCommand.arguments ?? []));
@@ -2128,8 +2121,18 @@ export class RiprClientController {
    */
   async openRelatedTest(target?: RiprRelatedTestTarget): Promise<boolean> {
     if (!target) {
-      this.runtime.showInformationMessage(DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE);
-      return false;
+      // From the Command Palette: the test the cursor line's quick fix or
+      // CodeLens would open.
+      const offered = await this.agentHandoff.commandAtCursorOf(vscode.window.activeTextEditor, {
+        command: 'ripr.openRelatedTest',
+        noun: 'related test to open',
+        fallback: DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE,
+        lens: true,
+      });
+      target = offered?.arguments?.[0] as RiprRelatedTestTarget | undefined;
+      if (!target) {
+        return false;
+      }
     }
     const uri = uriFromTarget(target);
     if (!uri) {

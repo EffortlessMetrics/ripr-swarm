@@ -287,27 +287,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentRepairCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentRepairCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentPacketCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentPacketCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentBriefCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentBriefCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAfterSnapshotCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAfterSnapshotCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentVerifyCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentVerifyCommand')
     ),
     vscode.commands.registerCommand(
       'ripr.copyAgentReceiptCommand',
-      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target)
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentReceiptCommand')
     ),
     vscode.commands.registerCommand('ripr.openRelatedTest', async (target?: RiprRelatedTestTarget) =>
       controller?.openRelatedTest(target)

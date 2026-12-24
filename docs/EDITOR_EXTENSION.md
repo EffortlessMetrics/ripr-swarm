@@ -410,6 +410,14 @@ server via `workspace/executeCommand` with `ripr.collectContext`. If the server
 has a matching analysis snapshot, it returns a JSON context packet directly.
 If the LSP command is unavailable or returns no result, the extension falls
 back to shelling out to the `ripr` CLI (`ripr context --at <selector> --json`).
+When the cursor line has no finding, the command says so and names the lines of
+the file that have one; this is not reported as a failure.
+
+The diagnostic-scoped commands (targeted test, agent handoff, verify and
+related-test navigation) normally run from a diagnostic's Quick Fix. Run from
+the Command Palette, each takes what the cursor line's Quick Fix offers (Open
+Best Related Test also accepts the line's CodeLens), asks which one when there
+are several, and says so when there is none.
 
 The code action `Inspect finding: copy context packet` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
