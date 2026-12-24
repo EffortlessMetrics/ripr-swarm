@@ -125,7 +125,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         .then(|| generated_owner_probe(probe, index, candidate_index, changed_file))
         .flatten();
     if let Some((generated_probe, generated)) = &generated {
-        let (mut finding, direct) = classify_with_owner(
+        let mut reading = classify_with_owner(
             read_trace,
             generated_probe,
             Some(&generated.owner.function),
@@ -141,10 +141,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             None,
             changed_file,
         );
-        finding.probe = probe.clone();
-        return (finding, direct);
+        reading.finding.probe = probe.clone();
+        return (reading.finding, reading.pre_cap_syntax_only);
     }
-    classify_with_owner(
+    let reading = classify_with_owner(
         read_trace,
         probe,
         owner_fn,
@@ -157,7 +157,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         value_origins,
         whole_function_arm,
         changed_file,
-    )
+    );
+    (reading.finding, reading.pre_cap_syntax_only)
 }
 
 /// The generated-function reading of an ownerless probe on an owner-macro
@@ -206,6 +207,14 @@ fn generated_owner_probe(
     Some((generated, change))
 }
 
+/// One probe read against its resolved owner.
+struct OwnerReading {
+    finding: Finding,
+    pre_cap_syntax_only: Option<bool>,
+    /// An owner-return pin matched an assertion on the owner's own call.
+    owner_pin_credited: bool,
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "classification inputs plus explicit run-local origin context"
@@ -223,7 +232,7 @@ fn classify_with_owner(
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
-) -> (Finding, Option<bool>) {
+) -> OwnerReading {
     if probe.after.is_some()
         && owner_fn.is_some_and(|owner| {
             owner.source_role == crate::analysis::facts::FunctionSourceRole::TestInputGenerator
@@ -235,7 +244,11 @@ fn classify_with_owner(
         })
     {
         read_trace.finish();
-        return (test_input_generator::finding(probe), None);
+        return OwnerReading {
+            finding: test_input_generator::finding(probe),
+            pre_cap_syntax_only: None,
+            owner_pin_credited: false,
+        };
     }
     // #3296: one chain resolution per probe, shared by the relation
     // stage and the activation rows (single authority, single scan).
@@ -688,6 +701,41 @@ fn classify_with_owner(
             .map(|line| line.new_side_line)
             .collect()
     });
+    // #5305: an inserted guard is read with the one return it holds. The
+    // return's probe is not a predicate, so this recurses once at most. The
+    // owner pin rules out another exit that returns the same error, and it
+    // must be credited: the return's class alone may rest on an assertion
+    // that names the error of another function (#20273).
+    context.guarded_return_exposed = owner_fn
+        .zip(changed_file)
+        .and_then(|(owner, changed)| {
+            let returned = super::classify::inserted_guard_return_probe(probe, owner, changed)?;
+            super::classify::OwnerReturnPin::establish_for_diff(
+                &returned,
+                owner,
+                index,
+                None,
+                context.owner_file_changed_lines.as_deref(),
+            )?;
+            Some(returned)
+        })
+        .is_some_and(|returned| {
+            let reading = classify_with_owner(
+                super::probe_read_trace::Scope::begin(&returned),
+                &returned,
+                owner_fn,
+                index,
+                workspace_complete,
+                dependency_edges,
+                candidate_index,
+                transitive_reach,
+                None,
+                None,
+                None,
+                changed_file,
+            );
+            reading.owner_pin_credited && reading.finding.class == ExposureClass::Exposed
+        });
     // Only a diff that changes the owner beyond the probe's line reads it.
     context.owner_old_body = changed_file
         .zip(owner_fn)
@@ -812,6 +860,7 @@ fn classify_with_owner(
 
     let complete_proximity_oracles_only = evidence.complete_proximity_oracles_only;
     let direct_rows = std::mem::take(&mut evidence.direct_rows);
+    let owner_pin_credited = evidence.owner_pin_credited;
     let mut finding = build_finding_with_origins(&context, class, evidence, value_origins);
     #[cfg(feature = "lang-rust")]
     if context.tier_flow.is_some() {
@@ -837,7 +886,11 @@ fn classify_with_owner(
         super::language::apply_complete_proximity_macro_limit(&mut finding, index, &owner.name);
     }
     read_trace.finish();
-    (finding, pre_cap_syntax_only)
+    OwnerReading {
+        finding,
+        pre_cap_syntax_only,
+        owner_pin_credited,
+    }
 }
 
 /// Evidence line that marks a finding whose classification stopped on an

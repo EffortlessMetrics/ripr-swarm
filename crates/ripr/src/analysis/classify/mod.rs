@@ -57,6 +57,7 @@ mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{
     asserts_only_dropped_literals, compares_fresh_field_projection,
 };
+mod inserted_guard_return;
 mod literal_condition;
 mod literal_length_boundary;
 mod macro_item_names;
@@ -220,6 +221,7 @@ pub(in crate::analysis) use infection::{
     OwnerFileSource, OwnerInputs, exercised_bool_chain_return_sink, infection_evidence_for_owner,
     is_operator_edit_agreeing_at_equality,
 };
+pub(in crate::analysis) use inserted_guard_return::inserted_guard_return_probe;
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
 pub(in crate::analysis) use mask_pin::unexercised_mask_bits;

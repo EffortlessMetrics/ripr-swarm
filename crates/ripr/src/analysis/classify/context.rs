@@ -99,6 +99,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// predicate's infection by folding both versions; `None` keeps the
     /// ordinary reading.
     pub literal_condition: Option<super::LiteralConditionChange>,
+    /// #5305: the probe is an inserted text-test guard whose only statement
+    /// is an inserted `return Err(..);` that reads `exposed` on its own.
+    pub guarded_return_exposed: bool,
     /// The verified one-line baseline when all asserted inputs agree (#15272)
     /// or the two literal count ranges themselves are equal (#18534).
     pub owner_baseline: Option<super::OwnerBaseline>,
@@ -188,6 +191,7 @@ impl<'a> ProbeContext<'a> {
             in_compile_error: false,
             unary_tail: None,
             literal_condition: None,
+            guarded_return_exposed: false,
             owner_baseline: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
