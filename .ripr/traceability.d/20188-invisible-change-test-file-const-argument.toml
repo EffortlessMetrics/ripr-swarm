@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/tests/invisible_change_test_file_const_argument.rs::a_test_file_const_is_folded_like_the_literal",
   "crates/ripr/tests/invisible_change_test_file_const_argument.rs::a_test_file_const_that_separates_the_versions_stays_exposed",
   "crates/ripr/tests/invisible_change_test_file_const_argument.rs::a_name_the_file_does_not_settle_keeps_its_verdict",
+  "crates/ripr/tests/invisible_change_test_file_const_argument.rs::an_a_from_another_file_keeps_its_verdict",
 ]
 fixtures = [
   "fixtures/invisible_change_test_file_const_argument",

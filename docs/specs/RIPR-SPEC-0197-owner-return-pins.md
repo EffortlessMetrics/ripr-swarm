@@ -5547,8 +5547,9 @@ unmet condition keeps today's reading:
    the test `fn` holds no item of its own and invokes only standard assertion
    and formatting macros, with no `const`, `static` or `use` token in its
    text; for a const of the file read from that `mod`, no macro call sits
-   outside a `fn` body in the `mod`, and it carries no attribute but lint
-   levels, `cfg`, test markers, documentation and derives of standard traits;
+   outside a `fn` body in the `mod`, and neither the `mod` nor anything in it
+   carries an attribute but lint levels, `cfg`, test markers, documentation and
+   derives of standard traits;
    and the file
    defines no `macro_rules!` macro and its code is ASCII with no raw
    identifier. Any other const argument leaves the fold unread (#20188). The
