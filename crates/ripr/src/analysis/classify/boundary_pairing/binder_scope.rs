@@ -471,7 +471,16 @@ pub(super) fn binders(masked: &str, body: &str) -> Vec<Binder> {
         // The whole line up to the closure: a statement that starts
         // earlier, on this line or a line above, is not read.
         let statement = before.trim_start();
-        if statement.starts_with('.') || statement.contains([';', '{', '}']) {
+        let mut held = 0i32;
+        let continued = statement.chars().any(|ch| {
+            match ch {
+                '(' | '[' => held += 1,
+                ')' | ']' => held -= 1,
+                _ => {}
+            }
+            held < 0
+        });
+        if continued || statement.starts_with('.') || statement.contains([';', '{', '}']) {
             continue;
         }
         // What the parameters are given is known in two forms: a closure
