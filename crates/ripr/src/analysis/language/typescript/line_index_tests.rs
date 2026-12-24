@@ -130,16 +130,19 @@ fn assert_owner_and_test_extraction_on_fixtures(
 #[serial]
 #[test]
 fn owner_and_test_extraction_parse_jobs_do_not_grow_with_module_size() {
-    use crate::analysis::work_counts::WorkCounts;
+    use crate::analysis::language::typescript::parse::parse_job_sink;
 
+    // Count only this thread's jobs: the process-wide work counter also sees
+    // every TypeScript test parsing on a parallel `cargo test` thread, which
+    // inflated both readings on the native Windows lane (#19665).
     let jobs_for = |functions: usize| -> u64 {
         let owner_source = generated_large_typescript_module(functions);
         let test_source = generated_large_typescript_test_file(functions);
-        let before = WorkCounts::observe();
-        let _owners = extract_owners(Path::new("src/large.ts"), &owner_source);
-        let _tests = extract_tests(Path::new("tests/large.test.ts"), &test_source);
-        let after = WorkCounts::observe();
-        after.typescript_parse_jobs - before.typescript_parse_jobs
+        let ((), jobs) = parse_job_sink::count(|| {
+            let _owners = extract_owners(Path::new("src/large.ts"), &owner_source);
+            let _tests = extract_tests(Path::new("tests/large.test.ts"), &test_source);
+        });
+        jobs
     };
     let small = jobs_for(2_500);
     let large = jobs_for(5_000);

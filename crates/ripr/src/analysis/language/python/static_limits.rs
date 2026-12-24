@@ -15,15 +15,18 @@ use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
 use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
-    HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
+    CallScope, HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
     MAX_HELPER_CALLERS, PythonRelatedCandidate, PythonRelationKind, body_calls_owner,
-    body_exercises_dunder_protocol, dunder_method_class, enclosing_function_shadows_bare_name,
+    body_exercises_dunder_protocol, dunder_method_class, dunder_owner_index,
+    enclosing_function_shadows_bare_name, helper_owner_is_unique_top_level_function,
     import_source_module_matches_owner, is_python_identifier_char,
-    line_prefix_looks_like_comment_or_string, related_test_relation, test_imports_owner_module,
+    line_prefix_looks_like_comment_or_string, module_function_callers_with_dunder_entries,
+    module_helper_dunder_test_gate, related_test_relation, test_imports_owner_module,
     test_may_reach_owner_class, test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
+use super::template_registration::is_template_registration_decorator;
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
@@ -222,16 +225,26 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
+            && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
     }) {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DecoratorIndirection,
             evidence: format!("static_limit decorator_indirection: `{decorator}`"),
-            missing: format!(
-                "Static limit `decorator_indirection`: owner `{}` is decorated with `{decorator}`; syntax-first preview evidence does not resolve decorator-modified call behavior.",
-                owner.qualified_name
-            ),
+            missing: {
+                let limit = format!(
+                    "Static limit `decorator_indirection`: owner `{}` is decorated with `{decorator}`; syntax-first preview evidence does not resolve decorator-modified call behavior.",
+                    owner.qualified_name
+                );
+                // A validator or request guard is not tested by calling the
+                // undecorated function; the cause selects its own next step
+                // on every surface (#18099).
+                match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                    Some((cause, _)) => format!("{limit} {cause}"),
+                    None => limit,
+                }
+            },
         });
     }
     // A route decorator edit changes where the handler is registered, which
@@ -602,6 +615,51 @@ pub(super) fn implicit_dunder_dispatch_limit(
             owner.qualified_name
         ),
     })
+}
+
+/// A module-level function with no related test whose caller walk names a
+/// dunder method that itself reads the implicit `dynamic_dispatch` limit
+/// (#19921). Grants no reach or test credit.
+pub(super) fn module_helper_dunder_caller_dispatch_limit(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &[PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    if !related_candidates.is_empty() || !helper_owner_is_unique_top_level_function(owner, owners) {
+        return None;
+    }
+    let by_class = dunder_owner_index(owners);
+    let mut dunders: Vec<(usize, &PythonOwner, &str)> =
+        module_function_callers_with_dunder_entries(owner, owners, Some(&by_class), CallScope::Own)
+            .into_iter()
+            .filter_map(|(caller, _, via)| {
+                dunder_method_class(caller).map(|class| (via.len(), caller, class))
+            })
+            .collect();
+    dunders.sort_by_key(|(depth, caller, _)| (*depth, caller.qualified_name.as_str()));
+    for (_, dunder, class) in dunders {
+        // Importing the class is not enough: the test must assert through protocol
+        // syntax that would run this dunder (same gate as `helper_owner_call`).
+        if !all_tests
+            .iter()
+            .any(|test| module_helper_dunder_test_gate(test, dunder, owners))
+        {
+            continue;
+        }
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::DynamicDispatch,
+            evidence: format!(
+                "static_limit dynamic_dispatch: `{}` is called from dunder method `{}`, which is invoked {IMPLICIT_DUNDER_EVIDENCE_MARKER} Python syntax",
+                owner.qualified_name, dunder.qualified_name
+            ),
+            missing: format!(
+                "Static limit `dynamic_dispatch`: `{}` is reached from dunder method `{}` of `{class}`; Python invokes that dunder through syntax on an instance of `{class}`, and the preview adapter cannot bind a test instance to the class, so it does not claim that no test reaches the owner.",
+                owner.qualified_name, dunder.qualified_name
+            ),
+        });
+    }
+    None
 }
 
 /// Shared by the producer below and [`is_generated_state_machine_limit`].
