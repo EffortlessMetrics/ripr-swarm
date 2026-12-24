@@ -84,3 +84,9 @@ fn f13_big() {
 fn f14_big() {
     assert_eq!(f14(20), 40);
 }
+
+#[test]
+fn discount_boundary() {
+    assert_eq!(discount(200), 190);
+    assert_eq!(discount(199), 199);
+}

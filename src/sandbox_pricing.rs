@@ -1,7 +1,7 @@
 //! Sandbox sample for live pull request checks.
 
 pub fn discount(total: u32) -> u32 {
-    if total >= 100 {
+    if total >= 200 {
         total - 10
     } else {
         total
