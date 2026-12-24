@@ -31,8 +31,13 @@
 //! running, so the test carries an activation control like a skip mark. Only
 //! a skip that is a direct statement of the hook's body counts; a skip under
 //! an `if`, in a helper the hook calls, or in a setup hook inherited from a
-//! base class is not read.
+//! base class is not read. For this question a fixture name means the
+//! definition pytest runs, the nearest one (`nearest_fixture`), and a setup
+//! hook a later `def` of its suite replaces does not run (#18278).
 
+mod nearest_fixture;
+
+use self::nearest_fixture::{ClassRead, ClassReads};
 use super::fixtures::conftest_chain;
 use super::module_constants::mentions_identifier;
 use super::owners_tests::decorator_names;
@@ -41,7 +46,7 @@ use super::static_limits::text_has_mocked_module;
 use super::{PythonImport, PythonTest};
 use rustpython_parser::ast::{Constant, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Names a `usefixtures` mark with a non-literal argument may request: every
@@ -84,12 +89,19 @@ pub(super) struct SubstitutionFixture {
     /// Its body skips unconditionally before it yields or returns (#17964).
     #[serde(default)]
     skips: bool,
-    /// A later non-fixture binding of its def name in the same scope (a plain
-    /// `def`, an assignment, an import, a class) rebinds the module or class
-    /// attribute, so pytest may no longer see this def: it is not a definite
-    /// override of a farther one (#18278).
+    /// pytest collects this definition and the read has all it requests
+    /// (#17964): no later statement of its scope rebinds its name, no second
+    /// decorator wraps it and it asks for no fixture through `request`.
     #[serde(default)]
-    rebound: bool,
+    stands: bool,
+}
+
+impl SubstitutionFixture {
+    /// The name a test requests it by, which `name=` changes; [`ANY_FIXTURE`]
+    /// when that value is not a literal.
+    fn public_name(&self) -> &str {
+        self.names.last().map_or(ANY_FIXTURE, String::as_str)
+    }
 }
 
 /// A `usefixtures` mark and where it applies.
@@ -124,14 +136,13 @@ pub(super) struct SubstitutionScope {
     /// Classes whose own setup hook skips unconditionally (#17964).
     #[serde(default)]
     skipping_classes: Vec<String>,
-    /// Whether the last def of each module setup hook name skips; a later
-    /// def of the same name overrides an earlier one (#18278). Folded into
-    /// `ambient_skip` when the file is read.
-    #[serde(skip)]
-    module_hook_skips: BTreeMap<String, bool>,
-    /// The same per `(class, hook name)`, folded into `skipping_classes`.
-    #[serde(skip)]
-    class_hook_skips: BTreeMap<(String, String), bool>,
+    /// Names the module may bind to a fixture the read does not collect
+    /// (#17964).
+    #[serde(default)]
+    unread: BTreeSet<String>,
+    /// How much of each class the read has (#17964).
+    #[serde(default)]
+    classes: ClassReads,
 }
 
 /// Read one file's fixtures, hooks and marks.
@@ -146,8 +157,19 @@ pub(super) fn collect_substitution_scope(
         source,
         imports: module_imports,
         aliases: &aliases,
+        is_conftest,
     };
-    let mut scope = SubstitutionScope::default();
+    let is_fixture = |decorators: &[Expr]| fixture_decorator(decorators, &aliases).is_some();
+    let stands = nearest_fixture::definitions_that_stand(
+        source,
+        statements,
+        nearest_fixture::global_names(statements),
+    );
+    let mut scope = SubstitutionScope {
+        unread: nearest_fixture::unread_names(source, statements, is_fixture),
+        ..SubstitutionScope::default()
+    };
+    let mut classes_seen = BTreeSet::new();
     let defs: Vec<&str> = statements
         .iter()
         .filter_map(|stmt| match stmt {
@@ -155,7 +177,8 @@ pub(super) fn collect_substitution_scope(
             _ => None,
         })
         .collect();
-    for stmt in statements {
+    let replaced_hooks = replaced_definitions(source, statements, &stands);
+    for ((stmt, stands), replaced) in statements.iter().zip(stands).zip(replaced_hooks) {
         match stmt {
             Stmt::FunctionDef(function) => read_function(
                 &ctx,
@@ -165,6 +188,8 @@ pub(super) fn collect_substitution_scope(
                     decorators: &function.decorator_list,
                     args: &function.args,
                     body: &function.body,
+                    stands,
+                    replaced,
                 },
                 None,
                 &mut scope,
@@ -177,13 +202,14 @@ pub(super) fn collect_substitution_scope(
                     decorators: &function.decorator_list,
                     args: &function.args,
                     body: &function.body,
+                    stands,
+                    replaced,
                 },
                 None,
                 &mut scope,
             ),
             Stmt::ClassDef(class) => {
                 let name = class.name.to_string();
-                mark_rebound(&mut scope, None, std::slice::from_ref(&name));
                 let header = decorators_text(source, &class.decorator_list);
                 if text_substitutes(
                     &decorator_names(&class.decorator_list),
@@ -199,7 +225,29 @@ pub(super) fn collect_substitution_scope(
                         names: mark_names,
                     });
                 }
-                for member in &class.body {
+                if classes_seen.insert(name.clone()) && stands {
+                    let read =
+                        if nearest_fixture::class_has_only_its_own_members(class, module_imports) {
+                            ClassRead::Whole(nearest_fixture::unread_names(
+                                source,
+                                &class.body,
+                                is_fixture,
+                            ))
+                        } else {
+                            ClassRead::Extended
+                        };
+                    scope.classes.insert(name.clone(), read);
+                } else {
+                    scope.classes.remove(&name);
+                }
+                let members_stand =
+                    nearest_fixture::definitions_that_stand(source, &class.body, BTreeSet::new());
+                let class_text = text_for_range(source, class.range());
+                let replaced_members =
+                    replaced_definitions(class_text, &class.body, &members_stand);
+                for ((member, stands), replaced) in
+                    class.body.iter().zip(members_stand).zip(replaced_members)
+                {
                     match member {
                         Stmt::FunctionDef(function) => read_function(
                             &ctx,
@@ -209,6 +257,8 @@ pub(super) fn collect_substitution_scope(
                                 decorators: &function.decorator_list,
                                 args: &function.args,
                                 body: &function.body,
+                                stands,
+                                replaced,
                             },
                             Some(&name),
                             &mut scope,
@@ -221,23 +271,19 @@ pub(super) fn collect_substitution_scope(
                                 decorators: &function.decorator_list,
                                 args: &function.args,
                                 body: &function.body,
+                                stands,
+                                replaced,
                             },
                             Some(&name),
                             &mut scope,
                         ),
-                        other => mark_rebound(&mut scope, Some(&name), &bound_names(other)),
+                        _ => {}
                     }
                 }
             }
-            Stmt::Import(_) | Stmt::ImportFrom(_) => {
-                mark_rebound(&mut scope, None, &bound_names(stmt));
-            }
+            Stmt::Import(_) | Stmt::ImportFrom(_) => {}
             other => {
-                mark_rebound(&mut scope, None, &bound_names(other));
                 let text = text_for_range(source, other.range());
-                if text_may_rebind_any_name(&text) {
-                    mark_rebound(&mut scope, None, &[REBINDS_ANY_NAME.to_string()]);
-                }
                 let names = usefixtures_names_in_text(&text);
                 if !names.is_empty() {
                     scope.marks.push(UseFixturesMark {
@@ -265,170 +311,76 @@ pub(super) fn collect_substitution_scope(
     // `read_function` records those on `patching_classes` and `fixtures`.
     scope.patching_classes.sort();
     scope.patching_classes.dedup();
-    // The last def of a hook name is the one that runs (#18278).
-    scope.ambient_skip = std::mem::take(&mut scope.module_hook_skips)
-        .into_values()
-        .any(|skips| skips);
-    scope.skipping_classes = std::mem::take(&mut scope.class_hook_skips)
-        .into_iter()
-        .filter_map(|((class, _), skips)| skips.then_some(class))
-        .collect();
     scope.skipping_classes.sort();
     scope.skipping_classes.dedup();
     scope
 }
 
-/// Wildcard entry of [`bound_names`]: the statement may rebind any name.
-const REBINDS_ANY_NAME: &str = "*";
-
-/// Names a statement binds, descending into compound statement bodies. A
-/// construct whose bindings are not enumerable (`import *`, `match`, a walrus,
-/// `globals()`/`vars()` writes, `exec`) reports [`REBINDS_ANY_NAME`], failing
-/// closed (#18278). `backend = pytest.fixture(backend)` also counts as a
-/// rebind, which only withholds credit. A bare annotation binds nothing.
-fn bound_names(stmt: &Stmt) -> Vec<String> {
-    fn target(expr: &Expr, out: &mut Vec<String>) {
-        match expr {
-            Expr::Name(name) => out.push(name.id.to_string()),
-            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| target(elt, out)),
-            Expr::List(list) => list.elts.iter().for_each(|elt| target(elt, out)),
-            Expr::Starred(starred) => target(&starred.value, out),
-            _ => {}
-        }
-    }
-    fn body(stmts: &[Stmt], out: &mut Vec<String>) {
-        for stmt in stmts {
-            walk(stmt, out);
-        }
-    }
-    fn handlers(handlers: &[rustpython_parser::ast::ExceptHandler], out: &mut Vec<String>) {
-        for handler in handlers {
-            let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
-            if let Some(name) = &handler.name {
-                out.push(name.to_string());
+/// For each statement of a suite, whether it is a `def` that a later `def` of
+/// the same name certainly replaces, so pytest never runs it as a setup hook
+/// (#18278). Certain means the later one is undecorated, nothing after it
+/// rebinds the name, and `text` (the suite's source) spells the name nowhere
+/// but in those `def`s: an alias, a conditional rebinding or a call of the
+/// earlier definition keeps both.
+fn replaced_definitions(text: &str, suite: &[Stmt], stands: &[bool]) -> Vec<bool> {
+    // The name of a `def`, and whether it can stand in for an earlier one.
+    let defined = |stmt: &Stmt| match stmt {
+        Stmt::FunctionDef(function) => Some((
+            function.name.to_string(),
+            function.decorator_list.is_empty(),
+        )),
+        Stmt::AsyncFunctionDef(function) => Some((
+            function.name.to_string(),
+            function.decorator_list.is_empty(),
+        )),
+        _ => None,
+    };
+    let definitions: Vec<Option<(String, bool)>> = suite.iter().map(defined).collect();
+    definitions
+        .iter()
+        .enumerate()
+        .map(|(index, definition)| {
+            let Some((name, _)) = definition else {
+                return false;
+            };
+            let replaced_later =
+                definitions
+                    .iter()
+                    .zip(stands)
+                    .skip(index + 1)
+                    .any(|(later, stands)| {
+                        *stands && matches!(later, Some((other, true)) if other == name)
+                    });
+            replaced_later && {
+                let spelled = text
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .filter(|word| word == name)
+                    .count();
+                let defined = definitions
+                    .iter()
+                    .flatten()
+                    .filter(|(other, _)| other == name)
+                    .count();
+                spelled == defined
             }
-            body(&handler.body, out);
-        }
-    }
-    fn walk(stmt: &Stmt, out: &mut Vec<String>) {
-        match stmt {
-            Stmt::Assign(assign) => assign.targets.iter().for_each(|t| target(t, out)),
-            Stmt::AnnAssign(assign) => {
-                if assign.value.is_some() {
-                    target(&assign.target, out);
-                }
-            }
-            Stmt::AugAssign(assign) => target(&assign.target, out),
-            Stmt::Delete(delete) => delete.targets.iter().for_each(|t| target(t, out)),
-            Stmt::FunctionDef(function) => out.push(function.name.to_string()),
-            Stmt::AsyncFunctionDef(function) => out.push(function.name.to_string()),
-            Stmt::ClassDef(class) => out.push(class.name.to_string()),
-            Stmt::Import(import) => {
-                for alias in &import.names {
-                    let bound = alias.asname.as_ref().map_or_else(
-                        || alias.name.split('.').next().unwrap_or_default().to_string(),
-                        |asname| asname.to_string(),
-                    );
-                    out.push(bound);
-                }
-            }
-            Stmt::ImportFrom(import) => {
-                for alias in &import.names {
-                    if alias.name.as_str() == "*" {
-                        out.push(REBINDS_ANY_NAME.to_string());
-                    }
-                    out.push(
-                        alias
-                            .asname
-                            .as_ref()
-                            .map_or_else(|| alias.name.to_string(), |asname| asname.to_string()),
-                    );
-                }
-            }
-            Stmt::If(node) => {
-                body(&node.body, out);
-                body(&node.orelse, out);
-            }
-            Stmt::While(node) => {
-                body(&node.body, out);
-                body(&node.orelse, out);
-            }
-            Stmt::For(node) => {
-                target(&node.target, out);
-                body(&node.body, out);
-                body(&node.orelse, out);
-            }
-            Stmt::AsyncFor(node) => {
-                target(&node.target, out);
-                body(&node.body, out);
-                body(&node.orelse, out);
-            }
-            Stmt::With(node) => {
-                for item in &node.items {
-                    if let Some(vars) = &item.optional_vars {
-                        target(vars, out);
-                    }
-                }
-                body(&node.body, out);
-            }
-            Stmt::AsyncWith(node) => {
-                for item in &node.items {
-                    if let Some(vars) = &item.optional_vars {
-                        target(vars, out);
-                    }
-                }
-                body(&node.body, out);
-            }
-            Stmt::Try(node) => {
-                body(&node.body, out);
-                handlers(&node.handlers, out);
-                body(&node.orelse, out);
-                body(&node.finalbody, out);
-            }
-            Stmt::TryStar(node) => {
-                body(&node.body, out);
-                handlers(&node.handlers, out);
-                body(&node.orelse, out);
-                body(&node.finalbody, out);
-            }
-            // Pattern captures are not enumerated.
-            Stmt::Match(_) => out.push(REBINDS_ANY_NAME.to_string()),
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    walk(stmt, &mut out);
-    out
+        })
+        .collect()
 }
 
-/// Whether a module-level statement's text can rebind names by a route the
-/// AST walk does not enumerate: a walrus, or a namespace-dict write.
-fn text_may_rebind_any_name(text: &str) -> bool {
-    [
-        ":=", "globals(", "vars(", "locals(", "exec(", "__dict__", "setattr(",
-    ]
-    .iter()
-    .any(|marker| text.contains(marker))
-}
-
-/// A non-fixture binding of `names` in `class` (or the module) rebinds the
-/// attribute an earlier fixture def of that name was bound to (#18278).
-fn mark_rebound(scope: &mut SubstitutionScope, class: Option<&str>, names: &[String]) {
-    for fixture in &mut scope.fixtures {
-        if fixture.class.as_deref() == class
-            && names
-                .iter()
-                .any(|name| name == REBINDS_ANY_NAME || *name == fixture.names[0])
-        {
-            fixture.rebound = true;
-        }
-    }
+/// The classes of a module whose decorators or setup hooks substitute.
+pub(super) fn patching_classes(
+    source: &str,
+    statements: &[Stmt],
+    module_imports: &[PythonImport],
+) -> Vec<String> {
+    collect_substitution_scope(source, statements, module_imports, false).patching_classes
 }
 
 struct ReadContext<'a> {
     source: &'a str,
     imports: &'a [PythonImport],
     aliases: &'a [String],
+    is_conftest: bool,
 }
 
 struct FunctionShape<'a> {
@@ -437,6 +389,10 @@ struct FunctionShape<'a> {
     decorators: &'a [Expr],
     args: &'a rustpython_parser::ast::Arguments,
     body: &'a [Stmt],
+    /// Nothing later in its suite rebinds its name.
+    stands: bool,
+    /// A later `def` of its suite certainly replaces it (#18278).
+    replaced: bool,
 }
 
 fn read_function(
@@ -449,6 +405,7 @@ fn read_function(
         source,
         imports: module_imports,
         aliases,
+        is_conftest,
     } = *ctx;
     let FunctionShape {
         range,
@@ -456,6 +413,8 @@ fn read_function(
         decorators,
         args,
         body,
+        stands,
+        replaced,
     } = function;
     let skips = super::test_activation::body_skips_unconditionally(body, module_imports);
     // A def's range starts at `def`; its decorators come first.
@@ -469,12 +428,7 @@ fn read_function(
     let names = decorator_names(decorators);
     let patches = text_substitutes(&names, &text, module_imports);
     let mark_names = usefixtures_names(decorators, source);
-    let fixture_decorator = decorators.iter().find(|decorator| {
-        decorator_names(std::slice::from_ref(*decorator))
-            .iter()
-            .any(|decorator_name| is_fixture_decorator_name(decorator_name, aliases))
-    });
-    if let Some(decorator) = fixture_decorator {
+    if let Some(decorator) = fixture_decorator(decorators, aliases) {
         let decorator_text = text_for_range(source, decorator.range()).replace(' ', "");
         let mut public = vec![name.to_string()];
         if let Some(renamed) = renamed_to(decorator) {
@@ -494,11 +448,10 @@ fn read_function(
             patches,
             requests,
             skips,
-            rebound: false,
+            stands: stands && decorators.len() == 1 && !text.contains("getfixturevalue"),
         });
         return;
     }
-    mark_rebound(scope, class, &[name.to_string()]);
     if !mark_names.is_empty() {
         scope.marks.push(UseFixturesMark {
             target: MarkTarget::Test(match class {
@@ -513,10 +466,8 @@ fn read_function(
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
-            if CLASS_SETUP_HOOKS.contains(&name) {
-                scope
-                    .class_hook_skips
-                    .insert((class.to_string(), name.to_string()), skips);
+            if skips && !replaced && CLASS_SETUP_HOOKS.contains(&name) {
+                scope.skipping_classes.push(class.to_string());
             }
         }
         None => {
@@ -525,8 +476,17 @@ fn read_function(
             if patches && (name.starts_with("pytest_") || MODULE_SETUP_HOOKS.contains(&name)) {
                 scope.ambient = true;
             }
-            if name == "pytest_runtest_setup" || MODULE_SETUP_HOOKS.contains(&name) {
-                scope.module_hook_skips.insert(name.to_string(), skips);
+            // pytest reads `pytest_*` hooks in a conftest and module setup
+            // hooks in the module they set up, never the other way round.
+            if skips
+                && !replaced
+                && if is_conftest {
+                    name == "pytest_runtest_setup"
+                } else {
+                    MODULE_SETUP_HOOKS.contains(&name)
+                }
+            {
+                scope.ambient_skip = true;
             }
         }
     }
@@ -548,6 +508,14 @@ fn decorators_text(source: &str, decorators: &[Expr]) -> String {
         .map(|decorator| text_for_range(source, decorator.range()))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn fixture_decorator<'a>(decorators: &'a [Expr], aliases: &[String]) -> Option<&'a Expr> {
+    decorators.iter().find(|decorator| {
+        decorator_names(std::slice::from_ref(*decorator))
+            .iter()
+            .any(|decorator_name| is_fixture_decorator_name(decorator_name, aliases))
+    })
 }
 
 fn is_fixture_decorator_name(name: &str, aliases: &[String]) -> bool {
@@ -728,11 +696,20 @@ pub(super) fn apply_fixture_substitution(
         // A chain conftest that exists but was never read (capped, excluded
         // or unreadable) may hold a patching autouse fixture: fail closed.
         let unread = conftest_chain(&test.file).any(|conftest| is_unreadable_conftest(&conftest));
+        // An inherited test runs under the module that writes its body and
+        // under the one that collects it (`imported_mixins.rs`, #17852).
         test.constant_rebinding.fixture_substitution = unread
-            || (!scopes.is_empty() && test_runs_under(test, scopes, SetupEffect::Substitutes));
+            || (!scopes.is_empty()
+                && std::iter::once(&test.file)
+                    .chain(&test.collected_from)
+                    .any(|file| test_runs_under(test, file, scopes, SetupEffect::Substitutes)));
         // #17964: a fixture or setup hook the test runs under that skips
-        // before the body runs controls the test like a skip mark does.
-        if !scopes.is_empty() && test_runs_under(test, scopes, SetupEffect::Skips) {
+        // before the body runs controls the test like a skip mark does. The
+        // runner applies those of the module that collects an inherited test,
+        // not those of the module that writes it.
+        let skips = !scopes.is_empty()
+            && test_runs_under(test, test.collected_file(), scopes, SetupEffect::Skips);
+        if skips {
             test.activation_controls
                 .push(super::test_activation::collection_control(
                     SETUP_SKIP,
@@ -754,12 +731,13 @@ enum SetupEffect {
 
 fn test_runs_under(
     test: &PythonTest,
+    file: &Path,
     scopes: &BTreeMap<PathBuf, SubstitutionScope>,
     effect: SetupEffect,
 ) -> bool {
     let skips = effect == SetupEffect::Skips;
-    let chain: Vec<&SubstitutionScope> = std::iter::once(test.file.clone())
-        .chain(conftest_chain(&test.file))
+    let chain: Vec<&SubstitutionScope> = std::iter::once(file.to_path_buf())
+        .chain(conftest_chain(file))
         .filter_map(|file| scopes.get(&file))
         .collect();
     if chain.is_empty() {
@@ -778,7 +756,7 @@ fn test_runs_under(
         .qualified_name
         .rsplit_once('.')
         .map(|(class, _)| class.to_string());
-    let own = scopes.get(&test.file);
+    let own = scopes.get(file);
     if let (Some(class), Some(own)) = (&class, own)
         && if skips {
             &own.skipping_classes
@@ -789,6 +767,9 @@ fn test_runs_under(
         .any(|listed| listed == class)
     {
         return true;
+    }
+    if skips {
+        return nearest_fixture::runs_a_skipping_fixture(test, &chain, own.is_some());
     }
     // Fixtures the test is built on: autouse ones in reach, its parameters
     // and the `usefixtures` marks that apply to it.
@@ -826,29 +807,14 @@ fn test_runs_under(
         }
     }
     let mut seen: Vec<String> = Vec::new();
-    let flagged = |fixture: &SubstitutionFixture| {
-        if skips {
-            fixture.skips
-        } else {
-            fixture.patches
-        }
-    };
     while let Some(name) = wanted.pop() {
         if seen.contains(&name) {
             continue;
         }
         seen.push(name.clone());
-        // Every def that may answer the name, nearest first. pytest runs the
-        // nearest def (class, then module, then each conftest up the chain;
-        // the last def of a scope wins), so a def it overrides is not read
-        // (#18278). A def whose public name is not exactly the requested
-        // one (a rename, or a non-literal `name=`) cannot be shown to
-        // override, so it is read without ending the search.
-        let mut definite: Vec<(usize, usize, &SubstitutionFixture)> = Vec::new();
-        let mut uncertain: Vec<&SubstitutionFixture> = Vec::new();
         for (index, scope) in chain.iter().enumerate() {
             let in_own_file = index == 0 && own.is_some_and(|own| std::ptr::eq(own, *scope));
-            for (position, fixture) in scope.fixtures.iter().enumerate() {
+            for fixture in &scope.fixtures {
                 let answers = name == ANY_FIXTURE
                     || fixture
                         .names
@@ -857,32 +823,11 @@ fn test_runs_under(
                 if !answers || !reaches(fixture, in_own_file) {
                     continue;
                 }
-                if name != ANY_FIXTURE && fixture.names == [name.clone()] && !fixture.rebound {
-                    let rank = match (&fixture.class, in_own_file) {
-                        (Some(_), _) => 0,
-                        (None, true) => 1,
-                        (None, false) => index + 1,
-                    };
-                    definite.push((rank, position, fixture));
-                } else {
-                    uncertain.push(fixture);
+                if fixture.patches {
+                    return true;
                 }
+                wanted.extend(fixture.requests.iter().cloned());
             }
-        }
-        definite.sort_by_key(|(rank, position, _)| (*rank, std::cmp::Reverse(*position)));
-        let mut reachable: Vec<&SubstitutionFixture> = uncertain;
-        for (_, _, fixture) in definite {
-            reachable.push(fixture);
-            // A def that requests its own name builds on the def it overrides.
-            if !fixture.requests.contains(&name) {
-                break;
-            }
-        }
-        for fixture in reachable {
-            if flagged(fixture) {
-                return true;
-            }
-            wanted.extend(fixture.requests.iter().cloned());
         }
     }
     false

@@ -292,7 +292,8 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
     let mut failed = 0usize;
     let mut analyzed = 0usize;
     let mut all_tests: Vec<PythonTest> = Vec::new();
-    let mut bare_bool_sources = BTreeMap::new();
+    let mut bare_bool_sources = BTreeSet::new();
+    let mut test_sources = std::collections::HashMap::new();
     // Conftests with implicit setup, and every conftest actually read
     // (#6657): a chain conftest that was not read cannot be ruled out.
     let mut implicit_conftests: BTreeSet<PathBuf> = BTreeSet::new();
@@ -325,8 +326,9 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                         .flat_map(|test| &test.assertions)
                         .any(|assertion| assertion.bare_bool_call.is_some())
                     {
-                        bare_bool_sources.insert(relative.as_path(), source);
+                        bare_bool_sources.insert(relative.as_path());
                     }
+                    test_sources.insert(relative.clone(), source);
                     analyzed += 1;
                     if relative.file_name().and_then(|name| name.to_str()) == Some("conftest.py") {
                         read_conftests.insert(relative.clone());
@@ -396,7 +398,25 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         &mut all_tests,
         &module_attribute_writes,
     );
-    super::super::collection_config::apply_collection_config(&mut all_tests, root);
+    super::super::collection_config::apply_collection_config(&mut all_tests, &test_sources, root);
+
+    // Every selected non-test source file, for project-relative module names
+    // (#13737). A capped or incompletely discovered run cannot rule out a
+    // same-named module of another project, so it records none.
+    let discovery_complete = input.counts.capped == 0
+        && !matches!(
+            &input.status,
+            PythonRepoRunStatus::Capped
+                | PythonRepoRunStatus::Partial {
+                    reason: PartialRunReason::DiscoveryIncomplete { .. }
+                }
+        );
+    let mut project_names = discovery_complete.then(|| {
+        ProjectNameIndex::build(
+            input.production_files.iter().chain(&input.ambiguous_files),
+            |path| root.join(path).exists(),
+        )
+    });
 
     // Production subjects: owners + behavior items, related against the
     // evidence pool built above. The public Finding projection is built in
@@ -433,35 +453,42 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         .filter(|import| import.imported == "*")
         .map(|import| import.source_module.as_str())
         .collect();
-    let star_source_owners: Vec<PythonOwner> = input
+    let star_source_paths: Vec<PathBuf> = input
         .production_files
         .iter()
         .filter(|relative| {
+            // A nested project's initializer may name a star source by its
+            // project-relative name (`from pkg.core import *`, #13737).
+            let project_relative = project_names
+                .as_ref()
+                .map_or(&[][..], |index| index.project_names_of(relative));
             owner_module_paths(relative)
                 .iter()
+                .chain(project_relative)
                 .any(|path| star_sources.contains(&path.as_str()))
         })
-        .filter_map(|relative| load_facts_with_source(root, relative).ok())
-        .flat_map(|(facts, _)| facts.owners)
+        .cloned()
         .collect();
-
-    // Every selected non-test source file, for project-relative module names
-    // (#13737). A capped or incompletely discovered run cannot rule out a
-    // same-named module of another project, so it records none.
-    let discovery_complete = input.counts.capped == 0
-        && !matches!(
-            &input.status,
-            PythonRepoRunStatus::Capped
-                | PythonRepoRunStatus::Partial {
-                    reason: PartialRunReason::DiscoveryIncomplete { .. }
-                }
-        );
-    let mut project_names = discovery_complete.then(|| {
-        ProjectNameIndex::build(
-            input.production_files.iter().chain(&input.ambiguous_files),
-            |path| root.join(path).exists(),
-        )
-    });
+    // A star source that fails to read or parse stays named (`known_files`
+    // below), so its unknown bindings withhold a re-export it might replace.
+    let star_sources_read = star_source_paths
+        .iter()
+        .filter_map(|relative| {
+            load_facts_with_source(root, relative)
+                .ok()
+                .map(|(facts, source)| (relative.clone(), facts, source))
+        })
+        .collect::<Vec<_>>();
+    // Their sources too: a star source that binds a re-exported name by an
+    // import or assignment of its own is read from its body.
+    let star_source_texts: Vec<(PathBuf, String)> = star_sources_read
+        .iter()
+        .map(|(relative, _, source)| (relative.clone(), source.clone()))
+        .collect();
+    let star_source_owners: Vec<PythonOwner> = star_sources_read
+        .into_iter()
+        .flat_map(|(_, facts, _)| facts.owners)
+        .collect();
 
     // Every selected file, test and helper files included, for test-local
     // module shadows (#13706): `svc/a/tests/core.py` ahead on `sys.path`
@@ -517,7 +544,15 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                         .iter()
                         .find(|(owner, _)| owner.file == file)
                         .map(|(_, init_source)| init_source.as_str())
+                        .or_else(|| {
+                            star_source_texts
+                                .iter()
+                                .find(|(star_file, _)| star_file == file)
+                                .map(|(_, star_source)| star_source.as_str())
+                        })
                 },
+                project_names.as_ref(),
+                &star_source_paths,
             );
             src_module_index.apply(&mut facts.owners);
             // Project-relative names follow the re-export pass, as in diff
@@ -563,6 +598,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
                 |path| {
                     bare_bool_sources
                         .get(path)
+                        .and_then(|path| test_sources.get(*path))
                         .map(String::as_str)
                         .or_else(|| sources.get(path).copied())
                 },
@@ -658,6 +694,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         PythonRepoRunStatus::Complete
     };
 
+    super::super::verify_interpreter::apply_at(root, &mut findings, &all_tests);
     PythonRepoEvidence {
         value_origins,
         status,
@@ -847,7 +884,15 @@ fn build_production_file_evidence(
             continue;
         };
         let (candidates, _) = &owner_relations[index];
-        let item = build_behavior_item(relative, owner, line, &text, candidates, all_tests);
+        let item = build_behavior_item(
+            relative,
+            owner,
+            line,
+            &text,
+            candidates,
+            all_tests,
+            file_owners,
+        );
         if let Some(kind) = item.static_limit {
             limitations.push(PythonRepoLimitation::StaticLimit {
                 file: normalized_path(relative),
@@ -939,6 +984,7 @@ fn build_behavior_item(
     text: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     all_tests: &[PythonTest],
+    owners: &[PythonOwner],
 ) -> PythonRepoBehaviorItem {
     let (family, delta) = classify_probe_shape(text);
     // Same family-selected assertion identity the classifier uses for this
@@ -946,8 +992,15 @@ fn build_behavior_item(
     let focus = PythonAssertionFocus::for_change(family.clone(), text, None);
     let related = related_tests_for_candidates(candidates, Some(&focus));
     let related = related.as_slice();
-    let alignment =
-        classify_sink_alignment_with_old(owner, text, None, related, all_tests, false, None);
+    let alignment = classify_sink_alignment_with_old(
+        owner,
+        text,
+        None,
+        related,
+        all_tests,
+        Default::default(),
+        super::super::sink_alignment::AlignmentSite::default(),
+    );
     // The same credited test the finding classifier sees, so a live reader
     // beside a rebinding test is not limited here while its finding is
     // exposed (#10354).
@@ -970,6 +1023,11 @@ fn build_behavior_item(
         )
     })
     .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, candidates))
+    .or_else(|| {
+        super::super::static_limits::module_helper_dunder_caller_dispatch_limit(
+            owner, owners, all_tests, candidates,
+        )
+    })
     .map(|limit| limit.kind);
     let canonical_gap = static_limit
         .is_none()

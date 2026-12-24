@@ -70,7 +70,7 @@ use crate::repair_guidance::{
     GuidanceRecovery, ObserverKind, SeamAssertionFacts,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[path = "agent_seam_packets/unreadable.rs"]
@@ -183,13 +183,14 @@ pub(crate) fn render_agent_seam_packets_json(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
 ) -> String {
-    render_agent_seam_packets_json_with_causal(classified, limit_info, None)
+    render_agent_seam_packets_json_with_causal(classified, limit_info, None, None)
 }
 
 pub(crate) fn render_agent_seam_packets_json_with_causal(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,
     causal_projection: Option<&CausalDeltaArtifact>,
+    repair_start_config: Option<&crate::config::RiprConfig>,
 ) -> String {
     render_agent_seam_packets_json_with_causal_and_outcome(
         classified,
@@ -197,6 +198,7 @@ pub(crate) fn render_agent_seam_packets_json_with_causal(
         causal_projection,
         None,
         false,
+        repair_start_config,
     )
 }
 
@@ -206,6 +208,7 @@ pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome(
     causal_projection: Option<&CausalDeltaArtifact>,
     analysis_outcome: Option<&AnalysisOutcome>,
     analysis_outcome_required: bool,
+    repair_start_config: Option<&crate::config::RiprConfig>,
 ) -> String {
     render_agent_seam_packets_json_with_root(
         classified,
@@ -217,6 +220,7 @@ pub(crate) fn render_agent_seam_packets_json_with_causal_and_outcome(
         &[],
         None,
         &[],
+        repair_start_config,
     )
 }
 
@@ -243,6 +247,7 @@ pub(crate) fn render_agent_seam_packets_json_for_root(
         declined,
         bound,
         &[],
+        None,
     )
 }
 
@@ -289,7 +294,7 @@ pub(crate) fn render_refusal_json(notice: &crate::core_error::RefusalNotice) -> 
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Each argument is an independent render input shared by every packet entry point; the pilot bound is the eighth and bundling them would force every caller through a new options struct."
+    reason = "Each argument is an independent render input shared by every packet entry point; the pilot bound and the repair-start configuration (#19062) are among them, and bundling them would force every caller through a new options struct."
 )]
 fn render_agent_seam_packets_json_with_root(
     classified: &[ClassifiedSeam],
@@ -301,6 +306,7 @@ fn render_agent_seam_packets_json_with_root(
     declined: &[crate::analysis::DeclinedRustFile],
     bound: Option<PacketBound>,
     evidence_limitations: &[AnalysisLimitation],
+    repair_start_config: Option<&crate::config::RiprConfig>,
 ) -> String {
     let canonical_gaps = canonical_gap_identities(classified);
     let mut out = String::new();
@@ -456,6 +462,7 @@ fn render_agent_seam_packets_json_with_root(
             embedded_verify
                 .as_ref()
                 .map(|(command, root)| (command.as_str(), Path::new(*root))),
+            repair_start_config,
         );
         if idx + 1 != rendered.len() {
             out.push_str(",\n");
@@ -635,6 +642,7 @@ pub(crate) fn render_agent_seam_packet_json_with_context(
         &[],
         None,
         &[],
+        None,
     )
 }
 
@@ -1026,6 +1034,15 @@ pub(crate) struct GapRecordQueueModel {
     pub(crate) excluded_by_reason: BTreeMap<String, usize>,
 }
 
+/// Queue language selector meaning "no language filter": every record in the
+/// ledger is considered, whatever its language (#17769).
+pub(crate) const QUEUE_ALL_LANGUAGES: &str = "all";
+
+/// Whether a record's language is selected by the queue's language filter.
+fn queue_language_matches(record_language: &str, filter: &str) -> bool {
+    filter == QUEUE_ALL_LANGUAGES || record_language == filter
+}
+
 /// Build the typed GapRecord-backed queue model over explicit GapRecords that
 /// are already eligible for bounded agent-packet projection.
 pub(crate) fn build_gap_record_queue_model(
@@ -1037,7 +1054,7 @@ pub(crate) fn build_gap_record_queue_model(
     let mut language_records_total = 0usize;
 
     for (source_index, record) in records.iter().enumerate() {
-        if record.language != language {
+        if !queue_language_matches(&record.language, language) {
             continue;
         }
         language_records_total += 1;
@@ -1311,7 +1328,7 @@ pub(crate) fn render_agent_gap_record_queue_wrong_root_json(
 ) -> Result<String, String> {
     let language_records_total = records
         .iter()
-        .filter(|record| record.language == language)
+        .filter(|record| queue_language_matches(&record.language, language))
         .count();
     let reason = format!(
         "gap ledger root {ledger_root} does not match requested --root {root}; regenerate the gap decision ledger for the selected root before assigning swarm work"
@@ -1382,7 +1399,7 @@ pub(crate) fn render_agent_gap_record_queue_missing_root_json(
 ) -> Result<String, String> {
     let language_records_total = records
         .iter()
-        .filter(|record| record.language == language)
+        .filter(|record| queue_language_matches(&record.language, language))
         .count();
     let reason = format!(
         "gap ledger {} is missing root metadata; regenerate the gap decision ledger for requested --root {root} before assigning swarm work",
@@ -2629,6 +2646,7 @@ fn push_packet_json(
     canonical_gap: Option<&CanonicalGapIdentity>,
     causal_projection: Option<&CausalDeltaArtifact>,
     verify: Option<(&str, &Path)>,
+    repair_start_config: Option<&crate::config::RiprConfig>,
 ) {
     let seam = &entry.seam;
     let evidence = &entry.evidence;
@@ -3043,15 +3061,18 @@ fn push_packet_json(
     // records keep every verify projection null: an orchestrator following the
     // typed spec can never verify against a snapshot another attempt can
     // overwrite.
-    let evidence_record = evidence_record_json_value(&evidence_record_with_bound_verify_command(
-        entry,
-        canonical_gap,
-        verify.map(|(command, _)| command),
-        verify.map_or(
-            Path::new(crate::agent::command_specs::PORTABLE_ROOT),
-            |(_, root)| root,
-        ),
-    ));
+    let evidence_record = evidence_record_json_value(
+        &evidence_record_with_bound_verify_command(
+            entry,
+            canonical_gap,
+            verify.map(|(command, _)| command),
+            verify.map_or(
+                Path::new(crate::agent::command_specs::PORTABLE_ROOT),
+                |(_, root)| root,
+            ),
+        )
+        .with_repair_start_config(entry, repair_start_config),
+    );
     out.push_str("      \"evidence_record\": ");
     out.push_str(&evidence_record.to_string());
     out.push_str(",\n");
@@ -3199,7 +3220,7 @@ pub(crate) fn recommended_test_for(entry: &ClassifiedSeam) -> RecommendedTest {
     let name = format!(
         "{}_{}",
         snake_case_token(owner_short),
-        test_name_suffix_for(entry.seam.kind())
+        crate::analysis::test_stub::name_suffix(entry.seam.kind())
     );
     if cross_language_test_target_unresolved(entry) {
         return RecommendedTest {
@@ -3284,20 +3305,39 @@ pub(crate) fn recommended_test_for(entry: &ClassifiedSeam) -> RecommendedTest {
 /// Avoid suggesting a new test name that already exists in the target file
 /// (#4217 F15-9). Pilot and packet surfaces reuse this recommendation.
 fn uniquify_recommended_test_name(base: &str, entry: &ClassifiedSeam, target_file: &str) -> String {
-    let taken: Vec<&str> = entry
-        .evidence
-        .related_tests
-        .iter()
-        .filter(|test| display_path(&test.file) == target_file)
-        .map(|test| test.test_name.as_str())
-        .collect();
-    if !taken.contains(&base) {
+    let taken = recommended_test_taken_names(entry, target_file);
+    if !taken.contains(base) {
         return base.to_string();
     }
     (2..)
         .map(|suffix| format!("{base}_{suffix}"))
-        .find(|candidate| !taken.contains(&candidate.as_str()))
+        .find(|candidate| !taken.contains(candidate.as_str()))
         .unwrap_or_else(|| format!("{base}_2"))
+}
+
+fn recommended_test_taken_names(
+    entry: &ClassifiedSeam,
+    target_file: &str,
+) -> std::collections::BTreeSet<String> {
+    let mut taken = BTreeSet::new();
+    if let Some(names) = entry
+        .evidence
+        .repair_target_spelled_function_names
+        .iter()
+        .find(|(path, _)| display_path(path) == target_file)
+        .map(|(_, names)| names)
+    {
+        taken.extend(names.iter().cloned());
+    }
+    for test in entry
+        .evidence
+        .related_tests
+        .iter()
+        .filter(|test| display_path(&test.file) == target_file)
+    {
+        taken.insert(test.test_name.clone());
+    }
+    taken
 }
 
 /// Whether `ripr agent repair` can route its edit to the target that
@@ -3491,18 +3531,6 @@ fn external_language_for_related_test(test: &RelatedTestGrip) -> Option<&'static
 
 fn owner_short(owner: &str) -> &str {
     owner.rsplit("::").next().unwrap_or(owner)
-}
-
-fn test_name_suffix_for(kind: SeamKind) -> &'static str {
-    match kind {
-        SeamKind::PredicateBoundary => "boundary_discriminator",
-        SeamKind::ErrorVariant => "exact_error_variant",
-        SeamKind::ReturnValue => "return_value_discriminator",
-        SeamKind::FieldConstruction => "field_discriminator",
-        SeamKind::SideEffect => "side_effect_observer",
-        SeamKind::MatchArm => "match_arm_discriminator",
-        SeamKind::CallPresence => "call_presence_observer",
-    }
 }
 
 #[cfg(test)]

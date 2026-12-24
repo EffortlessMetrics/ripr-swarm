@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/unwrap_err_sibling_variant/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 1 partly noticed, 1 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 2 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
@@ -11,14 +11,14 @@ Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
   File: ./src/lib.rs:11
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:rust:src/lib.rs:compute:return_value:return_value:err_calcerror_toolarge
+  Static exposure: unrevealed (severity: warning, confidence 0.79)
+  Why unrevealed: a related test reaches this change, but no assertion observes the changed behavior
+  Gap ID (for scripts): gap:rust:src/lib.rs:compute:error_variant:error_path:err_calcerror_toolarge
   Changed behavior: return Err(CalcError::TooLarge);
-  Missing check (1 of 2): CalcError::TooLarge
-  Related test: tests/errors.rs:5 negative_input_rejects_with_negative_error (no assertion pins `CalcError::TooLarge`)
+  Missing check (1 of 4): CalcError::TooLarge
+  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Next step: Add a test input that reaches the changed error path and assert the exact error variant it returns
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach compute: negative_input_rejects_with_negative_error
     - infection yes: Reachable tests can plausibly activate this changed behavior
@@ -26,11 +26,11 @@ Start here:
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/unwrap_err_sibling_variant/input --diff <cwd>/fixtures/unwrap_err_sibling_variant/diff.patch --mode fast probe:src_lib.rs:return_value:e88897cd
-  ripr context --root <cwd>/fixtures/unwrap_err_sibling_variant/input --diff <cwd>/fixtures/unwrap_err_sibling_variant/diff.patch --mode fast --at probe:src_lib.rs:return_value:e88897cd
+  ripr explain --root <cwd>/fixtures/unwrap_err_sibling_variant/input --diff <cwd>/fixtures/unwrap_err_sibling_variant/diff.patch --mode fast probe:src_lib.rs:error_path:c566a7f6
+  ripr context --root <cwd>/fixtures/unwrap_err_sibling_variant/input --diff <cwd>/fixtures/unwrap_err_sibling_variant/diff.patch --mode fast --at probe:src_lib.rs:error_path:c566a7f6
   no repair start offered: ripr found 7 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/unwrap_err_sibling_variant/input --at src/lib.rs:11 --kind return_value
+  ripr agent stub --root <cwd>/fixtures/unwrap_err_sibling_variant/input --at src/lib.rs:12 --kind error_path
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -46,7 +46,7 @@ Write a test for it:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:11 (unrevealed); kind: error_path; reason: Missing check value: CalcError::TooLarge
+    - ./src/lib.rs:11 (unrevealed); kind: return_value; reason: Missing check value: CalcError::TooLarge
   Hidden classes:
     unrevealed = linked to a test, with no apparent check
   Full evidence: rerun with --format human-full
