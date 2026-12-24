@@ -1,6 +1,9 @@
 <!-- section: Internal / CI -->
-- `.github/workflows/routed-rust.yml` runs product-independent workflow and
-  agent-skill source policy during H admission, removing the default xtask and
-  fixture dependency preparation there. Full native policy and product
-  qualification remain required on G. The CI replacement entrypoint maps the
-  remaining implementation and proof owners (#17709, #11566).
+- H admission checks formatting and workflow and agent-skill source policy
+  on a shallow preview without a product cache, fixture fetch or RIPR build.
+  G retains full selected policy and product proof (#17709, #11566).
+- Queue admission pins its code, release packet and generated-path rules to a
+  protected commit. Result checks that the live queue ref still names the
+  tested group (#4834).
+- `cargo policy qualification-plan` can write and verify a plan for the
+  combined candidate. Hosted execution still uses the existing gates (#8197).
