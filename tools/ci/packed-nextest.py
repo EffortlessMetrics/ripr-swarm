@@ -314,12 +314,10 @@ def validate_product():
     manifest = json.loads(payload)
     original = manifest.copy()
     full_library(original.pop("ripr_library_cfgs"))
-    cli = original.pop("cli")
-    package = original.pop("package_cli")
+    cli, package = original.pop("cli"), original.pop("package_cli")
     compiler_digest = original.pop("compiler_artifacts_sha256")
     require(compiler_digest == digest(ROOT/"compiler-artifacts.json"), "compiler evidence changed")
-    # The producer sealed the unit roster and inventory together. snapshot below
-    # re-hashes the binaries metadata and every executable before each use.
+    # Re-hash the producer's inventory and every executable before each use.
     prepare = original.pop("workspace_preparation")
     require(prepare["schema"] == "ripr-workspace-preparation-v1" and prepare["cargo_argv"] == WORKSPACE_ARGS
             and prepare["cargo_exit"] == prepare["nextest_exit"] == 0
@@ -336,6 +334,15 @@ def validate_product():
 
 def read(partition, operation):
     product = validate_product()
+    if operation == "run":
+        # OverlayFS can change the apparent inode on the first hard link.
+        # Give the libtest a verified private inode before exec (#10168).
+        image = Path(json.loads(BINS.read_bytes())["rust-binaries"]["ripr"]["binary-path"])
+        require(not image.is_symlink(), "symlinked libtest")
+        with tempfile.TemporaryDirectory(dir=image.parent) as directory:
+            staged = Path(shutil.copy2(image, directory))
+            require(digest(staged) == product["files"][str(image)]["sha256"], "libtest copy mismatch")
+            staged.replace(image)
     os.environ["RIPR_TEST_BINARY"] = str((ROOT / "ripr").resolve(strict=True))
     os.environ["RIPR_PACKED_CLI_SHA256"] = product["package_cli"]["sha256"]
     config = Path(f"target/nextest/ci/packed-partition-{partition}.toml")
