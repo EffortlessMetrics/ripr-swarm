@@ -37,15 +37,3 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
-
-## Pending — python_fstring_message_pin_no_exposed_credit (4)
-
-Reason:
-RIPR-SPEC-0224: a test that asserts only another behavior shows that assertion ungraded, with a matching confidence cap and repair wording (#20254)
-
-Command:
-`cargo xtask goldens bless python_fstring_message_pin_no_exposed_credit --reason "..."`
-
-Updated:
-- `expected/human.txt`
-- `expected/human-full.txt`

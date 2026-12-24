@@ -39,7 +39,8 @@ Start here:
   Suggested test file: tests/test_clip.py
   Suggested test: test_clip_rejects_a_negative_end
   Test node: tests/test_clip.py::test_clip_rejects_a_negative_end
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_error_message_repair_skips_uncatchable_class_test/input && python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_error_message_repair_skips_uncatchable_class_test/input && python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exception assertion for
     the missing check `raises ValueError matching "end must be -1 or a non-negative index, got
     {end}"`
@@ -52,7 +53,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_error_message_repair_skips_uncatchable_class_test/input --diff <cwd>/fixtures/python_error_message_repair_skips_uncatchable_class_test/diff.patch --mode fast probe:src_clip.py:python_preview:v1-40ee5036
   ripr context --root <cwd>/fixtures/python_error_message_repair_skips_uncatchable_class_test/input --diff <cwd>/fixtures/python_error_message_repair_skips_uncatchable_class_test/diff.patch --mode fast --at probe:src_clip.py:python_preview:v1-40ee5036
-  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
+  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/clip.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
 
 More:
   Full evidence: rerun with --format human-full

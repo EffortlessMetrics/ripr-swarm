@@ -216,14 +216,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — python_caplog_builtin_beside_fixtures (18)
-
-Reason:
-RIPR-SPEC-0224: a test that asserts only another behavior shows that assertion ungraded, with a matching confidence cap and repair wording (#20254)
-
-Command:
-`cargo xtask goldens bless python_caplog_builtin_beside_fixtures --reason "..."`
-
-Updated:
-- `expected/human.txt`
