@@ -71,7 +71,27 @@ pub(super) fn module_literal_constants(
     };
     statements
         .iter()
-        .filter_map(|stmt| literal_assignment(source, stmt))
+        .filter_map(|stmt| literal_assignment(source, stmt, false))
+        .filter(|constant| stable.holds(&constant.name))
+        .collect()
+}
+
+/// [`module_literal_constants`], also reading a constant bound to closed
+/// integer arithmetic (`GB = 1024**3`) as the integer it computes
+/// (`integer_expression.rs`, #17965). The owner facts use this reader, so a
+/// guard `size < GB` resolves like `size < 1073741824`. The module-constant
+/// edit pass keeps the literal-only reader: it replaces the changed literal
+/// itself, which an expression does not have.
+pub(super) fn module_constants_with_arithmetic(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+) -> Vec<PythonModuleConstant> {
+    let Some(stable) = StableNames::of(source, statements, false) else {
+        return Vec::new();
+    };
+    statements
+        .iter()
+        .filter_map(|stmt| literal_assignment(source, stmt, true))
         .filter(|constant| stable.holds(&constant.name))
         .collect()
 }
@@ -2042,7 +2062,11 @@ fn attribute_target_names(
     }
 }
 
-fn literal_assignment(source: &SourceText<'_>, stmt: &Stmt) -> Option<PythonModuleConstant> {
+fn literal_assignment(
+    source: &SourceText<'_>,
+    stmt: &Stmt,
+    arithmetic: bool,
+) -> Option<PythonModuleConstant> {
     let (target, value) = match stmt {
         Stmt::Assign(assign) => match assign.targets.as_slice() {
             [target] => (target, assign.value.as_ref()),
@@ -2056,9 +2080,14 @@ fn literal_assignment(source: &SourceText<'_>, stmt: &Stmt) -> Option<PythonModu
     let Expr::Name(name) = target else {
         return None;
     };
+    let text = text_for_range(source, value.range());
     Some(PythonModuleConstant {
         name: name.id.to_string(),
-        value: literal_value(&text_for_range(source, value.range()))?,
+        value: literal_value(&text).or_else(|| {
+            arithmetic
+                .then(|| super::integer_expression::folded_integer(&text))
+                .flatten()
+        })?,
         line: line_for_range_start(source, stmt.range()),
     })
 }

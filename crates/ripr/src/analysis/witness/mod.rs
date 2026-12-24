@@ -61,7 +61,7 @@ pub(crate) enum SubjectSet {
 }
 
 impl SubjectSet {
-    pub(in crate::analysis::witness) fn as_str(self) -> &'static str {
+    pub(in crate::analysis) fn as_str(self) -> &'static str {
         match self {
             Self::DiffOnly => "diff_only_subject_set",
             Self::WorkspaceComplete => "workspace_complete",

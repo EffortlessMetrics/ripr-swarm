@@ -113,7 +113,7 @@ pub(crate) fn ts_loose_literal_demotions(
                 copy.oracle_confidence = derive_oracle_confidence(
                     &copy.oracle_strength,
                     &copy.expected_value_or_variant,
-                    &copy.matcher,
+                    copy.error_payload.as_ref(),
                 );
             }
         }

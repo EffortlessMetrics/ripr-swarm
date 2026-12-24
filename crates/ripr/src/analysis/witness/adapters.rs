@@ -91,7 +91,7 @@ pub(crate) fn retain_classified_seams(seams: &[ClassifiedSeam], input: AdapterIn
             valid,
             "behavior evidence witness digest must match canonical bytes"
         );
-        retain_test_grip_summary(&seam.evidence);
+        retain_test_grip_summary(&seam.seam, &seam.evidence, input.subject_set);
         let _ = valid;
     });
 }
