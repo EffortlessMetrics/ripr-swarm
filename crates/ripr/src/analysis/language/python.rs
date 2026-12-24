@@ -354,6 +354,7 @@ mod membership_constant;
 mod message_pin;
 mod module_entry;
 mod module_value;
+mod private_rename;
 mod range_activation;
 mod test_local_literal;
 mod type_checking_block;
@@ -2628,6 +2629,14 @@ impl PythonAdapter {
                 &mut counterparts,
             );
             let counterparts = counterparts;
+            // #20251: a private name renamed throughout this file.
+            let renamed_lines = private_rename::private_rename_lines(
+                &options.root,
+                changed,
+                &counterparts,
+                &workspace_read,
+                old_source.as_deref(),
+            );
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
                 workspace_read
@@ -2765,7 +2774,10 @@ impl PythonAdapter {
                 // the same added run are (#4216 for Rust). An added import is
                 // not a behavior probe of its own either (the Rust adapter
                 // ignores `use` lines).
-                if covered[added_index] || is_added_import(added) {
+                if covered[added_index]
+                    || is_added_import(added)
+                    || renamed_lines.contains(&added.line)
+                {
                     continue;
                 }
                 let old_line_text = old_line.map(|removed| removed.text.as_str());

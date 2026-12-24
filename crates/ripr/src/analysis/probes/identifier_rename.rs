@@ -12,9 +12,13 @@
 //! - the whole item, after the name, is byte-identical on both sides;
 //! - the old name no longer appears in the new file's code, and the new name
 //!   did not appear in the old file's code;
-//! - neither name is spelled after `.` or `::`, as a field, inside a macro
+//! - neither name is spelled after `::`, as a field, inside a macro
 //!   invocation, or inside a `struct`/`enum`/`union` body, where the same
 //!   spelling may name something else;
+//! - neither name is spelled after `.`, unless the item is declared at file
+//!   or `mod` level, outside every `impl` and `trait`: `.name` cannot mean a free item, so a
+//!   `chars.skip_while(..)` beside a free `fn skip_while` is no mention of it
+//!   (#20251). A line that respells a `.name` stays probed either way;
 //! - neither file can observe identifier text (`stringify!`, `type_name`).
 //!
 //! Anything else (a body edit, a new name that already existed, a partial
@@ -154,13 +158,13 @@ impl<'a> SourceView<'a> {
     ///
     /// - a field (`name: T`, `S { name: v }`; a `static`/`const`
     ///   declaration's own `name: T` is not a field);
-    /// - after `.` (`v.name()` may be a receiver's unrelated method) or `::`
-    ///   (a path may resolve to another item);
+    /// - after `::` (a path may resolve to another item), or after `.` when
+    ///   the item is a method or may be one;
     /// - inside any macro invocation or `macro_rules!` body: a macro sees
     ///   tokens, not resolved names, and may match or print them;
     /// - inside a `struct`, `enum` or `union` body, where a same-spelled
     ///   field or variant reaches derived `Debug`/serde output.
-    fn spells_observably(&self, name: &str) -> bool {
+    fn spells_observably(&self, name: &str, home: ItemHome) -> bool {
         let masked = self.masked.as_str();
         let mut opaque_ends = Vec::new();
         let mut previous: Option<(usize, &str)> = None;
@@ -189,7 +193,7 @@ impl<'a> SourceView<'a> {
             let opaque = opaque_ends.iter().any(|end| end.is_none_or(|end| at < end));
             let field_type = !declared && after.starts_with(':') && !after.starts_with("::");
             let before = masked[..at].trim_end();
-            let member = before.ends_with('.') && !before.ends_with("..");
+            let member = home == ItemHome::Associated && follows_dot(masked, at);
             let qualified = before.ends_with("::") || after.starts_with("::");
             if opaque || field_type || member || qualified {
                 return true;
@@ -198,9 +202,30 @@ impl<'a> SourceView<'a> {
         false
     }
 
-    fn mentions(&self, name: &str) -> bool {
-        identifiers(&self.masked, 0, self.masked.len()).any(|(_, found)| found == name)
+    /// Whether `name` is spelled anywhere it could mean an item living at
+    /// `home`.
+    fn mentions(&self, name: &str, home: ItemHome) -> bool {
+        identifiers(&self.masked, 0, self.masked.len()).any(|(at, found)| {
+            found == name && (home == ItemHome::Associated || !follows_dot(&self.masked, at))
+        })
     }
+}
+
+/// Where a renamed item is declared, which decides what `.name` can mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemHome {
+    /// At file or `mod` level on both sides: `.name` never reaches it.
+    Free,
+    /// Inside any other block, an `impl` and a `trait` included: `.name` may
+    /// be it.
+    Associated,
+}
+
+/// Whether the name at byte `at` is a member (`v.name`), not a range end
+/// (`0..name`).
+fn follows_dot(masked: &str, at: usize) -> bool {
+    let before = masked[..at].trim_end();
+    before.ends_with('.') && !before.ends_with("..")
 }
 
 /// Byte offset just past the end of the `struct`/`enum`/`union` whose keyword
@@ -278,7 +303,8 @@ fn continues_identifier(ch: char) -> bool {
 /// `new_line`, when they are the only difference: both lines have the same
 /// identifiers in order, and replacing each differing one in the old raw text
 /// yields the new raw text exactly. `None` when anything else differs or no
-/// identifier does. A name must map to one replacement throughout.
+/// identifier does, or when a respelled name is a member (`v.old()`): the
+/// receiver's method changed. A name must map to one replacement throughout.
 fn identifier_substitutions(
     new: &SourceView<'_>,
     new_line: usize,
@@ -299,7 +325,7 @@ fn identifier_substitutions(
         if from == to {
             continue;
         }
-        if *renames.entry(from).or_insert(to) != *to {
+        if *renames.entry(from).or_insert(to) != *to || follows_dot(&old.masked, *at) {
             return None;
         }
         rebuilt.push_str(&old.raw[cursor..*at]);
@@ -342,12 +368,17 @@ fn established_renames<'a>(
             let [(to, new_line, old_line)] = found.as_slice() else {
                 return None;
             };
+            let home = if at_module_level(new, *new_line) && at_module_level(old, *old_line) {
+                ItemHome::Free
+            } else {
+                ItemHome::Associated
+            };
             let established = !ENTRY_POINTS.contains(&from)
                 && !ENTRY_POINTS.contains(to)
-                && !new.mentions(from)
-                && !old.mentions(to)
-                && !old.spells_observably(from)
-                && !new.spells_observably(to)
+                && !new.mentions(from, home)
+                && !old.mentions(to, home)
+                && !old.spells_observably(from, home)
+                && !new.spells_observably(to, home)
                 && name_blind_attributes(new, *new_line)
                 && name_blind_attributes(old, *old_line)
                 && same_item_after_rename(new, *new_line, old, *old_line, from, to);
@@ -388,19 +419,35 @@ fn declares(view: &SourceView<'_>, line: usize, name: &str) -> bool {
         && view.masked[start..words[at].0]
             .chars()
             .all(|ch| ch.is_alphanumeric() || ch.is_whitespace() || "_()".contains(ch))
-        && !inside_extern_block(view, start)
+        && !inside_foreign_block(view, start)
+}
+
+/// Whether every block around 1-based `line` is a `mod name {`. A header
+/// this scan cuts short (`impl Shape for [u8; 4] {`) is no `mod`, so it
+/// never makes a method look free.
+fn at_module_level(view: &SourceView<'_>, line: usize) -> bool {
+    view.line_range(line)
+        .is_some_and(|(at, _)| !open_blocks(view, at, |header| !header.contains(&"mod")))
 }
 
 /// Whether byte `at` sits inside an `extern "ABI" { .. }` block, whose
 /// foreign `fn`/`static` items bind a linker symbol by their spelling.
-fn inside_extern_block(view: &SourceView<'_>, at: usize) -> bool {
+fn inside_foreign_block(view: &SourceView<'_>, at: usize) -> bool {
+    open_blocks(view, at, |header| header.last() == Some(&"extern"))
+}
+
+/// Whether some block still open at byte `at` has a header (the identifiers
+/// since the previous `;`, `{` or `}`) that `matches`.
+fn open_blocks(view: &SourceView<'_>, at: usize, matches: impl Fn(&[&str]) -> bool) -> bool {
     let mut blocks = Vec::<bool>::new();
     let mut segment_start = 0;
     for (index, ch) in view.masked[..at].char_indices() {
         match ch {
             '{' => {
-                let opener = identifiers(&view.masked, segment_start, index).last();
-                blocks.push(matches!(opener, Some((_, "extern"))));
+                let header = identifiers(&view.masked, segment_start, index)
+                    .map(|(_, word)| word)
+                    .collect::<Vec<_>>();
+                blocks.push(matches(&header));
                 segment_start = index + 1;
             }
             '}' => {
@@ -471,7 +518,7 @@ fn same_item_after_rename(
     let mut rebuilt = String::new();
     let mut cursor = old_item.0;
     for (at, name) in identifiers(&old.masked, old_item.0, old_item.1) {
-        if name == from {
+        if name == from && !follows_dot(&old.masked, at) {
             rebuilt.push_str(&old.raw[cursor..at]);
             rebuilt.push_str(to);
             cursor = at + name.len();

@@ -1,0 +1,348 @@
+//! #20251: a private module-level name renamed throughout its file.
+//!
+//! `_not_finite` renamed to `_non_finite_text` at its `def` and at every call
+//! runs the same code, so neither line has a behavior for a test to notice.
+//! The rename counts only when all of this holds:
+//!
+//! - both names start with one underscore, so neither is public API;
+//! - the name is bound once, by a paired top-level `def` without decorators
+//!   or a plain `NAME = value`, and nothing else in the file binds it;
+//! - the old name is gone from the new file, the new name was not in the old
+//!   one, comments and strings included. No other Python file, no stub
+//!   beside this one and no packaging file above it (`[project.scripts]`)
+//!   spells the old name;
+//! - the name is never an attribute, a parameter, a keyword argument, part
+//!   of an import or inside a string's text (`f"{_x=}"` prints it), where the
+//!   spelling itself is read at run time. A renamed function is only ever
+//!   called: passed as a value, its `__name__` travels with it;
+//! - neither file has a star import, which may bind the new name;
+//! - neither file reads names at run time (`globals()`, `eval`,
+//!   `.__name__`, frame inspection, `getattr` with a computed name).
+//!
+//! Anything else stays probed. Not covered: a traceback or a log format that
+//! prints the function's name (`%(funcName)s`), a notebook, and another file that builds the
+//! private name from parts.
+
+use super::super::private_rename::{around_name, rename_only_lines, spells, times_spelled};
+use super::bounded_read::CappedWorkspaceSources;
+use super::module_constants::{visit_exprs_in_statements, walk_expr};
+use super::source_facts::parse_module_result;
+use crate::analysis::diff::{ChangedFile, ChangedLine};
+use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::lexer::lex;
+use rustpython_parser::{Mode, Tok};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// Names whose use lets a file read identifier spellings at run time.
+const NAME_READERS: [&str; 25] = [
+    "globals",
+    "locals",
+    "vars",
+    "dir",
+    "eval",
+    "exec",
+    "inspect",
+    "_getframe",
+    "currentframe",
+    "__qualname__",
+    "__getattr__",
+    "co_name",
+    "__dict__",
+    "__annotations__",
+    "get_type_hints",
+    "modules",
+    "attrgetter",
+    "methodcaller",
+    "import_module",
+    "resolve_name",
+    "__globals__",
+    "__getattribute__",
+    "f_globals",
+    "f_locals",
+    "tb_frame",
+];
+
+/// Calls that look an attribute up by the text of their second argument. A
+/// literal second argument is checked as a string; anything else may spell
+/// any name.
+const ATTRIBUTE_READERS: [&str; 4] = ["getattr", "setattr", "hasattr", "delattr"];
+
+/// Packaging files that can name a module's function as an entry point.
+const PACKAGING_FILES: [&str; 2] = ["pyproject.toml", "setup.cfg"];
+const MAX_PACKAGING_BYTES: u64 = 1 << 20;
+
+/// Added lines of `changed` that only apply a proven private rename.
+pub(super) fn private_rename_lines(
+    root: &Path,
+    changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
+    workspace: &CappedWorkspaceSources,
+    old_source: Option<&str>,
+) -> BTreeSet<usize> {
+    let (Some(new_source), Some(old_source)) = (
+        workspace.sources.get(&changed.path).map(String::as_str),
+        old_source,
+    ) else {
+        return BTreeSet::new();
+    };
+    rename_only_lines(
+        &changed.added_lines,
+        counterparts,
+        declares,
+        |from, to, old_line, new_line| {
+            is_private(from)
+                && is_private(to)
+                && !spells(new_source, from)
+                && !spells(old_source, to)
+                // A file that was not read may still use the old name.
+                && workspace.limits.is_empty()
+                && workspace.io_failures.is_empty()
+                && renamed_binding(&changed.path, old_source, from, old_line)
+                    .zip(renamed_binding(&changed.path, new_source, to, new_line))
+                    .is_some_and(|(old, new)| old == new)
+                && workspace
+                    .sources
+                    .iter()
+                    .all(|(path, source)| *path == changed.path || !spells(source, from))
+                && !named_beside_the_code(root, &changed.path, from)
+        },
+    )
+}
+
+/// Whether `line` can open a top-level binding of `name`; the syntax tree
+/// decides. Most changed lines are uses and need no parse.
+fn declares(line: &str, name: &str) -> bool {
+    !line.starts_with(char::is_whitespace)
+        && around_name(line, name).is_some_and(|(before, after)| match before {
+            Some(word) => word == "def",
+            None => {
+                let after = after.trim_start();
+                after.starts_with(':') || (after.starts_with('=') && !after.starts_with("=="))
+            }
+        })
+}
+
+/// Whether the stub of `file` or a packaging file in a directory above it
+/// spells `name`, or cannot be read.
+fn named_beside_the_code(root: &Path, file: &Path, name: &str) -> bool {
+    let packaging = file.ancestors().skip(1).flat_map(|directory| {
+        PACKAGING_FILES
+            .iter()
+            .map(|packaging| directory.join(packaging))
+    });
+    std::iter::once(file.with_extension("pyi"))
+        .chain(packaging)
+        .any(|relative| {
+            let path = root.join(relative);
+            match std::fs::metadata(&path) {
+                Ok(found) if found.len() > MAX_PACKAGING_BYTES => true,
+                Ok(_) => std::fs::read_to_string(&path).map_or(true, |text| spells(&text, name)),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            }
+        })
+}
+
+fn is_private(name: &str) -> bool {
+    name.starts_with('_') && !name.starts_with("__") && name.len() > 1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Binding {
+    Function,
+    Value,
+}
+
+/// How `source` binds `name` at top level on `line`, when that is its only
+/// binding and no use of it can observe the spelling.
+fn renamed_binding(path: &Path, source: &str, name: &str, line: usize) -> Option<Binding> {
+    let Ok(Mod::Module(module)) = parse_module_result(path, source) else {
+        return None;
+    };
+    let line_at = |offset: usize| source[..offset].matches('\n').count() + 1;
+    let binding = module.body.iter().find_map(|statement| {
+        let bound = match statement {
+            Stmt::FunctionDef(def) => (def.name.as_str() == name && def.decorator_list.is_empty())
+                .then_some(Binding::Function),
+            Stmt::AsyncFunctionDef(def) => (def.name.as_str() == name
+                && def.decorator_list.is_empty())
+            .then_some(Binding::Function),
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [Expr::Name(target)] if target.id.as_str() == name => Some(Binding::Value),
+                _ => None,
+            },
+            Stmt::AnnAssign(assign) => match assign.target.as_ref() {
+                Expr::Name(target) if target.id.as_str() == name && assign.value.is_some() => {
+                    Some(Binding::Value)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        bound.filter(|_| line_at(usize::from(statement.range().start())) == line)
+    })?;
+    let interpolated = interpolated_uses(&module.body, name, binding)?;
+    uses_hide_the_spelling(source, name, binding, interpolated).then_some(binding)
+}
+
+/// How often an f-string's `{..}` reads `name`, or `None` when an f-string
+/// prints the spelling or passes a renamed function along as a value.
+fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usize> {
+    let mut printed = false;
+    let mut reads = BTreeSet::new();
+    let mut callees = BTreeSet::new();
+    visit_exprs_in_statements(body, &mut |outer| {
+        let Expr::JoinedStr(joined) = outer else {
+            return;
+        };
+        for value in &joined.values {
+            walk_expr(value, &mut |expr| match expr {
+                Expr::Constant(constant) => {
+                    printed |= matches!(&constant.value, Constant::Str(text) if spells(text, name));
+                }
+                Expr::Name(read) if read.id.as_str() == name => {
+                    reads.insert(read.range.start());
+                }
+                Expr::Call(call) => {
+                    callees.insert(call.func.range().start());
+                }
+                _ => {}
+            });
+        }
+    });
+    let hidden = !printed && (binding == Binding::Value || reads.is_subset(&callees));
+    hidden.then_some(reads.len())
+}
+
+/// Whether every token of `source` that spells `name` is its one binding or a
+/// plain use of it, and the file reads no identifier spelling at run time.
+/// An f-string is one token here, so the `interpolated` uses the syntax tree
+/// found must account for every time its text spells the name.
+fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolated: usize) -> bool {
+    let mut tokens = Vec::new();
+    for token in lex(source, Mode::Module) {
+        let Ok((token, _)) = token else {
+            return false;
+        };
+        tokens.push(token);
+    }
+    let mut depth = 0usize;
+    let mut bindings = 0usize;
+    let mut statement_start = 0usize;
+    let mut spelled_in_f_strings = 0usize;
+    // Bracket depth of the open `def` header and of each open lambda header:
+    // a name that follows `(`, `,`, `*` or `lambda` there is a parameter.
+    let mut def_header = None;
+    let mut lambda_headers = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                depth = depth.saturating_sub(1);
+                def_header = def_header.filter(|header| *header <= depth);
+            }
+            Tok::Def => def_header = Some(depth + 1),
+            Tok::Lambda => lambda_headers.push(depth),
+            Tok::Colon if lambda_headers.last() == Some(&depth) => {
+                lambda_headers.pop();
+            }
+            Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent => statement_start = at + 1,
+            // `from m import *` may bind the new name too.
+            Tok::Import if matches!(tokens.get(at + 1), Some(Tok::Star)) => return false,
+            Tok::String { value, kind, .. } if kind.is_any_fstring() => {
+                let mut readers = NAME_READERS.iter().chain(&ATTRIBUTE_READERS);
+                if readers.any(|reader| spells(value, reader)) || spells(value, "__name__") {
+                    return false;
+                }
+                spelled_in_f_strings += times_spelled(value, name);
+            }
+            Tok::String { value, .. } if spells(value, name) => return false,
+            Tok::Name { name: found } => {
+                let previous = at.checked_sub(1).map(|before| &tokens[before]);
+                let next = tokens.get(at + 1);
+                let member = matches!(previous, Some(Tok::Dot));
+                if NAME_READERS.contains(&found.as_str()) || (member && found == "__name__") {
+                    return false;
+                }
+                if ATTRIBUTE_READERS.contains(&found.as_str())
+                    && !reads_a_literal_attribute(&tokens[at + 1..])
+                {
+                    return false;
+                }
+                if found != name {
+                    continue;
+                }
+                let first = at == statement_start;
+                let in_import =
+                    matches!(tokens.get(statement_start), Some(Tok::From | Tok::Import));
+                let in_parameters =
+                    def_header == Some(depth) || lambda_headers.last() == Some(&depth);
+                let parameter = in_parameters
+                    && matches!(
+                        previous,
+                        Some(Tok::Lpar | Tok::Comma | Tok::Lambda | Tok::Star | Tok::DoubleStar)
+                    );
+                if member
+                    || in_import
+                    || parameter
+                    || matches!(
+                        previous,
+                        Some(
+                            Tok::Class
+                                | Tok::For
+                                | Tok::As
+                                | Tok::Global
+                                | Tok::Nonlocal
+                                | Tok::Del
+                        )
+                    )
+                    || matches!(next, Some(Tok::ColonEqual))
+                {
+                    return false;
+                }
+                let assigned = matches!(next, Some(Tok::Equal))
+                    || (first && depth == 0 && matches!(next, Some(Tok::Colon)));
+                // `f(_x=1)` names a parameter.
+                if assigned && depth > 0 {
+                    return false;
+                }
+                let defined = matches!(previous, Some(Tok::Def));
+                if assigned || defined {
+                    bindings += 1;
+                } else if binding == Binding::Function && !matches!(next, Some(Tok::Lpar)) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    bindings == 1 && spelled_in_f_strings == interpolated
+}
+
+/// Whether the call whose arguments start `tokens` passes a plain string as
+/// its second argument.
+fn reads_a_literal_attribute(tokens: &[Tok]) -> bool {
+    let Some((Tok::Lpar, arguments)) = tokens.split_first() else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for (at, token) in arguments.iter().enumerate() {
+        match token {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace if depth == 0 => return false,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth -= 1,
+            Tok::Comma if depth == 0 => {
+                return matches!(
+                    arguments.get(at + 1..at + 3),
+                    Some([Tok::String { kind, .. }, Tok::Comma | Tok::Rpar])
+                        if !kind.is_any_fstring()
+                );
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests;
