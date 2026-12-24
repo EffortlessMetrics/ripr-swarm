@@ -33,8 +33,8 @@ use super::syntax::{
     owner_gated_by_parent_mod_declarations, parse_clean_source_file,
 };
 use super::test_grip_evidence::TestKind;
-use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasName, HasVisibility};
+use ra_ap_syntax::{AstNode, SyntaxKind};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -1647,6 +1647,76 @@ fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) 
     };
     let value = value.trim_start_matches('-');
     let literal = value.starts_with(|c: char| c.is_ascii_digit());
+    let file = parse.tree();
+    // A standard macro (`debug_assert!(rate > 0)`) that this file does not
+    // redefine or import, with no assignment, `let` or `mut` among its
+    // tokens, cannot rebind or assign the name, so it does not count.
+    let harmless_macro = |node: &ra_ap_syntax::SyntaxNode| {
+        let Some(call) = ast::MacroCall::cast(node.clone()) else {
+            return false;
+        };
+        let Some(called) = call
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| {
+                path.segment()
+                    .and_then(|segment| segment.name_ref())
+                    .map(|name| match_inputs::unraw(name.text()).to_string())
+            })
+        else {
+            return false;
+        };
+        if !reused_inputs::STANDARD_MACROS.contains(&called.as_str()) {
+            return false;
+        }
+        let replaced = file.syntax().descendants().any(|item| {
+            let named = |name: Option<String>| {
+                name.is_some_and(|name| match_inputs::unraw(&name) == called)
+            };
+            if matches!(item.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+                return named(
+                    item.children()
+                        .find_map(ast::Name::cast)
+                        .map(|n| n.text().to_string()),
+                );
+            }
+            if let Some(rename) = ast::Rename::cast(item.clone()) {
+                return named(rename.name().map(|n| n.text().to_string()));
+            }
+            ast::UseTree::cast(item).is_some_and(|tree| {
+                named(
+                    tree.path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .map(|n| n.text().to_string()),
+                )
+            })
+        });
+        let writes = call.token_tree().is_some_and(|tree| {
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| {
+                    matches!(
+                        token.kind(),
+                        SyntaxKind::EQ
+                            | SyntaxKind::PLUSEQ
+                            | SyntaxKind::MINUSEQ
+                            | SyntaxKind::STAREQ
+                            | SyntaxKind::SLASHEQ
+                            | SyntaxKind::PERCENTEQ
+                            | SyntaxKind::AMPEQ
+                            | SyntaxKind::PIPEEQ
+                            | SyntaxKind::CARETEQ
+                            | SyntaxKind::SHLEQ
+                            | SyntaxKind::SHREQ
+                            | SyntaxKind::LET_KW
+                            | SyntaxKind::MUT_KW
+                    )
+                })
+        });
+        !replaced && !writes
+    };
     let stable = |name: &str| {
         // A `mut` parameter or a body-level item of the name (offset 0
         // skips the shared helper's own scan), then a rebinding, assignment
@@ -1658,7 +1728,9 @@ fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) 
                 body.syntax()
                     .descendants()
                     .filter(|node| node.text_range().end() <= at)
-                    .any(|node| match_inputs::binds_or_assigns(&node, name))
+                    .any(|node| {
+                        match_inputs::binds_or_assigns(&node, name) && !harmless_macro(&node)
+                    })
             })
     };
     stable(binding) && (literal || stable(value))

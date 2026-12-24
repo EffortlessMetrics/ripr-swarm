@@ -4885,10 +4885,10 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
         // #20286: a `mut` parameter reassigned before the comparison, a
-        // `let rate = ..` rebinding and a macro call naming `rate` (which
-        // could rebind it) leave no boundary value of the parameter's own,
+        // `let rate = ..` rebinding and a non-standard macro call naming
+        // `rate` (which could rebind it) leave no boundary value of the parameter's own,
         // so `rate` stays a fill-in there.
-        let rate_line = if ["mut rate", "let rate", "debug_assert!(rate", "zero!(rate"]
+        let rate_line = if ["mut rate", "let rate", "zero!(rate"]
             .iter()
             .any(|form| source.contains(form))
         {
@@ -5150,6 +5150,12 @@ fn boundary_input_needs_the_parameter_itself_at_the_comparison() -> Result<(), S
         derived(&plain, "amount >= 100")?,
         vec!["amount = 100".to_string()],
         "the plain parameter keeps its boundary input"
+    );
+    let checked = module("    debug_assert!(amount > 0);\n    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&checked, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "a standard assertion that only reads the parameter keeps it"
     );
     for (label, body, needle) in [
         (
