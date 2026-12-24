@@ -3087,8 +3087,10 @@ never read better than its return.
 The three lines must all be added, with no comment on the first two, no `else`
 on the closing line, and no line removed from the owner. The condition is one
 `starts_with`, `ends_with`, `contains` or `is_empty` call on a plain name,
-optionally negated, with one string or char literal without escapes as its
-argument (none for `is_empty`). Comparisons and `&&`/`||` chains keep their
+optionally negated, with one quoted string or char literal as its argument
+(none for `is_empty`). A raw string, an escape or `//` in the literal, and a
+returned error with a brace payload such as `E::At { p: 0 }`, are not read
+here. Comparisons and `&&`/`||` chains keep their
 own reading, which can name an input the tests do not try.
 
 Fixtures: `fixtures/err_early_return_converted_tail_exact_pin` (the guard reads
