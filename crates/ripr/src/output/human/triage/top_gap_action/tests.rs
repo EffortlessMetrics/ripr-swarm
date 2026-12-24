@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{digest_prints_next_step, take_next_step_line};
 
 #[test]
