@@ -39,6 +39,8 @@ Git cannot recover an untracked file it never stored. `doctor` is a setup and
 migration diagnostic, not proof that tests pass or that all findings are sound.
 Do not remove the repository's toolchain pin to install RIPR; source-install
 compiler requirements and the project's own verification toolchain are separate.
+A source install of 0.11 compiles a bundled C library, so it needs a C compiler;
+0.10 needed only a linker. The prebuilt archives need neither.
 
 ### Refresh generated CI without resetting configuration
 
@@ -164,6 +166,14 @@ list every case with its old and new value:
   primary identity. Re-create or migrate baselines
   (`ripr baseline update --migrate-legacy-identities`) and re-check
   suppressions keyed on gap ids.
+- **Artifact paths.** Report commands such as `ripr receipt write`, `ripr
+  baseline create` and `ripr zero status` write default and relative outputs
+  under the workspace root, where 0.10 wrote them under the current directory.
+  `ripr receipt write` prints JSON only with `--json`.
+- **Severity.** A finding whose test link ripr could not confirm is a GitHub
+  `notice` and a SARIF `note` instead of a warning, and GitHub annotation titles
+  now end in `(ripr <class>)` instead of reading `ripr <class>`. The generated
+  workflow uploads only findings ripr judged to be a gap to code scanning.
 - **Text.** Human output says "check" where it said "discriminator", and
   `ripr check -v` prints `mode = draft; scope = worktree`. Prefer `--format json`,
   `--format agent` or `--format missed-txt` over matching human text.
