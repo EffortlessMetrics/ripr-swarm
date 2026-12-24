@@ -50,6 +50,17 @@ pub(super) fn column(body: &str, argument: &str) -> Option<Vec<String>> {
     let [name] = names.as_slice() else {
         return None;
     };
+    if body.contains("use") {
+        let parse = crate::analysis::syntax::parse_clean_source_file_memoized(body)?;
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        if imports_a_name(&function) {
+            return None;
+        }
+    }
     let cells = crate::analysis::syntax::repeated_table_column(
         body,
         name.syntax().text().to_string().as_str(),
@@ -110,6 +121,9 @@ pub(super) fn through_local(body: &str, argument: &str) -> Option<String> {
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
+    if imports_a_name(&function) {
+        return None;
+    }
     let spelled: Vec<_> = function
         .syntax()
         .descendants_with_tokens()
@@ -174,6 +188,15 @@ pub(super) fn through_local(body: &str, argument: &str) -> Option<String> {
     {
         return None;
     }
+    // `(#[cfg(any())] 0, 6)` has one field fewer than it spells, so a
+    // field index counted in the text would name the wrong cell.
+    if binding
+        .syntax()
+        .descendants()
+        .any(|node| ast::Attr::can_cast(node.kind()))
+    {
+        return None;
+    }
     let held = match (binding.initializer()?, field) {
         (held, None) => held,
         (ast::Expr::TupleExpr(tuple), Some(field)) => tuple.fields().nth(field)?,
@@ -192,6 +215,18 @@ pub(super) fn through_local(body: &str, argument: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether the test function holds a `use` item. An item imported in a
+/// block is in scope for the whole block and comes before a `let` or a loop
+/// binding of an outer block, so `{ use k::x; cut(x) }` beside a loop over
+/// `x` passes `k::x`. The readings here follow bindings only, so any import
+/// inside the function refuses them.
+fn imports_a_name(function: &ast::Fn) -> bool {
+    function
+        .syntax()
+        .descendants()
+        .any(|node| ast::Use::can_cast(node.kind()))
 }
 
 /// Whether `expression` is built only from single-name paths (pushed to
