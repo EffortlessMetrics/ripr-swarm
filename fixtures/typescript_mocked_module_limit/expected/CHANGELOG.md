@@ -909,6 +909,41 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 
+
+## Pending — typescript_mocked_module_limit (42)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — typescript_mocked_module_limit (43)
+
+Reason:
+RIPR-SPEC-0027: TypeScript production-side limit next step says a test change cannot clear it (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_mocked_module_limit (44)
+
+Reason:
+RIPR-SPEC-0122: TypeScript static-limit next step routed through the shared next_step_for_language guidance after #17693; a test-side limit's Safe next action says follow the Next step by hand, then rerun (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — typescript_mocked_module_limit (41)
 
 Reason:
@@ -923,10 +958,22 @@ Updated:
 ## Pending — typescript_mocked_module_limit (42)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
 
 Updated:
+- `expected/human.txt`
+
+## Pending — typescript_mocked_module_limit (45)
+
+Reason:
+RIPR-SPEC-0243: mocked_module limitation sample cites the mock call site (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
 - `expected/human.txt`

@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/wrapper_seam_callee_call_attribution/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 2 partly noticed (2 through a test link ripr could not confirm), 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 2 partly noticed (2 only through a test link ripr could not confirm, so no test is known to notice them), 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
@@ -15,7 +15,7 @@ Start here:
   Why weak: no test is seen calling this change
   Changed behavior: try_parse_summary(raw).map_err(|error| error.to_string().into())
   Analyzer limit: Typed static limitation (wrapper_error_binding_unresolved): the wrapper error conversion's variant binding is not statically established
-  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
+  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Next step: Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically
     establish that this boxed wrapper conversion carries the callee's error variant, so an existing
     exact downcast witness is not statically creditable. Verify via real mutation testing or deeper

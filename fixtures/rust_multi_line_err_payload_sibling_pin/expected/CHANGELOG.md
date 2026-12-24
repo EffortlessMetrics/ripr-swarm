@@ -16,7 +16,7 @@ Updated:
 ## Pending — rust_multi_line_err_payload_sibling_pin (2)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0005: #18636 the changed Err payload sits inside 'if amount > 1000' and the only test calls pay(0), so the repair-start refusal also names the missing test input that reaches the changed code
 
 Command:
 `cargo xtask goldens bless rust_multi_line_err_payload_sibling_pin --reason "..."`

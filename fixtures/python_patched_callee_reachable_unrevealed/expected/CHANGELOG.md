@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_patched_callee_reachable_unrevealed (10)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending
 
 Reason:
@@ -96,7 +107,18 @@ Updated:
 ## Pending — python_patched_callee_reachable_unrevealed (8)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0017: annotation titles name the class (#17913)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/github.txt`
+
+## Pending — python_patched_callee_reachable_unrevealed (9)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`

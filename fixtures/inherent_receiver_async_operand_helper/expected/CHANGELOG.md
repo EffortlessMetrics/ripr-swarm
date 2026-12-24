@@ -249,10 +249,22 @@ Updated:
 ## Pending — inherent_receiver_async_operand_helper (22)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless inherent_receiver_async_operand_helper --reason "..."`
 
 Updated:
+- `expected/human.txt`
+
+## Pending — inherent_receiver_async_operand_helper (23)
+
+Reason:
+RIPR-SPEC-0114: #18998 the reaching test lives in the owner's own file, so the next step names the direct-test route instead of saying tests through the public API cannot close the limitation; class unchanged
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_operand_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
 - `expected/human.txt`

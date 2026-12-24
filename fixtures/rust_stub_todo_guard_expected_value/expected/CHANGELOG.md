@@ -78,14 +78,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — rust_stub_todo_guard_expected_value (8)
-
-Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
-
-Command:
-`cargo xtask goldens bless rust_stub_todo_guard_expected_value --reason "..."`
-
-Updated:
-- `expected/human.txt`

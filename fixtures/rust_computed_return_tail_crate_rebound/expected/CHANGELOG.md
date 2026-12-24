@@ -95,7 +95,7 @@ Updated:
 ## Pending — rust_computed_return_tail_crate_rebound (9)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless rust_computed_return_tail_crate_rebound --reason "..."`

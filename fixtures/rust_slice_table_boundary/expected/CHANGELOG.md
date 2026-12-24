@@ -422,10 +422,12 @@ Updated:
 ## Pending — rust_slice_table_boundary (34)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0240: a same-file test that never calls the changed owner no longer lends its oracle through an unindexed derived or std call (#17469)
 
 Command:
 `cargo xtask goldens bless rust_slice_table_boundary --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

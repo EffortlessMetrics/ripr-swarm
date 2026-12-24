@@ -475,10 +475,12 @@ Updated:
 ## Pending — owner_return_pin_out_of_line_cfg (38)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0356: rustc strips a #[cfg(any())] mod before it loads the file its #[path] names, so the test in that file is no longer listed (#15877, #19984)
 
 Command:
 `cargo xtask goldens bless owner_return_pin_out_of_line_cfg --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

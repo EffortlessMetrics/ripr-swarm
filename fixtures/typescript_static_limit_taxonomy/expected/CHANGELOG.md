@@ -978,6 +978,19 @@ Command:
 Updated:
 - `expected/check.json`
 
+
+## Pending — typescript_static_limit_taxonomy (47)
+
+Reason:
+RIPR-SPEC-0122: TypeScript static-limit next step routed through the shared next_step_for_language guidance after #17693; a test-side limit's Safe next action says follow the Next step by hand, then rerun (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
 ## Pending — typescript_static_limit_taxonomy (46)
 
 Reason:
@@ -992,7 +1005,7 @@ Updated:
 ## Pending — typescript_static_limit_taxonomy (47)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`

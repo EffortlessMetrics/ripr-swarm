@@ -85,10 +85,23 @@ Updated:
 ## Pending — rust_generic_trait_sibling_impl_inferred_literal (8)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless rust_generic_trait_sibling_impl_inferred_literal --reason "..."`
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_generic_trait_sibling_impl_inferred_literal (9)
+
+Reason:
+RIPR-SPEC-0186: an owner-named call that does not settle on the associated owner (bare rival call, ambiguous sibling impl, <T as Tr>:: path) no longer lists its arguments as owner input (#19638); classes unchanged
+
+Command:
+`cargo xtask goldens bless rust_generic_trait_sibling_impl_inferred_literal --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

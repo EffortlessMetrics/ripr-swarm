@@ -1,0 +1,47 @@
+{
+  "case_id": "spec0117-ex15-flat-bin-other-module",
+  "subject_id": "authored-spec0117-15",
+  "diff": "cases/spec0117-ex15-flat-bin-other-module.diff",
+  "anchor": {
+    "file": "src/bin/pricing.rs",
+    "line": 2
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "return_value_arithmetic",
+  "test_shape": "flat_bin_sibling_module_same_name",
+  "hard_case": "Trap: `crate::other::owner` and the changed `pricing::owner` share a name inside one flat bin crate (`[[bin]] path = \"src/bin/cli.rs\"`, `autobins = false`).",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "amount * 3",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "survives: the only test calls `crate::other::owner`, which the edit does not touch. Run under rustc 1.100.0 with `cargo test` on the edited subject: tests_passed."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "RIPR-SPEC-0117 example 15 (#19001): `mod pricing; mod other;` in an explicit `[[bin]] path` root mount sibling files as modules of the bin crate, so a test calling `crate::other::owner(100)` is not a direct call of the changed `pricing::owner`. Authored for #20011, which found the example in scope with no case.",
+  "labeling_observation": {
+    "ripr_commit": "606496c2",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "no_static_path"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0117#15"
+  ]
+}
