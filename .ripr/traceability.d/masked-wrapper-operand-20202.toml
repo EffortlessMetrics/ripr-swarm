@@ -1,0 +1,25 @@
+# A wrapper result masked in the assertion reads like the direct call (#20202).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/masked_wrapper_operand.rs::a_wrapper_result_that_reads_alike_on_both_versions_is_weak",
+  "crates/ripr/tests/masked_wrapper_operand.rs::a_wrapper_result_that_keeps_the_versions_apart_stays_exposed",
+  "crates/ripr/tests/masked_wrapper_operand.rs::a_masked_wrapper_result_reads_like_the_masked_direct_call",
+  "crates/ripr/tests/masked_wrapper_operand.rs::a_direct_call_reads_a_local_a_cast_and_a_rendered_value",
+  "crates/ripr/tests/masked_wrapper_operand.rs::every_forwarding_wrapper_shape_is_read_through",
+  "crates/ripr/tests/masked_wrapper_operand.rs::a_wrapper_in_another_package_reads_the_same",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/operand_change/tests.rs::an_expression_with_one_value_on_both_versions_hides_the_change",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/operand_change/tests.rs::an_expression_that_keeps_the_versions_apart_hides_nothing",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/operand_change/tests.rs::a_wrapper_call_runs_each_wrapper_body",
+]
+fixtures = [
+  "fixtures/wrapper_result_collapsed_by_asserted_method",
+  "fixtures/wrapper_result_kept_apart_by_asserted_method",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/wrapper_result_collapsed_by_asserted_method",
+  "fixtures/wrapper_result_kept_apart_by_asserted_method",
+]
