@@ -515,8 +515,9 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         }
         push_project_pytest_forms(&mut out, finding, root);
         if let Some(action) = rooted_pytest_action(finding, root) {
+            out.push_str(&format!("  Verify command (Bash): {action}\n"));
             out.push_str(&format!(
-                "  Verify command (Bash): {action} ({})\n",
+                "  Verify confidence: {}\n",
                 placement.verify_confidence
             ));
         } else if let Some(raw) = manual_python_raw(finding) {
@@ -1291,8 +1292,9 @@ fn render_finding_block(
         if finding.language == Some(LanguageId::Python) {
             push_project_pytest_forms(&mut out, finding, root);
             if let Some(action) = rooted_pytest_action(finding, root) {
+                out.push_str(&format!("  verify (Bash): {action}\n"));
                 out.push_str(&format!(
-                    "  verify (Bash): {action} ({})\n",
+                    "  verify confidence: {}\n",
                     placement.verify_confidence
                 ));
             } else if let Some(raw) = manual_python_raw(finding) {
@@ -1532,8 +1534,9 @@ fn push_python_repair_card(
     }
     push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
+        out.push_str(&format!("  verify (Bash): {action}\n"));
         out.push_str(&format!(
-            "  verify (Bash): {action} ({})\n",
+            "  verify confidence: {}\n",
             card.verify_command_confidence
         ));
     } else if let Some(raw) = manual_python_raw(finding) {

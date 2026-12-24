@@ -157,6 +157,7 @@ pub(crate) fn expand_suite_factories(
     }
     let remaining = MAX_EXPANSIONS.saturating_sub(call_lines.len());
     if remaining != 0 {
+        let mut helper_uses = std::collections::BTreeMap::<(u32, u32), usize>::new();
         for expansion in callback_wrapper::expansions(program, source).take(remaining) {
             expanded.push('\n');
             let start = expanded.matches('\n').count() + 1;
@@ -172,6 +173,13 @@ pub(crate) fn expand_suite_factories(
                     .into_iter()
                     .map(|span| span.start as usize..span.end as usize),
             );
+            if let Some((span, uses)) = expansion.shared_helper {
+                let read = helper_uses.entry((span.start, span.end)).or_default();
+                *read += 1;
+                if *read == uses {
+                    covered.push(span.start as usize..span.end as usize);
+                }
+            }
         }
     }
     (!call_lines.is_empty()).then_some(SuiteFactoryExpansion {

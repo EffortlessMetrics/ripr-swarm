@@ -16,12 +16,11 @@ Updated:
 ## Pending — python_constructor_raise_preceding_statement_no_credit (2)
 
 Reason:
-RIPR-SPEC-0028: #20225 the card and next step name the code that runs before the class build
+RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
 
-Command:
-`cargo xtask goldens bless python_constructor_raise_preceding_statement_no_credit --reason "..."`
+Operation:
+Scoped mechanical transformation of only the retired verify-confidence line; unrelated active wording migrations were not swept.
 
 Updated:
-- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
