@@ -1453,25 +1453,68 @@ fn sweep_reaches_a_descendant_twenty_levels_down() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn linux_descendant_running(pid: u32, stat: std::io::Result<Vec<u8>>) -> Result<bool, String> {
+    match stat {
+        Ok(stat) => {
+            let state = linux_stat_tail(&stat)
+                .map_err(|error| error.to_string())?
+                .split_whitespace()
+                .next()
+                .ok_or_else(|| format!("malformed /proc/{pid}/stat"))?;
+            Ok(!matches!(state, "Z" | "X"))
+        }
+        // A reap before open yields ENOENT, and a reap between open and
+        // read can yield ESRCH. Both mean this descendant is gone.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(format!("observe descendant {pid}: {error}")),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn descendant_observer_distinguishes_a_reaped_task_from_a_read_failure() -> Result<(), String> {
+    use rustix::io::Errno;
+    let failure = |errno: Errno| std::io::Error::from_raw_os_error(errno.raw_os_error());
+    let observe = |errno| linux_descendant_running(42, Err(failure(errno)));
+    assert_eq!(observe(Errno::SRCH), Ok(false));
+    assert_eq!(observe(Errno::NOENT), Ok(false));
+    assert_eq!(
+        linux_descendant_running(42, Err(std::io::ErrorKind::NotFound.into())),
+        Ok(false)
+    );
+    for errno in [Errno::ACCESS, Errno::PERM, Errno::IO, Errno::INTR] {
+        let message = refusal_diagnostic(observe(errno))?;
+        assert!(message.contains("descendant 42"), "{message}");
+        assert!(message.contains(&failure(errno).to_string()), "{message}");
+    }
+    assert!(linux_descendant_running(42, Ok(b"malformed".to_vec())).is_err());
+    assert!(linux_descendant_running(42, Ok(b"42 (sleep)".to_vec())).is_err());
+    for (state, live) in [
+        ("R", true),
+        ("S", true),
+        ("T", true),
+        ("Z", false),
+        ("X", false),
+    ] {
+        let stat = format!("42 (s)eep) {state} 1 42").into_bytes();
+        assert_eq!(linux_descendant_running(42, Ok(stat)), Ok(live));
+    }
+    Ok(())
+}
+
 /// Whether `pid` is still running. Gone and zombie both read `false`: an
 /// orphan terminated in a container may stay a zombie until init reaps it.
 #[cfg(unix)]
 fn descendant_running(pid: u32) -> Result<bool, String> {
     #[cfg(target_os = "linux")]
     {
-        match std::fs::read(format!("/proc/{pid}/stat")) {
-            Ok(stat) => {
-                let state = linux_stat_tail(&stat)
-                    .map_err(|error| error.to_string())?
-                    .split_whitespace()
-                    .next()
-                    .ok_or_else(|| format!("malformed /proc/{pid}/stat"))?
-                    .to_string();
-                Ok(state != "Z" && state != "X")
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(format!("observe descendant {pid}: {error}")),
-        }
+        linux_descendant_running(pid, std::fs::read(format!("/proc/{pid}/stat")))
     }
     #[cfg(not(target_os = "linux"))]
     {
