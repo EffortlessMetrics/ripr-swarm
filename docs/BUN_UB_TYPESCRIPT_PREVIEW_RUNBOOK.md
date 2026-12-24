@@ -19,7 +19,7 @@ tests, or create repair packets.
 In the Bun checkout:
 
 1. Add or inspect the repo-root `ripr.toml` Bun UB preview stanza.
-2. Run `ripr doctor --root .` and confirm the Bun UB profile is configured.
+2. Run `ripr doctor --verbose --root .` and confirm the Bun UB profile is configured.
 3. Run `ripr check --root . --base origin/main --mode draft --format human`
    for the current Rust/FFI change.
 4. If an agent or reviewer needs structured evidence, also write JSON with
@@ -94,7 +94,7 @@ Blob / ArrayBuffer bridge evidence remains preview/advisory.
 Check the config first:
 
 ```bash
-ripr doctor --root .
+ripr doctor --verbose --root .
 ```
 
 Expected signal:
@@ -105,7 +105,7 @@ Bun UB profile: configured (preview advisory only)
 
 If the profile is not configured, do not credit TypeScript evidence to a Rust
 seam as a configured Bun UB review result. Add or fix `ripr.toml` first, then
-rerun `ripr doctor`; do not replace missing configuration with a guessed Rust
+rerun `ripr doctor --verbose`; do not replace missing configuration with a guessed Rust
 test target.
 
 ## Run Diff-Scoped Evidence

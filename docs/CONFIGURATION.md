@@ -401,7 +401,7 @@ that needs the tuning.
 | `RIPR_REPO_SEAM_CACHE_LIMIT` | `20000` | Secondary maximum classified seam *count* per single entry or shard in the full repo seam cache. Encoded bytes are the primary bound (`RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES`). Raise this to allow more records per shard only when those records still fit the byte ceiling and the machine has enough disk and time budget. Must be a positive integer. Invalid values fail with a diagnostic naming the variable. |
 | `RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES` | `8388608` (8 MiB) | Encoded-byte ceiling for a classified-cache entry, shard, or manifest on read, and for an entry or shard on write (RIPR-SPEC-0222). The reader also limits reconstructed related-test references per entry or shard to the ceiling divided by the larger of 8 and the size of one `Arc` slot (1,048,576 at the default on 64-bit hosts); an over-limit unit is ignored and recomputed. This slot bound excludes the encoded buffer, decoded index vectors, and final multi-shard payload, and is not a process RSS guarantee. Record-count env vars are secondary write limits. A single record that cannot fit is skipped with `skipped_oversized_record_index_*` (`skipped_oversized_metadata_ceiling_*` when the metadata overflows); analysis output stays usable and one stderr line names the record, its encoded size and the value that fits. Must be a positive integer for writes; an invalid read value falls back to the default ceiling. |
 | `RIPR_MODULE_TREE_SCAN_CACHE_BYTES` | `33554432` (32 MiB) | Load ceiling for the single module-tree scan bundle (`scans.json`). A bundle above the ceiling is never allocated whole; the load degrades to a cold rebuild, so analysis output stays correct and only the warm-run benefit is lost. Raise this only for workspaces whose legitimate bundle exceeds 32 MiB. Must be a positive integer; an invalid value falls back to the default ceiling rather than failing the load. This is a load-path bound, not a process RSS guarantee. |
-| `RIPR_QUIET` | unset | Silences the stderr `ripr progress:` stream exactly like `--quiet` for `ripr check`, `explain`, `context`, `pilot`, `doctor`, `evidence-health` and the seam inventory of a `ripr repair` start (#11580, #15616), for every step `ripr reports ci-packet` runs, and the progress narration and `wrote <path>` lines of `ripr repair`, `ripr continue` and `ripr agent repair` (#11598). Unset, empty, `0` and `false` (any case) keep progress; any other value silences it. Stdout, exit codes, result lines and refusal/error prose are unchanged. Intended for agent harnesses that merge stderr into the model's view. |
+| `RIPR_QUIET` | unset | Silences the stderr `ripr progress:` stream exactly like `--quiet` for `ripr check`, `explain`, `context`, `pilot`, `doctor`, `evidence-health` and the seam inventory of a `ripr repair` start (#11580, #15616), for every step `ripr reports ci-packet` runs, for the analyses `ripr first-pr --run-chain` (or `start-here --run-chain`) runs, and the progress narration and `wrote <path>` lines of `ripr repair`, `ripr continue` and `ripr agent repair` (#11598). Unset, empty, `0` and `false` (any case) keep progress; any other value silences it. Stdout, exit codes, result lines and refusal/error prose are unchanged. Intended for agent harnesses that merge stderr into the model's view. |
 | `RIPR_COLOR` | `auto` | Styling choice for human output (ADR 0029): `auto` styles only when stdout is a terminal, `always` styles even when redirected, `never` never styles. Unknown values read as `auto`. `ripr check --color` wins over it; `ripr doctor` reads only the variable. `NO_COLOR` (any value) turns styling off under every choice. Machine formats are never styled. |
 | `RIPR_VERBOSE` | unset | Turns on the stderr diagnostics of the global `-v`/`--verbose` flag for every command, for harnesses that cannot edit argv (editor server, MCP host, Git hook, CI): analyzed languages, mode and diff scope, per-phase timings (`ripr: timing [worktree] analyzing took 412 ms`), and one `ripr: verdict` line per reported finding (at most 50) naming its class, stage states and the first stage that is not `yes` with its recorded reason. Unset, empty, `0` and `false` (any case) leave it off; any other value turns it on. It prints no notice of its own and is ignored on `ripr help --json` and on any `--version` query. Unlike the `-v` flag, which also widens `ripr doctor`, `ripr agent card`, `ripr agent status` and the file-cache fields of `ripr check --format json` and writes the `ripr pilot` timings file, the variable never changes stdout, JSON or exit codes. See [Troubleshooting](TROUBLESHOOTING.md#attach-a-verbose-log) for attaching the log to a bug report. |
 | `RIPR_PROGRESS` | unset | Keeps the stderr `ripr progress:` stream when a machine format (`--json`, `--format json`, `sarif`, `badge-*`, `agent` and the other document formats; `ripr context`; `ripr pilot --format json`; `ripr repair --json`) is selected and stderr is not a terminal, where progress is off by default (#11598). Unset, empty, `0` and `false` leave that default; any other value restores the stream. `--quiet` and `RIPR_QUIET` win over it. A terminal keeps progress, redrawn in place; with `TERM=dumb` or under CI (`CI` or `TF_BUILD` set to anything but empty, `0` or `false`) a terminal is treated like a pipe, so a CI pseudo-terminal gets plain lines instead of one line of repeated redraws. A human format on a non-terminal stderr holds it for the first 2s (a run that finishes sooner prints nothing); `RIPR_PROGRESS=1` makes those lines immediate. |
@@ -1075,35 +1075,43 @@ in the badge counts.
 
 A changed function or method that already carries cargo-mutants'
 `#[mutants::skip]` (or `#[cfg_attr(<predicate>, mutants::skip)]`) needs no
-entry here: `ripr check` reads the attribute as an owner opt-out, withholds
-that owner's findings and names the reason `owner_mutants_skip` (#13819; see
-[Output schema](OUTPUT_SCHEMA.md); the badge formats lower their count without
-naming the reason). As in cargo-mutants, the attribute also counts on a scope
-that encloses the changed owner (#13910): an `impl` or `trait` block, an inline `mod name { .. }` at any
+entry here: `ripr check` reads the attribute as an owner opt-out and withholds
+that owner's findings (#13819; see [Output schema](OUTPUT_SCHEMA.md)). As in
+cargo-mutants, the attribute also counts on a scope that encloses the changed
+owner (#13910): an `impl` or `trait` block, an inline `mod name { .. }` at any
 depth, or the whole file through an inner `#![mutants::skip]`; JSON names the
 scope in `findings[].withheld_scope`. A `#[mutants::skip] mod name;`
 declaration is not followed into the module's own file; put
 `#![mutants::skip]` at the top of that file instead.
 
-How far the opt-out reaches depends on the surface:
+Not every surface honors the opt-out:
 
-- These `ripr check` formats leave the owner's findings out: `human`,
-  `human-full`, `github`, `sarif`, `sarif-compact`, `agent`, `missed-txt`,
-  `badge-json`, `badge-shields`, `badge-plus-json` and `badge-plus-shields`.
-- `json`, `json-compact`, `json-terse` and `check-findings-json` still list each
-  finding, marked with `withheld_by`, and leave it out of the class counts.
-- These repo formats leave the owner's seams out: `repo-exposure-json`,
-  `repo-exposure-summary-json`, `repo-exposure-md`, `repo-seams-json`,
-  `repo-seams-md`, `repo-badge-json`, `repo-badge-shields`,
-  `repo-badge-plus-json` and `repo-badge-plus-shields`. The exposure and seam
-  reports say how many were withheld; the badges do not.
-- LSP finding diagnostics and the MCP `ripr_list_gaps` tool leave the findings
-  out. `ripr explain` still shows one, and states the withholding on its first
-  line.
-- These do not honor the attribute and can still point you at the owner:
-  `repo-sarif`, `repo-sarif-compact`, `agent-seam-packets-json`, LSP seam
-  diagnostics (`full` profile), `ripr context`, `ripr pilot`, `ripr repair`,
-  `ripr review-comments`, `ripr agent brief` and `ripr evidence-health`.
+- **Left out, with the reason named:** the `ripr check` formats `human`,
+  `human-full`, `github`, `missed-txt`, `repo-exposure-json`,
+  `repo-exposure-summary-json`, `repo-exposure-md`, `repo-seams-json` and
+  `repo-seams-md`; and the MCP gap tools (`ripr_list_gaps` omits the finding,
+  and `ripr_get_gap`, `ripr_get_repair_card` and `ripr_prepare_repair` refuse
+  it as `owner_opt_out`).
+- **Still shown, marked with the reason:** `json`, `json-compact`, `json-terse`
+  and `check-findings-json` set `withheld_by` on the finding and leave it out of
+  the class counts. `ripr explain` states the withholding (on its first line, or
+  in the `stop=` line with `--format agent`). `ripr context` puts
+  `owner_mutants_skip` in `stop_reasons` and leaves `recommended_next_step`
+  empty.
+- **Left out silently or by count only:** `sarif` and `sarif-compact` (a
+  `withheld_by_owner_opt_out` count), `agent` (names the reason only when every
+  finding is withheld), the `badge-*` and `repo-badge-*` formats (a lower
+  count), and LSP finding diagnostics (the `ripr.collectWorkspaceStatus`
+  command reports the count and reason).
+- **Still reported, so you can be asked to test the owner:** the `ripr check`
+  formats `repo-sarif`, `repo-sarif-compact` and `agent-seam-packets-json`;
+  `ripr diff`, `pilot`, `repair`, `review-comments` (and `annotations` over its
+  output), `gate check` (which can block on it), `pr-evidence`, `rerun`,
+  `reports ci-packet`, `first-pr --run-chain` and `evidence-health`;
+  `ripr agent repair`, `start`, `brief`, `packet`, `card` and `stub`; and LSP
+  seam diagnostics and their hover (`full` profile). Reports built from these
+  outputs can repeat the owner: for example, `repo-badge-*` with a
+  `--gap-ledger` built from `ripr pilot` artifacts still counts it.
 
 There is no setting to turn the opt-out off; remove the attribute to see the
 findings again.
@@ -1715,10 +1723,12 @@ otherwise the Perl language run is reported as unavailable while other enabled
 languages continue. The accepted managed producer values are
 `perl-ripr-facts`, `perllsp`, and `perl-lsp`.
 
-Setting `producer` runs the exporter on `ripr check`, `ripr explain` and
-`ripr context` diff runs even when `languages.enabled` does not list `perl`. If
-the exporter is missing or fails, the run is then
-`partial_with_limitations`. Remove `producer` unless you want Perl analysis.
+Setting `producer` runs the exporter even when `languages.enabled` does not
+list `perl`: on `ripr check`, `explain`, `context` and `diff` diff runs, on
+`ripr repair`, `continue` and `agent card`, and on analysis refreshes of the
+language server and the MCP server. If the exporter is missing or fails, a
+`check` run is then `partial_with_limitations`. Remove `producer` unless you
+want Perl analysis.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
@@ -1755,7 +1765,8 @@ enabled = ["rust", "typescript", "python"]
 The Bun UB profile is an opt-in advisory profile for Bun stable-byte review.
 It records where TypeScript-family integration tests and Bun bridge hints live,
 for operators running the calibrated Blob / ArrayBuffer cross-language preview.
-Only `ripr doctor` reads it today: analysis does not consult these values, and
+Only `ripr doctor` reads it today, and reports it with `--verbose` or `--json`
+(plain `ripr doctor` does not): analysis does not consult these values, and
 the Bun bridge preview uses its own built-in test paths and bridge profile.
 
 ```toml
@@ -1772,13 +1783,13 @@ bridge_hints = "ripr.bun.bridge.toml"
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `test_roots` | non-empty array of repo-relative glob strings | none; required when the profile is present | Records the TypeScript-family Bun integration test globs; `ripr doctor` reports them. Analysis does not read this list. JavaScript test files are covered by the `typescript` adapter. |
-| `bridge_hints` | repo-relative path | none; required when the profile is present | Records the opt-in Bun TS-to-Rust bridge-hint file path; `ripr doctor` reports it. Analysis does not load this file. |
+| `test_roots` | non-empty array of repo-relative glob strings | none; required when the profile is present | Records the TypeScript-family Bun integration test globs; `ripr doctor --verbose` reports them. Analysis does not read this list. JavaScript test files are covered by the `typescript` adapter. |
+| `bridge_hints` | repo-relative path | none; required when the profile is present | Records the opt-in Bun TS-to-Rust bridge-hint file path; `ripr doctor --verbose` reports it. Analysis does not load this file. |
 
 This profile is read-only configuration. It does not enable TypeScript by
 itself, run `tsc`, start `tsserver`, execute Bun/Jest/Vitest, generate tests,
 edit source, contribute to gates, badges, baselines, or RIPR Zero, or promote
-TypeScript/JavaScript out of preview. `ripr doctor` reports whether the profile
+TypeScript/JavaScript out of preview. `ripr doctor --verbose` reports whether the profile
 is configured and repeats that authority boundary.
 
 See [Language adapter preview workflow](LANGUAGE_ADAPTER_PREVIEW.md) for how to
