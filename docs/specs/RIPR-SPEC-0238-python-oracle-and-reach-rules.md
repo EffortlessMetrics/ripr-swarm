@@ -352,7 +352,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    non-discriminating patterns; this reading applies only when the raised
    class is `BaseException` itself or another builtin exception other than
    `KeyError` that neither the owner module nor the owner's own scope binds,
-   so `str()` of the exception is its one message argument, and only when no
+   or a class the owner module binds exactly once, at top level, with no
+   decorator or keyword, one base and a body of only `pass`, `...` or a
+   docstring, whose base is such a builtin or another such class
+   (`class ParseError(ValueError): pass`, #17973), in a module that assigns
+   no dunder attribute, so `str()` of the exception is its one message argument, and only when no
    `try` or `with` block of the owner encloses the changed raise, which could
    re-raise its message wrapped in text the pattern matches, and the raise is
    not inside a nested `def` or `class` of the owner, which such a block could
@@ -2900,6 +2904,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     so withdrawing credit for every edit would mark a discriminating test
     weak. Reading which indices or digits an edit touches is left open on
     #17968.
+    `list(...)`, `tuple(...)`, `sorted(...)`, `set(...)` and `frozenset(...)`
+    directly over the owner's result are coarse when the edit changes only
+    the container type of the whole returned value (#17642): it adds, removes
+    or swaps one `list(...)` or `tuple(...)` around that value, or turns a
+    `[...]` display with a top-level comma into a `(...)` display or back.
+    The wrapper discards that type, so `assert list(tail(2, xs)) == [2, 1]`
+    passes on `seq[-n:]` and `tuple(seq[-n:])` alike. Adding `set`,
+    `frozenset` or `sorted` in the edit is not type-only (they dedupe or
+    reorder). A conversion of part of the value (`list(x) + [1]`), of a local
+    or of a yielded element is not read, since code around it or the
+    assertion can still see the type. Any other edit keeps the wrappers
+    transparent.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner

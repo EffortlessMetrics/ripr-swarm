@@ -55,7 +55,8 @@ Repair placement
   suggested file: tests/test_pricing.py
   suggested test: test_discount
   pytest node: tests/test_pricing.py::test_discount
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_dynamic_namespace_reload/input && python -m pytest tests/test_pricing.py::test_discount) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_dynamic_namespace_reload/input && python -m pytest tests/test_pricing.py::test_discount)
+  verify confidence: high
 
 Next step
   Inspect the related test inputs to `discounted_total` and run the focused test to check whether it distinguishes this boundary change

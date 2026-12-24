@@ -1588,10 +1588,10 @@ Candidates come from the first non-empty tier:
    destructuring-assignment target, `Reflect.set`/`Reflect.deleteProperty`/
    `Reflect.defineProperty`/`Object.defineProperty`/`Object.assign` first
    argument, or a navigated call result (`X.get(k).p = 1`) of the name
-   anywhere in the module leaves no edge. Module-wide, every mention of the
+   anywhere in the module leaves no value-read edge. Module-wide, every mention of the
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
-   also leave no edge, and an `export const` value is never followed because
+   also leave no value-read edge, and an `export const` value is never followed because
    another module may mutate it, except an `export const` whose initializer is
    a primitive literal (string, number, bigint, boolean, `null`, or a template
    without interpolation), which holds no state to mutate and cannot be
@@ -1599,6 +1599,18 @@ Candidates come from the first non-empty tier:
    under the same module-wide scan, so any later write of it, including a
    second `var` declaration, leaves no edge (#17783). A tagged template
    (``tag`${X}` ``), `X += s`, `X++` and a bare `return X` are not reads.
+   An exported, non-call-built `const` that is not followed is a closure
+   target at most (#18431). So is a module-private, non-call-built value that
+   a same-module node references in a form this read-only list refuses
+   (#18675): an alias such as `const s = opts ?? DEFAULT`, a default
+   parameter, a cast (`(X as T).includes(c)`), a passed-along or returned
+   value, or a reader of a value the module mutates. Its readers reach it as
+   closure entries only, so the change reads `static_unknown` with their
+   tests related, never `exposed` or `weakly_exposed`. A name the module
+   also exports another way (an exported primitive above, an export list or
+   `export default`), a module that runs dynamic code, and a bare rebinding of the name anywhere in the module add no such
+   entry, and a value read this way by more than the per-owner closure-entry
+   cap may still read `no_static_path`.
    Limits: any other exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
@@ -1608,7 +1620,7 @@ Candidates come from the first non-empty tier:
    while plain member reads of `X` keep their edge. The resulting relation
    is advisory (`static_unknown` or non-actionable `weakly_exposed`), so this
    limit can hide a gap but cannot produce a repair start. Fail-closed misses
-   (no edge): a computed-key write `o[X] = v` elsewhere in the module, a
+   (no value-read edge; a closure entry since #18675): a computed-key write `o[X] = v` elsewhere in the module, a
    chained call result (`X.map(f).join(...)`, `X.filter(g).length`),
    optional-chained call results and a template interpolation that is more
    than the bare name and not a `+` operand (`${f(X)}`, `${X.length}` is a
@@ -1899,11 +1911,10 @@ Candidates come from the first non-empty tier:
    constant passed or referenced as a value (`parse(input, Grammar)`), the
    callbacks of such a constant (`const Rule = match(re, (s) => upper(s))`)
    and the combinator that built it (`match`). An unshadowed reference to a
-   private module `const` initialized by binary `*`, `/`, `%`, `**` or `-` is
-   eligible for the same indirect reach (#11137). Those operators yield a
-   number or bigint when they complete. This rule excludes addition, which
-   can also concatenate strings, and makes no claim about the result of
-   evaluating the initializer. A name the referencing code
+   private module value, computed constants such as `const y = d * 365`
+   included (#11137), is
+   eligible for the same indirect reach (#18675; see the read-only rule
+   above for its limits). A name the referencing code
    binds anywhere (parameter, local, inner function, nested callback
    parameter, catch binding), a name the module ever assigns or updates, and
    a reference in a type position add no edge. An owner reached from an
@@ -3341,21 +3352,32 @@ the rule fails closed. It only withdraws credit; it never adds any.
 `static_limit_for_change` picks at most one limit, in order:
 `dynamic_dispatch`, `metaprogramming`, `decorator_indirection`,
 `mocked_module`, then `missing_import_graph`. `mocked_module` reads the
-mocks of every related test the mock collector selects
+file-local mocks of every related test the mock collector selects
 (`mock_paths_from_candidates`), including heuristic-only links. The limit
 is appended to `missing` after the class is chosen.
 
 A module mock is file-scoped (#17532): `vi.mock(...)` / `jest.mock(...)`
 replaces a module only for the tests of the file that declares it, and a
 runner setup file's mock reaches every test the config governs (it is
-copied into each governed test's `mocks_in_file`). So an `exposed` finding
-under `mocked_module` is read twice more: once with only the related tests
-whose file mocks nothing, and once with every related test and no mock
-paths. When both read `exposed`, the second reading is the finding, with a
+copied into each governed test's `mocks_in_file`). An inherited mock
+affects the routes that load the mocked module and rule 8 for a changed
+callee. It limits an owner (`add_inherited_owner_mocks`) only when it names the
+owner's own module, when its specifier cannot be read, when the owner's file
+imports the mocked module (statically or by a literal `import(..)` or
+`require(..)`), or when it names a workspace module that the owner module's
+import closure reaches or may reach, through a barrel for example. The
+substituted value can then reach the assertion from an unchanged line. Its
+presence alone does not limit an unrelated owner (#18083). One gap is
+accepted: a mocked package that only another module imports is not named,
+because a shared package sits below most of an app's modules.
+An `exposed` finding under `mocked_module` is read twice more, once with only
+the related tests whose file declares no mocks and inherits none that limits
+the owner, and once with every related test and no mock paths. Both readings retain setup substitutions.
+When both read `exposed`, the second reading is the finding, with a
 `typescript_mock_scope:` evidence line naming the deciding unmocked files
 and the mocked ones; otherwise the finding and its limit stand. The
-unmocked tests run every module for real, so a mock in another file cannot
-affect their exposure. The rule only lifts a limit from a finding that is
+deciding tests run independently of the other file's local mocks.
+The rule only lifts a limit from a finding that is
 already `exposed`: a weak or unknown finding keeps it, because a mocked
 file's test may discriminate in a way static evidence does not see, and
 rule 8 reclassifies to `static_unknown` before this reading. An imported
@@ -4915,12 +4937,21 @@ keys); do not take the next number.
 
 - #13592 (module-level `const` reached through a reader): `tests/module_value_read_tests.rs`
   pins the read-only allowlist, the shadowed, aliased, passed-along, `let`/`var`,
-  assigned and module-mutated refusals, the unused and uncalled-reader controls
-  (`no_static_path`), and the called-reader `static_unknown` reading.
+  assigned and module-mutated refusals of a value-read edge, the unused and
+  uncalled-reader controls (`no_static_path`), and the called-reader
+  `static_unknown` reading. Since #18675 the aliased, passed-along, assigned
+  and module-mutated readers are closure entries, while shadowed, unused,
+  comment and member mentions still add no entry.
+- #18675 (module-private `const` read through an alias): `tests/private_value_alias_tests.rs`
+  pins the scule-shaped `opts ?? DEFAULT` reader, a default parameter and a
+  cast as closure entries reading `static_unknown` (exact or weak oracle), and
+  the uncalled-reader, unexported-reader, shadowing-parameter, export-list,
+  dynamic-code and same-name rebinding controls.
 - #18431 (exported value read by a same-module function): `tests/module_value_export_reader_tests.rs`
   pins the body, default-parameter and destructured-option readers as closure
-  entries, the called-reader `static_unknown` reading, the uncalled-reader and
-  unexported-alias `no_static_path` controls, and the shadowing, member,
+  entries, the called-reader `static_unknown` reading, the uncalled-reader
+  `no_static_path` control (an unexported alias is a closure entry since
+  #18675), and the shadowing, member,
   `export { X }`, type-only, string/comment and same-name rebinding refusals.
   Fixture `typescript_module_value_unused` reads `static_unknown` through
   its called reader.
@@ -4928,9 +4959,10 @@ keys); do not take the next number.
 - #12950 (module string constant read through `${X}` or `+`):
   `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive
   `weakly_exposed` reading for the template and concatenation shapes, the
-  full-value assertions (never unreached), and the `no_static_path` controls
-  for an uncalled private reader, a tagged template, a compound assignment and
-  an exported object or `let`.
+  full-value assertions (never unreached), the `no_static_path` controls for
+  an uncalled private reader and a compound assignment, and the
+  `static_unknown` controls for a tagged template (#18675) and an exported
+  object or `let` (#18431).
 
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the
@@ -6143,8 +6175,13 @@ keys); do not take the next number.
   (`static_limit_for_change`, `imported_symbol_call`,
   `named_limitation_for_static_limit`).
 - `crates/ripr/src/analysis/language/typescript/oracle.rs`:
-  `mock_paths_from_candidates`, unchanged for the advisory limit; rule 8
-  reads mock paths per test file.
+  `mock_paths_from_candidates` projects file-local mock registrations;
+  `offpath_mocks.rs` adds the inherited ones that bear on the owner. Rule 8
+  also reads mocks from the governing runner setup. An inherited module
+  matches the changed-line callee by import identity, including resolved
+  aliases; an external package and a relative file with the same basename
+  are distinct. A weak finding retains its verdict and names the substitution
+  when every reached test uses it (#18083).
 - #8569: `crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs`
   reads the enclosing conditions and evaluates literal call inputs;
   `ts_unentered_guard` in `classifier.rs` applies it as a post-ladder rule in
