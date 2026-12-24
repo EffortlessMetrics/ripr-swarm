@@ -68,7 +68,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_fees.py
   suggested test: test_suppress_fee
   pytest node: tests/test_fees.py::test_suppress_fee
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_suppress_fee) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_suppress_fee)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -136,7 +137,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_fees.py
   suggested test: test_raises_fee
   pytest node: tests/test_fees.py::test_raises_fee
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_raises_fee) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_raises_fee)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -204,7 +206,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_fees.py
   suggested test: test_dead_fee
   pytest node: tests/test_fees.py::test_dead_fee
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_dead_fee) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_dead_fee)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

@@ -997,6 +997,114 @@ fn an_other_name_path_decoy_does_not_hide_the_own_parent() -> Result<(), String>
     assert_not_exposed("other-name path decoy", &classes)
 }
 
+/// #20074: the inline parent lives in a binary crate root
+/// (`src/bin/tool.rs`). Rust resolves its inline modules from `src/bin/`,
+/// not from a `tool/` stem directory, so the mounted test file is
+/// `src/bin/outer/tests.rs` and its `super::*` names `outer` there.
+fn bin_inline_parent_classes(
+    import: &str,
+    expected: u32,
+    decoy: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let import_line = format!("    {import}");
+    let tool_lines = [
+        "pub mod outer {",
+        import_line.as_str(),
+        "    pub enum Kind {",
+        "        Alpha,",
+        "        Beta,",
+        "    }",
+        "    pub fn pick(k: Kind) -> u32 {",
+        "        match k {",
+        "            Kind::Alpha => 1,",
+        "            Kind::Beta => 7,",
+        "        }",
+        "    }",
+        "    #[cfg(test)]",
+        "    mod tests;",
+        "}",
+        "pub mod consts;",
+        "fn main() {}",
+    ];
+    let tool_refs: Vec<&str> = tool_lines.to_vec();
+    let tool = tool_refs.join("\n") + "\n";
+    let at = tool_refs
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = tool_refs.len();
+    let mut diff = format!(
+        "diff --git a/src/bin/tool.rs b/src/bin/tool.rs\n--- a/src/bin/tool.rs\n+++ b/src/bin/tool.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in tool_refs.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use crate::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    let mut extra: Vec<(&str, &str)> = vec![
+        ("src/bin/tool.rs", &tool),
+        ("src/bin/consts.rs", consts),
+        ("src/bin/outer/tests.rs", &tests),
+    ];
+    if let Some(decoy_source) = decoy {
+        extra.push(("src/bin/other.rs", decoy_source));
+    }
+    changed_arm_classes_with("pub fn unused() {}\n", &diff, at as u64 + 1, "", &extra)
+}
+
+#[test]
+fn a_constant_imported_by_a_bin_root_inline_parent_is_not_read_as_the_variant() -> Result<(), String>
+{
+    assert_not_exposed(
+        "bin root inline parent",
+        &bin_inline_parent_classes("use crate::consts::Beta;", 1, None)?,
+    )
+}
+
+#[test]
+fn a_variant_imported_by_a_bin_root_inline_parent_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "bin root inline parent variant",
+        &bin_inline_parent_classes("use self::Kind::*;", 7, None)?,
+    )
+}
+
+/// Two binary roots in the same `src/bin/` directory declare the same inline
+/// layout, so the search cannot tell which root's `outer` the shared test
+/// file names. As for `lib.rs` and `main.rs`, differing parent scopes do not
+/// credit the bare input as the variant, and agreeing ones keep the reading.
+#[test]
+fn a_second_bin_root_with_the_same_inline_layout_follows_the_duplicate_rule() -> Result<(), String>
+{
+    let other_root = |import: &str| {
+        format!(
+            "pub mod outer {{\n    {import}\n    pub enum Kind {{\n        Alpha,\n        Beta,\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\npub mod consts;\nfn main() {{}}\n"
+        )
+    };
+    assert_not_exposed(
+        "second bin root, differing parent scopes",
+        &bin_inline_parent_classes(
+            "use self::Kind::*;",
+            7,
+            Some(&other_root("use crate::consts::Beta;")),
+        )?,
+    )?;
+    assert_exposed(
+        "second bin root, agreeing parent scopes",
+        &bin_inline_parent_classes(
+            "use self::Kind::*;",
+            7,
+            Some(&other_root("use self::Kind::*;")),
+        )?,
+    )
+}
+
 /// #19659 review: importing the library root itself (`use ::core;`) does not
 /// rebind it, so a glob rooted there stays exempt.
 #[test]
