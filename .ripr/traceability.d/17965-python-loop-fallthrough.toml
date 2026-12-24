@@ -1,0 +1,17 @@
+# RIPR-SPEC-0260: the fall-through `return` of a search loop no observed input reaches (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/loop_entry.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_fallthrough_no_observed_input_reaches_does_not_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_fallthrough_an_observed_input_reaches_keeps_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_for_else_no_observed_input_reaches_does_not_credit",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_plain_iteration_and_reversed_comparison_read_the_same",
+  "crates/ripr/src/analysis/language/python/loop_entry_tests.rs::a_loop_the_reader_cannot_read_keeps_credit",
+]
+fixtures = [
+  "fixtures/python_loop_fallthrough_unentered_weakly_exposed",
+  "fixtures/python_loop_fallthrough_entered_control",
+]

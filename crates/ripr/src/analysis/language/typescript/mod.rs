@@ -63,6 +63,7 @@ mod admission_tests;
 mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
+mod argument_boundary;
 mod assert_strict_equality;
 #[cfg(test)]
 mod assert_strict_equality_tests;
@@ -137,11 +138,14 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+#[cfg(test)]
+mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
 mod exported_class_members;
@@ -258,6 +262,7 @@ mod conditional_assertion_tests;
 mod loop_count_credit;
 mod loop_count_guard;
 mod loop_rows;
+mod loop_scale_guard;
 mod module_siblings;
 mod parse;
 mod paths;
@@ -273,6 +278,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_closure_count;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
@@ -374,6 +380,7 @@ pub(crate) use class_entries::*;
 pub(crate) use classifier::*;
 pub(crate) use close_to_guard::*;
 pub(crate) use collapsed_ternary_guard::*;
+pub(crate) use collection_member_hint::*;
 pub(crate) use committed_snapshot::*;
 pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
@@ -824,6 +831,11 @@ impl TypeScriptAdapter {
             excluded_file_patterns,
             &changed_sources,
         );
+        let workspace_walk_complete = ts_workspace_walk_is_complete(
+            workspace_scan.truncated,
+            workspace_scan.skipped_links,
+            workspace_scan.unlisted_entries,
+        );
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
             // #11767: a cut-short walk may never reach a file the diff itself
@@ -924,6 +936,10 @@ impl TypeScriptAdapter {
             skipped_files += 1;
             read_failures.push(TypeScriptReadFailure { file, error });
         }
+        // #18940: a member can be said to be spelled nowhere only when
+        // the walk reached every source and every source was read.
+        let workspace_read_complete =
+            workspace_walk_complete && read_limits.is_empty() && read_failures.is_empty();
         // Build tsconfig.json alias map unless explicitly opted out (RIPR-SPEC-0099).
         // fail-closed: None when the flag is explicitly set false, when tsconfig is absent, when extends/
         // references are present, or when any other parse/resolution failure occurs.
@@ -1770,6 +1786,14 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #18988 evaluates one owner before and after its guard changes.
+            // Other owners may change independently, but no insertion,
+            // deletion or ambiguous pairing may move the owner's lines.
+            let replacements_only = counterparts.len() == changed.added_lines.len()
+                && counterparts.len() == changed.removed_lines.len()
+                && counterparts
+                    .iter()
+                    .all(|(&line, removed)| line == removed.line);
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
@@ -1939,6 +1963,13 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.single_owner_replacement = replacements_only
+                                && owner.start_line <= owner.end_line
+                                && counterparts
+                                    .range(owner.start_line..=owner.end_line)
+                                    .take(2)
+                                    .count()
+                                    == 1;
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,
@@ -1947,6 +1978,8 @@ impl TypeScriptAdapter {
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
+                            context.collection_member_scan.workspace_read_complete =
+                                workspace_read_complete;
                             context
                         });
                         classify_resolved_owner(
@@ -2050,6 +2083,15 @@ impl TypeScriptAdapter {
                         }),
                         None => None,
                     };
+                    // #17346: ripr cannot confirm that a bare `node --test`
+                    // loads a `.tsx`/`.jsx` file, so no command is printed;
+                    // say why instead of leaving the gap unexplained.
+                    let extension_blocked = inferred_cmd.is_none()
+                        && verify_discovery.is_some_and(|discovery| {
+                            best_test.as_ref().is_some_and(|(file, _)| {
+                                package::node_test_extension_blocks_verify(discovery, file)
+                            })
+                        });
                     if let Some(cmd) = inferred_cmd {
                         finding
                             .evidence
@@ -2069,6 +2111,26 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
+                    } else if extension_blocked {
+                        finding.evidence.push(format!(
+                            "typescript_package_limitation: {}",
+                            package::NODE_TEST_EXTENSION_UNLOADABLE
+                        ));
+                        // Name the one missing field the user can act on in
+                        // place of the generic packet-contract reason.
+                        const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
+                        let reason = format!(
+                            "why_not_actionable: no verify command is printed for `{}`: a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check",
+                            best_test
+                                .as_ref()
+                                .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_default()
+                        );
+                        for ev in &mut finding.evidence {
+                            if ev == GENERIC {
+                                ev.clone_from(&reason);
+                            }
+                        }
                     } else if let Some(discovery) = verify_discovery.or(test_package.as_ref())
                         && discovery.framework_hint.is_none()
                         && discovery.runner_hint.is_none()
@@ -2166,6 +2228,8 @@ impl TypeScriptAdapter {
                         context
                             .removed_throw_candidates
                             .clone_from(&removed_throw_candidates);
+                        context.collection_member_scan.workspace_read_complete =
+                            workspace_read_complete;
                         context
                     });
                     classify_resolved_owner(
