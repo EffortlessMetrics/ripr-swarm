@@ -12933,9 +12933,8 @@ with the regular RIPR artifact packet. When `gate-decision.json` and
 `RIPR_GATE_BASELINE` are available, generated CI also runs
 `ripr baseline diff` as a non-blocking movement report and uploads
 `baseline-debt-delta.{json,md}` with the same artifact packet. The job summary
-renders an at-a-glance projection of mode, status, decision counts, labels,
-waiver, baseline, calibration, blocking reason, debt movement counts, and
-artifact paths before appending the full Markdown decision report.
+shows the gate mode and status, plus the first blocking reason when blocked; the
+full Markdown decision report is in the `ripr-reports` artifact.
 `visible-only` remains advisory; blocking modes are opt-in.
 
 The CLI also prints a stderr warning when a completed `ripr gate evaluate`
@@ -14358,7 +14357,7 @@ Command:
 ripr policy history \
   --current target/ripr/reports/policy-operations.json \
   --history .ripr/policy-history.jsonl \
-  --commit HEAD \
+  --commit "$(git rev-parse HEAD)" \
   --pr-number 123 \
   --out target/ripr/reports/policy-history.json \
   --out-md target/ripr/reports/policy-history.md \

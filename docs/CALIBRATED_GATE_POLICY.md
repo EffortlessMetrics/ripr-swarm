@@ -85,6 +85,10 @@ The gate mode is the policy boundary:
 | `baseline-check` | yes, for new baseline misses | You have an explicit baseline and want to avoid failing on old known gaps. |
 | `calibrated-gate` | yes, narrowly | You have baseline and calibration inputs and want only new, high-confidence, policy-eligible gaps to block. |
 
+`calibrated-gate` also blocks, with no calibration input, when a changed file
+could not be parsed or is missing from the working tree
+([exit codes](EXIT_CODES.md)).
+
 Every mode writes the same JSON and Markdown surfaces. Blocking modes return a
 non-zero exit only after writing `target/ripr/reports/gate-decision.json` and
 `target/ripr/reports/gate-decision.md`.

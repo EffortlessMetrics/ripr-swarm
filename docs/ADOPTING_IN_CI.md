@@ -234,20 +234,27 @@ the workflow: the gate names the fields it could not fill and stays advisory
 rather than block on a repair it cannot describe. `repair_target` is a strong
 related test or a production caller to work from, or, when the related tests
 are only weak, such as `assert!(f(1) > 0)`, a new test location that ripr
-proposes (`kind: proposed`). Weak tests of that kind therefore do not keep a
-gap advisory. For that example's boundary change:
+proposes (`kind: proposed`). In Rust, weak tests of that kind therefore do not
+keep a gap advisory. For that example's boundary change:
 
-| Mode | Result for the new gap |
+| Mode | Result for the new Rust gap |
 | --- | --- |
 | `visible-only` | `advisory`; never blocks on findings |
 | `acknowledgeable` | `blocked`, unless the pull request carries the waiver label |
 | `baseline-check` | `blocked`, unless the baseline already holds the gap |
-| `calibrated-gate` | `advisory` without calibration input; it blocks only a new gap that supplied calibration supports |
+| `calibrated-gate` (needs a baseline) | `advisory` without calibration input; a new gap blocks only when supplied calibration supports it |
 
-Two cases stayed out of the blocking set in enforcing modes: no test reaching the
-changed function at all (`advisory`, `missing repair_target`, because ripr does
-not propose a target for a first test), and a test that only calls it and asserts
-nothing (`suppressed`, `static_limitation`). Open `gate-decision.md` for the
+`calibrated-gate` also blocks, with no calibration input, when a changed file
+could not be parsed or is missing from the working tree
+([exit codes](EXIT_CODES.md)). The same boundary change in Python and in
+TypeScript (preview analysis) was reported by `ripr check` but gave the gate
+nothing to evaluate: `advisory` in `visible-only` and `pass` in the other three
+modes.
+
+Two Rust cases stayed out of the blocking set in enforcing modes: no test
+reaching the changed function at all (`advisory`, `missing repair_target`,
+because ripr does not propose a target for a first test), and a test that only
+calls it and asserts nothing (`suppressed`, `static_limitation`). Open `gate-decision.md` for the
 exact reason on each candidate. The same applies when a test changed in the pull
 request next to the gap: that candidate stays advisory with the reason stated.
 

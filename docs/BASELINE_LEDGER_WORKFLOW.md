@@ -265,8 +265,14 @@ without blocking, then `ripr baseline create --from
 target/ripr/reports/gate-decision.json`, commit the result, and pass it with
 `--baseline` (`RIPR_GATE_BASELINE`). Likewise, a `--gap-ledger` input that is
 not a gap decision ledger is a `config_error`. A repo-exposure or `ripr check`
-report is reported as an unsupported `schema_version`; build the ledger with
-`ripr reports gap-ledger --check-output`, or pass `--pr-guidance` instead.
+report is reported as an unsupported `schema_version`. Gate a pull request with
+`--pr-guidance target/ripr/review/comments.json` (from `ripr review-comments`)
+instead. On a one-line boundary change with a weak test, converting a report
+with `ripr reports gap-ledger` gave the gate nothing to block, and it passed: a
+Rust check report produced no records, a Rust repo-exposure report produced a
+repository-scoped record, and the Python and TypeScript check reports produced
+records that were not gate candidates. The Python and TypeScript findings did
+not gate through `--pr-guidance` either.
 
 Use `baseline-check` only after reviewers understand the job summary and can
 find the repair path: missing discriminator, suggested test shape, related test
