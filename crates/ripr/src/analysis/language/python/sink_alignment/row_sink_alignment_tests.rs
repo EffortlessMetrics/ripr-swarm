@@ -82,6 +82,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         direct_parametrized: Vec::new(),
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
+        module_classes: Default::default(),
         collected_from: None,
         constant_rebinding: Default::default(),
         taken_exit: None,

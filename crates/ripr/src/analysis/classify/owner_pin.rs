@@ -43,6 +43,7 @@
 
 mod beside_owner_type;
 mod call_term_fold;
+mod loop_range_bound;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
@@ -58,12 +59,14 @@ pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
+mod refusal_memo;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
+mod type_name_counts;
 mod unseen_member;
 mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
@@ -661,6 +664,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// RIPR-SPEC-0225 decision 9: [`field_builtin_integer`] answers per
     /// [`FieldIntegerKey`]; the index is immutable, so none goes stale.
     field_integer_memo: SyncMemo<BTreeMap<FieldIntegerKey, Option<&'static str>>>,
+    /// #19968: per assertion of an indexed test, the shared admission's
+    /// answer. It depends on no probe, so every probe reads one answer.
+    refusals: refusal_memo::RefusalMemo,
     withheld: WithheldMacroBindings,
 }
 
@@ -687,9 +693,9 @@ struct PathCallMemo {
     verdicts: BTreeMap<(PathBuf, usize, String, String, PathBuf, usize), bool>,
     /// Per (file, name, line): the pure item-nesting facts (#6974).
     nesting: BTreeMap<(PathBuf, String, usize), Option<ItemNesting>>,
-    /// Per (owner crate root, owner name): whether the crate may hold an
-    /// item of the name ripr cannot see.
-    hidden: BTreeMap<(PathBuf, String), bool>,
+    /// Per (owner crate root, owner name, own invocation): whether the crate
+    /// may hold an item of the name ripr cannot see.
+    hidden: BTreeMap<(PathBuf, String, Option<u32>), bool>,
     /// Per file: whether a `cfg` may drop the whole file (#7082).
     file_gated: BTreeMap<PathBuf, bool>,
     /// Per (test crate root, path root): whether the test's crate may bind
@@ -1151,8 +1157,10 @@ impl OwnerPinSyntax {
         owner_root: &Path,
         name: &str,
         roots: &TargetRoots,
+        owner_file: &Path,
+        own_invocation: Option<u32>,
     ) -> bool {
-        let key = (owner_root.to_path_buf(), name.to_string());
+        let key = (owner_root.to_path_buf(), name.to_string(), own_invocation);
         if let Some(known) = self.path_memo.borrow().hidden.get(&key) {
             return *known;
         }
@@ -1160,7 +1168,11 @@ impl OwnerPinSyntax {
             || index.files().iter().any(|(path, facts)| {
                 facts.source.contains(name)
                     && roots.may_belong(path, owner_root, index)
-                    && bound_by_macro(&mask_comments_and_strings(&facts.source), name)
+                    && bound_by_macro_beside(
+                        &mask_comments_and_strings(&facts.source),
+                        name,
+                        (path == owner_file).then_some(own_invocation).flatten(),
+                    )
             });
         self.path_memo.borrow_mut().hidden.insert(key, hidden);
         hidden
@@ -1169,6 +1181,8 @@ impl OwnerPinSyntax {
     /// Fold in the macro bindings of files the diff index withheld.
     pub(in crate::analysis) fn with_withheld(mut self, withheld: WithheldMacroBindings) -> Self {
         self.withheld = withheld;
+        // The held answers read the withheld bindings.
+        self.refusals = refusal_memo::RefusalMemo::default();
         self
     }
 
@@ -2901,7 +2915,10 @@ impl OwnerPinSyntax {
         index: &RustIndex,
         matches_context: bool,
     ) -> Option<AssertionRefusal> {
-        self.context_refusal_inner(test, assertion, index, matches_context, None)
+        self.refusals
+            .get_or_read(test, assertion, index, matches_context, || {
+                self.context_refusal_inner(test, assertion, index, matches_context, None)
+            })
     }
 
     /// [`Self::context_refusal`] with only the Module edge that composes the
@@ -5868,6 +5885,16 @@ enum ReturnPathGate {
         /// RIPR-SPEC-0360 call-in-term: the callee the pinned run folds through.
         term: Option<call_term_fold::CallPin>,
     },
+    /// RIPR-SPEC-0370: the changed `for` header walks an integer range bound
+    /// on one integer parameter and returns the accumulator local.
+    LoopRangeBound {
+        bound: crate::analysis::syntax::loop_accumulator::LoopRangeBound,
+        changed_line: usize,
+        owner_body: String,
+        old_owner_body: String,
+        old_line: String,
+        new_line: String,
+    },
     /// RIPR-SPEC-0197 rule 3: the changed tail is the owner's whole body and
     /// one pure `&&` or `||` chain over its parameters. The pinned call
     /// must evaluate every operand on some run.
@@ -6679,6 +6706,42 @@ impl OwnerReturnPin {
         })
         .flatten();
         let gate_expression = enclosing_err.as_deref().unwrap_or(&probe.expression);
+        let loop_range_bound_gate = (matches!(probe.family, ProbeFamily::ReturnValue)
+            && probe.before.as_deref().is_some())
+        .then(|| {
+            let bound = crate::analysis::syntax::loop_accumulator::loop_range_bound_at(
+                &owner.body,
+                changed_line,
+            )?;
+            let current_line = owner.body.lines().nth(changed_line)?;
+            let before_range = probe.before.as_deref()?;
+            let new_line = current_line.to_string();
+            let old_line = if current_line.contains(&probe.expression) {
+                current_line.replacen(&probe.expression, before_range, 1)
+            } else if let Some(span) = range_span_in_for_line(current_line) {
+                current_line.replacen(span, before_range, 1)
+            } else {
+                before_range.to_string()
+            };
+            crate::analysis::syntax::loop_accumulator::loop_range_header_is_sole_owner_change(
+                &owner.body,
+                owner_old_body,
+                owner.start_line,
+                changed_line,
+                &old_line,
+                &new_line,
+                owner_file_changed_lines,
+            )
+            .then(|| ReturnPathGate::LoopRangeBound {
+                bound,
+                changed_line,
+                owner_body: owner.body.to_string(),
+                old_owner_body: owner_old_body.unwrap_or(owner.body.as_str()).to_string(),
+                old_line,
+                new_line,
+            })
+        })
+        .flatten();
         let path = match return_path_gate_from(
             &owner.body,
             gate_expression,
@@ -6695,13 +6758,10 @@ impl OwnerReturnPin {
                 old_line: old_line.to_owned(),
             },
             Some(path) => path,
+            _ if let Some(gate) = loop_range_bound_gate => gate,
             // #9870: an exact Result.map rewrite needs an Ok pin, which
             // establishes that its callback ran. SPEC-0265's iterator tail
             // instead reads the pinned input on the test side.
-            // This fallback implements that spec's amendment of the pin's
-            // closure refusal ("a closure in the tail no longer refuses it
-            // on this shape") and must stay unguarded: 0265's keeping-pair
-            // registry is what tells a closure-carried change apart there.
             None if matches!(probe.family, ProbeFamily::ReturnValue)
                 && let Some(accumulator) =
                     crate::analysis::syntax::loop_accumulator::loop_accumulator_at(
@@ -8262,6 +8322,8 @@ impl OwnerReturnPin {
         probe.selected.set(substituted.is_some());
         let substituted_expected;
         let helper_expected: String;
+        let tuple_expected: String;
+        let tuple_call: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
@@ -8496,6 +8558,53 @@ impl OwnerReturnPin {
                         })
                         .flatten()
                 });
+            // #19988: `(0u32, owner(q))` compared with a tuple or a
+            // constant-row name pins the call's element the way the bare
+            // call does: every other element on both sides is a literal,
+            // so only that element can tell the versions apart.
+            let tuple_pin = [(0usize, 1usize), (1, 0)]
+                .into_iter()
+                .find_map(|(at, other)| {
+                    // The bare-call readings below own a complete call
+                    // operand; this reading is only for a tuple-held one.
+                    if self
+                        .awaited_call_shape(poll_context, operands[at], &self.name)
+                        .is_some()
+                    {
+                        return None;
+                    }
+                    let fields = tuple_fields(operands[at])?;
+                    let mut owner_fields =
+                        fields.iter().enumerate().filter_map(|(position, field)| {
+                            self.awaited_call_shape(poll_context, field, &self.name)
+                                .map(|_| (position, field.clone()))
+                        });
+                    let (position, call) = owner_fields.next()?;
+                    if owner_fields.next().is_some() {
+                        return None;
+                    }
+                    if fields.iter().enumerate().any(|(field_at, field)| {
+                        field_at != position
+                            && helper_arguments::expected_literal(field, index).is_none()
+                    }) {
+                        return None;
+                    }
+                    let expected = if is_plain_identifier(operands[other].trim()) {
+                        operands[other].trim().to_string()
+                    } else {
+                        let expected_fields = tuple_fields(operands[other])?;
+                        if expected_fields.len() != fields.len()
+                            || expected_fields.iter().enumerate().any(|(field_at, field)| {
+                                field_at != position
+                                    && helper_arguments::expected_literal(field, index).is_none()
+                            })
+                        {
+                            return None;
+                        }
+                        expected_fields.get(position)?.clone()
+                    };
+                    Some((expected, call))
+                });
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
                 let shape = |at: usize| {
                     unwrap_read(operands[at])
@@ -8536,6 +8645,18 @@ impl OwnerReturnPin {
                     };
                     helper_expected = owner_expected;
                     (call, helper_expected.as_str(), Some(inner))
+                }
+                (None, None, None) if tuple_pin.is_some() => {
+                    let Some((expected_owned, inner)) = tuple_pin else {
+                        return false;
+                    };
+                    tuple_expected = expected_owned;
+                    tuple_call = inner;
+                    let Some(call) = self.awaited_call_shape(poll_context, &tuple_call, &self.name)
+                    else {
+                        return false;
+                    };
+                    (call, tuple_expected.as_str(), Some(tuple_call.as_str()))
                 }
                 // #6974: `let result = owner(..); assert_eq!(result, 7);`.
                 // Only a test that names the owner outside this assertion
@@ -9190,6 +9311,35 @@ impl OwnerReturnPin {
                 {
                     return false;
                 }
+                if let ReturnPathGate::LoopRangeBound {
+                    bound,
+                    changed_line,
+                    owner_body,
+                    old_owner_body,
+                    old_line,
+                    new_line,
+                } = path
+                    && !call_text.is_some_and(|text| {
+                        let pin = loop_range_bound::LoopRangeBoundPin {
+                            changed_line: *changed_line,
+                            owner_body,
+                            old_owner_body,
+                            bound,
+                            expected,
+                            old_line,
+                            new_line,
+                        };
+                        loop_range_bound::pinned_run_discriminates(
+                            test,
+                            loan.as_ref(),
+                            text,
+                            &self.name,
+                            &pin,
+                        )
+                    })
+                {
+                    return false;
+                }
                 // #9444: a walk over an empty literal visits nothing.
                 // A rendered or indexed comparison (`format!("{}", call)`,
                 // `vec![call][0]`) carries no call text, so the assertion's
@@ -9769,6 +9919,27 @@ struct FreeOwnerBinding<'a> {
 }
 
 impl FreeOwnerBinding<'_> {
+    /// Whether `scope`, read from `file`, holds a twin of the owner. When the
+    /// owner is generated by an owner-macro invocation (no `fn` item spells
+    /// it; `syntax::generated_owner_invocation_start`), that invocation in the
+    /// owner's own file is the owner and is not counted.
+    fn scope_has_owner_twin(&self, scope: &ModuleScope, file: &Path, index: &RustIndex) -> bool {
+        if !scope.has_twin(self.name) {
+            return false;
+        }
+        if file != self.owner_file.as_path() {
+            return true;
+        }
+        let own_invocation = index.files().get(file).and_then(|facts| {
+            crate::analysis::syntax::generated_owner_invocation_start(
+                &facts.data().source,
+                self.owner_start_line,
+                self.name,
+            )
+        });
+        own_invocation.is_none_or(|start| scope.has_twin_beside(self.name, Some(start)))
+    }
+
     /// #6974: whether `prefix::name` can only name the owner. The path must
     /// resolve to exactly the module that declares the owner. An explicit
     /// `fn` there takes the value name from every glob, and any other item
@@ -9882,11 +10053,25 @@ impl FreeOwnerBinding<'_> {
             }
             module.push((*segment).to_string());
         }
+        let own_invocation = index.files().get(self.owner_file).and_then(|facts| {
+            crate::analysis::syntax::generated_owner_invocation_start(
+                &facts.data().source,
+                self.owner_start_line,
+                self.name,
+            )
+        });
         syntax
             .item_nesting(index, self.owner_file, self.name, self.owner_start_line)
             .is_some_and(|owner| !owner.cfg_gated && owner.modules == module)
             && !syntax.file_cfg_gated(index, self.owner_file)
-            && !syntax.crate_may_hide_name(index, &owner_root, self.name, roots)
+            && !syntax.crate_may_hide_name(
+                index,
+                &owner_root,
+                self.name,
+                roots,
+                self.owner_file,
+                own_invocation,
+            )
     }
 
     /// #6974: whether `root::` in `test` names the owner's library: an
@@ -10016,7 +10201,7 @@ impl FreeOwnerBinding<'_> {
         // glob or lexical resolution, and an explicit `use` takes it from
         // a glob. Ancestor items are invisible without a glob, which the
         // glob rule below places.
-        if scope.has_twin(self.name) {
+        if self.scope_has_owner_twin(scope, &test.file, index) {
             return false;
         }
         let (bindings, globs) = partition_name_uses(&scope.uses, self.name);
@@ -10548,7 +10733,7 @@ impl FreeOwnerBinding<'_> {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
-        if scope.has_twin(self.name) {
+        if self.scope_has_owner_twin(scope, scope_file, index) {
             return true;
         }
         let context = ScopeContext {
@@ -10699,6 +10884,13 @@ fn pin_call(owner: &FunctionSummary, index: &RustIndex) -> Option<PinCall> {
     })
 }
 
+/// The range substring of a `for _ in RANGE {` header line.
+fn range_span_in_for_line(line: &str) -> Option<&str> {
+    let after_in = line.split_once(" in ")?.1;
+    let range = after_in.split('{').next()?.trim();
+    range.contains("..").then_some(range)
+}
+
 impl ReturnPathGate {
     /// The prelude variant names this gate's exit reasoning relies on.
     fn prelude_names(&self) -> &'static [&'static str] {
@@ -10725,7 +10917,7 @@ impl ReturnPathGate {
             Self::Adaptor { requires_ok, .. } => {
                 !requires_ok || constructor_call_span(expected.trim(), "Ok").is_some()
             }
-            Self::LoopAccumulator { .. } => true,
+            Self::LoopAccumulator { .. } | Self::LoopRangeBound { .. } => true,
             Self::Head(head) | Self::EarlyHead(head) => {
                 constructor_call_span(expected.trim(), head).is_some()
             }
@@ -16000,6 +16192,26 @@ fn bound_by_macro(masked: &str, name: &str) -> bool {
     bound_by_macro_with(masked, name, &[])
 }
 
+/// [`bound_by_macro`] that does not count the owner-macro invocation starting
+/// at `own_call_start` (RIPR-SPEC-0197 generated owners, #9478 / #19550).
+fn bound_by_macro_beside(masked: &str, name: &str, own_call_start: Option<u32>) -> bool {
+    bound_by_macro_unless(masked, name, |_, delimiter| {
+        own_call_start
+            .is_some_and(|start| macro_call_start_at_delimiter(masked, delimiter) == Some(start))
+    })
+}
+
+fn macro_call_start_at_delimiter(masked: &str, delimiter: usize) -> Option<u32> {
+    let bang = masked[..delimiter].rfind('!')?;
+    let before = masked[..bang].trim_end();
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, character)| !(character.is_ascii_alphanumeric() || *character == '_'))
+        .map_or(0, |(position, character)| position + character.len_utf8());
+    u32::try_from(start).ok()
+}
+
 /// [`bound_by_macro`] where the macros in `bounded` are also known to bind
 /// nothing: the caller verified their import (claims' assertion macros).
 fn bound_by_macro_with(masked: &str, name: &str, bounded: &[&str]) -> bool {
@@ -16637,7 +16849,9 @@ struct ModuleScope {
     uses: Vec<UsePath>,
     conditional_uses: Vec<UsePath>,
     twins: Vec<String>,
-    macro_args: Vec<String>,
+    /// Item-position invocations' token trees, with the invocation's start
+    /// offset.
+    macro_args: Vec<(u32, String)>,
     macro_defs: Vec<String>,
 }
 
@@ -16893,7 +17107,10 @@ impl ModuleScope {
             // only the token tree counts, never the macro's own name.
             ast::Item::MacroCall(call) => {
                 if let Some(tree) = call.token_tree() {
-                    self.macro_args.push(tree.syntax().text().to_string());
+                    self.macro_args.push((
+                        call.syntax().text_range().start().into(),
+                        tree.syntax().text().to_string(),
+                    ));
                 }
             }
             // A definition may hardcode the twin; its text decides, as for
@@ -16919,12 +17136,20 @@ impl ModuleScope {
     /// macro invocation mentioning it, or a macro definition spelling a
     /// twin declaration of it.
     fn has_twin(&self, name: &str) -> bool {
+        self.has_twin_beside(name, None)
+    }
+
+    /// [`Self::has_twin`] that does not count the invocation starting at
+    /// `own_invocation`: the owner-macro invocation that generates the owner
+    /// itself (RIPR-SPEC-0197 generated owners, #9478) is the owner, not a
+    /// twin of it.
+    fn has_twin_beside(&self, name: &str, own_invocation: Option<u32>) -> bool {
         let name = strip_raw(name);
         self.twins.iter().any(|twin| twin == name)
-            || self
-                .macro_args
-                .iter()
-                .any(|text| contains_as_whole_word(&mask_comments_and_strings(text), name))
+            || self.macro_args.iter().any(|(start, text)| {
+                Some(*start) != own_invocation
+                    && contains_as_whole_word(&mask_comments_and_strings(text), name)
+            })
             || self
                 .macro_defs
                 .iter()
@@ -17227,6 +17452,12 @@ fn other_definition_competes(
     let associated = kind == CallKind::Associated;
     let name = owner.name.as_str();
     let is_owner = |file: &PathBuf, line: usize| *file == owner.file && line == owner.start_line;
+    let owner_template = (owner.start_line == owner.end_line)
+        .then_some(owner.start_line)
+        .and_then(|line| index.files().get(&owner.file).map(|facts| (facts, line)))
+        .and_then(|(facts, line)| {
+            crate::analysis::syntax::generated_owner_macro_template_span(&facts.source, line, name)
+        });
     // #15276: a method call whose receiver is typed as the owner's own named
     // `impl` type never dispatches to a method of another named type, so a
     // trait or inherent method of that name on a different declared type
@@ -17276,6 +17507,13 @@ fn other_definition_competes(
         fn_definition_offsets(&masked, name)
             .into_iter()
             .any(|offset| {
+                if path == &owner.file
+                    && owner_template
+                        .as_ref()
+                        .is_some_and(|span| span.contains(&offset))
+                {
+                    return false;
+                }
                 let line = masked[..offset]
                     .bytes()
                     .filter(|byte| *byte == b'\n')
@@ -19484,6 +19722,14 @@ fn expected_binding_calls_owner(test: &TestSummary, expected: &str, name: &str) 
                 return true;
             }
             let Some(bindings) = bindings else {
+                // #19988: a name whose only binding is a constant-row
+                // table column (`for (q, e) in [(10, true), (9, false)]`)
+                // is read, not opaque: every cell is constant, so no cell
+                // can hold the owner's output. Non-constant rows stay
+                // refused through `opaque_row_names` in the caller.
+                if crate::analysis::syntax::constant_table_column(&test.body, word).is_some() {
+                    continue;
+                }
                 if binds_outside_let(&masked_body, word) || let_patterns_bind(&masked_body, word) {
                     return true;
                 }
@@ -20251,6 +20497,26 @@ fn split_top_level(text: &str) -> Vec<&str> {
     }
     parts.push(&text[start..]);
     parts
+}
+
+/// The fields of `operand` when it is one tuple expression (`(a, b)`),
+/// each field's own text; `None` for any other shape (#19988).
+fn tuple_fields(operand: &str) -> Option<Vec<String>> {
+    let parse = parse_clean_source_file(&format!("const RIPR: () = {};", operand.trim()))?;
+    let expression = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Const::cast)?
+        .body()?;
+    let ast::Expr::TupleExpr(tuple) = expression else {
+        return None;
+    };
+    let fields: Vec<String> = tuple
+        .fields()
+        .map(|field| field.syntax().text().to_string())
+        .collect();
+    (fields.len() >= 2).then_some(fields)
 }
 
 /// Whether the place expression that continues `rest` (a chain of `.field`,
@@ -21622,39 +21888,60 @@ fn strip_unwrap(initializer: &str) -> (&str, bool) {
 }
 
 /// Whether `type_name::constructor(..)` (unwrapped when `unwrapped`)
-/// evaluates to a `type_name`. `default` and `from` return `Self` by their
-/// traits' signatures and `try_from` returns `Result<Self, _>`; any other
-/// associated function must be the type's one inherent definition of that
-/// name, returning `Self` (or the type) directly, or inside
-/// `Result`/`Option` when unwrapped.
+/// evaluates to a `type_name`. An inherent constructor must uniquely declare
+/// that return type, directly or inside an unwrapped `Result`/`Option`.
+/// With no such declaration, `default`, `from` and `try_from` use the
+/// standard traits' return shapes.
 fn constructor_returns_self(
     type_name: &str,
     constructor: &str,
     unwrapped: bool,
     index: &RustIndex,
 ) -> bool {
-    match constructor {
-        "default" | "from" => return !unwrapped,
-        "try_from" => return unwrapped,
-        _ => {}
-    }
-    let mut definitions = index.functions().iter().filter(|function| {
-        function.name == constructor
-            && !function.item.has_self_param
-            && matches!(
+    let functions = index.functions();
+    let named = index
+        .call_identity_memos
+        .function_positions_named(index, constructor);
+    let mut definitions = named
+        .iter()
+        .map(|&position| &functions[position])
+        .filter(|function| {
+            matches!(
                 &function.item.container,
                 FunctionContainer::Inherent { self_ty } if path_base_name(self_ty) == Some(type_name)
             )
-    });
-    let (Some(definition), None) = (definitions.next(), definitions.next()) else {
-        return false;
+        });
+    let Some(definition) = definitions.next() else {
+        // An inherent member takes priority over the standard trait, even
+        // when its impl names this type through an alias. Exclude a different
+        // spelling only when it binds a different nominal declaration.
+        let standard_return = match constructor {
+            "default" | "from" => !unwrapped,
+            "try_from" => unwrapped,
+            _ => false,
+        };
+        return standard_return
+            && named.iter().all(|&position| {
+                let function = &functions[position];
+                match &function.item.container {
+                    FunctionContainer::Inherent { .. } => {
+                        super::call_identity::inherent_impl_declares_another_type(
+                            index, function, type_name,
+                        )
+                    }
+                    FunctionContainer::Unknown => false,
+                    _ => true,
+                }
+            });
     };
+    if definition.item.has_self_param || definitions.next().is_some() {
+        return false;
+    }
     let Some(returned) = declared_return_type(&definition.body) else {
         return false;
     };
-    // #16976: a return type spelled through another path (`other_crate::Req`)
-    // is a different type that happens to share the base name, so only `Self`,
-    // the bare name or a `crate::`/`self::`/`super::` path names this type.
+    // A qualified return must resolve to this impl type, even within the
+    // same crate: a sibling can re-export a namesake (#17150).
     let names_type = |text: &str| {
         let text = text.trim();
         let unqualified = text
@@ -21663,7 +21950,7 @@ fn constructor_returns_self(
         let own_path = ["crate::", "self::", "super::"]
             .iter()
             .any(|prefix| text.starts_with(prefix))
-            && path_base_name(text) == Some(type_name);
+            && super::call_identity::constructor_return_path_names_impl(index, definition, text);
         text == "Self" || unqualified || own_path
     };
     if unwrapped {
@@ -21999,7 +22286,8 @@ pub(in crate::analysis) fn helper_receiver_named_type(
 }
 
 /// How many `struct`, `enum`, `union` or `type` items named `name` the
-/// workspace declares, across every module and file. The per-name table is
+/// workspace declares, across every module and file. Associated types are
+/// not counted: a bare path never names one (#17827). The per-name table is
 /// built once per index (every file masked once), then looked up.
 pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize {
     index
@@ -22008,20 +22296,8 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for facts in index.files().values() {
                 let masked = mask_comments_and_strings(&facts.source);
-                for keyword in ["struct", "enum", "union", "type"] {
-                    for offset in whole_word_offsets(&masked, keyword) {
-                        let rest = masked[offset + keyword.len()..].trim_start();
-                        let end = rest
-                            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                            .unwrap_or(rest.len());
-                        if end > 0 {
-                            *counts.entry(rest[..end].to_string()).or_default() += 1;
-                        } else if rest.starts_with('$') {
-                            // `type $n = ..;` in a macro body: the generated
-                            // name is unknown, counted under `$` (#7666).
-                            *counts.entry("$".to_string()).or_default() += 1;
-                        }
-                    }
+                for declared in type_name_counts::declared_type_names(&masked) {
+                    *counts.entry(declared.to_string()).or_default() += 1;
                 }
             }
             counts

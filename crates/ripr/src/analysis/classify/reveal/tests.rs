@@ -3923,16 +3923,13 @@ fn sibling_variant_assertion_does_not_confirm_field_construction_error_construct
     let (observe, discriminate, related) =
         reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
 
-    assert_eq!(observe.state, StageState::Yes);
+    // #18691: the shared `CalcError` qualifier observes nothing either, as
+    // it already did not for a name the token extractor drops (`E`).
+    assert_eq!(observe.state, StageState::No);
     assert_eq!(
         discriminate.state,
-        StageState::Weak,
+        StageState::No,
         "the sibling Negative pin must not confirm the TooLarge field construction"
-    );
-    assert!(
-        discriminate.summary.contains("observation_unverified"),
-        "sibling-variant oracle must leave field construction observation unverified: got `{}`",
-        discriminate.summary
     );
     assert_eq!(related.len(), 1);
 }
@@ -3978,13 +3975,12 @@ fn sibling_variant_oracle_leaves_return_value_discrimination_unconfirmed() {
     let (observe, discriminate, related) =
         reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
 
-    assert_eq!(observe.state, StageState::Yes);
-    assert_eq!(discriminate.state, StageState::Weak);
-    assert!(
-        discriminate
-            .summary
-            .contains("Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"),
-        "sibling oracle must not credit strong discrimination; got: {}",
+    // #18691: the shared enum name is no observation of the changed return.
+    assert_eq!(observe.state, StageState::No);
+    assert_eq!(
+        discriminate.state,
+        StageState::No,
+        "sibling oracle must not credit discrimination; got: {}",
         discriminate.summary
     );
     assert_eq!(related.len(), 1);

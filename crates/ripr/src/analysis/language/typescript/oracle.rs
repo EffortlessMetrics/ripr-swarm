@@ -102,6 +102,7 @@ pub(crate) fn weak_oracle_missing_summary(
     probe_family: &ProbeFamily,
     mock_payload_oracle: Option<&str>,
     jest_matcher_form: bool,
+    error_payload_callback_mismatch: bool,
 ) -> String {
     match oracle_kind {
         OracleKind::Snapshot => format!(
@@ -120,6 +121,9 @@ pub(crate) fn weak_oracle_missing_summary(
                 ),
             )
         }
+        OracleKind::BroadError if error_payload_callback_mismatch => format!(
+            "Related test reaches `{owner_name}` but the error assertion's callback does not call the edited function; keep it weak until the thrown callback exercises `{owner_name}`."
+        ),
         OracleKind::BroadError => format!(
             "Related test reaches `{owner_name}` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet."
         ),
@@ -4922,9 +4926,18 @@ fn repair_callable_evidence(
         .iter()
         .filter(|import| {
             !import.namespace
-                && !owner.commonjs_whole_function
-                && (import.imported.as_deref() == Some(owner.name.as_str())
-                    || (owner.exported_as_default && import.imported.as_deref() == Some("default")))
+                && import
+                    .imported
+                    .as_deref()
+                    .is_some_and(|imported| match imported {
+                        name if name == owner.name => {
+                            super::related_tests::import_of_owner_name_reaches_declaration(
+                                imported, owner,
+                            )
+                        }
+                        "default" => owner.exported_as_default && !owner.commonjs_whole_function,
+                        _ => false,
+                    })
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         })
         .collect();
@@ -5599,7 +5612,7 @@ pub(crate) fn related_mock_payload_oracle(related: &[RelatedTest]) -> Option<Str
 /// Related tests are identified through the same fallback ordering as
 /// `find_related_tests`: trusted call/import relations first, then
 /// uncertainty-only name/proximity links only when no trusted relation exists.
-/// Each selected test's `mocks_in_file` list is contributed once. The
+/// Each selected test contributes its file-local mock registrations. The
 /// classifier uses the resulting list to surface the `mocked_module`
 /// static-limit per RIPR-SPEC-0026.
 ///
@@ -5640,7 +5653,11 @@ pub(crate) fn mock_paths_from_candidates(
 ) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for candidate in candidates {
-        for mock in &candidate.test.mocks_in_file {
+        // An inherited mock already filtered substituted routes during relation
+        // resolution. Its registration alone says nothing about this owner;
+        // `offpath_mocks::add_inherited_owner_mocks` adds those that do.
+        let mocks = &candidate.test.mocks_in_file;
+        for mock in mocks.iter().take(candidate.local_mock_count) {
             let path = mock.specifier();
             if !paths.iter().any(|existing| existing == path) {
                 paths.push(path.to_string());

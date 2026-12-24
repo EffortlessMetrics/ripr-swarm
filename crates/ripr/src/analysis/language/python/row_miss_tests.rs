@@ -2031,6 +2031,32 @@ mod direct {
     }
 
     #[test]
+    fn single_row_folded_integer_operand_reads_like_its_literal() -> Result<(), String> {
+        // #17881: `x + 3` folds to `5`, so the row miss matches the spelled
+        // literal `can_reserve(5, 3)` exactly, whichever reason that gets.
+        let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
+        let mut misses = Vec::new();
+        for body in [
+            "def test_literal():\n    assert can_reserve(5, 3) == True\n",
+            "def test_computed():\n    x = 2\n    assert can_reserve(x + 3, 3) == True\n",
+        ] {
+            let case = case(
+                source,
+                &format!("from src.subject import can_reserve\n{body}"),
+                2,
+                "    if qty > on_hand:",
+                "    if qty >= on_hand:",
+            )?;
+            let rows = run(&case, &ExposureClass::WeaklyExposed, false);
+            assert_eq!(rows.len(), 1, "{body}");
+            misses.push(rows[0].1);
+        }
+        assert_eq!(misses[0], Some(RelatedTestMiss::MissingInput));
+        assert_eq!(misses[0], misses[1]);
+        Ok(())
+    }
+
+    #[test]
     fn old_equality_operands_count_as_the_boundary() -> Result<(), String> {
         // `level == 2` -> `level == 3`: a call at 2 or 3 separates old from new.
         let case = case(

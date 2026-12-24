@@ -2672,7 +2672,10 @@ fn full_use_path(tree: &ast::UseTree) -> String {
     full.trim_start_matches("::").to_string()
 }
 
-fn name_suffix(kind: SeamKind) -> &'static str {
+/// The ending of a generated test name for a probe kind. The one table:
+/// `ripr agent stub` and the repair packet's `recommended_test.name` both
+/// read it, so the two cannot name the same gap differently (#19136).
+pub(crate) fn name_suffix(kind: SeamKind) -> &'static str {
     match kind {
         SeamKind::PredicateBoundary => "boundary_test",
         SeamKind::ErrorVariant => "exact_error_variant",

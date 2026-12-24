@@ -846,7 +846,8 @@ fn test_file_code(test: &TypeScriptTest, workspace_root: Option<&Path>) -> Optio
                 .ok()
                 .flatten()
         })
-        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(super::decode_source_bytes)
+        .map(super::bounded_read::normalize_crlf)
         .unwrap_or_else(|| test.body_text.clone());
     Some(
         text.lines()

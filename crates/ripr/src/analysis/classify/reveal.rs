@@ -6733,6 +6733,17 @@ fn matching_close(text: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// Whether a probe token other than the changed error's enum qualifier
+/// appears in `text` as a whole word (#18691). The qualifier alone names the
+/// type, not the changed variant or value, and the token extractor keeps it
+/// only for names longer than two characters.
+fn token_match_beyond_qualifier(probe_tokens: &[String], text: &str, qualifier: &str) -> bool {
+    probe_tokens
+        .iter()
+        .filter(|token| token.as_str() != qualifier)
+        .any(|token| contains_as_whole_word(text, token))
+}
+
 /// RIPR-SPEC-0231 examples 19 and 20: `assert_ne!(owner(..), Err(E::Bad))`
 /// or `assert!(!matches!(owner(..), Err(E::Bad)))` against a changed
 /// `Err(E::Big)`. The assertion names the changed error's enum only through
@@ -8446,7 +8457,14 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (false, false);
         }
-        return (token_match || effect_literal_match, false);
+        // #18691: the enum qualifier this assertion shares with the changed
+        // line is not an observation of it for any family. Counting it gave
+        // a long type name (`PayError`) a match that a short one (`E`, which
+        // the token extractor drops) never got, so the reading depended on
+        // the enum's name.
+        let beyond_qualifier =
+            token_match_beyond_qualifier(probe_tokens, &assertion.text, qualifier);
+        return (beyond_qualifier || effect_literal_match, false);
     }
     // Fail-closed: if error_construction_variant is None (no parseable variant
     // in the probe), fall through to the standard token_match + family_match
@@ -8471,8 +8489,20 @@ fn assertion_matches_probe_detail_with_literals(
         // probe only through the selection the `error_path` probe reads.
         let removed_exit_pin =
             removed_variant_selected && matches!(family, ProbeFamily::ReturnValue);
+        // #18691: an exact pin of a sibling variant shares only the enum
+        // qualifier with the changed line, which observes nothing whatever
+        // the enum is named (see the sibling branch above).
+        let observed_by_token = match error_construction_qualifier {
+            Some(qualifier)
+                if !variant_matches
+                    && names_only_sibling_variants(&assertion.text, qualifier, variant) =>
+            {
+                token_match_beyond_qualifier(probe_tokens, &assertion.text, qualifier)
+            }
+            _ => token_match,
+        };
         return (
-            token_match || effect_literal_match || removed_exit_pin,
+            observed_by_token || effect_literal_match || removed_exit_pin,
             variant_confirms,
         );
     }
@@ -8939,6 +8969,11 @@ fn crate_identifier(name: &str) -> String {
 /// `RelatedTestCandidateIndex`). Re-masking every related test file for
 /// every probe was about a third of the sampled stacks of a warm
 /// `ripr check` on this repository. The memo must not outlive the index it was filled from.
+/// A file, a name, and the invocation start of a generated owner of that
+/// name, which does not count as a rival definer (#9478).
+type MacroDefinedKey = (std::path::PathBuf, String, Option<u32>);
+type GeneratedOwnerInvocationKey = (std::path::PathBuf, String, usize);
+
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct FileUseStatements {
     by_file: crate::analysis::sync_memo::SyncMemo<
@@ -8946,15 +8981,18 @@ pub(in crate::analysis) struct FileUseStatements {
     >,
     /// #7985: per file and name, whether a macro invocation may define an
     /// item of that name.
-    macro_defined: crate::analysis::sync_memo::SyncMemo<
-        std::collections::BTreeMap<(std::path::PathBuf, String), bool>,
-    >,
+    macro_defined:
+        crate::analysis::sync_memo::SyncMemo<std::collections::BTreeMap<MacroDefinedKey, bool>>,
     /// Each file's macro sites, parsed once however many names ask.
     macro_sites: crate::analysis::sync_memo::SyncMemo<
         std::collections::BTreeMap<
             std::path::PathBuf,
             std::sync::Arc<super::macro_item_names::MacroSites>,
         >,
+    >,
+    /// Per (file, name, line): start of the owner-macro invocation (#9478).
+    generated_owner_invocations: crate::analysis::sync_memo::SyncMemo<
+        std::collections::BTreeMap<GeneratedOwnerInvocationKey, Option<u32>>,
     >,
 }
 
@@ -8967,9 +9005,10 @@ impl FileUseStatements {
         file: &std::path::Path,
         source: &str,
         callee: &str,
+        own_invocation: Option<u32>,
     ) -> bool {
         let file = file.to_path_buf();
-        let key = (file.clone(), callee.to_string());
+        let key = (file.clone(), callee.to_string(), own_invocation);
         if let Some(known) = self.macro_defined.borrow().get(&key) {
             return *known;
         }
@@ -8978,9 +9017,29 @@ impl FileUseStatements {
         let sites = self
             .macro_sites
             .get_or_build(&file, || super::macro_item_names::MacroSites::scan(source));
-        let defined = sites.may_define(callee);
+        let defined = sites.may_define_beside(callee, own_invocation);
         self.macro_defined.borrow_mut().insert(key, defined);
         defined
+    }
+
+    /// Memoized [`generated_owner_invocation_start`] for one generated owner.
+    pub(in crate::analysis) fn generated_owner_invocation(
+        &self,
+        file: &std::path::Path,
+        source: &str,
+        name: &str,
+        line: usize,
+    ) -> Option<u32> {
+        let file = file.to_path_buf();
+        let key = (file.clone(), name.to_string(), line);
+        if let Some(known) = self.generated_owner_invocations.borrow().get(&key) {
+            return *known;
+        }
+        let start = crate::analysis::syntax::generated_owner_invocation_start(source, line, name);
+        self.generated_owner_invocations
+            .borrow_mut()
+            .insert(key, start);
+        start
     }
 
     /// `use_statements_import_foreign_callee_name` over `source`'s statements,
