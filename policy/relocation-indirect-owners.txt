@@ -27,6 +27,7 @@ crates/ripr/src/analysis/language/python/module_parse_tests.rs
 crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/python/transitive_reach/cross_module_dispatch_table.rs
+crates/ripr/src/analysis/language/python/unrelated_patch/tests.rs
 crates/ripr/src/analysis/language/rust/injected_classify_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
 crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
@@ -233,6 +234,7 @@ crates/ripr/src/output/suppressions_confined.rs
 crates/ripr/src/output/suppressions_confined_tests.rs
 crates/ripr/src/output/suppressions_tests.rs
 crates/ripr/src/output/test_support_tests.rs
+crates/ripr/src/output/typescript_packet_projection/assertion_style_tests.rs
 crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs
 crates/ripr/src/terminal_text_kani.rs
 crates/ripr/src/testing/compiler_environment.rs

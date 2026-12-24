@@ -1130,7 +1130,20 @@ comments, strings, and docstrings:
   statement's first target is read this way; the right-hand side
   (`a.bump = b.bump`) and a later tuple or chain target still count,
   as does a store or delete through the attribute's value
-  (`del a.bump.cache`) (#19506);
+  (`del a.bump.cache`) (#19506). A
+  `.name(` call does not relate the test when every such call in it runs on
+  an instance of a plain class the test module defines with its own `name`
+  (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
+  `client.get(...)`; #17644). A plain class is defined once at module level
+  with no decorators, keywords or base other than `object`, and the module
+  does not also import, assign or redefine its name. A class that may
+  delegate to the owner is not such an instance's class: any method body that
+  makes a call other than an inert builtin or the construction of a module
+  class that defines no method (`self._call(path)`,
+  `StatusView(False).get(None)`), or names an import, a module-level function
+  or a module-level assigned name, keeps the call; a star import keeps every
+  call. Any other receiver,
+  including an unresolved fixture or parameter, keeps the call;
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is
@@ -1477,6 +1490,15 @@ input unresolved. A plain write to the constant from another file that runs
 before the test (a sibling test module assigning `module.THRESHOLD` at
 import) is not seen; no extra fact is read for it.
 
+An argument the test computes from its own integer locals resolves to its
+value (#17881): `x = 3` then `clamp(x + 2)` is read as `clamp(5)`. Every name
+must be one the rule above binds to an integer literal; with the names
+respelled as their values, the argument is read as the closed integer
+expression RIPR-SPEC-0260 describes (`+`, `-`, `*`, `**`, a sign and
+parentheses). A float, a division, a bitwise operator, a bool, a call such as
+`abs(x)` and a name that rule refuses stay unread, so such a call binds no
+input, as before.
+
 A changed line whose old and new text differ only in a trailing `#` comment or
 in whitespace between tokens emits no probe (#10706). Both lines are lexed and
 compared by the source spelling of each token, so the statement is the same
@@ -1770,7 +1792,22 @@ values defined in RIPR-SPEC-0026:
   not records of their own, and a decorator deleted together with its `def`
   belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
-  observed at the related-test call site)
+  observed at the related-test call site). A related test whose every mock
+  site is a single-line literal dotted target sharing no segment with the
+  owner's file's identifiers, callees, imports, re-exporting modules or
+  module stem is not this limit for that owner (#9098), when the owner is an
+  undecorated top-level function that runs only code of its own file: every
+  call in it, and in the functions of that file it names, is of such a
+  function or of a value builtin, and it reads no attribute or imported name.
+  The values it works on are literals too: the test calls the owner by name
+  with literal arguments, defaults are literals, and a module variable it reads
+  is bound once, at the top level, to an immutable literal. Any other value can
+  bring another file's code along, as in `map(fs, [x])` or `t[x]`.
+  The substitution then cannot stand in for the owner. An owner that leaves
+  its file keeps this limit, because code there may reach the patched name.
+  Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,
+  `monkeypatch.setitem`/`delattr`, a patch decorator and an unread owner
+  stay this limit
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed
   owner only through an `assert_*(...)` helper body the adapter does not
   inspect; a same-file helper that is only `assert` statements, called with
@@ -2095,6 +2132,19 @@ iteration alone does not establish observation of the changed final element.
 Step-two, conditional, early-exit, pre-loop rebinding, other statements and
 unreadable calls retain the existing unresolved boundary limitation. This is
 not general loop evaluation.
+
+For a Python `if` that gains an equality or inequality after `and`, the
+boundary reader compares the whole old and new conditions on each known
+strong call. It reads a single original equality with scalar operands that
+retain their call values. The same check applies when `==` changes to `<=`
+or `>=` on a parameter assigned in a leading `if` arm that every known
+strong call skips. This path reads up to 8 KiB of the function through the
+changed header and requires that every preceding statement is a skipped
+`if` without an `else`. When both versions take the same branch for every
+row, the finding is `weakly_exposed` and the missing discriminator asks for
+inputs that give the predicates different results. A distinguishing call, an
+unresolved call path or a rebinding that could execute leaves the existing
+verdict in place (#18203).
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the

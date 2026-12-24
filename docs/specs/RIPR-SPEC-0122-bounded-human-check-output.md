@@ -1328,6 +1328,16 @@ lowering any gate:
    has no complete repair packet for this <language> finding (<cause>); ...`
    instead of the missing-seam sentence. A TypeScript or JavaScript finding with
    any other cause keeps the existing advisory.
+4. The sentence ends with the recovery its `Next step` names. A finding that
+   reads `static_unknown` with no structured static limit has a `Next step`
+   asking for a hand check (reach through a caller, an unresolved callback, a
+   test registered under a condition or loop that may never run), so the line
+   says whether a test notices the change is not established and asks for that
+   hand check before a test is added or strengthened (#19440). A
+   production-side limit keeps its own ending (#17693), a finding whose calls
+   skip the changed input still asks for that missing input, and every other
+   TypeScript or JavaScript finding keeps `add or strengthen the test by hand
+   as the Next step above says`.
 
 The wording reads existing evidence only. Readiness, `actionability_category`,
 `repair_packet_ready`, the shared validator and every eligibility guard are
@@ -1659,9 +1669,13 @@ Human output prints a Python preview finding's producer repair placement
 (suggested test file, name, pytest node and verify command) and its first
 `missing` line as `Missing check`, and JSON carries the same facts in
 `repair_placement` and `missing[]`, whether or not the finding has a
-`python_repair_card`. The agent, GitHub and SARIF formats project them from
-one shared route (`output::python_repair_card::python_repair_route`), defined
-for a candidate-current, not base-side, Python preview `weakly_exposed` or
+`python_repair_card`. When human output prints the pytest route as a Bash
+command, the command line contains only executable Bash; the verify confidence
+prints on its own adjacent labelled line, so copying the command verbatim does
+not copy display metadata (#17363). The agent, GitHub and SARIF formats
+project them from one shared route
+(`output::python_repair_card::python_repair_route`), defined for a
+candidate-current, not base-side, Python preview `weakly_exposed` or
 `reachable_unrevealed` finding with no `static_limit_kind`, not heuristic-only
 (the Python no-action `heuristic_only` state), whose evidence names a
 suggested test file, name, verify command and confidence. Everything else

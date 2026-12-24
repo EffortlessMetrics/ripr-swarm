@@ -19,7 +19,7 @@ use super::classify::{
     associated_const_binding, binding_return_assertion_runs, confidence_score,
     evaluate_binding_return_flow, evaluate_const_flow, find_related_tests_with_candidate_index,
     is_assertion_shaped_owner, relation_establishes_reach, same_file_binding_helpers,
-    same_file_const_readers, shares_module_scope,
+    same_file_const_readers, same_file_functions_named, shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
@@ -412,7 +412,13 @@ fn classify_with_owner(
                         change,
                         &const_readers,
                         &reader_tests,
-                        &|name| facts.functions.iter().filter(|f| f.name == name).count(),
+                        &|name| {
+                            same_file_functions_named(
+                                &facts.source,
+                                facts.functions.iter().map(|function| &function.name),
+                                name,
+                            )
+                        },
                         assoc_type.as_deref(),
                     )
                 });
@@ -449,7 +455,13 @@ fn classify_with_owner(
             owner,
             &helpers,
             &reader_tests,
-            &|name| facts.functions.iter().filter(|f| f.name == name).count(),
+            &|name| {
+                same_file_functions_named(
+                    &facts.source,
+                    facts.functions.iter().map(|function| &function.name),
+                    name,
+                )
+            },
             &import_sources,
             &index.package_names,
             changed_file.map(|changed_file| TupleFlowContext {
@@ -524,8 +536,25 @@ fn classify_with_owner(
     // same question.
     let bare_name_tail =
         owner_fn.is_some_and(|owner| super::classify::returns_bare_name_tail(probe, owner));
+    // #15198: a tail that computes its value asks it only beside a twin.
+    let twin_beside_computed_tail = || {
+        owner_fn.is_some_and(|owner| {
+            super::classify::changes_computed_whole_body_tail(probe, owner)
+                && find_file_facts(index, &owner.file).is_some_and(|facts| {
+                    crate::analysis::diff::owner_has_same_path_twin(
+                        facts.source.as_ref(),
+                        &owner.name,
+                        owner.start_line,
+                        owner.end_line,
+                    )
+                })
+        })
+    };
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
-        (super::classify::changes_constant_owner_tail(probe, owner) || bare_name_tail)
+        (super::classify::changes_constant_owner_tail(probe, owner)
+            || bare_name_tail
+            || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index)
+            || twin_beside_computed_tail())
             && find_file_facts(index, &owner.file).is_none_or(|facts| {
                 crate::analysis::diff::owner_may_be_swapped(
                     facts.source.as_ref(),
@@ -624,7 +653,8 @@ fn classify_with_owner(
                 .all(|removed| super::classify::attributes_inert(&removed.text))
         });
     // #19067: a moved comparison threshold reads its boundary at an input
-    // that separates the old and the new line.
+    // that separates the old and the new line, for a predicate and for a
+    // bare returned comparison alike.
     context.moved_threshold_probe = owner_fn
         .zip(changed_file)
         .zip(context.owner_sole_change.as_deref())
@@ -634,13 +664,22 @@ fn classify_with_owner(
                 .iter()
                 .find(|added| added.new_side_line == probe.location.line)?;
             let tests = context.related_test_summaries();
-            super::classify::moved_threshold_boundary_probe(
-                probe,
+            // #19799: a bare returned comparison is its predicate (#16114),
+            // so its moved threshold reads the same stand-in, kept in the
+            // `return_value` family.
+            let returned = super::classify::returned_comparison_view(probe).map(|mut view| {
+                view.family = ProbeFamily::Predicate;
+                view
+            });
+            let mut stand_in = super::classify::moved_threshold_boundary_probe(
+                returned.as_ref().unwrap_or(probe),
                 owner,
                 &tests,
                 old_line,
                 &new_line.text,
-            )
+            )?;
+            stand_in.family = probe.family.clone();
+            Some(stand_in)
         });
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed

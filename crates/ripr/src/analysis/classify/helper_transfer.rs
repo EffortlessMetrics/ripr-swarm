@@ -355,7 +355,8 @@ pub(crate) fn ambiguous_helper_entry_called_by_tests_of<'a>(
     if tests_enter_uniqueness_stop(chain, index, stop_name, owner) {
         return Some(stop_name);
     }
-    let mut extras: Vec<&str> = direct_callers(stop_name, index)
+    let callee_id = owner.map(|function| &function.id);
+    let mut extras: Vec<&str> = direct_callers(stop_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
             !callee_is_unique(&caller.name, index)
@@ -519,8 +520,8 @@ fn source_imports_foreign_entry_among(
     // Pure in the source, the name and the package names, and asked once per
     // (probe, helper chain, test), each time re-parsing the whole test file;
     // two files that were fast alone took 37 s together (#9086). Each
-    // classification worker scope (rayon `map_init` in the Rust language
-    // analysis, not one scope per run) computes each answer once.
+    // classification worker's scope (one per worker of the Rust language
+    // analysis, not one per run) computes each answer once.
     let query = format!(
         "{name}\0{}",
         package_names
@@ -910,7 +911,7 @@ fn chain_lookup_callee<'a>(callee_name: &str, index: &'a RustIndex) -> Option<&'
     production_chain_callee_in(&functions, callee_name, index).or_else(|| {
         functions
             .iter()
-            .find(|function| function.name == callee_name)
+            .find(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
     })
 }
 
@@ -1001,19 +1002,24 @@ pub(crate) fn inherent_entry_is_unique(entry: &FunctionSummary, index: &RustInde
             .is_some_and(|ty| inherent_method_unique_for_type_name(&entry.name, ty, index))
 }
 
-/// The functions that call `callee_name` directly. Recursion
-/// (`function.name == callee_name`) is excluded here and named by the
-/// resolver — a self-recursive helper is a bound, not a transfer.
+/// The functions that call `callee_name` directly. The callee itself
+/// (`exclude_caller_id`) is omitted when it self-calls; a distinct
+/// same-named forwarder is kept (#19605).
 pub(crate) fn direct_callers<'a>(
     callee_name: &str,
+    exclude_caller_id: Option<&crate::domain::SymbolId>,
     index: &'a RustIndex,
 ) -> Vec<&'a FunctionSummary> {
+    let plain = unraw_identifier(callee_name);
     index
         .functions()
         .iter()
         .filter(|function| {
-            unraw_identifier(&function.name) != unraw_identifier(callee_name)
-                && function.calls.iter().any(|call| call.name == callee_name)
+            exclude_caller_id.is_none_or(|id| function.id != *id)
+                && function
+                    .calls
+                    .iter()
+                    .any(|call| unraw_identifier(&call.name) == plain)
         })
         .collect()
 }
@@ -2050,21 +2056,23 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// crate (`pricing::discount(..)` beside the workspace `discount`) is not a
 /// caller either, so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
+    let callee_plain = unraw_identifier(callee_name);
     let callee = chain_lookup_callee(callee_name, index);
+    let callee_id = callee.map(|function| &function.id);
     let callee_is_free = callee.is_some_and(|function| {
         function.item.container == crate::analysis::facts::FunctionContainer::Free
     });
     let callee_is_crate_private = std::cell::OnceCell::new();
     // One pass over the tests, taken only when a free callee has a caller.
     let tests_by_site = std::cell::OnceCell::new();
-    direct_callers(callee_name, index)
+    direct_callers(callee_name, callee_id, index)
         .into_iter()
         .filter(|caller| {
             !callee_is_free
                 || caller
                     .calls
                     .iter()
-                    .filter(|call| call.name == callee_name)
+                    .filter(|call| unraw_identifier(&call.name) == callee_plain)
                     .any(|call| !mentions_only_as_receiver_call(&call.text, callee_name))
         })
         .filter(|caller| {

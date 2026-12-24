@@ -1,0 +1,21 @@
+{
+  "id": "rust_byte_literal_owner_separating_asserted_input_promotes",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/byte_literal_owner_separating_input_exposed",
+  "vector": "byte_literal_owner_operand_differs_at_an_asserted_input",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

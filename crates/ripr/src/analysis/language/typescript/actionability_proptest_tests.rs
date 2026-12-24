@@ -62,7 +62,7 @@ fn config() -> Config {
 /// step by the exhaustive match in `static_limit_kind_ordinal`: a new variant
 /// fails to compile there, and a variant added to the match but not to this
 /// array fails `static_limit_kind_list_is_complete_and_ordered`.
-const STATIC_LIMIT_KINDS: [StaticLimitKind; 41] = [
+const STATIC_LIMIT_KINDS: [StaticLimitKind; 42] = [
     StaticLimitKind::DynamicDispatch,
     StaticLimitKind::Metaprogramming,
     StaticLimitKind::MissingImportGraph,
@@ -104,6 +104,7 @@ const STATIC_LIMIT_KINDS: [StaticLimitKind; 41] = [
     StaticLimitKind::RustGatedDoctestUnread,
     StaticLimitKind::RustUnownedLiteralReaderUnresolved,
     StaticLimitKind::TestActivationUnresolved,
+    StaticLimitKind::RustComputedArmInput,
 ];
 
 fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
@@ -149,6 +150,7 @@ fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
         StaticLimitKind::RustGatedDoctestUnread => 38,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved => 39,
         StaticLimitKind::TestActivationUnresolved => 40,
+        StaticLimitKind::RustComputedArmInput => 41,
     }
 }
 
@@ -166,7 +168,7 @@ fn static_limit_kind_list_is_complete_and_ordered() {
     // the match but missing from the array fails here.
     assert_eq!(STATIC_LIMIT_KINDS.len(), MAX_STATIC_LIMIT_KIND_ORDINAL + 1);
     assert_eq!(
-        static_limit_kind_ordinal(StaticLimitKind::TestActivationUnresolved),
+        static_limit_kind_ordinal(StaticLimitKind::RustComputedArmInput),
         MAX_STATIC_LIMIT_KIND_ORDINAL
     );
 }

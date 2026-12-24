@@ -216,6 +216,20 @@ const OBSERVING: &[&str] = &[
     // An identity literal in a conjunction: the call's value stays the compared value.
     "assert_eq!(over(10) && true, true);",
     "assert_eq!(true && over(10), true);",
+    // #20121 controls: a mutable local that is never written, one written
+    // only after the assertion, and one only read through a method call all
+    // keep the compared value.
+    "let mut got = over(10); assert_eq!(got, true);",
+    "let mut got = over(10); assert_eq!(got, true); got.clone_from(&false);",
+    "let mut got = over(10); assert_eq!(got, true); (got, _) = (false, 0);",
+    "let mut got = over(10); got.to_string(); assert_eq!(got, true);",
+];
+
+/// #20121: bodies that overwrite the bound value before the assertion, which
+/// then passes for either version.
+const OVERWRITTEN: &[&str] = &[
+    "let mut got = over(10); got.clone_from(&true); assert_eq!(got, true);",
+    "let mut got = over(10); (got, _) = (true, 0); assert_eq!(got, true);",
 ];
 
 /// Bodies whose comparison depends on the call, with an identity literal in
@@ -254,6 +268,18 @@ fn an_assertion_whose_compared_value_carries_the_owner_call_stays_exposed() -> R
     for body in OBSERVING {
         let finding = predicate_finding(body)?;
         assert_eq!(finding["classification"], "exposed", "{body}: {finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_overwritten_owner_value_is_not_exposed() -> Result<(), String> {
+    for body in OVERWRITTEN {
+        let finding = predicate_finding(body)?;
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{body}: {finding}"
+        );
     }
     Ok(())
 }

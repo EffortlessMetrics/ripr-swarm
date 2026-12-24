@@ -1892,13 +1892,15 @@ fn ts_effect_observed_may_reach_changed_statement(
         && let Some((receiver, method)) = ts_spied_method_of_local(test, &root)
         && ts_identifier_occurrences(&test.body_text, receiver.split('.').next().unwrap_or("")) == 1
     {
-        let source =
-            workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+        let source = workspace_root
+            .and_then(|root| super::read_source_text(&root.join(&owner.file)))
+            .map(super::bounded_read::normalize_crlf);
         // The test file's hooks, helpers and module statements must not be
         // able to forward a sibling method to the spied one.
         let receiver_root = receiver.split('.').next().unwrap_or("");
         let test_file_is_quiet = workspace_root
-            .and_then(|root| std::fs::read_to_string(root.join(&test.file)).ok())
+            .and_then(|root| super::read_source_text(&root.join(&test.file)))
+            .map(super::bounded_read::normalize_crlf)
             .is_some_and(|text| {
                 effect_target::receiver_is_only_spied_in_test_file(&text, receiver_root, &root)
                     && super::spy_test_file_names::file_names_are_known(
@@ -1971,8 +1973,9 @@ fn ts_effect_observed_may_reach_changed_statement(
             None => effect_target::ObservedRoot::Opaque,
         }
     };
-    let source =
-        workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    let source = workspace_root
+        .and_then(|root| super::read_source_text(&root.join(&owner.file)))
+        .map(super::bounded_read::normalize_crlf);
     effect_target::observed_may_reach_changed_statement(
         observed,
         binding,
@@ -6057,7 +6060,7 @@ fn row_boundary_input_activation(
         // call or getter that reaches the owner with its own input.
         if !arguments
             .iter()
-            .all(|argument| integer_literal_text(argument.trim().trim_start_matches('-')))
+            .all(|argument| integer_literal_text(argument))
         {
             return unresolved;
         }
@@ -6256,9 +6259,30 @@ pub(crate) fn test_file_names_owner_only_outside_inert_text(
     )
 }
 
+/// #17978: [`test_file_names_owner_only_beside_inert_constants`] for a file
+/// whose tests call same-file assertion helpers the extractor inlined
+/// (#9636). The file is read as the extractor read it: each helper call
+/// replaced by the helper's assertions, and the helper declarations dropped
+/// once no call of them remains.
+pub(crate) fn test_file_names_owner_only_beside_inlined_helpers(
+    test: &TypeScriptTest,
+    sibling_tests: &[TypeScriptTest],
+    names: &[&str],
+    root: &Path,
+) -> bool {
+    test_file_names_owner_only_outside(
+        test,
+        sibling_tests,
+        names,
+        root,
+        TestFileSetup::InlinedHelpers,
+    )
+}
+
 enum TestFileSetup<'a> {
     None,
     LiteralConstants,
+    InlinedHelpers,
     Rounding(&'a [String]),
 }
 
@@ -6286,14 +6310,30 @@ fn test_file_names_owner_only_outside(
 ) -> bool {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let Some(file_text) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-        .map(super::bounded_read::normalize_crlf)
+    let Some(mut file_text) =
+        crate::analysis::committed_source::read_source_bytes(root, &test.file)
+            .ok()
+            .flatten()
+            .and_then(super::decode_source_bytes)
+            .map(super::bounded_read::normalize_crlf)
     else {
         return false;
     };
+    if matches!(setup, TestFileSetup::InlinedHelpers) {
+        let inlined =
+            super::parse::parse_on_worker(&test.file, &file_text, |file, text, allocator| {
+                let parsed =
+                    oxc_parser::Parser::new(allocator, text, super::source_type_for(file)).parse();
+                if !parsed.errors.is_empty() {
+                    return None;
+                }
+                super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
+            });
+        let Ok(Some(inlined)) = inlined else {
+            return false;
+        };
+        file_text = inlined;
+    }
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
@@ -6303,7 +6343,7 @@ fn test_file_names_owner_only_outside(
     let mut bodies = bodies;
     let (inert_text, literal_constants) = match setup {
         TestFileSetup::None => (&[][..], false),
-        TestFileSetup::LiteralConstants => (&[][..], true),
+        TestFileSetup::LiteralConstants | TestFileSetup::InlinedHelpers => (&[][..], true),
         TestFileSetup::Rounding(rows) => {
             for index in 0..bodies.len() {
                 let body = bodies[index];
@@ -6351,8 +6391,9 @@ fn test_file_names_owner_only_outside(
                 !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
             });
         if !(continuing || starts_import) {
-            // #17977: a file-level `const x = require('<literal>')` binding
-            // the import reader recorded is dropped like an import.
+            // #17977/#17972: a file-level `(const|let|var)` binding of
+            // `require('<literal>')` (or one member read off it) that the
+            // import reader recorded is dropped like an import.
             if !super::static_require_binding::is_static_require_binding_line(
                 line,
                 &test.imports_in_file,
@@ -6711,10 +6752,9 @@ pub(super) fn is_bare_identifier(text: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
 }
 
-/// A plain decimal integer literal token (`100`, `1_000`).
+/// A plain signed or unsigned decimal integer literal token (`-1`, `100`).
 fn integer_literal_text(text: &str) -> bool {
-    text.starts_with(|ch: char| ch.is_ascii_digit())
-        && text.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
+    super::boundary_input::integer_literal(text.trim()).is_some()
 }
 
 /// `true` when `text` is exactly one owner call: a call name or an
@@ -8161,7 +8201,8 @@ pub(crate) fn ts_predicate_boundary_limitation(
 
 fn is_boundary_literal(operand: &str) -> bool {
     let operand = operand.trim();
-    numeric_literal_value(operand).is_some()
+    super::boundary_input::integer_literal(operand).is_some()
+        || numeric_literal_value(operand).is_some()
         || matches!(operand, "true" | "false" | "null" | "undefined")
         || (operand.len() >= 2
             && ['"', '\'', '`']
@@ -9399,17 +9440,36 @@ fn numeric_literal_is_bigint(token: &str) -> bool {
     digits.ends_with('n') && numeric_literal_value(token).is_some()
 }
 
+/// Sign and canonical decimal text for a numeric token (`-1`, `5n`, `-0`), or
+/// `None` when the token is not a plain signed decimal / bigint literal.
+/// `-0` and `0` normalize to the same sign so boundary credit treats them alike.
+fn signed_canonical_decimal(token: &str) -> Option<(bool, String)> {
+    let token = token.trim();
+    let (mut negative, rest) = if let Some(rest) = token.strip_prefix('-') {
+        (true, rest.trim())
+    } else if let Some(rest) = token.strip_prefix('+') {
+        (false, rest.trim())
+    } else {
+        (false, token)
+    };
+    let canonical = numeric_literal_value(rest)?;
+    if canonical == "0" {
+        negative = false;
+    }
+    Some((negative, canonical))
+}
+
 /// `true` when the canonical decimal values of two numeric literals match and,
 /// when `strict_numeric_kind` is set, their bigint versus number kind matches
 /// (`4` and `4n` must not match under strict equality).
 fn numeric_literals_match_kind(argument: &str, literal: &str, strict_numeric_kind: bool) -> bool {
-    let Some(expected) = numeric_literal_value(literal) else {
+    let Some((expected_negative, expected)) = signed_canonical_decimal(literal) else {
         return false;
     };
-    let Some(actual) = numeric_literal_value(argument) else {
+    let Some((actual_negative, actual)) = signed_canonical_decimal(argument) else {
         return false;
     };
-    if expected != actual {
+    if expected_negative != actual_negative || expected != actual {
         return false;
     }
     !strict_numeric_kind
@@ -9432,7 +9492,9 @@ fn argument_stands_alone_as_literal(
 ) -> bool {
     let argument = argument.trim();
     let literal = literal.trim();
-    if numeric_literal_value(literal).is_some() {
+    if super::boundary_input::integer_literal(literal).is_some()
+        || numeric_literal_value(literal).is_some()
+    {
         return numeric_literals_match_kind(argument, literal, strict_numeric_kind);
     }
     if let Some(body) = literal
@@ -11953,6 +12015,12 @@ fn classify_resolved_owner_once(
         &push_facts,
     );
     let mock_payload_oracle = related_mock_payload_oracle(&related);
+    let error_payload_callback_mismatch = related_candidates_error_payload_callback_mismatch(
+        related_candidates,
+        owner,
+        alias_map,
+        workspace_root,
+    );
 
     // Move flow_sink computation here so it is available to the observation
     // guard and the missing_discriminators gate below (RIPR-SPEC-0098).
@@ -11974,9 +12042,16 @@ fn classify_resolved_owner_once(
     // the same value later feeds the boundary-input evidence line.
     // #10399: the boundary is the comparison the edit changed, never a
     // neighbouring one on the same line.
-    let boundary_text =
-        typescript_changed_boundary_text(file, &probe_shape.family, old_line_text, line_text);
-    let boundary_text = boundary_text.as_ref();
+    let (selected, column) =
+        boundary_selection::changed_boundary(file, &probe_shape.family, old_line_text, line_text);
+    let operand_on_line = column.is_none_or(|column| {
+        boundary_selection::comparison_starts_at_column(owner, line, line_text, column)
+    });
+    let boundary_text = if operand_on_line {
+        selected.as_ref()
+    } else {
+        ""
+    };
     // #18978: when the edit changes only a comparison's constant, the old
     // and new code agree at the new constant; the discriminating input
     // comes from both constants, or the boundary is withheld.
@@ -12113,6 +12188,16 @@ fn classify_resolved_owner_once(
     let boundary_witnessed = !strong_oracle_present
         || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
         || exact_return_observer.is_some();
+    // An off-boundary argument in the test does not establish a miss when
+    // the owner may call itself with another input (#18223). Keep positive
+    // witnesses and the row's existing unresolved activation.
+    let recursive_boundary_unresolved = !boundary_witnessed
+        && matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
+        && owner
+            .source_text
+            .as_deref()
+            .and_then(mock_payload_guard::masked_owner_body)
+            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name));
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -12562,6 +12647,11 @@ fn classify_resolved_owner_once(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
                 owner.name
             )
+        } else if recursive_boundary_unresolved {
+            format!(
+                "The body of `{}` refers to its own name. A recursive call can reach the changed comparison with a different input, so the test's written arguments do not establish a missing boundary case.",
+                owner.name
+            )
         } else if boundary_witnessed {
             ts_observation_guard_limitation(
                 &probe_shape,
@@ -12626,6 +12716,7 @@ fn classify_resolved_owner_once(
                         .iter()
                         .flat_map(|candidate| &candidate.test.assertions)
                         .all(super::oracle::assertion_is_jest_matcher_form),
+                    error_payload_callback_mismatch,
                 )
             }],
         )
@@ -13134,6 +13225,7 @@ fn classify_resolved_owner_once(
     // an input that cannot tell the versions apart, so no target shape is
     // named and the repair packet stays withheld.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
+        && !recursive_boundary_unresolved
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
@@ -13601,6 +13693,24 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        ExposureClass::WeaklyExposed if recursive_boundary_unresolved || !operand_on_line => {
+            "Trace the values reaching the changed comparison from the existing test before choosing another input.".to_string()
+        }
+        _ if let Some(discriminator) = missing_discriminators.first()
+            && matches!(strongest_kind, OracleKind::BroadError)
+            && error_payload_callback_mismatch =>
+        {
+            super::oracle::throws_advice::payload_callback_mismatch_recommendation(
+                &owner.name,
+                super::oracle::throws_advice::throws_advice_form(
+                    related_candidates
+                        .iter()
+                        .filter(|candidate| candidate_observes_owner_call(candidate))
+                        .map(|candidate| candidate.test),
+                ),
+                &discriminator.value,
+            )
+        }
         _ if let Some(discriminator) = missing_discriminators.first()
             && matches!(strongest_kind, OracleKind::BroadError) =>
         {
@@ -14097,6 +14207,41 @@ fn ts_apply_post_ladder_rules(
         verdict.missing = vec![guard.missing(&context.owner.name)];
         return;
     }
+    // #20152 case 1: a loop body that only scales the loop variable into
+    // an accumulator changes the returned total only when the tested
+    // elements do not sum to zero (`sum([0])`: `0 * 2 === 0 * 3`).
+    if context.single_line_replacement
+        && matches!(context.probe_shape.family, ProbeFamily::ReturnValue)
+        && let Some(old) = context.old_line_text
+        && let Some(source) = context.owner.source_text.as_deref()
+        && let Some(scale) = super::loop_scale_guard::loop_scale_change(
+            source,
+            context.owner.start_line,
+            context.line,
+            old,
+            context.line_text,
+            &context.owner.params,
+        )
+        && let Some(observed_calls) = ts_loop_scale_observed(context, &scale)
+    {
+        let observed = observed_calls.join(", ");
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` only changes `{}` from `{} * {}` to `{} * {}` in the loop over `{}`, and every related test call passes an array whose scaled elements sum to the same `{}` on both versions: observed `{}` calls: {}. The returned value is the same, so no assertion can observe it. Add a case whose array elements do not sum to zero.",
+            context.owner.name,
+            scale.accumulator,
+            scale.variable,
+            scale.old_factor,
+            scale.variable,
+            scale.new_factor,
+            scale.iterable,
+            scale.accumulator,
+            context.owner.name,
+            observed
+        )];
+        return;
+    }
     // #15393: a changed default parameter value no related call lets apply.
     if let Some(unused) = ts_unused_default(context) {
         verdict.class = ExposureClass::WeaklyExposed;
@@ -14492,6 +14637,150 @@ fn ts_apply_post_ladder_rules(
     )];
 }
 
+/// #20152 case 1: the observed owner calls when every one passes an
+/// array literal whose scaled totals agree under both factors, read
+/// with the same strict enumeration as the #8569 unentered-guard
+/// reader (direct relations only, owner-only imports and file names,
+/// no helper calls, every owner reference a readable call). Any call
+/// this reader cannot sum, and any call whose totals differ, keeps
+/// the verdict (`None`).
+fn ts_loop_scale_observed(
+    context: &TsPostLadderContext<'_>,
+    scale: &super::loop_scale_guard::LoopScale,
+) -> Option<Vec<String>> {
+    if context.candidates.is_empty() {
+        return None;
+    }
+    let owner = context.owner;
+    let root = context.workspace_root?;
+    // A recursive or re-exported owner can be re-entered with another input.
+    if !owner_module_names_owner_once(owner, root)
+        && !owner_module_names_owner_once_beside_properties(owner, root, &owner.params)
+    {
+        return None;
+    }
+    let mut observed: Vec<String> = Vec::new();
+    for candidate in context.candidates {
+        if !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+        ) {
+            return None;
+        }
+        let test = candidate.test;
+        let names =
+            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        let receivers = unshadowed_owner_namespace_receivers(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        );
+        let callback = test.body_text.as_str();
+        let masked_body = ts_mask_literals_and_comments(callback);
+        for import in &test.imports_in_file {
+            if context
+                .reexport_index
+                .is_other_default_spy(test, owner, &import.local)
+            {
+                continue;
+            }
+            if import.namespace {
+                if !receivers.contains(&import.local) && !is_test_framework_source(&import.source) {
+                    return None;
+                }
+            } else if import.imported.as_deref() == Some(owner.name.as_str())
+                || import.local == owner.name
+                || (import.imported.as_deref() == Some("default")
+                    && names.contains(&import.local.as_str()))
+            {
+                if !import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    context.alias_map,
+                    context.workspace_root,
+                ) {
+                    return None;
+                }
+            } else if !is_test_framework_source(&import.source) {
+                return None;
+            }
+        }
+        let file_names: Vec<&str> = names
+            .iter()
+            .copied()
+            .chain(receivers.iter().map(String::as_str))
+            .collect();
+        if !test_file_names_owner_only_beside_inert_constants(
+            test,
+            context.all_tests,
+            &file_names,
+            root,
+        ) {
+            return None;
+        }
+        let allowed: Vec<&str> = names
+            .iter()
+            .copied()
+            .chain(["expect", "assert", "test", "it", "describe"])
+            .collect();
+        let registration = super::guard_entry_guard::registration_root_as_test(callback);
+        let mut spy_handles = context
+            .reexport_index
+            .other_default_spy_handles(test, owner);
+        let allowed_receivers = if spy_handles.is_empty() {
+            &receivers
+        } else {
+            spy_handles.extend_from_slice(&receivers);
+            &spy_handles
+        };
+        if !super::guard_entry_guard::calls_only_allowed(&registration, &allowed, allowed_receivers)
+        {
+            return None;
+        }
+        if ["undefined", "NaN", "Infinity"]
+            .iter()
+            .any(|literal| local_identifier_declared_in_test_body(&test.body_text, literal))
+        {
+            return None;
+        }
+        let mut calls = 0usize;
+        for name in names {
+            let masked_body = super::guard_entry_guard::blank_object_keys(&masked_body, name);
+            if local_identifier_declared_in_test_body(&test.body_text, name)
+                || !every_owner_reference_is_a_call(&masked_body, name, &receivers)
+            {
+                return None;
+            }
+            let owner_calls = owner_call_arguments(callback, name, &receivers);
+            if owner_calls.len()
+                != super::guard_entry_guard::owner_reference_count(&masked_body, name)
+            {
+                return None;
+            }
+            for arguments in owner_calls {
+                calls += 1;
+                let (old_total, new_total) = scale.totals(&arguments)?;
+                // Bit equality: totals fold written decimal literals, so
+                // any real difference keeps the credit.
+                if old_total.to_bits() != new_total.to_bits() {
+                    return None;
+                }
+                observed.push(format!("`({})`", arguments.join(", ")));
+            }
+        }
+        if calls == 0 {
+            return None;
+        }
+    }
+    observed.sort();
+    observed.dedup();
+    Some(observed)
+}
+
 /// #18457: the closure the changed line sits in when the owner only passes
 /// it to a call that need not invoke it (`passed_closure_guard`).
 fn ts_passed_closure(
@@ -14502,7 +14791,8 @@ fn ts_passed_closure(
         return None;
     }
     let owner = context.owner;
-    let source = std::fs::read_to_string(root.join(&owner.file)).ok()?;
+    let source =
+        super::bounded_read::normalize_crlf(super::read_source_text(&root.join(&owner.file))?);
     super::passed_closure_guard::changed_line_in_passed_closure(
         &owner.file,
         &source,
@@ -14792,6 +15082,11 @@ fn ts_excluded_guard_inputs(
             context.all_tests,
             &file_names,
             root,
+        ) && !test_file_names_owner_only_beside_inlined_helpers(
+            test,
+            context.all_tests,
+            &file_names,
+            root,
         ) {
             return None;
         }
@@ -14826,6 +15121,7 @@ fn ts_excluded_guard_inputs(
         {
             return None;
         }
+        let row_bodies = super::table_rows::each_row_bodies(callback.trim());
         let mut calls = 0usize;
         for name in names {
             // An object key spelled like the owner (`name({ name: "bo" })`)
@@ -14842,6 +15138,23 @@ fn ts_excluded_guard_inputs(
             {
                 return None;
             }
+            // #17978: an inline literal `test.each` table runs the callback
+            // once per row, so each row's literals are the call's inputs.
+            let owner_calls = match &row_bodies {
+                Some(rows) => {
+                    let per_row = owner_calls.len();
+                    let mut calls = Vec::new();
+                    for row in rows {
+                        let row_calls = owner_call_arguments(row, name, &receivers);
+                        if row_calls.len() != per_row {
+                            return None;
+                        }
+                        calls.extend(row_calls);
+                    }
+                    calls
+                }
+                None => owner_calls,
+            };
             for arguments in owner_calls {
                 // An actual argument named `undefined` may also bind a local value.
                 // Isolated throws require a numeric argument at every position.
@@ -14854,12 +15167,27 @@ fn ts_excluded_guard_inputs(
                     return None;
                 }
                 calls += 1;
+                // #20152: an argument held in a qualifying test-body `const`
+                // (`const empty: number[] = []; sum(empty)`) reads as the
+                // literal it binds; anything else keeps the written argument.
+                let resolved_arguments: Vec<String> = arguments
+                    .iter()
+                    .map(|argument| {
+                        let trimmed = argument.trim();
+                        if is_bare_identifier(trimmed) {
+                            ts_const_literal_binding(callback, &masked_body, trimmed)
+                                .unwrap_or_else(|| argument.clone())
+                        } else {
+                            argument.clone()
+                        }
+                    })
+                    .collect();
                 let inputs = CallInputs {
                     owner_source: source,
                     params: &params,
                     defaults: &defaults,
                     options: &options,
-                    arguments: &arguments,
+                    arguments: &resolved_arguments,
                 };
                 if !call_excludes_arm(&inputs, conditions) {
                     return None;
@@ -14895,6 +15223,117 @@ fn ts_excluded_guard_inputs(
                 .join(", ")
         ),
     })
+}
+
+/// #20152: the literal text a test-body `const` binds `name` to, when the
+/// binding is the only thing the body does with the name: one `const`
+/// declarator (an optional type annotation is allowed) whose initializer is
+/// an array literal or a primitive literal, and exactly one other mention of
+/// the name in the whole test body (the owner call). A `let`/`var`, a second
+/// declaration, a mutation or any further mention (which is where a mutation
+/// would have to appear) fails closed. `masked` is the length-preserving
+/// masked form of `callback`, so offsets read in one index the other and
+/// mentions inside strings or comments are not counted.
+fn ts_const_literal_binding(callback: &str, masked: &str, name: &str) -> Option<String> {
+    if !is_bare_identifier(name) || masked.len() != callback.len() {
+        return None;
+    }
+    let boundary = |at: usize| {
+        !masked[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+            && !identifier_continues(&masked[at + name.len()..])
+    };
+    let mentions: Vec<usize> = masked
+        .match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|at| boundary(*at))
+        .collect();
+    let [declaration, _call] = mentions.as_slice() else {
+        return None;
+    };
+    let before = masked[..*declaration].trim_end();
+    let before_const = before.strip_suffix("const")?;
+    if before_const.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+        return None;
+    }
+    let rest = callback[*declaration + name.len()..].trim_start();
+    let rest = if let Some(annotated) = rest.strip_prefix(':') {
+        let (annotation, after) = annotated.split_once('=')?;
+        if annotation.trim().is_empty()
+            || annotation.contains([';', '(', ')', '{', '}', '\n'])
+            || after.starts_with(['=', '>'])
+        {
+            return None;
+        }
+        after
+    } else {
+        let after = rest.strip_prefix('=')?;
+        if after.starts_with(['=', '>']) {
+            return None;
+        }
+        after
+    };
+    // The initializer runs to the statement's `;` at bracket depth zero.
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut end = None;
+    for (at, c) in rest.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == open {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ';' if depth == 0 => {
+                end = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let initializer = rest[..end?].trim();
+    let array = initializer.starts_with('[') && initializer.ends_with(']') && {
+        let mut depth = 0usize;
+        let mut closes_at_end = false;
+        for (at, c) in initializer.char_indices() {
+            match c {
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.checked_sub(1)?;
+                    closes_at_end = depth == 0 && at == initializer.len() - 1;
+                    if depth == 0 && !closes_at_end {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        closes_at_end
+    };
+    let quoted = ['"', '\''].iter().any(|quote| {
+        initializer
+            .strip_prefix(*quote)
+            .and_then(|inner| inner.strip_suffix(*quote))
+            .is_some_and(|inner| !inner.contains(*quote))
+    });
+    let primitive = matches!(initializer, "true" | "false" | "null" | "undefined")
+        || (initializer.len() >= 2 && !initializer.contains('\n') && quoted)
+        || {
+            let digits = initializer.strip_prefix('-').unwrap_or(initializer);
+            !digits.is_empty()
+                && digits.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && digits.matches('.').count() <= 1
+        };
+    (array || primitive).then(|| initializer.to_string())
 }
 
 /// #18263: `Some` when the changed line edits one arm of a JSX ternary over
@@ -18011,8 +18450,8 @@ fn ts_rule8_mocked_changed_callee(
             files.push(candidate.test.file.as_path());
         }
     }
-    let mut exposing: Vec<&TypeScriptTest> = Vec::new();
-    let mut contributing: Vec<&TypeScriptTest> = Vec::new();
+    let mut exposing = Vec::new();
+    let mut contributing = Vec::new();
     for file in files {
         let in_file =
             |candidate: &TypeScriptRelatedCandidate<'_>| candidate.test.file.as_path() == file;
@@ -18028,7 +18467,7 @@ fn ts_rule8_mocked_changed_callee(
         let Some(representative) = subset
             .iter()
             .find(|candidate| candidate.relation.uses_oracle())
-            .map(|candidate| candidate.test)
+            .copied()
         else {
             continue;
         };
@@ -18430,4 +18869,28 @@ fn module_entry_reach_summary(
         "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.{member_hint}",
         owner.name, entries, owner.name
     )
+}
+
+fn related_candidates_error_payload_callback_mismatch(
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    candidates.iter().any(|candidate| {
+        if !candidate_observes_owner_call(candidate) {
+            return false;
+        }
+        let owner_aliases =
+            if matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod) {
+                Vec::new()
+            } else {
+                import_alias_owner_locals(candidate.test, owner, alias_map, workspace_root)
+            };
+        super::error_payload_guard::test_error_payload_callback_mismatch_owner(
+            candidate.test,
+            &owner.name,
+            &owner_aliases,
+        )
+    })
 }

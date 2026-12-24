@@ -765,7 +765,13 @@ impl SourceSnapshot {
         line: usize,
         allow_impl: bool,
     ) -> Option<ItemNesting> {
-        let base = |text: String| text.strip_prefix("r#").map_or(text.clone(), str::to_string);
+        let base = |text: String| {
+            if let Some(stripped) = text.strip_prefix("r#") {
+                stripped.to_string()
+            } else {
+                text
+            }
+        };
         let wanted = name.strip_prefix("r#").unwrap_or(name);
         let mut found = self
             .parse
@@ -829,6 +835,13 @@ impl SourceSnapshot {
         if expansion.owner_name != name {
             return None;
         }
+        let base = |text: String| {
+            if let Some(stripped) = text.strip_prefix("r#") {
+                stripped.to_string()
+            } else {
+                text
+            }
+        };
         let call = root
             .syntax()
             .descendants()
@@ -846,7 +859,7 @@ impl SourceSnapshot {
             if let Some(module) = ast::Module::cast(ancestor.clone()) {
                 cfg_gated |= has_cfg_attr(&module)
                     || module.item_list().is_some_and(|items| has_cfg_attr(&items));
-                modules.push(module.name()?.text().to_string());
+                modules.push(base(module.name()?.text().to_string()));
             } else if !(ast::ItemList::can_cast(ancestor.kind())
                 || ast::SourceFile::can_cast(ancestor.kind()))
             {

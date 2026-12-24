@@ -1177,6 +1177,15 @@ reason = "Fixture-backed base/head attribution rules for canonical evidence comp
 covered_by = ["cargo test -p ripr --test causal_delta_fixture", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "crates/ripr/tests/data/review_comments_in_progress_receipt.json"
+kind = "review_comments_receipt_fixture"
+owner = "app/review-comments"
+surface = "fixtures"
+classification = "fixture"
+reason = "#1604 in-progress review-comments receipt checkpoint (open phase and measured-through instant) a terminated producer leaves behind; replayed by the receipt reader and the xtask wrapper."
+covered_by = ["cargo test -p ripr --lib app::review_comments_receipt::tests", "cargo test -p xtask --bin xtask reports::review_comments", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/data/uncertain-delivery/receipt.json"
 kind = "assertion_helper_fixture"
 owner = "analysis/test-helpers"

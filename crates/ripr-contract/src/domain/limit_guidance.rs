@@ -17,7 +17,7 @@ impl StaticLimitKind {
     /// Every kind, so tests and closed consumers (for example the renderer
     /// category set in #14965, which must not shadow a typed token) can walk
     /// the vocabulary. The ordinal test keeps this list in step with the enum.
-    pub const ALL: [StaticLimitKind; 41] = [
+    pub const ALL: [StaticLimitKind; 42] = [
         StaticLimitKind::DynamicDispatch,
         StaticLimitKind::Metaprogramming,
         StaticLimitKind::MissingImportGraph,
@@ -59,6 +59,7 @@ impl StaticLimitKind {
         StaticLimitKind::RustGatedDoctestUnread,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved,
         StaticLimitKind::TestActivationUnresolved,
+        StaticLimitKind::RustComputedArmInput,
     ];
 
     /// What to do so ripr can settle this limitation. One imperative
@@ -245,6 +246,11 @@ impl StaticLimitKind {
                 "Add an independent test with no skip mark or collection control that asserts \
                  on the changed behavior, or check the activation condition so the related \
                  test runs where verification runs."
+            }
+            StaticLimitKind::RustComputedArmInput => {
+                "Make sure one exact assertion calls the owner with inputs that take the changed \
+                 arm (add one if none does) and check that it fails on the base revision; more \
+                 tests will not change this static result."
             }
         }
     }
