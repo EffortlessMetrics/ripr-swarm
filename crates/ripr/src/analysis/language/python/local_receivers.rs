@@ -25,6 +25,10 @@ use rustpython_parser::ast::{Expr, Stmt};
 pub(super) struct TestModuleClass {
     pub(super) name: String,
     pub(super) methods: Vec<String>,
+    /// Attributes whose store runs code of the class
+    /// ([`intercepted_attributes`]).
+    #[serde(default)]
+    pub(super) intercepted: Vec<String>,
 }
 
 impl TestModuleClass {
@@ -85,9 +89,44 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         classes.push(TestModuleClass {
             name: name.to_string(),
             methods,
+            intercepted: intercepted_attributes(&class.body),
         });
     }
     classes
+}
+
+/// The attributes whose store on an instance runs code of the class: a
+/// property (its setter may raise), a name the class body binds to a call
+/// (which may build a descriptor), or `*` when the class defines
+/// `__setattr__` or `__setitem__`.
+pub(super) fn intercepted_attributes(members: &[Stmt]) -> Vec<String> {
+    let mut names = Vec::new();
+    for member in members {
+        match member {
+            Stmt::FunctionDef(function) => {
+                if matches!(function.name.as_str(), "__setattr__" | "__setitem__") {
+                    names.push("*".to_string());
+                } else if !function.decorator_list.is_empty() {
+                    names.push(function.name.to_string());
+                }
+            }
+            Stmt::Assign(assign) if !matches!(*assign.value, Expr::Constant(_)) => {
+                for target in &assign.targets {
+                    assigned_names(target, &mut names);
+                }
+            }
+            Stmt::AnnAssign(assign)
+                if assign
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| !matches!(**value, Expr::Constant(_))) =>
+            {
+                assigned_names(&assign.target, &mut names);
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// The module-level names a method body could reach the owner through: every

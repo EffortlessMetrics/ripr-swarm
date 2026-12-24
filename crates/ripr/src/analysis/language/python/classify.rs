@@ -1150,6 +1150,10 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
         )
     });
+    let unread_store = owner_source.and_then(|source| {
+        super::result_unread_store::UnreadStore::of(source, owner, line, line_text, old_line_text)
+            .filter(|store| store.unseen_by(&related_candidates, all_tests, owner))
+    });
     let line_facts = ChangedLineFacts {
         guard_entered,
         result_unread_effect,
@@ -1202,6 +1206,7 @@ fn classify_change_for_owner_inner<'a>(
             feeds_return,
             unreturned_field_store,
             self_returned_fields,
+            unread_store: unread_store.is_some(),
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -3067,6 +3072,8 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python oracle reaches `{}`, but the changed value is replaced before `{}` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
                     owner.name, owner.name
                 )
+            } else if let Some(store) = &unread_store {
+                store.missing_summary(&owner.name)
             } else {
                 format!(
                     "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
@@ -3168,6 +3175,7 @@ fn classify_change_for_owner_inner<'a>(
                 feeds_return,
                 unreturned_field_store,
                 self_returned_fields,
+                unread_store: unread_store.is_some(),
             },
         );
         let reason = strength_only.alignment_reason;
@@ -4026,6 +4034,7 @@ fn classify_change_for_owner_inner<'a>(
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
             self_returned_fields,
+            unread_store: unread_store.is_some(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

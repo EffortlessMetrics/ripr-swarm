@@ -1120,6 +1120,9 @@ pub(super) struct AlignmentSite<'a> {
     /// carries them (#19495 item 2); empty otherwise. A bound-receiver
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
+    /// The changed line stores a value that the owner's result cannot carry
+    /// and no test reads another way (#17962, [`super::result_unread_store`]).
+    pub(super) unread_store: bool,
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1559,6 +1562,7 @@ pub(super) fn sink_alignment_and_rows(
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
+        unread_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -2174,13 +2178,14 @@ pub(super) fn sink_alignment_and_rows(
                 .is_some_and(|test| !super::effect_alignment::owner_calls(test, owner).is_empty())
         });
     let unread_by_test = |unit: &AlignmentUnit<'_>| {
-        every_strong_test_calls_owner
-            && effect
-                .as_ref()
-                .zip(unit.test)
-                .is_some_and(|(effect, test)| {
-                    !super::effect_alignment::test_may_read_effect(effect, test, owner)
-                })
+        unread_store
+            || every_strong_test_calls_owner
+                && effect
+                    .as_ref()
+                    .zip(unit.test)
+                    .is_some_and(|(effect, test)| {
+                        !super::effect_alignment::test_may_read_effect(effect, test, owner)
+                    })
     };
     let gates_ok = |unit: &AlignmentUnit<'_>| !unit.effect_only && gates_ok(unit);
     // The branches that read the call's result (name, method, alias, protocol
