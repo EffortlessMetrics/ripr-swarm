@@ -883,6 +883,8 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
 }
 
 mod array_methods;
+mod projection;
 mod string_methods;
+pub(crate) use projection::{OwnerReturn, ProjectedRead, projected_read};
 #[cfg(test)]
 mod tests;

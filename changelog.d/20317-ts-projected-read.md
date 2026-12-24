@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: an exact assertion that reads the changed function's result through a part read, a rounding or a clamp (`Math.round(tax(10))`, `greet("a b").split(" ")[0]`, `fee(1) >> 4`) no longer earns `exposed` when that read gives the same value for the old and the changed code on the test's literal inputs. A read that differs keeps its credit, and so does any expression ripr cannot evaluate (#20317).

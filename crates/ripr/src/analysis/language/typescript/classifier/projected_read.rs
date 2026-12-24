@@ -1,0 +1,174 @@
+//! #20317: an exact assertion whose actual side reads only part of the
+//! owner's result, or rounds or clamps it, can pass on both versions.
+//!
+//! `expect(Math.round(tax(10))).toBe(2)` for `amount * 0.2` edited to
+//! `amount * 0.21`, and `expect(greet("a b").split(" ")[0]).toBe("a")` for
+//! `name + "!"` edited to `name + "?"`: the owner call returns another value
+//! after the edit, and what the assertion reads of it is the same.
+//!
+//! Rule 18 (`ts_returned_expression_unexercised`) withdraws credit when the
+//! owner call itself returns the same value on both versions, and refuses an
+//! observed expression that holds any other call. This reader takes the next
+//! step for those expressions: `literal_eval::projected_read` evaluates the
+//! whole observed expression around the old and the new result.
+//!
+//! Withdraw-on-proof only. Credit is withdrawn when EVERY strong assertion
+//! of every oracle-eligible related test is read, none of them sees the
+//! change, and at least one hides a changed result behind its read. Any
+//! assertion the evaluator cannot read keeps the finding as it was: a
+//! non-literal argument, a regex, an optional chain, or a shadowed owner,
+//! `Math` or `parseInt`.
+//!
+//! A bare local is read through its initializer
+//! (`const cents = Math.round(tax(10)); expect(cents).toBe(2)`) under the
+//! conditions the one-hop owner-call reading uses: one declaration, never
+//! rewritten or handed to another call, and bound in the assertion's scope.
+
+use super::{
+    OracleStrength, Path, TsAliasMap, TypeScriptAssertion, TypeScriptOwner,
+    TypeScriptRelatedCandidate, TypeScriptTest, assertion_observed_use_offsets,
+    changed_return_expressions, declaration_scope_binds, innermost_scope_containing, is_ident_byte,
+    literal_eval, local_identifier_declared_in_test_body, observed_without_comments,
+    scan_body_lexical_facts, single_local_initializer, ts_mask_literals_and_comments,
+    ts_test_local_is_mutated, unshadowed_owner_namespace_receivers,
+};
+
+/// Globals the projection reader folds; a test that binds one of these
+/// names may read something else.
+const FOLDED_GLOBALS: [&str; 2] = ["Math", "parseInt"];
+
+/// Whether every strong related assertion reads the changed `return` through
+/// an expression that evaluates to the same value before and after the edit.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the same structurally distinct finding inputs rule 18 takes"
+)]
+pub(super) fn ts_projected_read_hides_change(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    other_credit_present: bool,
+) -> bool {
+    if other_credit_present {
+        return false;
+    }
+    let Some((old_expression, new_expression)) =
+        changed_return_expressions(line, line_text, old_line_text, owner, workspace_root)
+    else {
+        return false;
+    };
+    // The returned expression is read with the built-in `String`, `JSON`
+    // and `Math`; rule 18 checks the first two against the owner's file
+    // only when it folds them, so an expression that names any is left to
+    // rule 18.
+    let names_global = |text: &str| {
+        ts_mask_literals_and_comments(text)
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .any(|token| matches!(token, "String" | "JSON" | "Math"))
+    };
+    if names_global(&old_expression) || names_global(&new_expression) {
+        return false;
+    }
+    let mut hidden = false;
+    for candidate in candidates {
+        if !candidate.relation.uses_oracle() {
+            continue;
+        }
+        let body = &candidate.test.body_text;
+        if local_identifier_declared_in_test_body(body, &owner.name)
+            || FOLDED_GLOBALS
+                .iter()
+                .any(|global| local_identifier_declared_in_test_body(body, global))
+            || candidate
+                .test
+                .imports_in_file
+                .iter()
+                .any(|import| FOLDED_GLOBALS.contains(&import.local.as_str()))
+        {
+            return false;
+        }
+        let receivers =
+            unshadowed_owner_namespace_receivers(candidate.test, owner, alias_map, workspace_root);
+        for assertion in &candidate.test.assertions {
+            if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() {
+                continue;
+            }
+            let Some(observed) = assertion.observed_expression.as_deref() else {
+                return false;
+            };
+            // An expected side that calls the owner moves with the edit.
+            let names_owner = |text: &Option<String>| {
+                text.as_deref()
+                    .is_some_and(|text| ts_mask_literals_and_comments(text).contains(&owner.name))
+            };
+            if names_owner(&assertion.expected_value_or_variant)
+                || names_owner(&assertion.dynamic_expected_text)
+                || assertion.has_dynamic_matcher_arg
+            {
+                return false;
+            }
+            let local = observed_local_initializer(candidate.test, assertion);
+            let observed = local.as_deref().unwrap_or(observed);
+            let read = literal_eval::projected_read(
+                &owner.file,
+                &literal_eval::OwnerReturn {
+                    name: &owner.name,
+                    receivers: &receivers,
+                    params: &owner.params,
+                    old_expression: &old_expression,
+                    new_expression: &new_expression,
+                },
+                observed,
+            );
+            match read {
+                Some(literal_eval::ProjectedRead::Hidden) => hidden = true,
+                Some(literal_eval::ProjectedRead::Same) => {}
+                Some(literal_eval::ProjectedRead::Seen) | None => return false,
+            }
+        }
+    }
+    hidden
+}
+
+/// The initializer of the bare local the assertion observes, when the local
+/// is declared once, never rewritten or escaped, and bound where the
+/// assertion reads it. `None` for any other observed expression.
+fn observed_local_initializer(
+    test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+) -> Option<String> {
+    let ident = assertion.observed_expression.as_deref()?.trim();
+    let bytes = ident.as_bytes();
+    let bare = bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$'))
+        && bytes.iter().all(|&byte| is_ident_byte(byte));
+    if !bare {
+        return None;
+    }
+    let scan = scan_body_lexical_facts(test.body_text.as_str(), ident);
+    let init = single_local_initializer(test, ident)?;
+    if ts_test_local_is_mutated(test, ident) {
+        return None;
+    }
+    let uses = assertion_observed_use_offsets(test, assertion, ident, &scan)?;
+    let scope = innermost_scope_containing(&scan.scopes, init.name_start);
+    if !uses
+        .iter()
+        .all(|use_offset| declaration_scope_binds(scope, *use_offset))
+    {
+        return None;
+    }
+    let initializer = observed_without_comments(&init.initializer);
+    let initializer = initializer.trim();
+    Some(
+        initializer
+            .strip_prefix("await ")
+            .map_or(initializer, str::trim)
+            .to_string(),
+    )
+}

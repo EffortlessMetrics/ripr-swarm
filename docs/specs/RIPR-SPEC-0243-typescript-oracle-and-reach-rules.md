@@ -3990,6 +3990,33 @@ nested function or class, a method, `async` or generator owner, a `finally`,
 any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
 bound to the owner call, and a subject that is not exactly one owner call.
 
+**A read that hides the changed result earns no exact credit (#20317).** Rule
+18 reads an owner call that returns the same value before and after the edit.
+When the call returns another value but a strong assertion reads it through a
+part read, a rounding or a clamp, the whole observed expression is evaluated
+on both versions: the old and the new one-line `return` on the call's literal
+arguments, then the expression around that result. `Math.round(tax(10))` is
+`2` for `amount * 0.2` and for `amount * 0.21`, and
+`greet("a b").split(" ")[0]` is `"a"` for `name + "!"` and for `name + "?"`,
+so those assertions pass on both versions. The finding reads `weakly_exposed`
+when every strong assertion of every oracle-eligible related test is read
+this way, none evaluates to another value after the edit, and at least one
+hides a changed result. A bare local is read through its single initializer
+(`const cents = Math.round(tax(10))`).
+
+The expression may use literals, arithmetic, comparisons, the bitwise
+operators, `Math.round` / `floor` / `ceil` / `trunc` / `sign` / `abs` / `min`
+/ `max`, `parseInt` in base ten, `toFixed`, `.length`, an index read, a
+spread into an array literal, and the string and array part reads `slice`,
+`substring`, `charAt`, `at`, `charCodeAt`, `indexOf`, `split`, `join`,
+`replace` and `replaceAll` of plain text, `toUpperCase`, `toLowerCase` and
+`trim`, over printable ASCII text. Everything else keeps the reading the
+finding had: a read that differs (`Math.round(tax(250))`), a regex, an
+optional chain, a conditional, another call, a non-literal argument, a read
+past the end, a `toFixed` tie, an expected side that names the owner, a test
+that binds the owner's name, `Math` or `parseInt`, and a returned expression
+that names `String`, `JSON` or `Math`.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,

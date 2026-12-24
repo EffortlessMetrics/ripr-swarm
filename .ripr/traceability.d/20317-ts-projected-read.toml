@@ -1,0 +1,23 @@
+# Registers the projected-read reading (#20317) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_projected_read.rs::a_read_that_is_the_same_on_both_versions_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_projected_read.rs::a_read_that_differs_keeps_its_credit",
+  "crates/ripr/tests/typescript_projected_read.rs::an_assertion_this_rule_cannot_read_keeps_the_reading",
+]
+fixtures = [
+  "fixtures/typescript_rounded_read_hides_change",
+  "fixtures/typescript_rounded_read_sees_change_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/projected_read.rs",
+  "crates/ripr/src/analysis/language/typescript/literal_eval/projection.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_rounded_read_hides_change",
+  "fixtures/typescript_rounded_read_sees_change_control",
+]
