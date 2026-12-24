@@ -247,6 +247,66 @@ fn whole_repo_check_refuses_scoped_incomplete_or_foreign_artifacts() {
     }
 }
 
+/// #20368: the refusal quotes each limitation's own recovery, because the
+/// producer command alone repeats the same partial run.
+#[test]
+fn whole_repo_check_names_what_limited_a_partial_run() -> Result<(), String> {
+    let mut document: Value = serde_json::from_str(&check_artifact(
+        "partial_with_limitations",
+        false,
+        Some(EMPTY_TREE),
+        Vec::new(),
+    ))
+    .map_err(|err| err.to_string())?;
+    let limitation = |kind: &str, path: Value, detail: &str| {
+        json!({
+            "kind": kind,
+            "producer_stage": "diff_loading",
+            "path": path,
+            "recovery": { "kind": "narrow_input", "detail": detail },
+        })
+    };
+    document["analysis_outcome"]["outcome"]["limitations"] = json!([
+        limitation(
+            "language_scope_unsupported",
+            json!("docs/conf.py"),
+            "list the file"
+        ),
+        limitation("diff_scope_oversized", Value::Null, "raise the budget"),
+    ]);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    for needle in [
+        "what limited it: `language_scope_unsupported` in docs/conf.py: list the file; \
+         `diff_scope_oversized`: raise the budget; then run `ripr check --candidate-tree",
+        "partial_with_limitations",
+    ] {
+        assert!(error.contains(needle), "{error}");
+    }
+
+    let many = (0..7)
+        .map(|index| {
+            limitation(
+                "unevaluated_condition",
+                json!(format!("test/{index}.ts")),
+                "verify it",
+            )
+        })
+        .collect::<Vec<_>>();
+    document["analysis_outcome"]["outcome"]["limitations"] = Value::Array(many);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    assert!(error.contains("test/4.ts"), "{error}");
+    assert!(!error.contains("test/5.ts"), "{error}");
+    assert!(
+        error.contains("2 more in analysis_outcome.outcome.limitations"),
+        "{error}"
+    );
+
+    document["analysis_outcome"]["outcome"]["limitations"] = json!([]);
+    let error = from_check(&document.to_string()).err().unwrap_or_default();
+    assert!(!error.contains("what limited it"), "{error}");
+    Ok(())
+}
+
 #[test]
 fn whole_repo_check_refuses_bounded_and_partial_scope_documents() -> Result<(), String> {
     let gap = vec![finding("weakly_exposed", Some("gap:a"), "src/a.rs", 1)];

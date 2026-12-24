@@ -1246,6 +1246,37 @@ fn check_inner(
     {
         return Err(suppression_policy_format_refusal(input.format));
     }
+    // #20519: two diff sources that cannot be used together are decided by
+    // argv alone, so they are refused here too. After the snapshot a JSON
+    // caller would read `analysis_failed` for a run that never started.
+    let diff_source_conflict = if worktree_explicitly_provided && input.diff_file.is_some() {
+        Some((
+            "--worktree",
+            "check --worktree cannot be combined with --diff",
+        ))
+    } else if !committed_explicitly_provided {
+        None
+    } else if worktree_explicitly_provided {
+        Some((
+            "--committed",
+            "check --committed and --worktree select different diff sources; pass one",
+        ))
+    } else if input.diff_file.is_some() {
+        Some((
+            "--committed",
+            "check --committed cannot be combined with --diff",
+        ))
+    } else if candidate_tree.is_some() {
+        Some((
+            "--committed",
+            "check --committed cannot be combined with --candidate-tree",
+        ))
+    } else {
+        None
+    };
+    if let Some((flag, message)) = diff_source_conflict {
+        return Err(crate::cli::usage_refusal::conflicting_flags(flag, message));
+    }
     // #6834: refusal-envelope context for every failure below. Argv usage
     // errors above return before this snapshot exists and stay prose-only.
     // `format` never changes after this point (`apply_to_check_input`
@@ -1341,53 +1372,6 @@ fn check_inner(
         )
     })? {
         check_timeout = timeout;
-    }
-    if worktree_explicitly_provided && input.diff_file.is_some() {
-        return Err(super::check_fanout::refuse(
-            super::check_fanout::refusal_destination(
-                fanout_custody.as_ref(),
-                output_dir.as_deref(),
-            ),
-            &envelope_input,
-            effective_format,
-            "check --worktree cannot be combined with --diff".to_string(),
-        ));
-    }
-    if committed_explicitly_provided {
-        if worktree_explicitly_provided {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed and --worktree select different diff sources; pass one"
-                    .to_string(),
-            ));
-        }
-        if input.diff_file.is_some() {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed cannot be combined with --diff".to_string(),
-            ));
-        }
-        if candidate_tree.is_some() {
-            return Err(super::check_fanout::refuse(
-                super::check_fanout::refusal_destination(
-                    fanout_custody.as_ref(),
-                    output_dir.as_deref(),
-                ),
-                &envelope_input,
-                effective_format,
-                "check --committed cannot be combined with --candidate-tree".to_string(),
-            ));
-        }
     }
     // #9277: --path/--exclude narrow a diff's changed files. A repo-scoped
     // format reads no diff, so accepting them there would claim a bound the

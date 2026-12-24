@@ -31050,24 +31050,50 @@ fn check_committed_rejects_conflicting_diff_sources() -> Result<(), String> {
             output.status
         );
     }
-    // #5997 review: a `--json` caller gets the structured refusal envelope
-    // on stdout (#6834), with the prose kept on stderr.
-    let json_output = run_ripr(&["check", "--committed", "--worktree", "--json"]);
-    let json_stderr = String::from_utf8_lossy(&json_output.stderr);
-    // A non-envelope stdout parses to Null, which fails the `findings`
-    // assertion below with the raw bytes attached (no `expect`: the
-    // no-panic-family policy).
-    let refusal: serde_json::Value =
-        serde_json::from_slice(&json_output.stdout).unwrap_or(serde_json::Value::Null);
-    assert!(
-        !json_output.status.success()
-            && refusal.get("findings").is_some()
-            && json_stderr.contains("select different diff sources"),
-        "--committed --worktree --json must refuse with an envelope plus prose; got status {:?} stdout:\n{}\nstderr:\n{}",
-        json_output.status,
-        String::from_utf8_lossy(&json_output.stdout),
-        json_stderr
-    );
+    // #20519: the argv alone decides these, so a JSON caller reads the same
+    // `conflicting_flags` refusal `ripr context` gives, never a failed run.
+    for (extra, token, expected) in [
+        (
+            vec!["--committed", "--worktree"],
+            "--committed",
+            "select different diff sources",
+        ),
+        (
+            vec!["--committed", "--diff", "change.patch"],
+            "--committed",
+            "--committed cannot be combined with --diff",
+        ),
+        (
+            vec!["--worktree", "--diff", "change.patch"],
+            "--worktree",
+            "--worktree cannot be combined with --diff",
+        ),
+        (
+            vec!["--committed", "--candidate-tree", "abc"],
+            "--committed",
+            "--committed cannot be combined with --candidate-tree",
+        ),
+    ] {
+        let mut args = vec!["check", "--json"];
+        args.extend(extra.iter().copied());
+        let output = run_ripr(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Unparseable stdout reads as Null and fails below with the raw
+        // bytes attached (no `expect`: the no-panic-family policy).
+        let refusal: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or(serde_json::Value::Null);
+        assert!(
+            output.status.code() == Some(2)
+                && refusal["error"]["code"] == "conflicting_flags"
+                && refusal["error"]["token"] == token
+                && !refusal["error"]["next"].is_null()
+                && refusal.get("findings").is_none()
+                && stderr.contains(expected),
+            "{args:?} must refuse as conflicting_flags; got status {:?} stdout:\n{}\nstderr:\n{stderr}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+        );
+    }
     Ok(())
 }
 
@@ -31477,6 +31503,80 @@ fn check_on_a_branch_its_base_already_contains_names_that_cause() -> Result<(), 
             "a branch with its own commit must not be reported as contained; got:\n{control_stdout}"
         ));
     }
+
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
+/// #20453: gitignored coverage reports and per-target build output are not
+/// source the user forgot to stage. They are not listed, and they leave the
+/// clean-branch last-commit run on. An ignored source file still does both.
+#[test]
+fn check_ignored_build_output_is_not_unstaged_source() -> Result<(), String> {
+    let root = unique_temp_workspace("ignored-build-output");
+    let write = |path: &str, text: &str| -> Result<(), String> {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("create {parent:?}: {err}"))?;
+        }
+        std::fs::write(&path, text).map_err(|err| format!("write {path:?}: {err}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"ignored-output\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        ".gitignore",
+        "coverage\ndist-node\nlcov-report\ndist-tools.py\n",
+    )?;
+    write(
+        "src/lib.rs",
+        "pub fn can_vote(age: u32) -> bool { age > 18 }\n",
+    )?;
+    run_git(&root, &["init", "-b", "main"])?;
+    run_git(&root, &["config", "user.email", "test@test.com"])?;
+    run_git(&root, &["config", "user.name", "Test"])?;
+    run_git(&root, &["add", "."])?;
+    run_git(&root, &["commit", "-m", "initial"])?;
+    write(
+        "src/lib.rs",
+        "pub fn can_vote(age: u32) -> bool { age >= 18 }\n",
+    )?;
+    run_git(&root, &["commit", "-am", "boundary"])?;
+    for path in [
+        "coverage/lcov-report/sorter.js",
+        "coverage/helper.py",
+        "dist-node/m.js",
+        "packages/a/lcov-report/prettify.js",
+    ] {
+        write(path, "VALUE = 1\n")?;
+    }
+    let root_str = root.to_string_lossy().into_owned();
+    let ignored = || -> Result<serde_json::Value, String> {
+        let output = run_ripr(&["check", "--root", &root_str, "--json"]);
+        let document: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|err| format!("parse check JSON: {err}"))?;
+        Ok(document["ignored_working_tree_source_paths"].clone())
+    };
+    let listed = ignored()?;
+    assert!(
+        listed.as_array().is_none_or(Vec::is_empty),
+        "build output must not be listed: {listed}"
+    );
+    let bare = run_ripr(&["check", "--root", &root_str]);
+    let stdout = String::from_utf8_lossy(&bare.stdout);
+    assert!(
+        stdout.contains("base: HEAD~1") && !stdout.contains("git add -f"),
+        "build output must not turn off the last-commit run:\n{stdout}"
+    );
+
+    // A root file whose name starts like an output directory is source.
+    write("dist-tools.py", "VALUE = 1\n")?;
+    let listed = ignored()?;
+    assert_eq!(listed, serde_json::json!(["dist-tools.py"]));
+    let bare = run_ripr(&["check", "--root", &root_str]);
+    let stdout = String::from_utf8_lossy(&bare.stdout);
+    assert!(!stdout.contains("base: HEAD~1"), "{stdout}");
 
     ignore_remove_dir_all(&root);
     Ok(())

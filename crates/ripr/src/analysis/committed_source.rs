@@ -984,8 +984,12 @@ fn is_cargo_build_output(root: &Path, path: &str) -> bool {
 /// tests rebuild `playwright/.cache/` on every run, and `.next/`, `.nuxt/`,
 /// `.svelte-kit/`, `.turbo/`, `.parcel-cache/`, `.vite/` and `.angular/`
 /// hold framework bundles, so advising `git add -f` on them is wrong too.
+/// Report directories count anywhere as well (#20453): `lcov-report/`,
+/// `htmlcov/` and `.nyc_output/` hold the scripts a coverage tool writes. A
+/// `coverage/` or per-target `dist-<name>/` directory counts only at the
+/// root, like `dist`.
 fn is_vendored_dependency_path(path: &str) -> bool {
-    const ANYWHERE: [&str; 14] = [
+    const ANYWHERE: [&str; 17] = [
         "node_modules",
         ".venv",
         "venv",
@@ -1000,10 +1004,15 @@ fn is_vendored_dependency_path(path: &str) -> bool {
         ".parcel-cache",
         ".vite",
         ".angular",
+        "lcov-report",
+        "htmlcov",
+        ".nyc_output",
     ];
     let mut components = path.split('/').filter(|part| !part.is_empty());
+    // `dist-tools.ts` is a file at the root, not an output directory.
     if let Some(first) = components.clone().next()
-        && (first == "dist" || first == "build")
+        && (matches!(first, "dist" | "build" | "coverage")
+            || (first.starts_with("dist-") && !first.contains('.')))
     {
         return true;
     }

@@ -3,6 +3,10 @@
 //! Repo mode emits no seams for those languages, so the badge resolves to the
 //! existing `limited` public state, names the language in `preview_skipped`
 //! and keeps the Rust verdict whenever the root holds Rust source.
+//!
+//! #20380 adds the other zero-seam roots with no verdict: nothing to analyze,
+//! and Rust source that did not parse. #20511 checks that `repo-sarif` names
+//! the diff-first languages too.
 
 use serde_json::Value;
 use std::fs;
@@ -208,5 +212,126 @@ fn plus_badge_for_mixed_root_is_unchanged_by_the_preview_disclosure() -> Result<
         serde_json::from_str(&text).map_err(|e| format!("plus badge json: {e}\n{text}"))?;
     assert!(skipped(&badge).is_empty(), "{badge}");
     assert!(!text.contains("preview-skipped"), "{badge}");
+    Ok(())
+}
+
+const EMPTY_MANIFEST: &str =
+    "[package]\nname = \"fx\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n";
+
+fn assert_limited(fx: &Fixture, run_status: &str, reason: &str) -> Result<(), String> {
+    let badge = fx.badge_json()?;
+    assert_eq!(badge["counts"]["analyzed_seams"], 0, "{badge}");
+    assert_eq!(badge["public_projection"]["state"], "limited", "{badge}");
+    assert_eq!(
+        badge["public_projection"]["run_status"], run_status,
+        "{badge}"
+    );
+    assert_ne!(badge["status"], "pass", "{badge}");
+    assert_ne!(badge["message"], "0 actionable", "{badge}");
+    let text = badge["public_projection"]["limited_reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(text.contains(reason), "{badge}");
+    let shields = fx.badge("repo-badge-shields")?;
+    assert!(shields.contains("limited"), "{shields}");
+    assert!(!shields.contains("brightgreen"), "{shields}");
+    Ok(())
+}
+
+#[test]
+fn root_with_no_source_is_limited_not_a_clean_pass() -> Result<(), String> {
+    let fx = Fixture::new("empty")?;
+    fx.write("README.md", "# Notes\n")?;
+    assert_limited(&fx, "limited_no_analyzable_source", "no source file")
+}
+
+#[test]
+fn go_only_root_is_limited_not_a_clean_pass() -> Result<(), String> {
+    let fx = Fixture::new("go")?;
+    fx.write("go.mod", "module fx\n")?;
+    fx.write("main.go", "package main\n\nfunc main() {}\n")?;
+    assert_limited(&fx, "limited_no_analyzable_source", "no source file")
+}
+
+#[test]
+fn rust_root_that_does_not_parse_is_limited_until_it_does() -> Result<(), String> {
+    let fx = Fixture::new("rust-broken")?;
+    fx.write("Cargo.toml", EMPTY_MANIFEST)?;
+    fx.write("src/lib.rs", "pub fn over(a: i32) -> bool { a >= }\n")?;
+    assert_limited(&fx, "limited_unparsed_rust", "1 Rust file(s)")?;
+
+    // The same crate with nothing to list and no parse error keeps the
+    // Rust verdict.
+    fx.write("src/lib.rs", "pub const LIMIT: i32 = 1;\n")?;
+    let badge = fx.badge_json()?;
+    assert_eq!(badge["counts"]["analyzed_seams"], 0, "{badge}");
+    assert_eq!(
+        badge["public_projection"]["state"], "zero_actionable",
+        "{badge}"
+    );
+    Ok(())
+}
+
+/// The run of a `repo-sarif` document, and its warning notifications.
+fn sarif_run(fx: &Fixture, format: &str) -> Result<(Value, Vec<Value>), String> {
+    let text = fx.badge(format)?;
+    let document: Value =
+        serde_json::from_str(&text).map_err(|e| format!("{format}: {e}\n{text}"))?;
+    let run = document["runs"][0].clone();
+    let notifications = run["invocations"][0]["toolExecutionNotifications"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    Ok((run, notifications))
+}
+
+#[test]
+fn repo_sarif_names_each_diff_first_language() -> Result<(), String> {
+    let python = Fixture::new("sarif-py")?;
+    python.python()?;
+    let typescript = Fixture::new("sarif-ts")?;
+    typescript.write("package.json", "{\"name\":\"fx\",\"version\":\"0.0.0\"}\n")?;
+    typescript.write("src/pricing.ts", TS_SOURCE)?;
+    for (fx, category, language) in [
+        (&python, "python_diff_first", "Python"),
+        (&typescript, "typescript_diff_first", "TypeScript"),
+    ] {
+        for format in ["repo-sarif", "repo-sarif-compact"] {
+            let (run, notifications) = sarif_run(fx, format)?;
+            assert_eq!(run["results"], Value::Array(Vec::new()), "{format}: {run}");
+            assert_eq!(notifications.len(), 1, "{format}: {run}");
+            let entry = &notifications[0];
+            assert_eq!(entry["level"], "warning", "{format}: {run}");
+            assert_eq!(
+                entry["descriptor"]["id"], "language_diff_first",
+                "{format}: {run}"
+            );
+            let text = entry["message"]["text"].as_str().unwrap_or_default();
+            assert!(text.contains(language), "{format}: {text}");
+            assert_eq!(
+                run["tool"]["driver"]["notifications"][0]["id"], "language_diff_first",
+                "{format}: {run}"
+            );
+            let limitation = &run["properties"]["limitations"][0];
+            assert_eq!(limitation["category"], category, "{format}: {run}");
+            assert!(limitation["repair_route"].is_string(), "{format}: {run}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repo_sarif_for_a_rust_root_carries_no_language_notification() -> Result<(), String> {
+    let fx = Fixture::new("sarif-rust")?;
+    fx.rust()?;
+    for format in ["repo-sarif", "repo-sarif-compact"] {
+        let (run, notifications) = sarif_run(&fx, format)?;
+        assert!(notifications.is_empty(), "{format}: {run}");
+        assert!(run.get("invocations").is_none(), "{format}: {run}");
+        assert!(
+            run["properties"].get("limitations").is_none(),
+            "{format}: {run}"
+        );
+    }
     Ok(())
 }

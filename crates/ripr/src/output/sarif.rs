@@ -25,6 +25,7 @@ use crate::output::python_repair_card::{
     PythonRepairRoute, python_finding_is_heuristic_only, python_repair_card,
     python_repair_card_json_value, python_repair_route,
 };
+use crate::output::repo_exposure::{PythonRepoExposureGuidance, TsFullRepoGuidance};
 use crate::output::suppressions::{SuppressionEntry, current_iso_date};
 use crate::output::typescript_preview_card::{
     typescript_preview_card, typescript_preview_card_json_value,
@@ -381,13 +382,24 @@ fn fold_same_line_results(results: Vec<Value>) -> (Vec<Value>, usize) {
     (kept, folded)
 }
 
+/// What a repo-scoped SARIF run discloses beside its results.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RepoSarifDisclosures<'a> {
+    pub(crate) limit_info: Option<&'a SeamLimitInfo>,
+    pub(crate) evidence_limitations: &'a [AnalysisLimitation],
+    /// The repo-exposure diff-first guidance (#20511): a Python or
+    /// TypeScript root has no repo seams, so an empty result list is not a
+    /// clean scan.
+    pub(crate) ts_guidance: Option<&'a TsFullRepoGuidance>,
+    pub(crate) python_guidance: Option<&'a PythonRepoExposureGuidance>,
+}
+
 /// Render repo-scoped classified seams as SARIF, keeping only the leading
 /// results that fit `results_budget` pretty-printed bytes (`None` renders
 /// all). Omitted results are disclosed in the run properties.
 pub(crate) fn render_repo_seams_sarif_with_budget(
     classified: &[ClassifiedSeam],
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
+    disclosures: RepoSarifDisclosures<'_>,
     config: &RiprConfig,
     results_budget: Option<usize>,
     anchor: &CheckoutAnchor,
@@ -402,13 +414,7 @@ pub(crate) fn render_repo_seams_sarif_with_budget(
         .filter_map(|(entry, ordinal)| seam_result(entry, ordinal, config, anchor))
         .collect::<Vec<_>>();
     let (results, results_bound) = bound_sarif_results(results, results_budget);
-    sarif_document_repo_seam(
-        rules,
-        results,
-        limit_info,
-        evidence_limitations,
-        results_bound.as_ref(),
-    )
+    sarif_document_repo_seam(rules, results, disclosures, results_bound.as_ref())
 }
 
 /// Render diff-scoped Findings as minified SARIF (#13195): the
@@ -447,15 +453,13 @@ pub(crate) fn render_refusal_sarif_compact(
 /// values match \--format repo-sarif\ exactly.
 pub(crate) fn render_repo_seams_sarif_compact(
     classified: &[ClassifiedSeam],
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
+    disclosures: RepoSarifDisclosures<'_>,
     config: &RiprConfig,
     anchor: &CheckoutAnchor,
 ) -> Result<String, String> {
     Ok(render_repo_seams_sarif_compact_with_budget(
         classified,
-        limit_info,
-        evidence_limitations,
+        disclosures,
         config,
         sarif_results_byte_budget()?,
         anchor,
@@ -464,16 +468,14 @@ pub(crate) fn render_repo_seams_sarif_compact(
 
 fn render_repo_seams_sarif_compact_with_budget(
     classified: &[ClassifiedSeam],
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
+    disclosures: RepoSarifDisclosures<'_>,
     config: &RiprConfig,
     results_budget: Option<usize>,
     anchor: &CheckoutAnchor,
 ) -> String {
     minify_sarif_document(&render_repo_seams_sarif_with_budget(
         classified,
-        limit_info,
-        evidence_limitations,
+        disclosures,
         config,
         results_budget,
         anchor,
@@ -527,13 +529,55 @@ pub(crate) fn evidence_limitation_value(limitation: &AnalysisLimitation) -> Valu
     Value::Object(entry)
 }
 
+/// The diff-first entries (#20511): the `limitations[]` value and the
+/// notification text for each guidance that fired. Same category, file count
+/// and repair route as `repo-exposure-json`.
+fn diff_first_limitations(disclosures: RepoSarifDisclosures<'_>) -> Vec<(Value, String)> {
+    let mut entries = Vec::new();
+    if let Some(guidance) = disclosures.ts_guidance {
+        entries.push((
+            json!({
+                "category": TsFullRepoGuidance::CATEGORY,
+                "ts_file_count": guidance.ts_file_count,
+                "analysis_model": "diff_first",
+                "repair_route": TsFullRepoGuidance::REPAIR_ROUTE
+            }),
+            format!(
+                "This report has no results for the {} TypeScript/JavaScript file(s) in this repository, so an empty result list is not a clean result. {}",
+                guidance.ts_file_count,
+                TsFullRepoGuidance::REPAIR_ROUTE
+            ),
+        ));
+    }
+    if let Some(guidance) = disclosures.python_guidance {
+        entries.push((
+            json!({
+                "category": PythonRepoExposureGuidance::CATEGORY,
+                "python_file_count": guidance.python_file_count,
+                "analysis_model": "diff_first",
+                "repair_route": PythonRepoExposureGuidance::REPAIR_ROUTE
+            }),
+            format!(
+                "This report has no results for the {} Python file(s) in this repository. {}",
+                guidance.python_file_count,
+                PythonRepoExposureGuidance::REPAIR_ROUTE
+            ),
+        ));
+    }
+    entries
+}
+
 fn sarif_document_repo_seam(
     rules: Vec<Value>,
     results: Vec<Value>,
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
+    disclosures: RepoSarifDisclosures<'_>,
     results_bound: Option<&SarifResultsBound>,
 ) -> String {
+    let RepoSarifDisclosures {
+        limit_info,
+        evidence_limitations,
+        ..
+    } = disclosures;
     let mut props = Map::new();
     props.insert("tool".to_string(), json!("ripr"));
     props.insert(
@@ -572,6 +616,13 @@ fn sarif_document_repo_seam(
         );
         limitations.extend(evidence_limitations.iter().map(evidence_limitation_value));
     }
+    // `run_status` stays as it is, as in repo-exposure JSON
+    // (RIPR-SPEC-0074): the Rust and Perl seam scan itself completed.
+    limitations.extend(
+        diff_first_limitations(disclosures)
+            .into_iter()
+            .map(|(limitation, _)| limitation),
+    );
     if !limitations.is_empty() {
         props.insert("limitations".to_string(), Value::Array(limitations));
     }
@@ -591,7 +642,7 @@ fn sarif_document_repo_seam(
         "results": results,
         "properties": props
     });
-    insert_repo_seam_notifications(&mut run, limit_info, evidence_limitations);
+    insert_repo_seam_notifications(&mut run, disclosures);
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
@@ -601,6 +652,9 @@ fn sarif_document_repo_seam(
 
 const SARIF_SEAM_LIMIT_NOTIFICATION_ID: &str = "repo_seam_limit_applied";
 
+/// Notification id for a root whose language has no repo-wide seams (#20511).
+const SARIF_DIFF_FIRST_NOTIFICATION_ID: &str = "language_diff_first";
+
 /// #17411: a seam cut (`RIPR_REPO_EXPOSURE_SEAM_LIMIT`) was disclosed only
 /// in ripr's own run properties, so a SARIF consumer that reads standard
 /// fields saw a normal run with fewer results. Like the diff-scoped
@@ -608,12 +662,13 @@ const SARIF_SEAM_LIMIT_NOTIFICATION_ID: &str = "repo_seam_limit_applied";
 /// notification and a warning-level `toolExecutionNotifications` entry: the
 /// run executed and its results are valid, so `executionSuccessful` stays
 /// true and no result or rule is added. A failed evidence warm adds its own
-/// entries beside it. A run with neither emits no `invocations`.
-fn insert_repo_seam_notifications(
-    run: &mut Value,
-    limit_info: Option<&SeamLimitInfo>,
-    evidence_limitations: &[AnalysisLimitation],
-) {
+/// entries beside it, as does a diff-first language. A run with none emits no `invocations`.
+fn insert_repo_seam_notifications(run: &mut Value, disclosures: RepoSarifDisclosures<'_>) {
+    let RepoSarifDisclosures {
+        limit_info,
+        evidence_limitations,
+        ..
+    } = disclosures;
     let mut descriptors = Vec::new();
     let mut notifications = Vec::new();
     if let Some(info) = limit_info {
@@ -644,6 +699,23 @@ fn insert_repo_seam_notifications(
         let (descriptor, entries) = evidence_failed_notifications(evidence_limitations);
         descriptors.push(descriptor);
         notifications.extend(entries);
+    }
+    let diff_first = diff_first_limitations(disclosures);
+    if !diff_first.is_empty() {
+        descriptors.push(json!({
+            "id": SARIF_DIFF_FIRST_NOTIFICATION_ID,
+            "shortDescription": {
+                "text": "The repository's source is analyzed only through a diff, so this repo-wide report has no results for it."
+            }
+        }));
+        notifications.extend(diff_first.into_iter().map(|(limitation, text)| {
+            json!({
+                "level": "warning",
+                "descriptor": { "id": SARIF_DIFF_FIRST_NOTIFICATION_ID },
+                "message": { "text": text },
+                "properties": limitation
+            })
+        }));
     }
     if notifications.is_empty() {
         return;
@@ -2241,8 +2313,10 @@ pub(crate) fn render_repo_seams_sarif(
 ) -> String {
     render_repo_seams_sarif_with_budget(
         classified,
-        limit_info,
-        &[],
+        RepoSarifDisclosures {
+            limit_info,
+            ..RepoSarifDisclosures::default()
+        },
         config,
         Some(DEFAULT_SARIF_RESULTS_BYTES),
         &CheckoutAnchor::unknown(),

@@ -2315,8 +2315,9 @@ classes are:
 - two given flags that cannot be used together (for example `ripr context
   --json --base main --diff a.diff`, or `ripr rerun --json --changed-test
   tests/a.rs --gap-ledger ledger.json`), as `conflicting_flags` with one of
-  the conflicting flags as `token`; outside `check`, whose conflicts keep
-  their own check refusal (#14925);
+  the conflicting flags as `token` (#14925); `check` types two diff sources
+  this way (`--worktree`, `--committed`, `--diff`, `--candidate-tree`;
+  #20519), and its other conflicts keep their own check refusal;
 - a malformed number caught by the CLI's shared numeric parsers (for example
   `context --max-related-tests zz` or `check --timeout zz`), as
   `invalid_value` with the typed value as `token` (#11979); an empty entry in
@@ -4415,8 +4416,10 @@ disclosed.
 
 Gitignored dependency and build-output trees are not listed (#13597): a path
 with a `node_modules`, `.venv`, `venv`, `site-packages`, `bower_components` or
-`vendor` component, or whose first component is `dist` or `build`, is omitted
-from this array and from the human and GitHub notes. The list is therefore
+`vendor` component, or whose first component is `dist` or `build`, is omitted,
+as is a coverage report (`lcov-report`, `htmlcov` or `.nyc_output` anywhere, or
+a root `coverage`) and a root `dist-<name>` directory (#20453). They are left
+out of this array and from the human and GitHub notes. The list is therefore
 not a complete inventory of ignored routed files; those trees are still
 excluded from analysis. A gitignored file whose first five lines carry a
 generator marker in a comment (`@generated`, `DO NOT EDIT` beside the word
@@ -5347,7 +5350,11 @@ Field contract:
   holds no Rust source, the public projection is `limited` with `run_status`
   `limited_diff_first_preview` and a `limited_reason` naming the language,
   never a clean `0 actionable`; when the root holds Rust source the Rust
-  verdict stands and the list discloses the skipped languages.
+  verdict stands and the list discloses the skipped languages. Two more
+  zero-seam roots are `limited` (#20380): `limited_no_analyzable_source` when
+  the root holds no source ripr analyzes, and `limited_unparsed_rust` when at
+  least one Rust file did not parse. Rust source that parses and holds no
+  seam keeps `0 actionable`.
 - `analysis_complete` — (v0.8) nullable Boolean derived from the typed
   diff-scoped `analysis_outcome`; `false` means the badge is not a clean
   result even when its finding count is zero, while `null` means the badge is
@@ -5559,6 +5566,15 @@ and how to analyze the rest, and its `properties` hold `seams_analyzed`,
 `seams_total`, `limit_source` and `control`. When the evidence pass also failed,
 the `seam_evidence_limited` entries follow it in the same invocation. No result
 or rule is added. A run under the limit emits no `invocations`.
+
+Repo formats list no TypeScript, JavaScript or Python seams, so a root that
+holds such files, no Rust source and no seam says so (#20511): `repo-sarif` and `repo-sarif-compact` declare
+`language_diff_first` in `tool.driver.notifications`, add one warning-level
+`toolExecutionNotifications` entry per language, and add the matching
+`typescript_diff_first` or `python_diff_first` entry to
+`runs[0].properties.limitations[]` with the file count and `repair_route`.
+`run_status` stays `complete`, as in `repo-exposure-json`, and no result or
+rule is added.
 
 When a diff-scoped `sarif` or `sarif-compact` run is incomplete (its
 `runs[0].properties.analysis_outcome.kind` is `partial_with_limitations`,
