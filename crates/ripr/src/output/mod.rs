@@ -49,6 +49,7 @@ pub(crate) mod limited_check;
 pub(crate) mod markdown;
 pub(crate) mod missed_txt;
 pub(crate) mod mutation_calibration;
+pub(crate) mod nested_python_preview;
 pub(crate) mod oracle_phrase;
 #[cfg(test)]
 mod related_test_role_tests;
@@ -99,6 +100,7 @@ pub(crate) mod sarif;
 pub(crate) mod schemas;
 pub(crate) mod stage_rows;
 pub mod start_here_state;
+pub(crate) mod style;
 pub(crate) mod suppression_health;
 #[path = "suppressions_confined.rs"]
 pub(crate) mod suppressions;

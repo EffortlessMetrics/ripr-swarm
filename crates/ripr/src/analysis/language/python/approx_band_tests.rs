@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! RIPR-SPEC-0238 rule 21 (#13723): the `approx` band shapes read beyond the
 //! keyword band on a one-statement function, and the neighbouring shapes that
 //! must keep abstaining.
@@ -120,6 +121,13 @@ fn only_pytests_own_approx_band_is_read() -> Result<(), String> {
         ))?,
         GAP
     );
+    assert_eq!(
+        edit(test(
+            "import pytest as pt\n",
+            "band(10) == pt.approx(30, 0.1)"
+        ))?,
+        GAP
+    );
     // A project helper named `approx` may read its second argument as an
     // absolute tolerance: `approx(30, 0.1)` is then a band of 0.1, not 3.
     for (head, assertion) in [
@@ -139,7 +147,6 @@ fn only_pytests_own_approx_band_is_read() -> Result<(), String> {
             "from pytest import approx\n\ndef approx(expected, tol):\n    return expected\n",
             "band(10) == approx(30, 0.1)",
         ),
-        ("import pytest as pt\n", "band(10) == pt.approx(30, 0.1)"),
         (
             "import helpers as pytest\n",
             "band(10) == pytest.approx(30, 0.1)",
@@ -247,6 +254,8 @@ fn functools_memoization_returns_the_decorated_result() -> Result<(), String> {
         MEMOIZED.to_string(),
         MEMOIZED.replace("(maxsize=None)", ""),
         MEMOIZED.replace("(maxsize=None)", "(maxsize=32, typed=True)"),
+        MEMOIZED.replace("(maxsize=None)", "(128)"),
+        MEMOIZED.replace("(maxsize=None)", "(None)"),
         "import functools\n\n\n@functools.cache\ndef band(x):\n    return x * 3\n".to_string(),
     ] {
         assert_eq!(memoized_edit(&owner, "x * 3 + 0.5")?, GAP, "{owner}");
@@ -261,6 +270,15 @@ fn a_decorator_that_may_change_the_result_keeps_abstaining() -> Result<(), Strin
         // A callable first argument makes `lru_cache` wrap that callable.
         MEMOIZED.replace("(maxsize=None)", "(other)"),
         MEMOIZED.replace("(maxsize=None)", "(maxsize=size)"),
+        MEMOIZED.replace("(maxsize=None)", "(replace)"),
+        // `cache` imported under the spelling `lru_cache` takes no call.
+        MEMOIZED
+            .replace("import lru_cache", "import cache as lru_cache")
+            .replace("(maxsize=None)", "(128)"),
+        // `cached_property` is a descriptor, whatever it is called.
+        MEMOIZED
+            .replace("import lru_cache", "import cached_property as lru_cache")
+            .replace("(maxsize=None)", ""),
         // The name is rebound after the import.
         MEMOIZED.replace(
             "\n\n\n@lru_cache",
@@ -666,6 +684,49 @@ fn an_unread_bare_approx_abstains_on_a_literal_move_inside_the_expected_values_b
     // A named expected value is not read, so the earlier reading stands.
     let named = test_module("band", "E = 1000001", "band(\"1\") == pytest.approx(E)");
     assert_eq!(edit("2", &named)?, CREDIT);
+    Ok(())
+}
+
+/// #19429: the expected-value band of #17881 does not apply to a literal
+/// that scales a returned pure product. `* 2` to `* 3` moves the literal by
+/// 1, inside the band of `approx(3000000)`, but scales the whole result, so
+/// the pin tells the versions apart. A sum beside the product, a literal
+/// under a sum inside a factor, a call argument and a pin around zero keep
+/// the abstention.
+#[test]
+fn an_unread_bare_approx_keeps_credit_for_a_scaled_factor_literal() -> Result<(), String> {
+    let edit = |before: &str, after: &str, assertion: &str| {
+        classify(
+            &format!("def band(text):\n    return {after}\n"),
+            2,
+            &format!("    return {before}"),
+            &test_module("band", "", assertion),
+            true,
+        )
+    };
+    let pin = "band(\"1000000\") == pytest.approx(3000000)";
+    assert_eq!(edit("int(text) * 2", "int(text) * 3", pin)?, CREDIT);
+    assert_eq!(edit("2 * int(text)", "3 * int(text)", pin)?, CREDIT);
+    assert_eq!(edit("-int(text) * 2", "-int(text) * 3", pin)?, CREDIT);
+    assert_eq!(edit("int(text) * 6 / 2", "int(text) * 6 / 3", pin)?, CREDIT);
+    // A term beside the product: the literal's move is the result's move.
+    assert_eq!(edit("int(text) * 3 + 1", "int(text) * 3 + 2", pin)?, UNREAD);
+    assert_eq!(edit("int(text) * 2 + 0", "int(text) * 3 + 0", pin)?, UNREAD);
+    // A literal under a sum inside a factor may move the result by little.
+    assert_eq!(
+        edit("(int(text) + 1) * 3", "(int(text) + 2) * 3", pin)?,
+        UNREAD
+    );
+    // A call argument is not a factor of the result.
+    assert_eq!(
+        edit("scale(int(text), 2) * 3", "scale(int(text), 3) * 3", pin)?,
+        UNREAD
+    );
+    // Two changed factors can cancel, so the result may not move at all.
+    assert_eq!(edit("int(text) * 2 / 2", "int(text) * 3 / 3", pin)?, UNREAD);
+    assert_eq!(edit("2 * int(text) * 3", "3 * int(text) * 2", pin)?, UNREAD);
+    // Another operand changed beside the factor.
+    assert_eq!(edit("int(text) * 2", "float(text) * 3", pin)?, UNREAD);
     Ok(())
 }
 

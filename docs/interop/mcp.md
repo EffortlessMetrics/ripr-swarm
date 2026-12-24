@@ -58,7 +58,8 @@ ripr init --agents codex --mcp
 # or add it to your user config for every project
 codex mcp add ripr -- ripr mcp --stdio
 
-# Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers
+# Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers;
+# it also writes ripr.toml, .mcp.json and the .cursor/rules/ripr.mdc rule file
 ripr init --agents cursor --mcp
 ```
 
@@ -96,7 +97,31 @@ except a failed refresh with no snapshot, which analyzed nothing and so
 omits `verify`; its failure `recovery` is the next step (#17486). ripr
 runs no tests; run them yourself. A refresh whose attempt failed returns
 `isError: true`; the document keeps the typed `attempt.failure` and the
-`last_known_good` snapshot. `ripr_get_gap` bounds
+`last_known_good` snapshot. After a failed attempt the retained `snapshot`
+and `scope` (and the status session's `last_completed_snapshot` and `scope`)
+additionally carry `stale: true`, `freshness_state:
+"stale_after_failed_attempt"`, `retained_from: "last_good"` and
+`failed_request_base` (the base the failed request named, or `"default"`), so
+they are not read as the answer to the failed request (#17007). The gap
+list, gap, top limitation, snapshot resource, repair card and prepare repair
+documents served from that retained snapshot carry the same four fields at
+their document root (#18296). A successful refresh clears the marker.
+A successful refresh that replaces an earlier
+snapshot in the same session also carries `since_previous` (#18063): the
+previous snapshot id, base and source, whether the two analyzed the same base
+(`comparable`; a committed refresh followed by a worktree one over the same
+base is the ordinary re-check), whether the new snapshot is `identical`, the canonical
+ids `added` and `removed`, each `class_changed` (`before`/`after`), each
+`related_tests_changed` count, how many items kept their class (`unchanged`,
+which still counts an item whose related-test count changed), those
+unchanged-class items that still carry a `static_limitation`, and a `note`.
+`comparable` compares the requested base as spelled, so a default base and
+the same branch named explicitly read as not comparable. Each list holds at
+most 20 entries beside its exact `*_total`. It is the re-check signal after a
+test edit: an unchanged class with a static limitation is expected while that
+limitation holds, and an identical snapshot means no evidence changed. It
+compares static readings only and says nothing about whether a test fails.
+The first refresh of a session and a failed refresh omit it. `ripr_get_gap` bounds
 `discriminator_availability.observed_values` to 12 entries (those at or just
 after a related test's line first) and reports `observed_values_total` and
 `observed_values_omitted`.
@@ -723,6 +748,14 @@ says so, because those tests are not in `structuredContent` either. A test
 with no oracle reads `none` after its colon. `changed`
 falls back to the expression when `before` or `after` is absent and adds `arm
 result: <result>` when the document carries `changed_behavior.arm_result`.
+The first line's `owner=` reads `causal_attribution.owner`. A finding with no
+canonical gap, such as every TypeScript and Python preview finding, has no
+causal attribution, so `ripr_get_gap` names its owner as
+`changed_behavior.owner` (the producer's probe owner with its `path::` prefix
+dropped, absent when none was recorded) and the brief falls back to it
+(#19768). `ripr_prepare_repair` copies `changed_behavior` whole, so the key
+appears there too. Gaps with a canonical owner do not carry it, so their
+evidence digest is unchanged. The `ripr_list_gaps` brief prints no owner.
 `missing` falls back to the producer's `missing` prose when no discriminator is
 listed, and says `missing: none listed` when neither exists. A gap with no
 related test says `test: none related`, and a document with neither the
@@ -874,9 +907,9 @@ attempt then reads `superseded` by design. `inline_test_module`
 remains optional in the output schema because an ineligible packet omits it.
 An ineligible item returns `isError: true` with `repair_packet_ready: false`,
 the typed ineligibility reason, `attempt: null` and a machine-readable `next`
-object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `change_policy`,
-`commit_then_refresh`, `await_producer_fact`, `terminal_static_limit`, or
-`resume_durable_attempt`; the
+object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `run_cli_repair`,
+`change_policy`, `commit_then_refresh`, `await_producer_fact`,
+`terminal_static_limit`, or `resume_durable_attempt`; the
 `reason`; an `mcp` route or `null`; and, only for `write_test_by_hand`,
 `after_editing_tests`; a
 `seam_not_found` or `seam_ambiguous` refusal also carries `stub_route`, the
@@ -884,7 +917,13 @@ object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `change_policy`,
 names, guidance that does not make the item repair-ready, omitted when the
 resolver names no route or the path would need shell quoting) — no attempt
 is created and no field is guessed, and `next` adds no verdict the shared gate
-did not produce. `terminal_static_limit` marks an `infection_unknown` predicate
+did not produce. For an eligible committed Python gap, `run_cli_repair`
+advises the separate gap-bound CLI before phase in `next.cli_repair_route`
+(`command`, `run_from`, `gap_id`, `base`, and `phase`). Prepare only
+offers this hint when the CLI would still select committed history, not
+when saved tracked edits make it select the worktree. MCP does not run the
+command: `seam_not_found`, `repair_packet_ready: false` and `attempt: null`
+still describe the MCP refusal. `terminal_static_limit` marks an `infection_unknown` predicate
 item that carries a typed producer static limit: `static_limit` holds the limit,
 `mcp` names `ripr_get_top_limitation` and there is no edit-and-recheck route. It
 applies only where the route would have been `write_test_by_hand` or
@@ -1127,10 +1166,11 @@ no seam owner-discriminated binds, keeps `seam_not_found` with the detail
 list row reads `seam_gate_refused`), or the candidate seams (`seam_ambiguous`),
 never a bare "no seam binds"; for an `exposed` item whose seam the existing
 tests already check, it says the gap is closed and nothing remains to do (#18039). Every other such
-`seam_not_found` routes to `ripr_get_gap` and a test written by hand, the same
-route `ripr_prepare_repair` gives as `write_test_by_hand`, and states that
-re-listing or calling the card again changes nothing
+`seam_not_found` routes to `ripr_get_gap` and a test written by hand, and
+states that re-listing or calling the card again changes nothing
 (`remedy.retry_stated: false`).
+`ripr_prepare_repair` gives this manual route as `write_test_by_hand` unless
+it can advise the separate Python CLI start with `run_cli_repair`.
 The MCP policy gate uses the configuration captured at `ripr_refresh`, while
 the CLI reads configuration at call time. `witness_unavailable` stays named for
 wire stability even though this adapter cannot reach it; the rest stay reserved for the slices that own those

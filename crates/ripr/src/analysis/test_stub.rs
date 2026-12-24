@@ -130,10 +130,14 @@ pub(crate) struct RustTestStub {
     pub(crate) input_setup: Option<String>,
 }
 
+/// Next step after a proposed return-value assertion cannot distinguish the operators.
+pub(crate) const SAME_BOUNDARY_OUTPUT_GUIDANCE: &str = "Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.";
+
 /// Typed reason no stub was produced. Every refusal names what blocked it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TestStubRefusal {
     NotAGap,
+    SameBoundaryOutput,
     CrossLanguage,
     NotRustSource,
     ObserverRequired,
@@ -160,6 +164,7 @@ impl TestStubRefusal {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::NotAGap => "not_a_gap",
+            Self::SameBoundaryOutput => "same_boundary_output",
             Self::CrossLanguage => "cross_language_target",
             Self::NotRustSource => "not_rust_source",
             Self::ObserverRequired => "observer_required",
@@ -186,6 +191,9 @@ impl TestStubRefusal {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::NotAGap => "the seam is not a reported gap",
+            Self::SameBoundaryOutput => {
+                "the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them"
+            }
             Self::CrossLanguage => "the test target is in another language",
             Self::NotRustSource => "the owner is not a Rust source file",
             Self::ObserverRequired => {
@@ -607,6 +615,13 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
     let Some(parse) = parse_clean_source_file(scope.parse_unit) else {
         return false;
     };
+    let expected = normalize_test_fn_text(rendered);
+    // A previous ripr wrote the pre-change prompt for this same test.
+    // Match that complete rendering too so --write preserves an existing stub.
+    let previous = expected.contains(PREDICATE_CHANGE_HINT).then(|| {
+        // Every prompt in the stub: one per mutable output.
+        expected.replace(PREDICATE_CHANGE_HINT, " before the predicate change")
+    });
     parse
         .tree()
         .syntax()
@@ -621,10 +636,11 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
             let end = usize::from(range.end());
             // The whole fn item — attributes, signature, and body — sits inside
             // the uniqueness scope.
-            start >= scope.range.start
-                && end <= scope.range.end
-                && normalize_test_fn_text(&function.syntax().text().to_string())
-                    == normalize_test_fn_text(rendered)
+            if start < scope.range.start || end > scope.range.end {
+                return false;
+            }
+            let actual = normalize_test_fn_text(&function.syntax().text().to_string());
+            actual == expected || previous.as_ref() == Some(&actual)
         })
 }
 
@@ -1336,6 +1352,13 @@ fn stub_body(
                     )
                 })
                 .flatten();
+            if seam.kind() == SeamKind::PredicateBoundary
+                && value_hint
+                    .as_ref()
+                    .is_some_and(expected_value::ExpectedHint::same_boundary_output)
+            {
+                return Err(TestStubRefusal::SameBoundaryOutput);
+            }
             let hint = if !derived_inputs.is_empty() {
                 format!(" for {}", inputs_text(&written_inputs))
             } else if value_hint.is_some()
@@ -2266,6 +2289,10 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
     }
 }
 
+/// The value contract a predicate-boundary prompt ends with.
+const PREDICATE_CHANGE_HINT: &str =
+    " after the predicate change (what the changed code returns now)";
+
 /// A predicate change alters which branch the written inputs reach, so the
 /// label names which side to pin: what the changed code returns now, the
 /// same rule as the repair card and the `ripr init --agents` block (#17726).
@@ -2273,7 +2300,7 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
 /// current value passes against the working tree the loop verifies.
 fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
-        format!("{hint} after the predicate change (what the changed code returns now)")
+        format!("{hint}{PREDICATE_CHANGE_HINT}")
     } else {
         hint
     }
@@ -2645,14 +2672,17 @@ fn full_use_path(tree: &ast::UseTree) -> String {
     full.trim_start_matches("::").to_string()
 }
 
-fn name_suffix(kind: SeamKind) -> &'static str {
+/// The ending of a generated test name for a probe kind. The one table:
+/// `ripr agent stub` and the repair packet's `recommended_test.name` both
+/// read it, so the two cannot name the same gap differently (#19136).
+pub(crate) fn name_suffix(kind: SeamKind) -> &'static str {
     match kind {
-        SeamKind::PredicateBoundary => "boundary_discriminator",
+        SeamKind::PredicateBoundary => "boundary_test",
         SeamKind::ErrorVariant => "exact_error_variant",
-        SeamKind::ReturnValue => "return_value_discriminator",
-        SeamKind::FieldConstruction => "field_discriminator",
+        SeamKind::ReturnValue => "return_value_test",
+        SeamKind::FieldConstruction => "field_test",
         SeamKind::SideEffect => "side_effect_observer",
-        SeamKind::MatchArm => "match_arm_discriminator",
+        SeamKind::MatchArm => "match_arm_test",
         SeamKind::CallPresence => "call_presence_observer",
     }
 }
@@ -2740,6 +2770,7 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+pub(in crate::analysis) use expected_value::condition_value;
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;

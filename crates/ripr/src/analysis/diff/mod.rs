@@ -11,8 +11,8 @@ mod path;
 mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
-    ModuleDeclarations, function_gates_provably, may_declare_module, owner_may_be_swapped,
-    verified_base_owner,
+    ModuleDeclarations, OmittedGateSources, function_gates_provably, may_declare_module,
+    owner_has_same_path_twin, owner_may_be_swapped, verified_base_owner,
 };
 pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
@@ -27,9 +27,11 @@ pub(crate) use load::no_work_tree_message;
 pub(crate) use load::not_a_work_tree_message;
 pub(crate) use load::root_is_outside_git;
 pub(crate) use load::{
-    AnalyzedRevisions, HeadRefState, LoadedDiff, default_base_unresolved_message,
-    doctor_base_history, git_operation_advisory, git_operation_step, origin_lacks_head_pointer,
-    probe_head_ref_state, resolve_analyzed_revisions, working_tree_has_uncommitted_changes,
+    AnalyzedRevisions, HeadRefState, LoadedDiff, WorktreeCommitMatch,
+    default_base_unresolved_message, doctor_base_history, git_operation_advisory,
+    git_operation_step, origin_lacks_head_pointer, probe_head_ref_state,
+    resolve_analyzed_revisions, working_tree_has_uncommitted_changes,
+    worktree_tracked_content_matches_commit,
 };
 pub(crate) use load::{
     another_base_candidate, base_is_checked_out_head, base_is_checked_out_head_with_parent,
@@ -55,7 +57,7 @@ pub use parse::parse_unified_diff;
 #[cfg(test)]
 pub(crate) use parse::parse_unified_diff_bounded_with_metadata;
 pub(crate) use parse::{
-    parse_unified_diff_bounded_scoped, parse_unified_diff_bounded_with_metadata_core,
+    parse_unified_diff_bounded_scoped_core, parse_unified_diff_bounded_with_metadata_core,
 };
 #[cfg(test)]
 pub(crate) use path::diff_path_identity_key_with;

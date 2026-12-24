@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::lsp::uri::{file_uri_for_path, file_uris_match};
 use std::path::PathBuf;
@@ -485,6 +486,12 @@ fn rust_sources_keep_the_captured_bytes_rule() -> Result<(), String> {
         FileChangeType::CHANGED,
     )?];
     assert!(!drifts(&root.0, &sources, &[], &uncaptured, &[]));
+    // A file read only for its gates (#15037) follows the same rule.
+    for (read, drifted) in [(&b"pub fn g() {}\n"[..], false), (b"pub fn h() {}\n", true)] {
+        let mut gated = sources.clone();
+        gated.record_gate_read(Path::new("src/uncaptured.rs"), Some(read));
+        assert_eq!(drifts(&root.0, &gated, &[], &uncaptured, &[]), drifted);
+    }
     Ok(())
 }
 

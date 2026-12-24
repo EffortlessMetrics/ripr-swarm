@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/profile.test.ts`, add a focused assertion for the missing check `adult == age >= 18`, shaped like `expect(buildProfile("bo", 18)).toBe(expected)`; run `npx --no-install ava tests/profile.test.ts`, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/profile.test.ts`, add a focused assertion for the missing check `adult == age >= 18`, shaped like `t.is(buildProfile("bo", 18), expected)`; run `npx --no-install ava tests/profile.test.ts`, then rerun `ripr check`
   File: src/profile.ts:4
   Language: typescript
   Language status: preview
@@ -21,8 +21,9 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: adult: age >= 18,
   Missing check (1 of 2): Related test reaches `buildProfile` but the strongest extracted oracle is
-    `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`)
-    assertion or a `toThrow` form with an exact payload (string, object, or class reference)
+    `relational_check`; upgrade by adding an exact-value equality assertion from the test's own
+    assertion library, or an error assertion with an exact payload (string, object, or class
+    reference)
   Related test: tests/profile.test.ts:4 profile records adulthood (assertion too weak to tell the old behavior from the new)
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `adult == age >= 18`; the repair packet is complete (advisory: `ripr context --at
@@ -37,7 +38,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_ava_like_unlisted_field_weak/input --diff <cwd>/fixtures/typescript_ava_like_unlisted_field_weak/diff.patch --mode fast probe:src_profile.ts:typescript_preview:e289b930
   ripr context --root <cwd>/fixtures/typescript_ava_like_unlisted_field_weak/input --diff <cwd>/fixtures/typescript_ava_like_unlisted_field_weak/diff.patch --mode fast --at probe:src_profile.ts:typescript_preview:e289b930
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this TypeScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

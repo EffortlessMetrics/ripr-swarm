@@ -18,6 +18,7 @@
 //! the function's own inner attributes (#15003).
 
 use super::{ChangedFile, reconstruct_old_lines_with_origins};
+use crate::analysis::consumed_source::ConsumedRustSources;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken,
     ast::{self, HasName, HasVisibility},
@@ -28,6 +29,9 @@ use std::path::{Component, Path, PathBuf};
 /// Stack of the workers that read declaring files in parallel; the same
 /// headroom the probe-classification pool gets.
 const DECLARING_READ_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// How many files outside the index are read for their gates (#15037).
+const OMITTED_GATE_SOURCE_BUDGET: usize = 64;
 
 /// A function whose base-side item is verified to be the same item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +238,58 @@ pub(crate) fn owner_may_be_swapped(
             .filter(|twin| twin.syntax() != function.syntax())
             .filter(|twin| bare_path(new_source, twin).as_deref() == Some(bare.as_slice()))
             .any(|twin| !gates_settle(twin.syntax(), &enabled, false))
+}
+
+/// Whether `source` holds another function with the attribute-free path of
+/// the innermost function `name` spanning these lines (#15198): the `cfg`
+/// twin a test may run in its place, visible in the file itself. A header is
+/// compared without path qualifiers, so `impl From<A> for B` and
+/// `impl From<crate::A> for B` are twins. An unparsable source or no such
+/// function answers false.
+pub(crate) fn owner_has_same_path_twin(
+    source: &str,
+    name: &str,
+    start_line: usize,
+    end_line: usize,
+) -> bool {
+    let name = unraw(name);
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let root = parse.tree().syntax().clone();
+    let path = |function: &ast::Fn| -> Option<Vec<String>> {
+        let bare = bare_path(source, function)?;
+        Some(
+            bare.iter()
+                .map(|header| without_qualifiers(header))
+                .collect(),
+        )
+    };
+    let Some(owner) = named_functions(&root, name).rfind(|function| {
+        node_lines(source, function.syntax())
+            .is_some_and(|(first, last)| first <= start_line && end_line <= last)
+    }) else {
+        return false;
+    };
+    let Some(owner_path) = path(&owner) else {
+        return false;
+    };
+    named_functions(&root, name).any(|function| {
+        function.syntax() != owner.syntax() && path(&function).as_ref() == Some(&owner_path)
+    })
+}
+
+/// `text` with every `name::` qualifier dropped (`From<crate::A>` reads
+/// `From<A>`).
+fn without_qualifiers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("::") {
+        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        rest = &rest[at + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// #17464: with `on` true, whether every `cfg` on the innermost function
@@ -762,16 +818,17 @@ impl ModuleDeclarations {
     /// `#[cfg(feature = "x;y")]` or a comment cannot end the attribute,
     /// #15035 review F4), a `cfg` whose attribute runs into a `use` before
     /// the next `;` or `{`, or a `cfg` anywhere beside a `pub` or `pub(..)`
-    /// `use`; an `include!` (read on the blanked code too); an `extern` (a
-    /// crate rename); or a
+    /// `use`; a `cfg_if!` call; an `include!` (read on the blanked code too);
+    /// an `extern` (a crate rename); or a
     /// `macro_rules!`/`macro` definition beside a `mod`, `include` or `path`
-    /// token, or beside a `concat` word (a macro that may shadow
-    /// `concat!`). A file holding an out-of-line `mod` declaration is kept by the
+    /// token, beside both `cfg` and `use` (#15037), or beside a `concat` word
+    /// (a macro that may shadow `concat!`). A file holding an out-of-line `mod` declaration is kept by the
     /// caller on its own.
     pub(crate) fn may_hold_outside_gate(source: &str) -> bool {
         let code = (source.contains("cfg") || source.contains("include"))
             .then(|| blank_literals_and_comments(source));
         let code = code.as_deref().unwrap_or_default();
+        let cfg_if_call = has_word(code, "cfg_if");
         let gated_use = source.contains("cfg") && {
             let words_before = |offset: usize| code.get(..offset).unwrap_or_default().trim_end();
             code.split([';', '{']).any(cfg_runs_into_use)
@@ -795,7 +852,10 @@ impl ModuleDeclarations {
         });
         let macro_definition = (source.contains("macro_rules")
             || word_offsets(source, "macro").next().is_some())
-            && (source.contains("mod") || source.contains("include") || source.contains("path"));
+            && (source.contains("mod")
+                || source.contains("include")
+                || source.contains("path")
+                || (source.contains("cfg") && source.contains("use")));
         // A macro or import named `concat` shadows the built-in an
         // `include!` path may be spelled with (#15035 round-7 review); a
         // `#[macro_use] extern crate` is admitted by its `extern`.
@@ -812,6 +872,7 @@ impl ModuleDeclarations {
             })
         });
         gated_use
+            || cfg_if_call
             || include
             || macro_definition
             || concat_definition
@@ -975,14 +1036,31 @@ impl ModuleDeclarations {
         declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
         changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
     ) -> Self {
-        Self::read_with(declaring_files, changed_files, true)
+        Self::read_with_omitted(
+            declaring_files,
+            changed_files,
+            &OmittedGateSources::default(),
+        )
     }
 
-    /// [`Self::read`], with the declaring files read on a worker pool only
-    /// when `parallel`. The reading is the same either way.
+    /// [`Self::read`], plus the gates of the package files the index left out
+    /// (#15037). An omitted file only adds gates: its plain `mod`
+    /// declarations establish no module chain, so reading it can refuse more
+    /// owners than leaving it out, never fewer.
+    pub(crate) fn read_with_omitted<'a>(
+        declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
+        changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
+        omitted: &OmittedGateSources,
+    ) -> Self {
+        Self::read_with(declaring_files, changed_files, omitted, true)
+    }
+
+    /// [`Self::read_with_omitted`], with the declaring files read on a worker
+    /// pool only when `parallel`. The reading is the same either way.
     fn read_with<'a>(
         declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
         changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
+        omitted: &OmittedGateSources,
         parallel: bool,
     ) -> Self {
         let declaring: Vec<(&Path, &str)> = declaring_files.into_iter().collect();
@@ -990,6 +1068,17 @@ impl ModuleDeclarations {
         for part in Self::read_declaring_parts(&declaring, parallel) {
             reading.merge_declaring(part);
         }
+        let omitted_files: Vec<(&Path, &str)> = omitted
+            .sources
+            .iter()
+            .map(|(path, text)| (path.as_path(), text.as_str()))
+            .collect();
+        for mut part in Self::read_declaring_parts(&omitted_files, parallel) {
+            part.declared.clear();
+            part.modules.clear();
+            reading.merge_declaring(part);
+        }
+        reading.unreadable |= omitted.incomplete;
         for (changed, new_source) in changed_files {
             if changed
                 .path
@@ -1604,22 +1693,21 @@ impl OutsideGates {
             } else if let Some(call) = ast::MacroCall::cast(node.clone()) {
                 if macro_named(&call, "include") && select(&node) {
                     gates.read_include(file, &call);
+                } else if macro_named(&call, "cfg_if") && select(&node) {
+                    gates.read_cfg_if(file, &call);
                 }
             } else if let Some(rules) = ast::MacroRules::cast(node.clone()) {
-                if select(&node) && rules.token_tree().is_none_or(|body| emits_module(&body)) {
-                    gates
-                        .macro_scopes
-                        .insert(MacroScope::of(file, macro_exported(&rules)));
+                if select(&node) {
+                    gates.read_macro_body(file, rules.token_tree(), macro_exported(&rules));
                 }
             } else if let Some(definition) = ast::MacroDef::cast(node.clone())
                 && select(&node)
-                && definition.body().is_none_or(|body| emits_module(&body))
             {
-                gates
-                    .macro_scopes
-                    .insert(MacroScope::of(file, definition.visibility().is_some()));
+                let exported = definition.visibility().is_some();
+                gates.read_macro_body(file, definition.body(), exported);
             }
         }
+        gates.read_facades(root);
         // All three checks read the same ordered tokens from this invocation.
         let tokens: Vec<_> = root
             .descendants_with_tokens()
@@ -1630,6 +1718,140 @@ impl OutsideGates {
         gates.defines_concat = defines_concat_macro(root, &select, &tokens);
         gates.binds_sysroot = binds_sysroot_name(root, &select, &tokens);
         gates
+    }
+
+    fn merge(&mut self, other: Self) {
+        let Self {
+            modules,
+            names,
+            files,
+            macro_scopes,
+            sysroot,
+            opaque_include,
+            shadows_sysroot,
+            bare_concat,
+            qualified_concat,
+            binds_sysroot,
+            defines_concat,
+        } = other;
+        self.modules.extend(modules);
+        self.names.extend(names);
+        self.files.extend(files);
+        self.macro_scopes.extend(macro_scopes);
+        self.sysroot.extend(sysroot);
+        self.opaque_include |= opaque_include;
+        self.shadows_sysroot |= shadows_sysroot;
+        self.bare_concat |= bare_concat;
+        self.qualified_concat |= qualified_concat;
+        self.binds_sysroot |= binds_sysroot;
+        self.defines_concat |= defines_concat;
+    }
+
+    /// The items of every branch of a `cfg_if!` call (#15037). A branch's
+    /// `#[cfg(..)]` gates each item in it, so a `use` there reads as one that
+    /// carries the attribute itself, in a one-branch call as in a longer one,
+    /// and an out-of-line `mod` as a gated declaration. The macro is matched
+    /// by its last path segment: whatever `cfg_if` names, reading gates from
+    /// a call of this shape can only refuse more owners. A call of another
+    /// shape, or a branch that does not parse as items or statements, is an
+    /// unread macro.
+    fn read_cfg_if(&mut self, file: &Path, call: &ast::MacroCall) {
+        let Some(bodies) = call.token_tree().and_then(|tree| cfg_if_bodies(&tree)) else {
+            return;
+        };
+        for body in bodies {
+            let Some(root) = parse_braced(&body.text().to_string()) else {
+                continue;
+            };
+            let mut gates = Self::read(&root, file, |_| true);
+            for item in root.descendants().filter_map(ast::Use::cast) {
+                if item.syntax().parent().as_ref() == Some(&root) || item.visibility().is_some() {
+                    gates.read_use(&item);
+                }
+            }
+            gates.modules.extend(
+                out_of_line_modules(&root)
+                    .iter()
+                    .filter_map(ast::Module::name)
+                    .map(|name| unraw(name.text()).to_string()),
+            );
+            // The branch was read apart from the scope around the call,
+            // where an item may shadow the sysroot crate a path starts with.
+            if call.syntax().parent().is_none_or(|scope| {
+                SYSROOT_CRATES.iter().any(|name| {
+                    scope_may_bind(&scope, call.syntax(), name, false, |glob| {
+                        glob.first().is_some_and(|root| is_sysroot(root))
+                    })
+                })
+            }) {
+                let sysroot = std::mem::take(&mut gates.sysroot);
+                gates.names.extend(sysroot.iter().cloned());
+                gates.modules.extend(sysroot);
+            }
+            self.merge(gates);
+        }
+    }
+
+    /// The gates a macro body's transcribers spell (#15037), and whether it
+    /// may emit a module. Read where the macro is defined, as
+    /// [`Self::macro_scopes`] is: an invocation may sit in a file this
+    /// reading does not hold, or go through a renamed import, so a macro
+    /// nothing invokes gates too.
+    fn read_macro_body(&mut self, file: &Path, body: Option<ast::TokenTree>, exported: bool) {
+        if body.as_ref().is_none_or(emits_module) {
+            self.macro_scopes.insert(MacroScope::of(file, exported));
+        }
+        for transcriber in body.iter().flat_map(macro_transcribers) {
+            let text = transcriber.text().to_string();
+            if !text.contains("cfg") {
+                continue;
+            }
+            let text = without_metavariables(&transcriber);
+            if let Some(root) = parse_braced(&text) {
+                self.merge(Self::read(&root, file, |_| true));
+                continue;
+            }
+            // Repetitions and fragments can leave text no parser accepts:
+            // read each `use` statement whose own attributes hold a `cfg`.
+            for root in gated_use_statements(&text) {
+                for item in root.descendants().filter_map(ast::Use::cast) {
+                    self.read_use(&item);
+                }
+            }
+        }
+    }
+
+    /// The re-exports of an inline module a gate names (#15037): a gated
+    /// `use real_api as api;` swaps whatever `mod real_api { pub use .. }`
+    /// re-exports, so each `pub use` directly in it reads as gated too. A
+    /// facade may re-export another, so this repeats until no module is new.
+    fn read_facades(&mut self, root: &SyntaxNode) {
+        let mut facades: Vec<(String, Vec<ast::Use>)> = root
+            .descendants()
+            .filter_map(ast::Module::cast)
+            .filter_map(|module| {
+                let uses: Vec<ast::Use> = module
+                    .item_list()?
+                    .syntax()
+                    .children()
+                    .filter_map(ast::Use::cast)
+                    .filter(|item| item.visibility().is_some())
+                    .collect();
+                (!uses.is_empty()).then_some((unraw(module.name()?.text()).to_string(), uses))
+            })
+            .collect();
+        loop {
+            let (reached, rest): (Vec<_>, Vec<_>) = facades
+                .into_iter()
+                .partition(|(name, _)| self.modules.contains(name));
+            if reached.is_empty() {
+                return;
+            }
+            for item in reached.iter().flat_map(|(_, uses)| uses) {
+                self.read_use(item);
+            }
+            facades = rest;
+        }
     }
 
     /// Every name a gated `use` brings in: each leaf's last segment and
@@ -2055,8 +2277,10 @@ fn sysroot_rooted(item: &ast::Use, path: &[String]) -> bool {
     })
 }
 
+const SYSROOT_CRATES: [&str; 5] = ["std", "core", "alloc", "proc_macro", "test"];
+
 fn is_sysroot(root: &str) -> bool {
-    matches!(root, "std" | "core" | "alloc" | "proc_macro" | "test")
+    SYSROOT_CRATES.contains(&root)
 }
 
 /// Whether some item of `scope` other than `except` may bind `name`: a
@@ -2154,9 +2378,14 @@ fn macro_named(call: &ast::MacroCall, name: &str) -> bool {
 /// Whether a macro body may emit an out-of-line module or retarget a file
 /// (#14952 review R1): a `mod` without a `{` body, `include !` or `path =`.
 fn emits_module(body: &ast::TokenTree) -> bool {
-    // A `macro_rules!` arm's matcher is not emitted: read only the token
-    // trees after each top-level `=>` (#15035 round-8 review), or the whole
-    // body when it has none (a `macro` with its arguments outside).
+    macro_transcribers(body).iter().any(tokens_emit_module)
+}
+
+/// The token trees a macro body may emit. A `macro_rules!` arm's matcher is
+/// not emitted: the trees after each top-level `=>` (#15035 round-8 review),
+/// or the whole body when it has none (a `macro` with its arguments
+/// outside).
+fn macro_transcribers(body: &ast::TokenTree) -> Vec<SyntaxNode> {
     let children: Vec<_> = body
         .syntax()
         .children_with_tokens()
@@ -2182,9 +2411,157 @@ fn emits_module(body: &ast::TokenTree) -> bool {
         .filter_map(|(_, child)| child.as_node().cloned())
         .collect();
     if transcribers.is_empty() {
-        return tokens_emit_module(body.syntax());
+        return vec![body.syntax().clone()];
     }
-    transcribers.iter().any(tokens_emit_module)
+    transcribers
+}
+
+/// The branch bodies of `if #[..] { .. } else if #[..] { .. } else { .. }`,
+/// or `None` when `tree` has another shape.
+fn cfg_if_bodies(tree: &ast::TokenTree) -> Option<Vec<SyntaxNode>> {
+    let elements: Vec<_> = tree
+        .syntax()
+        .children_with_tokens()
+        .filter(|element| !element.kind().is_trivia())
+        .collect();
+    let mut rest = elements.get(1..elements.len().checked_sub(1)?)?;
+    let opens = |element: &ra_ap_syntax::SyntaxElement, open: SyntaxKind| {
+        element
+            .as_node()
+            .filter(|node| node.kind() == SyntaxKind::TOKEN_TREE)
+            .filter(|node| node.first_token().is_some_and(|token| token.kind() == open))
+            .cloned()
+    };
+    let mut bodies = Vec::new();
+    loop {
+        let [keyword, pound, condition, body, tail @ ..] = rest else {
+            return None;
+        };
+        if keyword.kind() != SyntaxKind::IF_KW || pound.kind() != SyntaxKind::POUND {
+            return None;
+        }
+        opens(condition, SyntaxKind::L_BRACK)?;
+        bodies.push(opens(body, SyntaxKind::L_CURLY)?);
+        match tail {
+            [] => return Some(bodies),
+            [keyword, next @ ..] if keyword.kind() == SyntaxKind::ELSE_KW => match next {
+                [body] => {
+                    bodies.push(opens(body, SyntaxKind::L_CURLY)?);
+                    return Some(bodies);
+                }
+                _ => rest = next,
+            },
+            _ => return None,
+        }
+    }
+}
+
+/// The node holding what `text`, a delimited token tree, spells between its
+/// delimiters: a file of items, or else a block's statement list. `None`
+/// when it is neither.
+fn parse_braced(text: &str) -> Option<SyntaxNode> {
+    let text = text.trim();
+    let inner = text.get(1..text.len().checked_sub(1)?)?;
+    if let Some(parse) = crate::analysis::syntax::parse_clean_source_file(inner) {
+        return Some(parse.tree().syntax().clone());
+    }
+    let block = format!("fn body() {{{inner}\n}}");
+    let parse = crate::analysis::syntax::parse_clean_source_file(&block)?;
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find(|node| node.kind() == SyntaxKind::STMT_LIST)
+}
+
+/// The text of a transcriber with each `$` dropped, so `$crate::real` and a
+/// fragment such as `$name` read as plain paths and names. A name an
+/// invocation passes in is not known here.
+fn without_metavariables(transcriber: &SyntaxNode) -> String {
+    transcriber
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() != SyntaxKind::DOLLAR)
+        .map(|token| token.text().to_string())
+        .collect()
+}
+
+/// Each `use` statement of `text` with a `cfg` attribute, parsed alone.
+fn gated_use_statements(text: &str) -> Vec<SyntaxNode> {
+    let code = blank_literals_and_comments(text);
+    word_offsets(&code, "use")
+        .filter_map(|offset| {
+            let start = code
+                .get(..offset)?
+                .rfind([';', '{', '}'])
+                .map_or(0, |found| found + 1);
+            let end = offset + code.get(offset..)?.find(';')? + 1;
+            let head = code.get(start..offset)?;
+            let attributes = head.find('#').filter(|_| head.contains("cfg"))?;
+            let statement = text.get(start + attributes..end)?;
+            crate::analysis::syntax::parse_clean_source_file(statement)
+                .map(|parse| parse.tree().syntax().clone())
+        })
+        .collect()
+}
+
+/// The package files a scoped index left out that may hold a gate, with
+/// their text (#15037).
+#[derive(Default)]
+pub(crate) struct OmittedGateSources {
+    sources: Vec<(PathBuf, String)>,
+    /// A candidate could not be read, or more than
+    /// [`OMITTED_GATE_SOURCE_BUDGET`] may hold a gate: every owner refuses.
+    incomplete: bool,
+}
+
+impl OmittedGateSources {
+    /// Read the files of `rust_files` outside `index_files`, in a package
+    /// `index_files` holds a file of, that may hold a gate outside a `mod`
+    /// declaration. Each is read as the index loader reads its files: a dirty
+    /// file at its committed content under a committed-history diff. Every
+    /// file read, with a gate or without, bears on what the findings say, so
+    /// `consumed` records it as a gate read. It is not an analyzed source.
+    pub(crate) fn read(
+        root: &Path,
+        index_files: &[PathBuf],
+        rust_files: &[PathBuf],
+        consumed: &mut ConsumedRustSources,
+    ) -> Result<Self, String> {
+        let indexed: BTreeSet<&PathBuf> = index_files.iter().collect();
+        let packages: BTreeSet<String> = index_files
+            .iter()
+            .filter_map(|path| package_scope(path))
+            .collect();
+        let mut omitted = Self::default();
+        for path in rust_files
+            .iter()
+            .filter(|path| !indexed.contains(path))
+            .filter(|path| package_scope(path).is_some_and(|package| packages.contains(&package)))
+        {
+            crate::analysis::cancellation::checkpoint()?;
+            let read = crate::analysis::committed_source::read_source_bytes(root, path);
+            consumed.record_gate_read(path, read.as_ref().ok().and_then(Option::as_deref));
+            let bytes = match read {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(_) => {
+                    omitted.incomplete = true;
+                    return Ok(omitted);
+                }
+            };
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if !ModuleDeclarations::may_hold_outside_gate(&text) {
+                continue;
+            }
+            if omitted.sources.len() == OMITTED_GATE_SOURCE_BUDGET {
+                omitted.incomplete = true;
+                return Ok(omitted);
+            }
+            omitted.sources.push((path.clone(), text));
+        }
+        Ok(omitted)
+    }
 }
 
 fn tokens_emit_module(tree: &SyntaxNode) -> bool {

@@ -33,6 +33,9 @@ pub(super) struct ValidatedGapArtifactCommon {
     pub(super) related_paths: Vec<String>,
     pub(super) static_limit_kinds: Vec<String>,
     pub(super) has_text_static_limit: bool,
+    /// Root-relative directory the first verify command runs from for a
+    /// nested project (#18020); absent when it runs from the selected root.
+    pub(super) verify_cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -184,6 +187,10 @@ impl ValidatedGapArtifact {
 
     pub(super) fn related_paths(&self) -> &[String] {
         &self.common().related_paths
+    }
+
+    pub(super) fn verify_cwd(&self) -> Option<&str> {
+        self.common().verify_cwd.as_deref()
     }
 
     pub(super) fn verify_commands(&self) -> &[String] {
@@ -811,6 +818,7 @@ fn validate_first_useful_action(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: verify_cwd_from_sources(&[selected, target, Some(artifact)]),
             },
             identity,
             verify_commands,
@@ -842,6 +850,7 @@ fn validate_gap_decision_ledger(
     let mut language_status = None;
     let mut has_actionable_record = false;
     let mut no_action_records = 0usize;
+    let mut verify_cwd = None;
     for record in records {
         identities.push(
             identity_from_sources(&[Some(record)]).ok_or(GapArtifactRejection::MissingIdentity)?,
@@ -874,6 +883,11 @@ fn validate_gap_decision_ledger(
             .get("verification_commands")
             .and_then(Value::as_array)
         {
+            // The top packet prints the first verify command, so it carries
+            // the cwd of the first record that contributes one (#18020).
+            if verify_cwd.is_none() && commands.iter().any(Value::is_string) {
+                verify_cwd = verify_cwd_from_sources(&[Some(record)]);
+            }
             verify_commands.extend(
                 commands
                     .iter()
@@ -909,6 +923,7 @@ fn validate_gap_decision_ledger(
             related_paths,
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd,
         },
         identities,
         verify_commands,
@@ -946,6 +961,7 @@ fn validate_actionable_gaps(
     let mut language_status = None;
     let mut has_actionable_packet = false;
     let mut no_action_packets = 0usize;
+    let mut verify_cwd = None;
 
     for packet in packets {
         let packet_language = language_from_actionable_packet(packet)?;
@@ -1014,6 +1030,9 @@ fn validate_actionable_gaps(
         related_paths.extend(actionable_packet_related_paths(packet));
         if let Some(command) = path_value(Some(packet), &["verify_command"]).and_then(Value::as_str)
         {
+            if verify_cwd.is_none() {
+                verify_cwd = verify_cwd_from_sources(&[Some(packet)]);
+            }
             verify_commands.push(command.to_string());
         }
         if let Some(receipt) = path_value(Some(packet), &["receipt_command_or_path"])
@@ -1060,6 +1079,7 @@ fn validate_actionable_gaps(
             related_paths,
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd,
         },
         identities,
         verify_commands,
@@ -1501,6 +1521,7 @@ fn validate_evidence_record(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: verify_cwd_from_sources(&[canonical_item, Some(artifact)]),
             },
             identity,
             verify_commands,
@@ -1535,6 +1556,7 @@ fn validate_agent_receipt(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: None,
             },
             identity,
         },
@@ -1846,6 +1868,19 @@ fn string_values(values: &[Option<&Value>]) -> Vec<String> {
         .collect()
 }
 
+/// The nested-project directory a record's verify command runs from, in the
+/// spellings producers use: a top-level `verify_cwd` (gap ledger, seam
+/// packets), a repair card's `verify_cwd`, or a card's `verify.cwd` (#18020).
+fn verify_cwd_from_sources(sources: &[Option<&Value>]) -> Option<String> {
+    [
+        &["verify_cwd"][..],
+        &["repair_card", "verify_cwd"][..],
+        &["verify", "cwd"][..],
+    ]
+    .iter()
+    .find_map(|path| string_from_sources(sources, path))
+}
+
 fn string_from_sources(sources: &[Option<&Value>], path: &[&str]) -> Option<String> {
     sources
         .iter()
@@ -1993,6 +2028,16 @@ pub(super) fn workspace_root_flag_for(root: &Path, windows: bool) -> Option<Stri
 /// the existing tokenizer so a Linux run can prove both hosts (#8153).
 fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Option<String> {
     let trimmed = command.trim();
+    // The `'\''` apostrophe escape is a bash quoting construct no Windows
+    // console reads either, and the token scan cannot follow it on any
+    // host, so a command carrying it is withheld rather than guessed at
+    // (#8509). Detect it on the raw spelling, ahead of the safety check:
+    // under Windows literal-`\` tokenization the idiom unbalances the quote
+    // walk (its closer reads as an opener), so the token scan cannot be
+    // the detector there.
+    if trimmed.contains("'\\''") {
+        return None;
+    }
     if !command_payload_is_safe_for(root, trimmed, windows) {
         return Some(command.to_string());
     }
@@ -2007,14 +2052,14 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
     // inside a quoted argument (a recorded `--verify-command '...'`) is data.
     // A whole token written `'.'` is the same root once the shell unquotes it.
     // The bash token scan does not decode `\` escapes (a producer's `'\''` for
-    // an apostrophe reopens a quote), so a body carrying one is not split: its
-    // `--root .` route, if any, is withheld rather than guessed at. The
-    // Windows console form treats `\` as a literal separator, so a plain
-    // separator backslash does not trigger this withhold there (#8153). The
-    // `'\''` apostrophe escape is a bash quoting construct no Windows console
-    // reads either, and the scan cannot follow it on any host, so a body
-    // carrying it is withheld on both (#8509).
-    if body.contains('\\') && (!windows || body.contains("'\\''")) {
+    // an apostrophe reopens a quote), so a bash body carrying one is not
+    // split here: its `--root .` route, if any, is withheld rather than
+    // guessed at. Windows bodies skip this branch and read the same
+    // literal-`\` tokens in the dot scan below (#8153); the `'\''`
+    // apostrophe escape is a bash quoting construct no Windows console
+    // reads either, and it is withheld up front on the raw spelling (#8509),
+    // so this branch needs no idiom clause.
+    if body.contains('\\') && !windows {
         // Literal forms catch producer `--root .` / simply quoted `.`. Mixed-quote
         // spellings such as `"--root"'' .` are not those substrings, so also
         // consult the same unquoted tokens `command_payload_is_safe` uses.
@@ -2479,6 +2524,12 @@ fn windows_console_words_allowing_quoted_operators(command: &str) -> Vec<String>
                 current.push('"');
                 let _ = chars.next();
             }
+            // This walk is Windows-only (see `command_tokens_for`): the
+            // console keeps an unquoted backslash literal, matching
+            // `shell_words_for(..., true)`, so a pasted native path stays
+            // one token. The `escaped` state survives only for parity with
+            // that parser's shape; no arm sets it on this host.
+            (None, '\\') => current.push(character),
             (_, '\\') => escaped = true,
             (Some(active), value) if value == active => quote = None,
             (Some(_), value) => current.push(value),
@@ -2673,6 +2724,7 @@ fn known_static_limit_kind(kind: &str) -> bool {
         StaticLimitKind::ActivationBoundaryInputUnresolved,
         StaticLimitKind::RustGatedDoctestUnread,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved,
+        StaticLimitKind::TestActivationUnresolved,
     ]
     .iter()
     .any(|known| known.as_str() == kind)

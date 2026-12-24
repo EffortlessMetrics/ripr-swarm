@@ -39,7 +39,11 @@ Safe next action: you are on `main`, which is the comparison base; edit a tracke
 ```
 
 `ripr` compares your work against a base branch. On the base branch itself
-with a clean tree there is nothing to compare.
+with a clean tree there is nothing to compare. A plain `ripr check` in the
+default human format analyzes the last commit instead (`--base HEAD~1`) and
+says so on stderr; this message appears when that does not apply, for example
+with an explicit `--base`, another output format, or a first commit with no
+parent.
 
 - Edit a tracked file, or switch to your feature branch.
 - To look at work that is already committed on the base branch, pass the
@@ -48,12 +52,13 @@ with a clean tree there is nothing to compare.
 ### A new file is not picked up
 
 ```text
-run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`
+untracked: 1 file not analyzed (src/new.rs)
+Safe next action: run `git add -N <paths>` for the new files, then `ripr check --worktree` to include them and any staged or unstaged tracked edits, or pass `--diff PATH`
 ```
 
 Untracked files are not part of any Git diff, so `ripr` cannot see them. The
 `untracked:` line names the files. Run `git add -N <path>` (intent to add) or
-`git add <path>`, then run `ripr check` again. A new Rust file must also be
+`git add <path>`, then run `ripr check --worktree`. A new Rust file must also be
 declared (for example `mod new_module;`) from a module its crate compiles;
 until then `ripr` reports it as not analyzed because no `mod`, `#[path]` or
 `include!` reaches it.

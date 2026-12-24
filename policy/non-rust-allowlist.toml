@@ -566,7 +566,7 @@ owner = "ripr/evidence-quality"
 surface = "repo"
 classification = "metadata"
 reason = "Sanitized retained offline replay provenance for the current Python judged-panel rows; volatile host paths are symbolic placeholders, typed not_run rows remain non-results, and accepted judgment is never rewritten."
-covered_by = ["cargo xtask python-judged-panel replay --ripr-bin target/debug/ripr --out target/ripr/python-judged-panel", "cargo test -p xtask python_judged_panel_replay", "cargo xtask check-file-policy"]
+covered_by = ["cargo xtask python-judged-panel replay --ripr-bin target/debug/ripr --out target/ripr/python-judged-panel", "cargo test -p xtask --bin xtask --locked --offline python_judged_panel_replay", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "metrics/python-judged-pr-panel/adjudications/*.json"
@@ -1092,7 +1092,7 @@ owner = "output/sarif"
 surface = "fixtures"
 classification = "fixture"
 reason = "Value-identical one-line copy of the normative OASIS SARIF 2.1.0 errata01 JSON schema (provenance and SHA-256s in the sibling README); rendered SARIF and committed SARIF goldens are validated against it."
-covered_by = ["cargo test -p xtask output_properties::committed_sarif_goldens_validate_against_oasis_schema", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p xtask --bin xtask --locked --offline output_properties::committed_sarif_goldens_validate_against_oasis_schema", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "xtask/tests/fixtures/kani-cover-evidence/provenance.json"
@@ -1174,6 +1174,15 @@ surface = "fixtures"
 classification = "fixture"
 reason = "Fixture-backed base/head attribution rules for canonical evidence comparison."
 covered_by = ["cargo test -p ripr --test causal_delta_fixture", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "crates/ripr/tests/data/review_comments_in_progress_receipt.json"
+kind = "review_comments_receipt_fixture"
+owner = "app/review-comments"
+surface = "fixtures"
+classification = "fixture"
+reason = "#1604 in-progress review-comments receipt checkpoint (open phase and measured-through instant) a terminated producer leaves behind; replayed by the receipt reader and the xtask wrapper."
+covered_by = ["cargo test -p ripr --lib app::review_comments_receipt::tests", "cargo test -p xtask --bin xtask reports::review_comments", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/data/uncertain-delivery/receipt.json"

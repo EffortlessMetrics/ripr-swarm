@@ -220,14 +220,23 @@ fn a_constant_read_only_by_an_uncalled_private_function_stays_unreached() -> Res
     Ok(())
 }
 
+/// The tag receives the pieces, so the value is not followed as a string read
+/// and never credits. The called reader still references it, so since #18675 it
+/// relates as a closure entry and the finding reads `static_unknown`.
 #[test]
 fn a_tagged_template_is_not_a_read() -> Result<(), String> {
     let lib = "export const GREETING = 'hi';\ndeclare function tag(s: TemplateStringsArray, ...v: unknown[]): string;\n\nexport function greet(name: string): string {\n  return tag`${GREETING}, ${name}`;\n}\n";
     let class = classification("tagged", "export const GREETING = 'hello';", lib, WEAK)?;
-    assert_eq!(class, "no_static_path");
+    assert_eq!(class, "static_unknown");
     Ok(())
 }
 
+/// An importer can mutate an exported object, and an exported `let` is a live
+/// binding, so the value at the read is not statically known: it is never
+/// followed as a string read and never credits.
+/// Since #18431 a called exported reader of an exported value relates as a
+/// closure entry, so the finding reads `static_unknown`: the reach is real
+/// but the value at the read is not statically known.
 #[test]
 fn an_exported_value_another_module_could_mutate_is_not_followed() -> Result<(), String> {
     for (label, declaration, old) in [
@@ -244,7 +253,7 @@ fn an_exported_value_another_module_could_mutate_is_not_followed() -> Result<(),
     ] {
         let lib = template(declaration);
         let class = classification(label, old, &lib, WEAK)?;
-        assert_eq!(class, "no_static_path", "{label}");
+        assert_eq!(class, "static_unknown", "{label}");
     }
     Ok(())
 }

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::infection_shape::ts_unmodeled_infection;
 
 fn shape(old: &str, new: &str) -> Option<&'static str> {
@@ -33,6 +34,61 @@ fn names_each_unmodeled_shape() {
         shape("    return 5;", "    return 6;"),
         Some("literal_return")
     );
+}
+
+#[test]
+fn literal_respellings_are_behavior_neutral() {
+    // #19469 rows from the runtime matrix: the executed code is identical.
+    for (old, new) in [
+        ("return s === \"a\";", "return s === 'a';"),
+        (
+            "return n > 1 ? \"many\" : \"one\";",
+            "return n > 1 ? 'many' : \"one\";",
+        ),
+        ("return s + \"!\";", "return s + `!`;"),
+        ("return s === \"a\\nb\";", "return s === 'a\\nb';"),
+        ("return x === 5;", "return x === 5.0;"),
+        ("return x + 16;", "return x + 0x10;"),
+        ("return x + 1000;", "return x + 1_000;"),
+        ("return x + 1000;", "return x + 1e3;"),
+    ] {
+        assert_eq!(shape(old, new), Some("literal_respell"), "{old} -> {new}");
+        assert_eq!(
+            ts_unmodeled_infection(Some(old), new, false).map(|s| s.behavior_neutral),
+            Some(true)
+        );
+    }
+    // Controls and declines: a changed value, a coercion, parentheses, an
+    // interpolation, a differing escape, and a BigInt all keep the ladder.
+    for (old, new) in [
+        ("return s === \"a\";", "return s === 'b';"),
+        ("return x === 5;", "return x === 5.5;"),
+        ("return x == 1;", "return x == true;"),
+        ("return x + 1;", "return (x + 1);"),
+        ("return s + \"!\";", "return s + `${s}!`;"),
+        ("return s === \"a\";", "return s === '\\u0061';"),
+        ("return x + 16n;", "return x + 16;"),
+        // An identifier rename is not a numeric respelling: the digits are
+        // part of the name, not a literal.
+        ("return x1;", "return x01;"),
+        ("return v2;", "return v2.0;"),
+        ("return v2;", "return v2e0;"),
+        // A thrown message is observable behavior its tests discriminate,
+        // so its respelling keeps the ladder verdict (verdict corpus).
+        (
+            "throw new Error(\"memo required\");",
+            "throw new Error('memo required');",
+        ),
+        (
+            "throw new Error(\"user id must be positive\");",
+            "throw new Error(`user id must be positive`);",
+        ),
+        // A legacy octal-style literal is not its decimal reading.
+        ("return x + 010;", "return x + 10;"),
+        ("return x + 010;", "return x + 8;"),
+    ] {
+        assert_eq!(shape(old, new), None, "{old} -> {new}");
+    }
 }
 
 #[test]

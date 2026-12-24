@@ -140,6 +140,87 @@ fn default_export_object_key_ties_boundary_credit_to_the_called_member() -> Resu
 }
 
 #[test]
+fn an_assign_target_declared_as_export_function_credits_its_member() -> Result<(), String> {
+    // #17493: the sindresorhus/is shape - the Object.assign target is an
+    // `export function`, reached through the default export's member.
+    const LINE: &str = "  return value >= 0;";
+    let declaration = format!("export function isInRange(value: number) {{\n{LINE}\n}}\n");
+    for (label, export) in [
+        (
+            "assigned-exported-target",
+            "export default Object.assign(isInRange, { inRange: isInRange });",
+        ),
+        (
+            "assigned-const-exported-target",
+            "const api = Object.assign(isInRange, { inRange: isInRange }); export default api;",
+        ),
+    ] {
+        for (argument, expected) in [
+            ("0", ExposureClass::Exposed),
+            ("3", ExposureClass::WeaklyExposed),
+        ] {
+            let root = ts_unique_tempdir(label)?;
+            ts_write_file(
+                &root.join("src/utils.ts"),
+                &format!("{declaration}{export}"),
+            )?;
+            ts_write_file(
+                &root.join("test/utils.test.ts"),
+                &test_with(&format!("expect(utils.inRange({argument})).toBe(true);")),
+            )?;
+            let result = TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed_with_lines("src/utils.ts", &[(2, LINE)])],
+            )?;
+            let _ = std::fs::remove_dir_all(&root);
+            let finding = result
+                .findings
+                .iter()
+                .find(|f| {
+                    f.probe
+                        .owner
+                        .as_ref()
+                        .is_some_and(|o| o.0.ends_with("::isInRange"))
+                })
+                .ok_or_else(|| format!("missing boundary: {label}"))?;
+            assert_eq!(finding.class, expected, "{label}, argument {argument}");
+        }
+    }
+    // A specifier export of the target is a second live binding the
+    // reading does not follow, so that shape credits nothing.
+    let root = ts_unique_tempdir("assigned-specifier-target")?;
+    ts_write_file(
+        &root.join("src/utils.ts"),
+        &format!(
+            "function isInRange(value: number) {{\n{LINE}\n}}\nexport {{ isInRange }};\nexport default Object.assign(isInRange, {{ inRange: isInRange }});"
+        ),
+    )?;
+    ts_write_file(
+        &root.join("test/utils.test.ts"),
+        &test_with("expect(utils.inRange(0)).toBe(true);"),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/utils.ts", &[(2, LINE)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result
+        .findings
+        .iter()
+        .find(|f| {
+            f.probe
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.0.ends_with("::isInRange"))
+        })
+        .ok_or_else(|| "missing boundary: assigned-specifier-target".to_string())?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn renamed_default_member_compound_return_requires_a_separating_assertion() -> Result<(), String> {
     const OLD: &str = "  return value >= 0 && value <= max;";
     const NEW: &str = "  return value > 0 && value <= max;";
@@ -1218,5 +1299,89 @@ fn a_barrel_name_from_another_module_is_not_a_second_binding() -> Result<(), Str
         )?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+#[test]
+fn a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls()
+-> Result<(), String> {
+    // #13750 residuals: a path alias with no tsconfig `paths` entry, a
+    // package-shaped alias whose last segment names the owner's module, an
+    // unresolved package import of an unsafe sibling name, and a dynamic
+    // load whose argument is not one plain literal may all be the owner's
+    // module, so each withholds rule-5 credit.
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend(): void {\n  require('./utils').default.merge = () => ({ a: 1, b: 5, c: 4 });\n}\n\nexport default { merge, extend };",
+    );
+    let header = "import { it, expect } from 'vitest';\nimport utils from '../src/utils';\n";
+    for (label, binding, call) in [
+        (
+            "at-slash-alias",
+            "import { extend } from '@/utils';",
+            "extend();",
+        ),
+        (
+            "tilde-alias",
+            "import * as ns from '~/utils';",
+            "ns.default.extend();",
+        ),
+        ("hash-alias", "import u2 from '#utils';", "u2.extend();"),
+        (
+            "scoped-alias-names-module",
+            "import * as ns from '@app/utils';",
+            "ns.default.extend();",
+        ),
+        (
+            "bare-alias-names-module-file",
+            "import u2 from 'utils';",
+            "u2.extend();",
+        ),
+        (
+            "package-shaped-named-sibling",
+            "import { extend } from 'shared-lib';",
+            "extend();",
+        ),
+        (
+            "non-literal-require",
+            "const path = '../src/utils';",
+            "require(path).default.extend();",
+        ),
+        (
+            "concatenated-require",
+            "const name = 'utils';",
+            "require('../src/' + name).default.extend();",
+        ),
+        (
+            "template-import",
+            "const name = 'utils';",
+            "void import(`../src/${name}`).then((m) => m.default.extend());",
+        ),
+    ] {
+        let test = format!("{header}{binding}\n\nit('merges', () => {{\n  {call}\n{CALL}\n}});\n");
+        assert_ne!(
+            class_of(&format!("{label}-unsafe"), &unsafe_owner, &test)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    // Controls: an unrelated package binding (default, namespace or a name
+    // that is no sibling) and a literal load of another module stay credited.
+    for (label, binding) in [
+        ("package-default", "import lodash from 'lodash';"),
+        ("package-namespace", "import * as path from 'node:path';"),
+        ("package-other-name", "import { assign } from 'lodash';"),
+        (
+            "literal-other-load",
+            "const other = require('../src/other');",
+        ),
+    ] {
+        let test = format!("{header}{binding}\n\nit('merges', () => {{\n{CALL}\n}});\n");
+        assert_eq!(
+            class_of(&format!("{label}-control"), &unsafe_owner, &test)?,
+            ExposureClass::Exposed,
+            "{label} control"
+        );
+    }
     Ok(())
 }
