@@ -36,6 +36,16 @@ pub(super) fn definitions_that_stand(
     stands
 }
 
+/// Whether a later `def` of the suite takes the name `suite[index]` defines.
+pub(super) fn redefined_later(suite: &[Stmt], index: usize) -> bool {
+    defined_name(&suite[index]).is_some_and(|name| {
+        suite[index + 1..].iter().any(|later| {
+            matches!(later, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_))
+                && defined_name(later) == Some(name)
+        })
+    })
+}
+
 /// Names a module's functions rebind through a `global` declaration.
 pub(super) fn global_names(statements: &[Stmt]) -> BTreeSet<String> {
     let mut names = Vec::new();
@@ -315,9 +325,46 @@ fn definitions_run<'a>(
     found
 }
 
-/// Whether running `fixture` asks for `name` again, at any remove.
+/// Whether running `fixture` asks for `name` again, at any remove, through
+/// the definitions pytest runs for the names in between.
 fn requests_in_turn(layers: &[Layer<'_>], fixture: &SubstitutionFixture, name: &str) -> bool {
-    let mut pending: Vec<&str> = fixture.requests.iter().map(String::as_str).collect();
+    if !may_request(layers, fixture, name) {
+        return false;
+    }
+    let mut pending: Vec<(&str, usize)> = requests_of(fixture).map(|name| (name, 0)).collect();
+    let mut seen: BTreeSet<(&str, usize)> = BTreeSet::new();
+    while let Some((request, depth)) = pending.pop() {
+        if request == name || request == ANY_FIXTURE {
+            return true;
+        }
+        if depth > layers.len() || !seen.insert((request, depth)) {
+            continue;
+        }
+        let unnamed = layers
+            .iter()
+            .flat_map(|layer| layer.fixtures.iter().copied())
+            .filter(|fixture| fixture.public_name() == ANY_FIXTURE);
+        for definition in definitions_run(layers, request, depth)
+            .into_iter()
+            .chain(unnamed)
+        {
+            pending.extend(requests_of(definition).map(|name| (name, 0)));
+            if may_request(layers, definition, request) {
+                pending.push((request, depth + 1));
+            }
+        }
+    }
+    false
+}
+
+fn requests_of(fixture: &SubstitutionFixture) -> impl Iterator<Item = &str> {
+    fixture.requests.iter().map(String::as_str)
+}
+
+/// Whether `fixture` could ask for `name` if every definition of the names in
+/// between ran, replaced ones included: never false when it does ask.
+fn may_request(layers: &[Layer<'_>], fixture: &SubstitutionFixture, name: &str) -> bool {
+    let mut pending: Vec<&str> = requests_of(fixture).collect();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     while let Some(request) = pending.pop() {
         if request == name || request == ANY_FIXTURE {
@@ -329,7 +376,7 @@ fn requests_in_turn(layers: &[Layer<'_>], fixture: &SubstitutionFixture, name: &
                     .iter()
                     .flat_map(|layer| &layer.fixtures)
                     .filter(|fixture| [request, ANY_FIXTURE].contains(&fixture.public_name()))
-                    .flat_map(|fixture| fixture.requests.iter().map(String::as_str)),
+                    .flat_map(|fixture| requests_of(fixture)),
             );
         }
     }

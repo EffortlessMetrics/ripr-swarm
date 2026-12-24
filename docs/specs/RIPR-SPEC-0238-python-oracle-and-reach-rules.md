@@ -2540,8 +2540,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     test's class, its module and each `conftest.py` upwards. A skipping
     fixture that a nearer one replaces controls nothing, unless its
     replacement requests its own name (`def gate(gate):`), directly or
-    through another fixture. A parametrize value replaces the fixture of its
-    name. A definition replaces the outer ones only when nothing later in
+    through another fixture. A direct parametrize value replaces the fixture
+    of its name; an `indirect` one still runs it. A setup hook that a later
+    `def` of the same name replaces does not run. A definition replaces the outer ones only when nothing later in
     its scope rebinds its name, no second decorator wraps it and its body
     does not call `getfixturevalue`. A name that a nearer class or module may
     bind in a way this read does not follow (an import, an `if`, an

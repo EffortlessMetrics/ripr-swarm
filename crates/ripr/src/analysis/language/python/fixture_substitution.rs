@@ -176,7 +176,8 @@ pub(super) fn collect_substitution_scope(
             _ => None,
         })
         .collect();
-    for (stmt, stands) in statements.iter().zip(stands) {
+    for (index, (stmt, stands)) in statements.iter().zip(stands).enumerate() {
+        let redefined = nearest_fixture::redefined_later(statements, index);
         match stmt {
             Stmt::FunctionDef(function) => read_function(
                 &ctx,
@@ -187,6 +188,7 @@ pub(super) fn collect_substitution_scope(
                     args: &function.args,
                     body: &function.body,
                     stands,
+                    redefined,
                 },
                 None,
                 &mut scope,
@@ -200,6 +202,7 @@ pub(super) fn collect_substitution_scope(
                     args: &function.args,
                     body: &function.body,
                     stands,
+                    redefined,
                 },
                 None,
                 &mut scope,
@@ -238,7 +241,8 @@ pub(super) fn collect_substitution_scope(
                 }
                 let members_stand =
                     nearest_fixture::definitions_that_stand(source, &class.body, BTreeSet::new());
-                for (member, stands) in class.body.iter().zip(members_stand) {
+                for (index, (member, stands)) in class.body.iter().zip(members_stand).enumerate() {
+                    let redefined = nearest_fixture::redefined_later(&class.body, index);
                     match member {
                         Stmt::FunctionDef(function) => read_function(
                             &ctx,
@@ -249,6 +253,7 @@ pub(super) fn collect_substitution_scope(
                                 args: &function.args,
                                 body: &function.body,
                                 stands,
+                                redefined,
                             },
                             Some(&name),
                             &mut scope,
@@ -262,6 +267,7 @@ pub(super) fn collect_substitution_scope(
                                 args: &function.args,
                                 body: &function.body,
                                 stands,
+                                redefined,
                             },
                             Some(&name),
                             &mut scope,
@@ -329,6 +335,9 @@ struct FunctionShape<'a> {
     body: &'a [Stmt],
     /// Nothing later in its suite rebinds its name.
     stands: bool,
+    /// A later `def` of its suite takes its name, so the runner never calls
+    /// this one as a hook.
+    redefined: bool,
 }
 
 fn read_function(
@@ -350,8 +359,13 @@ fn read_function(
         args,
         body,
         stands,
+        redefined,
     } = function;
-    let skips = super::test_activation::body_skips_unconditionally(body, module_imports);
+    let skips = super::test_activation::body_skips_unconditionally(
+        body,
+        &parameter_names(args),
+        module_imports,
+    );
     // A def's range starts at `def`; its decorators come first.
     let start = decorators
         .iter()
@@ -401,7 +415,7 @@ fn read_function(
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
-            if skips && CLASS_SETUP_HOOKS.contains(&name) {
+            if skips && !redefined && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.skipping_classes.push(class.to_string());
             }
         }
@@ -414,6 +428,7 @@ fn read_function(
             // pytest reads `pytest_*` hooks in a conftest and module setup
             // hooks in the module they set up, never the other way round.
             if skips
+                && !redefined
                 && if is_conftest {
                     name == "pytest_runtest_setup"
                 } else {
