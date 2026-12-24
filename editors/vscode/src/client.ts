@@ -27,7 +27,7 @@ import {
 } from './serverResolver';
 import { windowsShellArguments } from './lspCompatibility';
 import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
-import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems } from './workspaceHelpers';
+import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems, ANALYZABLE_PROJECT_MARKERS, NESTED_PROJECT_MARKER_MAX_DEPTH } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
 import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
 import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
@@ -781,6 +781,41 @@ export class RiprClientController {
         this.startingPromise = undefined;
       }
     }
+  }
+
+  /**
+   * Activation found no project marker, so no server was started (#5315).
+   * Say so, instead of leaving the constructor's "not open" placeholder. With
+   * no folder open at all that placeholder is already accurate.
+   */
+  async showNoAnalyzableProject(): Promise<void> {
+    if (this.client || this.startingPromise) {
+      return;
+    }
+    const state = this.resolveWorkspaceRootState();
+    if (state.roots.length === 0) {
+      return;
+    }
+    if (!this.runtime.getConfig(state.root ? vscode.Uri.file(state.root) : undefined).enabled) {
+      this.updateStatus(disabledStatus());
+      return;
+    }
+    const where = state.roots.length === 1 ? 'the open folder' : 'the open folders';
+    this.updateStatus({
+      kind: 'noProject',
+      summary: `ripr found no project it recognizes in ${where}, so it has not started analysis.`,
+      detail: `Looked for ${ANALYZABLE_PROJECT_MARKERS.join(', ')} at each folder root (some of them also up to ${NESTED_PROJECT_MARKER_MAX_DEPTH} folders down). A package.json or source files alone do not start ripr automatically.`,
+      nextStep: 'Open the project root folder, or run ripr: Restart Server to start analysis here anyway (clicking the ripr status bar item does the same).'
+    });
+    await this.refreshSetupStatusFiles();
+  }
+
+  /**
+   * The root that status surfaces describe. A session records its own; the
+   * idle no-project state has none, so it reads the folders open now.
+   */
+  private reportedRootState(): RiprWorkspaceRootState {
+    return this.status.kind === 'noProject' ? this.resolveWorkspaceRootState() : this.workspaceRootState;
   }
 
   private async runStartOnceWithFailureNotification(startGeneration: number): Promise<void> {
@@ -2511,6 +2546,7 @@ export class RiprClientController {
             ? status.retry_recovery.detail
             : undefined,
           components: status.components,
+          outcomeLimitations: status.analysis_outcome?.limitations,
           unavailableLanguages: status.unavailable_languages,
           withheldCount: typeof status.withheld_findings?.count === 'number'
             ? status.withheld_findings.count
@@ -3118,7 +3154,7 @@ export class RiprClientController {
   }
 
   private async refreshSetupStatusFiles(): Promise<void> {
-    this.setupStatus = await readSetupStatusFiles(this.workspaceRoot, this.runtime.readFile);
+    this.setupStatus = await readSetupStatusFiles(this.reportedRootState().root, this.runtime.readFile);
     this.renderStatusBar();
   }
 
@@ -3184,9 +3220,10 @@ export class RiprClientController {
       extensionVersion: extensionVersion(this.context),
       expectedServerVersion: requestedServerVersion(this.context, config),
       workspaceTrusted: this.runtime.isWorkspaceTrusted(),
-      workspaceRootState: this.workspaceRootState,
-      workspaceRoot: this.workspaceRoot,
-      activeDocumentRelativePath: activeDocumentRelativePath(this.workspaceRoot),
+      workspaceRootState: this.reportedRootState(),
+      workspaceRoot: this.reportedRootState().root,
+      activeDocumentRelativePath: activeDocumentRelativePath(this.reportedRootState().root),
+      serverNotStarted: this.status.kind === 'noProject' && !this.server,
       server: this.server,
       documentLanguages: RIPR_DOCUMENT_SELECTORS.map((selector) => selector.language),
       setupStatus: this.setupStatus
@@ -3286,6 +3323,8 @@ export interface RiprStatusContext {
   workspaceRootState: RiprWorkspaceRootState;
   workspaceRoot?: string;
   activeDocumentRelativePath?: string;
+  /** True while idle with no project: no server was looked up. */
+  serverNotStarted?: boolean;
   server?: ResolvedServer;
   documentLanguages: string[];
   setupStatus: RiprSetupStatus;
@@ -3340,6 +3379,12 @@ function statusTooltip(
   // see (a saved queue, a fail-closed reason, or a setup blocker). On a normal
   // first run with no saved gap report it moves to a labelled details section
   // at the end, and one plain line takes its place here.
+  // With no project there is no evidence to report: the reason, the next
+  // step and the setup context are the whole story.
+  if (status.kind === 'noProject') {
+    lines.push(...[status.detail, `Next safe action: ${status.nextStep}`].filter((line): line is string => Boolean(line)));
+    return context ? [...lines, '', ...statusContextLines(status, context)].join('\n') : lines.join('\n');
+  }
   const cockpitLines = context ? repairFirstStatusLines(status, firstAction, context) : [];
   const queue = context?.setupStatus.actionableQueue;
   const cockpitLeads = context !== undefined && queue !== undefined
@@ -3433,7 +3478,8 @@ function setupDiagnosisReport(
 }
 
 function statusContextLines(status: RiprStatusState, context: RiprStatusContext): string[] {
-  const lines = [`Workspace: ${context.workspaceRoot ?? 'not open'}`];
+  const openRoots = context.workspaceRootState.roots.join(', ');
+  const lines = [`Workspace: ${context.workspaceRoot ?? (openRoots || 'not open')}`];
   lines.push(`Workspace root state: ${workspaceRootStateLabel(context.workspaceRootState)}`);
   lines.push(...setupCompatibilityLines(context));
   if (context.server) {
@@ -3473,6 +3519,7 @@ function statusContextLines(status: RiprStatusState, context: RiprStatusContext)
 type RiprSetupState =
   | 'extension_version_ok'
   | 'ripr_missing'
+  | 'ripr_not_started'
   | 'ripr_version_ok'
   | 'ripr_version_too_old'
   | 'ripr_version_unknown'
@@ -3507,6 +3554,9 @@ function setupRepairBlocker(context: RiprStatusContext): string | undefined {
     return 'ripr setup is not trusted for repair actions: workspace_untrusted. Trust the workspace, then rerun ripr: Diagnose Setup.';
   }
   const serverState = riprServerVersionState(context);
+  if (serverState.state === 'ripr_not_started') {
+    return 'ripr setup is not ready for repair actions: ripr_not_started. Run ripr: Restart Server to start analysis in this folder.';
+  }
   if (serverState.state === 'ripr_missing') {
     return 'ripr setup is not ready for repair actions: ripr_missing. Run ripr: Diagnose Setup for install and server path guidance.';
   }
@@ -3553,6 +3603,9 @@ function artifactDirectoryState(setup: RiprSetupStatus): RiprSetupState {
 
 function riprServerVersionState(context: RiprStatusContext): { state: RiprSetupState; detail?: string } {
   const version = context.server?.binaryVersion;
+  if (context.serverNotStarted) {
+    return { state: 'ripr_not_started', detail: 'no project found, so no server has been looked up' };
+  }
   if (!context.server) {
     return { state: 'ripr_missing' };
   }
@@ -3618,6 +3671,8 @@ function serverStartedSummary(kind: RiprStatusKind): string {
       return 'no; extension disabled';
     case 'noWorkspace':
       return 'no; workspace unavailable';
+    case 'noProject':
+      return 'no; not started because no project was found';
     case 'workspaceAmbiguous':
       return 'no; workspace root is ambiguous';
     case 'stopped':
@@ -3631,7 +3686,7 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
     case 'stale':
       return 'stale; save or refresh before acting';
     case 'analysisLimited':
-      return 'limited; run ripr: Refresh Full Analysis for full evidence';
+      return 'limited; evidence is incomplete, see the next safe action';
     case 'analysisDeferred':
       return 'diagnostics current for the saved workspace; spot and gap evidence deferred until ripr: Refresh Full Analysis';
     case 'analysisStaticLimit':
@@ -3656,6 +3711,7 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
     case 'serverUnavailable':
     case 'serverFailed':
     case 'noWorkspace':
+    case 'noProject':
     case 'workspaceAmbiguous':
     case 'disabled':
     case 'stopped':
@@ -4019,7 +4075,12 @@ interface AnalysisStatusComponent {
   snapshot_identity?: string | null;
 }
 
+interface AnalysisStatusLimitation {
+  recovery?: { kind?: string | null; detail?: string | null } | null;
+}
+
 interface RiprAnalysisStatusPayload {
+  analysis_outcome?: { limitations?: AnalysisStatusLimitation[] } | null;
   schema_version: string;
   kind: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'superseded' | 'stopped';
@@ -4300,6 +4361,8 @@ export function statusForRunStatus(
     retryRecovery?: string;
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
+    /** Typed limitations of the run's analysis outcome. */
+    outcomeLimitations?: readonly AnalysisStatusLimitation[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
     /** Canonical findings the diagnostic profile withheld (#5276). */
     withheldCount?: number;
@@ -4327,6 +4390,7 @@ function presentRunStatus(
     retryRecovery?: string;
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
+    outcomeLimitations?: readonly AnalysisStatusLimitation[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
     withheldCount?: number;
   }
@@ -4435,7 +4499,14 @@ function presentRunStatus(
       // it: the canned tail ends in a same-process refresh that provably
       // re-runs the identical partition, and the server detail names the
       // raise + restart route that actually widens it.
-      nextStep: composeLimitedNextStep(runStatus ?? '', limited.nextStep, recoveryStep, input.retryRecovery)
+      nextStep: composeLimitedNextStep(
+        runStatus ?? '',
+        // An incomplete input names its own recovery, which a refresh alone
+        // may not be able to perform (a folder below the Cargo root).
+        (runStatus === 'limited_incomplete_input' && outcomeRecoveryStep(input.outcomeLimitations)) || limited.nextStep,
+        recoveryStep,
+        input.retryRecovery
+      )
     };
   }
   // A complete run whose actionable profile withheld findings must not
@@ -4456,6 +4527,28 @@ function presentRunStatus(
     detail: input.detail,
     nextStep: 'Inspect diagnostics, then use bounded ripr hover and code actions for one focused test.'
   };
+}
+
+/**
+ * The server's recovery sentences for the run's limitations, or `undefined`
+ * when it sent none. Adapter enablement is left to the unavailable-language
+ * rows, which already state it. The payload crosses a process boundary.
+ */
+function outcomeRecoveryStep(
+  limitations: readonly AnalysisStatusLimitation[] | undefined
+): string | undefined {
+  if (!Array.isArray(limitations)) {
+    return undefined;
+  }
+  const details = uniqueStrings(
+    limitations.map((limitation) => {
+      const recovery = limitation?.recovery;
+      return recovery?.kind !== 'enable_language' && typeof recovery?.detail === 'string'
+        ? recovery.detail
+        : undefined;
+    })
+  );
+  return details.length > 0 ? details.map(capitalizeFirst).join(' ') : undefined;
 }
 
 /** Drop malformed rows: the payload crosses a process boundary. */

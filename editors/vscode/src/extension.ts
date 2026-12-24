@@ -161,11 +161,12 @@ export async function handleWorkspaceFoldersChanged(
 }
 
 const NO_ANALYZABLE_PROJECT_LOG =
-  'ripr: no analyzable project marker in the workspace (Cargo.toml, ripr.toml, a Python project file, tsconfig.json, jsconfig.json, deno.json, or deno.jsonc); staying idle.';
+  'ripr: no analyzable project marker in the workspace (Cargo.toml, ripr.toml, a Python project file, tsconfig.json, jsconfig.json, deno.json, or deno.jsonc); staying idle. Run ripr: Restart Server to start anyway.';
 
 /** Activation-only gate (#5315): skip server download/start when nothing is analyzable. */
 export async function startServerOnActivationIfAnalyzable(
-  currentController: Pick<RiprClientController, 'start'> | undefined,
+  currentController: (Pick<RiprClientController, 'start'>
+    & Partial<Pick<RiprClientController, 'showNoAnalyzableProject'>>) | undefined,
   output: vscode.LogOutputChannel,
   folders: readonly vscode.WorkspaceFolder[] = vscode.workspace.workspaceFolders ?? []
 ): Promise<void> {
@@ -177,6 +178,7 @@ export async function startServerOnActivationIfAnalyzable(
   });
   if (!hasProject) {
     output.appendLine(NO_ANALYZABLE_PROJECT_LOG);
+    await currentController?.showNoAnalyzableProject?.();
     return;
   }
   await startServerOnce(currentController);
