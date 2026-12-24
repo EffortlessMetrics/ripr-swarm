@@ -782,15 +782,16 @@ fn gap_bound_verify_refuses_valid_repo_exposure_snapshots() -> Result<(), String
     result
 }
 
-/// #7289: each artifact command in a brief must prepare its own redirect,
-/// even when pasted before the before-snapshot command from a foreign cwd.
+/// #20656: each artifact command in a brief is one plain command. The workflow
+/// directory is its own step; once it exists, the command writes into the
+/// selected root even when pasted from a foreign cwd.
 #[test]
-fn brief_artifact_command_inspect_packet_prepares_its_directory() -> Result<(), String> {
+fn brief_artifact_command_inspect_packet_writes_into_the_selected_root() -> Result<(), String> {
     brief_artifact_command_journey("/next/inspect_packet", "agent-seam-packets.json", "packets")
 }
 
 #[test]
-fn brief_artifact_command_after_snapshot_prepares_its_directory() -> Result<(), String> {
+fn brief_artifact_command_after_snapshot_writes_into_the_selected_root() -> Result<(), String> {
     brief_artifact_command_journey(
         "/next/after_snapshot_command",
         "after.repo-exposure.json",
@@ -799,7 +800,7 @@ fn brief_artifact_command_after_snapshot_prepares_its_directory() -> Result<(), 
 }
 
 #[test]
-fn brief_artifact_command_before_snapshot_prepares_its_directory() -> Result<(), String> {
+fn brief_artifact_command_before_snapshot_writes_into_the_selected_root() -> Result<(), String> {
     brief_artifact_command_journey(
         "/next/before_snapshot_command",
         "before.repo-exposure.json",
@@ -864,8 +865,22 @@ fn brief_artifact_command_journey(
             seam_id: seam_id.to_string(),
             root,
         };
-        // First execution has no output directory; the second must also
-        // succeed and remain bound to the selected root.
+        if command.contains("mkdir") || command.contains("&&") {
+            return Err(format!("{pointer} is not one plain command: {command}"));
+        }
+        // Negative control: the redirect creates no directory, so the
+        // command fails at the redirect until the directory step has run.
+        let output = run_in_shell(&journey, command)?;
+        if output.status.success()
+            || !String::from_utf8_lossy(&output.stderr).contains(artifact)
+            || workflow_artifact(&journey.root, artifact).exists()
+        {
+            return Err(format!(
+                "{pointer} did not fail at its redirect without the directory: {output:?}"
+            ));
+        }
+        std::fs::create_dir_all(&workflow).map_err(|error| format!("create workflow: {error}"))?;
+        // A rerun must also succeed and remain bound to the selected root.
         for _ in 0..2 {
             let output = run_in_shell(&journey, command)?;
             assert_success(&output, &format!("printed {pointer}: {command}"))?;
@@ -885,21 +900,6 @@ fn brief_artifact_command_journey(
             if journey.launch_dir.join("target").exists() || base.join("target").exists() {
                 return Err("printed brief command wrote outside the selected root".to_string());
             }
-        }
-        // Removal control: keep the producer and redirect byte-identical,
-        // remove only preparation, and observe the intended shell failure.
-        std::fs::remove_dir_all(&workflow).map_err(|error| format!("remove workflow: {error}"))?;
-        let (_, bare_command) = command
-            .split_once(" && ")
-            .ok_or_else(|| format!("{pointer} has no preparation to remove: {command}"))?;
-        let output = run_in_shell(&journey, bare_command)?;
-        if output.status.success()
-            || !String::from_utf8_lossy(&output.stderr).contains(artifact)
-            || workflow_artifact(&journey.root, artifact).exists()
-        {
-            return Err(format!(
-                "removing {pointer} preparation did not reject its redirect: {output:?}"
-            ));
         }
         Ok(())
     })();

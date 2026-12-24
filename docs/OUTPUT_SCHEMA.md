@@ -19840,9 +19840,9 @@ The JSON shape uses schema `0.2`:
     }
   ],
   "next": {
-    "inspect_packet": "mkdir -p /work/repo/target/ripr/workflow && ripr check --root /work/repo --mode draft --format agent-seam-packets-json > /work/repo/target/ripr/workflow/agent-seam-packets.json",
-    "before_snapshot_command": "mkdir -p /work/repo/target/ripr/workflow && ripr check --root /work/repo --mode draft --format repo-exposure-json > /work/repo/target/ripr/workflow/before.repo-exposure.json",
-    "after_snapshot_command": "mkdir -p /work/repo/target/ripr/workflow && ripr check --root /work/repo --mode draft --format repo-exposure-json > /work/repo/target/ripr/workflow/after.repo-exposure.json",
+    "inspect_packet": "ripr check --root /work/repo --mode draft --format agent-seam-packets-json > /work/repo/target/ripr/workflow/agent-seam-packets.json",
+    "before_snapshot_command": "ripr check --root /work/repo --mode draft --format repo-exposure-json > /work/repo/target/ripr/workflow/before.repo-exposure.json",
+    "after_snapshot_command": "ripr check --root /work/repo --mode draft --format repo-exposure-json > /work/repo/target/ripr/workflow/after.repo-exposure.json",
     "verify_after_edit": "ripr agent verify --root /work/repo --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json"
   },
   "warnings": []
@@ -19886,11 +19886,13 @@ Field contract:
   result can be read (#14683).
 - `top_seams[].verification.suggested_test_command` — an optional focused test
   command. The shared snapshot and verify commands are under `next` and anchored
-  at the analyzed root, so they run from any directory; both snapshot commands
-  first create `target/ripr/workflow` under that root, because in a fresh
-  checkout the redirect alone fails (#4592, #7289), and `next.inspect_packet`
-  carries the same prefix so every printed command runs verbatim in document
-  order. `suggested_test_command` is a bare
+  at the analyzed root, so they run from any directory. `next.inspect_packet`
+  and both snapshot commands are each one plain `ripr check` command with a
+  single redirect (#20656, as in the seam packet `next` block): no `mkdir -p`
+  or `&&`, which cmd.exe and Windows PowerShell do not run. The shell opens the
+  redirect before `ripr` starts and creates no parent directories, so create
+  `target/ripr/workflow` under the analyzed root first, as its own step, with
+  the shell's own command. `suggested_test_command` is a bare
   `cargo test <name>` and runs from the analyzed root.
 - When `top_seams` is empty, every `next` command is `null`: there is no
   packet to inspect and no focused test for the snapshot pair to measure, and
