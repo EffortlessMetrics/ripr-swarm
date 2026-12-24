@@ -535,7 +535,8 @@ focused next action without reading the full repo report:
 - when any seam is named, one top-level `value_basis` note, in one of two
   wordings. While a changed line reaches every named seam, it says
   `expression` and `arm_result` are read from the changed code, so a new test
-  asserts what that code does now; that an input whose behavior did not
+  asserts what the change is meant to do, and the code doing otherwise is
+  reported instead of asserted (#20247); that an input whose behavior did not
   change keeps its value; and that `candidate_values` are inputs or values to
   assert, not all of one kind (#15361). For any other named seam (a seam
   asked for by its ID, a repository fallback after a comment-only or an

@@ -19859,7 +19859,8 @@ Field contract:
   non-empty. While a changed line reaches every named seam (each
   `why_now.reason` is `changed_line_intersects_seam`), it says `expression`
   and `arm_result` are read from the changed code, so a new test asserts what
-  that code does now (an input whose behavior did not change keeps its
+  the change is meant to do and reports code that does otherwise instead of
+  asserting it (#20247; an input whose behavior did not change keeps its
   value), and that `candidate_values` are inputs or values to assert, not
   all of one kind (#15361). For any other named seam (a seam asked for by
   its ID, a repository fallback after a comment-only or an unrelated change,

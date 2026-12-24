@@ -1108,8 +1108,11 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // after edits" (the refresh description carries it) and the status
     // description's contradicting "Call this first". #18022: the refresh
     // description's cancellation sentence (was "A cancelled attempt still
-    // commits ...") grew by 14 bytes, inside its 1185 ceiling.
-    assert_eq!(total, 10727);
+    // commits ...") grew by 14 bytes, inside its 1185 ceiling. #20247: the
+    // #15361 sentence asks for what the change is meant to do and for a
+    // report when the code does otherwise, instead of "what it does now"
+    // (+53): the change may be the bug.
+    assert_eq!(total, 10780);
     Ok(())
 }
 

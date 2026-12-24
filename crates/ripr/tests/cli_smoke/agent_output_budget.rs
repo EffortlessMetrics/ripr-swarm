@@ -180,7 +180,7 @@ fn agent_brief_states_workflow_commands_once() -> TestResult {
 fn agent_brief_json_states_the_value_basis_as_one_string_or_leaves_it_out() -> TestResult {
     // The wording that tells the two notes apart, as `docs/OUTPUT_SCHEMA.md`
     // states them.
-    const CHANGED_CODE: &str = "changed code, so assert what it does now";
+    const CHANGED_CODE: &str = "changed code: assert what the change is meant to do (if the code does otherwise, report it)";
     const CURRENT_SOURCE: &str = "current source behavior";
     let (project, _cleanup) = workspace("agent-value-basis")?;
     let ranged = ["agent", "brief", "--diff", "change.diff", "--json"];
@@ -232,7 +232,7 @@ fn agent_brief_json_states_the_value_basis_as_one_string_or_leaves_it_out() -> T
         );
         // Both notes say what to assert and what the candidates are.
         for phrase in [
-            "assert what it does now",
+            "assert what",
             "`candidate_values`: inputs or values to assert",
             "not all of one kind",
         ] {

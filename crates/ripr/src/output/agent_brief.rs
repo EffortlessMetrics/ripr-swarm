@@ -35,7 +35,7 @@ const WORKFLOW_DIR: &str = "target/ripr/workflow";
 /// inputs or all are expected values. Every byte is spent against the brief's
 /// ceiling (`agent_brief_states_workflow_commands_once`): the note says these
 /// three things and nothing else.
-pub(crate) const VALUE_BASIS_NOTE: &str = "`expression`/`arm_result`: changed code, so assert what it does now; an input the change left alone keeps its value. `candidate_values`: inputs or values to assert, not all of one kind.";
+pub(crate) const VALUE_BASIS_NOTE: &str = "`expression`/`arm_result`: changed code: assert what the change is meant to do (if the code does otherwise, report it); an input the change left alone keeps its value. `candidate_values`: inputs or values to assert, not all of one kind.";
 
 /// The note for every other brief that names a seam (#15361 review): after a
 /// comment-only or an unrelated change the repository fallback returns the
