@@ -1,0 +1,12 @@
+# A dataclass field rebound only to literals keeps explicit-argument constructor rows (#19864 option 2).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::constructor_calls_place_inputs_at_a_constructor_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows.rs",
+]
+fixtures = [
+  "fixtures/python_dataclass_rebound_field_on_boundary_exposed",
+]

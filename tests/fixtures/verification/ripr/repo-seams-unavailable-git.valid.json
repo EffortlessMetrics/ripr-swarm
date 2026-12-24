@@ -1,0 +1,67 @@
+{
+  "schema_version": "0.3",
+  "artifact": {
+    "analysis": {
+      "base_revision": null,
+      "command": "ripr check --format repo-seams-json",
+      "format": "repo-seams-json",
+      "input_identity": "input:v4:fnv1a64:4943055f6e9b66b7",
+      "mode": "draft",
+      "profile": "draft",
+      "worktree": "unavailable"
+    },
+    "canonicalization": "raw_json_placeholder_v1",
+    "content_sha256": "sha256:92ad4a88a696ad4dd8ff7b0b92cad6558086bcac5bd16e501492f998670f981e",
+    "generated_at": "unix_ms:1796827151511",
+    "kind": "repo_seams",
+    "producer": {
+      "tool": "ripr",
+      "version": "0.11.0"
+    },
+    "repository": {
+      "head": "unavailable",
+      "root": "/workspace/repo"
+    },
+    "schema_version": "1",
+    "snapshot_identity": "snapshot:input:v4:fnv1a64:4943055f6e9b66b7;revision:unavailable"
+  },
+  "scope": "repo",
+  "seams": [
+    {
+      "seam_id": "4576b42dce3189c1",
+      "kind": "predicate_boundary",
+      "file": "src/lib.rs",
+      "line": 1,
+      "column": 23,
+      "end_line": 1,
+      "end_column": 26,
+      "owner": "src/lib.rs::f",
+      "expression": "a>1",
+      "required_discriminator": {
+        "kind": "boundary_value",
+        "description": "a>1"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    },
+    {
+      "seam_id": "b69cd6b61ccfc49d",
+      "kind": "return_value",
+      "file": "src/lib.rs",
+      "line": 1,
+      "column": 23,
+      "end_line": 1,
+      "end_column": 26,
+      "owner": "src/lib.rs::f",
+      "expression": "a>1",
+      "required_discriminator": {
+        "kind": "return_value",
+        "description": "a>1"
+      },
+      "expected_sink": {
+        "kind": "return_value"
+      }
+    }
+  ]
+}

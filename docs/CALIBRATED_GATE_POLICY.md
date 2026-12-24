@@ -42,14 +42,21 @@ versioned producer-owned comparison. Only `introduced_by_change`,
 blocking count. Resolved, existing, adjacent, baseline, and unknown
 attributions remain visible but non-blocking. Missing, ambiguous, or low
 coverage comparison evidence is disclosed and fails closed rather than being
-treated as a complete causal comparison.
+treated as a complete causal comparison. The artifact applies only to the
+commits it records: a delta left from another branch or an older head, or one
+that records no commit, is ignored with a warning and cannot turn a blocker
+into an advisory (#18061). With `--pr-guidance` carrying a `run_receipt`, both
+the base and the head commit must match; without one the gate can bind only the
+checkout's `HEAD`, so a delta for the same head computed against another base is
+not detected. Pass the guidance from the same run to bind the base too.
 
-The smallest local run needs only `--pr-guidance` (or `--gap-ledger`):
-`--mode` defaults to `visible-only`, `--out` to
+The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
+either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
 `--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
-`--baseline`) to evaluate this policy. Other inputs refine the decision when
-available:
+`--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
+`review-comments` and `gate evaluate` in one command and defaults to
+`acknowledgeable`. Other inputs refine the decision when available:
 
 | Input | Effect |
 | --- | --- |

@@ -102,8 +102,9 @@ What to expect on the first pull request:
   | `security-events: write` | SARIF upload to code scanning | set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow, then delete the line |
 
 - **Time.** About a minute on a small repository. The workflow checks out
-  the full history (`fetch-depth: 0`) to compare with the base branch, so on a
-  large repository the checkout is most of that.
+  one commit, and its `Install ripr` step (`fetch-base: true`) fetches only
+  the branch it compares with and as much history as the two sides need to
+  meet, so a large repository does not pay for every branch's full history.
 - **Cache.** As for the Action: reused on later pushes to the same pull
   request.
 
@@ -131,8 +132,9 @@ controls ripr's own PR review comments; it does not change gate behavior. The
 workflow also uploads SARIF (`RIPR_UPLOAD_SARIF: "true"` in the file), and
 GitHub code scanning then shows each diff finding on a changed line as a review
 comment from `github-advanced-security[bot]` whatever `RIPR_COMMENT_MODE` says.
-Findings ripr could not judge are left out of that upload and stay in the
-`ripr-reports` artifact. Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow
+Findings ripr could not judge, and findings that tests appear to notice, are
+left out of that upload and stay in the `ripr-reports` artifact, so each
+comment names a gap. Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow
 to stop those comments.
 
 ## 3. Create a baseline
@@ -238,8 +240,10 @@ not that the pull request is blocked. The summary gives the reason on the next
 lines:
 
 - `Reason:` names a base branch that is not in the checkout. The generated
-  workflow checks out with `fetch-depth: 0`; a shallow checkout (a lower
-  `fetch-depth`, or another checkout action) cannot compare against the base.
+  workflow's `Install ripr` step fetches it (`fetch-base: true`); a workflow
+  without that line, or a run whose step warned that it could not fetch the
+  base, cannot compare against it. Setting `fetch-depth: 0` on the checkout
+  also repairs it.
 - `No pull request in this run` appears on a manual run (`workflow_dispatch`).
   Repository-wide reports do not need a pull request; the changed-behavior
   findings do.

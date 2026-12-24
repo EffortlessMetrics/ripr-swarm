@@ -36,6 +36,7 @@ const CONTROLS: &[&str] = &[
 // Added after the frozen consolidation baseline; never attribute new cases to it.
 const ADDED_WORKFLOW_CASES: &[&str] = &[
     "workflow_contracts::workflow_action_pins::compiler_setups_use_the_build_pin_or_a_named_exception",
+    "workflow_contracts::workflow_action_pins::pin_contract_rejects_raw_rustup_compiler_setup",
 ];
 
 const RETIRED_CACHE: &[&str] = &[

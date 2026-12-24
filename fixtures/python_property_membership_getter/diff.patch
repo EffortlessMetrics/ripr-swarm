@@ -1,0 +1,9 @@
+diff --git a/src/resp.py b/src/resp.py
+--- a/src/resp.py
++++ b/src/resp.py
+@@ -4,4 +4,4 @@
+ 
+     @property
+     def is_redirect(self):
+-        return self.status_code in (301, 302, 303, 307)
++        return self.status_code in (301, 302, 303, 307, 308)
