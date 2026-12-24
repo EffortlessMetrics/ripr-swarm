@@ -292,7 +292,11 @@ BENIGN_REMAINDER = re.compile(
 # "no code change needed. The build is red." still refuses.
 NEGATED_CHANGE = re.compile(
     r"\b(?:no|without)\b[ \t]+"
-    r"(?:(?:a|an|any|further|code|source|production)[ \t]+){0,2}"
+    r"(?:(?:a|an|any|further|code|source|production"
+    # #16193: subject words seen in real resolved-work statements, such as
+    # "so no cache version change is needed." The set stays closed.
+    r"|cache|version|test|docs?|config|fixtures?|workflow|schema|api|public"
+    r"|breaking|behaviou?r|logic)[ \t]+){0,2}"
     r"(?:repairs?|changes?|fix(?:es)?)\b[ \t]+"
     r"(?:(?:is|are)[ \t]+)?(?:still[ \t]+)?(?:required|needed)\b",
     re.IGNORECASE,
@@ -1956,6 +1960,20 @@ def self_test() -> None:
         ("REVIEW_READY\nCode change needed.", False),
         ("REVIEW_READY\nA change is needed.", False),
         ("REVIEW_READY\nChanges required.", False),
+        # #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            True,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", True),
+        ("REVIEW_READY\nNo schema change is required.", True),
+        ("REVIEW_READY\nCache version change is needed.", False),
+        ("REVIEW_READY\nNo cache version change needed. The build is red.", False),
+        ("REVIEW_READY\nNo findings and schema change needed.", False),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            False,
+        ),
         ("REVIEW_READY\nRepairs required.", False),
         ("REVIEW_READY\nNo code change needed, but repairs required.", False),
         # #14355: the real #14117 line 6 is mid-line, followed by other sentences.
