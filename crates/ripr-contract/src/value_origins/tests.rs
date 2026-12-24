@@ -337,3 +337,70 @@ fn a_public_value_list_keeps_no_spare_capacity() {
         public.observed_values.len()
     );
 }
+/// `Path` equality skips repeated separators, so only the raw spelling shows
+/// whether a recorded path was swapped for another one.
+fn spellings(files: &[Option<PathBuf>]) -> Vec<Option<&std::ffi::OsStr>> {
+    files
+        .iter()
+        .map(|file| file.as_deref().map(Path::as_os_str))
+        .collect()
+}
+#[test]
+fn two_spellings_of_one_path_read_back_as_recorded() {
+    let (plain, doubled) = ("tests/a.rs", "tests//a.rs");
+    assert_eq!(Path::new(plain), Path::new(doubled));
+    for (first, second) in [(plain, doubled), (doubled, plain)] {
+        let recorded = files(&[Some(first), None, Some(second), Some(first)]);
+        let mut kept = held(recorded.clone());
+        assert_eq!(spellings(kept.as_slice()), spellings(&recorded));
+        // The identical path is still held once.
+        assert_eq!(kept.paths.len(), 2);
+        // Receipts still agree by path, not by spelling.
+        assert_eq!(
+            kept,
+            held(files(&[Some(plain), None, Some(plain), Some(plain)]))
+        );
+
+        // A rebase sees each spelling, so it may send them to different files.
+        let rebase = |path: &Path| {
+            PathBuf::from(if path.as_os_str() == doubled {
+                "doubled.rs"
+            } else {
+                "plain.rs"
+            })
+        };
+        kept.rebase(rebase);
+        let moved: Vec<_> = recorded
+            .iter()
+            .map(|file| file.as_deref().map(rebase))
+            .collect();
+        assert_eq!(spellings(kept.as_slice()), spellings(&moved));
+    }
+}
+#[test]
+fn leading_files_agree_with_the_full_list_without_building_it() {
+    let subject = finding(values());
+    let mut ctx = ValueOrigins::default();
+    assert_eq!(ctx.leading_files(&subject, 2), None);
+    ctx.record(&subject, files(&[Some("tests/a.rs"), None]));
+
+    let first = Some(Path::new("tests/a.rs"));
+    assert_eq!(ctx.leading_files(&subject, 0), Some(vec![]));
+    assert_eq!(ctx.leading_files(&subject, 1), Some(vec![first]));
+    assert_eq!(ctx.leading_files(&subject, 9), Some(vec![first, None]));
+    let built = |ctx: &ValueOrigins| {
+        ctx.0
+            .values()
+            .flatten()
+            .filter(|receipt| receipt.files.expanded.get().is_some())
+            .count()
+    };
+    assert_eq!(built(&ctx), 0);
+    assert_eq!(ctx.files(&subject).map(<[_]>::len), Some(2));
+    assert_eq!(built(&ctx), 1);
+
+    // A receipt that disagrees past the asked-for entries still refuses.
+    ctx.record(&subject, files(&[Some("tests/a.rs"), Some("tests/b.rs")]));
+    assert_eq!(ctx.leading_files(&subject, 1), None);
+    assert_eq!(ctx.files(&subject), None);
+}

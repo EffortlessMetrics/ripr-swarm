@@ -1,6 +1,7 @@
 //! Producer-owned value locations, separate from the stable four-field DTO.
 use crate::domain::{self, Probe, ValueContext};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -106,7 +107,9 @@ pub struct OriginReceipt {
 /// One file per observed value, each distinct path held once. A finding's
 /// thousands of values come from a few test files, and a path per value held
 /// about 1.7 GB on a 9,300-line diff (#19968). The one-path-per-value list is
-/// built only for a receipt somebody reads.
+/// built only for a receipt somebody reads in full. Paths are told apart by
+/// their exact spelling: `Path` equality skips repeated separators, and a
+/// value must read back the path it was recorded with.
 #[derive(Clone, Debug)]
 struct ValueFiles {
     paths: Vec<PathBuf>,
@@ -119,7 +122,7 @@ type NonZeroPosition = std::num::NonZeroU32;
 impl ValueFiles {
     /// `None` when there are more distinct paths than a position can name.
     fn new(files: Vec<Option<PathBuf>>) -> Option<Self> {
-        let mut positions = std::collections::HashMap::<PathBuf, NonZeroPosition>::new();
+        let mut positions = std::collections::HashMap::<OsString, NonZeroPosition>::new();
         let mut paths = Vec::new();
         let mut by_value = Vec::with_capacity(files.len());
         for file in files {
@@ -127,12 +130,12 @@ impl ValueFiles {
                 by_value.push(None);
                 continue;
             };
-            let position = match positions.get(&file) {
+            let position = match positions.get(file.as_os_str()) {
                 Some(position) => *position,
                 None => {
                     paths.push(file.clone());
                     let position = NonZeroPosition::new(u32::try_from(paths.len()).ok()?)?;
-                    positions.insert(file, position);
+                    positions.insert(file.into_os_string(), position);
                     position
                 }
             };
@@ -255,7 +258,23 @@ impl ValueOrigins {
     pub fn files(&self, finding: &domain::Finding) -> Option<&[Option<PathBuf>]> {
         self.files_for(&finding.probe, &finding.activation.observed_values)
     }
+    /// The first `limit` entries of [`ValueOrigins::files`], under the same
+    /// conditions. For a reader that shows only a few of a finding's values:
+    /// it does not build the list with a path for every one of them.
+    pub fn leading_files(
+        &self,
+        finding: &domain::Finding,
+        limit: usize,
+    ) -> Option<Vec<Option<&Path>>> {
+        self.matching_files(&finding.probe, &finding.activation.observed_values)
+            .map(|files| files.iter().take(limit).collect())
+    }
     fn files_for(&self, probe: &Probe, values: &[domain::ValueFact]) -> Option<&[Option<PathBuf>]> {
+        self.matching_files(probe, values).map(ValueFiles::as_slice)
+    }
+    /// The files of the one receipt that matches, or `None` when none does or
+    /// when the matching receipts disagree.
+    fn matching_files(&self, probe: &Probe, values: &[domain::ValueFact]) -> Option<&ValueFiles> {
         let receipts = self.0.get(&probe.location)?;
         let digest = ValuesDigest::of(values);
         let mut matches = receipts
@@ -265,7 +284,7 @@ impl ValueOrigins {
         if matches.any(|other| other.files != first.files) {
             return None;
         }
-        Some(first.files.as_slice())
+        Some(&first.files)
     }
     /// Used only by producer-local contexts while finalizing a known probe.
     pub fn rebind_probe(&mut self, before: &Probe, after: &Probe) {
