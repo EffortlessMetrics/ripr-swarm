@@ -1469,7 +1469,7 @@ fn unraw_identifier(text: &str) -> &str {
     text.strip_prefix("r#").unwrap_or(text)
 }
 
-fn push_pattern_binding_names(pat: &ast::Pat, names: &mut Vec<String>) {
+pub(super) fn push_pattern_binding_names(pat: &ast::Pat, names: &mut Vec<String>) {
     match pat {
         ast::Pat::IdentPat(ident) => {
             if let Some(name) = ident.name() {
