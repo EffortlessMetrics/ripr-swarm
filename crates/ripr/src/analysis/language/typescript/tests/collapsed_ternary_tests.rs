@@ -59,6 +59,16 @@ fn collapsed_ternary_reads_both_kept_arms_and_positions() {
             Some(("o.a", false, "1")),
         ),
         (
+            "const f = (o: { a?; b? }, c: boolean) => c ? o : null;",
+            "const f = (o: { a?; b? }, c: boolean) => null;",
+            Some(("c", false, "o")),
+        ),
+        (
+            "const f = (t: [string?, number?], c: boolean) => c ? t : null;",
+            "const f = (t: [string?, number?], c: boolean) => null;",
+            Some(("c", false, "t")),
+        ),
+        (
             "export function f(a?: number): number { return a; }",
             "export function f(a?: number): number { return 0; }",
             None,

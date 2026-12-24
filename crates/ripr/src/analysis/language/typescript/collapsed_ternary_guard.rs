@@ -208,8 +208,9 @@ pub(crate) fn ts_collapsed_ternary(old_line: &str, new_line: &str) -> Option<Col
 /// Whether the `?` at `index` of the masked line is a conditional's `?`: not
 /// `?.` (an optional chain, unless a digit follows, as in `a?.5:b`), not one
 /// of `??` and not an optional marker. #20260: a marker (`proto?: string`,
-/// `(proto?)`, `proto?,`, `proto? = x`) is followed by `:`, `)`, `,` or `=`,
-/// none of which can start a conditional's consequent.
+/// `(proto?)`, `proto?,`, `proto? = x`, `[string?, number?]`, `{ a?; b? }`)
+/// is followed by `:`, `)`, `,`, `=`, `]`, `;` or `}`, none of which can start
+/// a conditional's consequent.
 fn opens_ternary(masked: &[char], index: usize) -> bool {
     if masked.get(index) != Some(&'?') {
         return false;
@@ -223,7 +224,7 @@ fn opens_ternary(masked: &[char], index: usize) -> bool {
     let marker = masked
         .get(index + 1..)
         .and_then(|rest| rest.iter().find(|c| !c.is_whitespace()))
-        .is_some_and(|c| matches!(c, ':' | ')' | ',' | '='));
+        .is_some_and(|c| matches!(c, ':' | ')' | ',' | '=' | ']' | ';' | '}'));
     !optional_chain && next != Some('?') && previous != Some('?') && !marker
 }
 
