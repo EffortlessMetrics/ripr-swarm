@@ -142,6 +142,11 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// new owner, so a removed arm or early return may have built the pinned
     /// error at the test's input too.
     pub owner_removes_unpaired: bool,
+    /// #20124 review: the owner file's source and every line the diff
+    /// removes from it hold only attributes that rewrite no function body
+    /// ([`super::attributes_inert`]), so a float literal the owner returns
+    /// is the value a call returns in both versions.
+    pub owner_file_attributes_inert: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -194,6 +199,7 @@ impl<'a> ProbeContext<'a> {
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,
+            owner_file_attributes_inert: false,
         }
     }
 

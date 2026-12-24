@@ -215,7 +215,6 @@ pub(crate) fn generated_owner_macro_template_span(
     let range = transcriber.text_range();
     Some(range.start().into()..range.end().into())
 }
-
 /// [`expand_owner_macro_at`] for the same file with the invocation on
 /// `line` replaced by `invocation` (the old side of a one-line edit). The
 /// rest of the source, the definition included, is read as it is now, so a
