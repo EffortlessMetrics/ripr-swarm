@@ -101,14 +101,17 @@ The default contract is:
   (compared with the host path case rule). It lives only in the reviewable file
   `init` writes, so `doctor` does not ask the user to enable a language that
   `init` could have enabled. No-config detection is unchanged.
-- The same list has a fallback for a repository with no Rust in which no preview
-  project is detected (#20301): `init` lists the available preview languages
-  (`python`, then `typescript`) whose source is present anywhere below the root,
-  such as `mypkg/price.py` with no `pyproject.toml`. Hidden, `docs`,
-  dependency, fixture and build-output directories, generated names,
-  declarations and tooling or build scripts do not count, Perl is never added,
-  and the walk stops after 50,000 directory entries. A repository with Rust, or
-  with no such source, keeps `["rust"]`. No-config detection is unchanged.
+- The same list has a fallback for a repository with no Rust (#20301): `init`
+  adds the available preview languages whose source is present below the root,
+  such as `mypkg/price.py` with no `pyproject.toml`, to the detected ones, in
+  the order `python`, then `typescript`. A root that is a recognized Python
+  project gains nothing from it. Hidden, `docs`/`doc`, dependency (including
+  `fixtures`), virtualenv, cache and build-output directories do not count, nor
+  do generated files, `.d.ts` declarations, JavaScript/TypeScript tool config
+  files and root `scripts/`, the root `setup.py` and `noxfile.py`, or
+  `typing_tests`. Perl is never added, and the walk stops after 50,000
+  directory entries. A repository with Rust is unaffected, and `["rust"]`
+  stays when nothing is detected or found. No-config detection is unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and

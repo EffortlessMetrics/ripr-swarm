@@ -281,8 +281,8 @@ pub(crate) fn workspace_preview_language_files(
     workspace::discover_preview_language_files(root)
 }
 
-/// Budgeted [`workspace_preview_language_files`] that also skips virtualenv
-/// and tool-cache directories.
+/// Budgeted [`workspace_preview_language_files`] that also skips hidden,
+/// dependency and build-output directories.
 pub(crate) fn workspace_preview_language_files_bounded(
     root: &Path,
     max_entries: usize,

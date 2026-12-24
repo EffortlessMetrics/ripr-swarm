@@ -75,8 +75,10 @@ fn init_enabled_line(root: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("no enabled line:\n{config}"))
 }
 
+#[cfg(feature = "lang-python")]
 const PRICE_PY: &str =
     "def price(amount):\n    if amount > 100:\n        return amount - 10\n    return amount\n";
+#[cfg(feature = "lang-python")]
 const TEST_PRICE_PY: &str =
     "from mypkg.price import price\n\n\ndef test_price():\n    assert price(50) == 50\n";
 
@@ -107,11 +109,62 @@ fn init_enables_python_in_a_marker_less_layout_and_check_analyzes_it() -> Result
     Ok(())
 }
 
+/// `a/b/price.py` is below the shallow marker scan, so only the census finds
+/// it; the agent instructions must still be the Python ones.
+#[cfg(feature = "lang-python")]
+#[test]
+fn init_agents_writes_python_instructions_for_two_deep_python() -> Result<(), String> {
+    let dir = committed_repo("python-deep", &[("a/b/price.py", PRICE_PY)])?;
+    assert_eq!(init_enabled_line(&dir.0)?, "enabled = [\"python\"]");
+
+    run(
+        env!("CARGO_BIN_EXE_ripr"),
+        &dir.0,
+        &["init", "--agents", "claude"],
+    )?;
+    let block = fs::read_to_string(dir.0.join("CLAUDE.md")).map_err(|err| err.to_string())?;
+    assert!(block.contains("(Python, preview)"), "{block}");
+    assert!(block.contains("pytest -k"), "{block}");
+    assert!(!block.contains("cargo test"), "{block}");
+    Ok(())
+}
+
+/// The markers see `web/a.js` but not `pkg/sub/price.py`; the census adds the
+/// Python the repository also holds.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn init_enables_both_languages_in_a_mixed_rust_free_layout() -> Result<(), String> {
+    let dir = committed_repo(
+        "mixed",
+        &[
+            ("pkg/sub/price.py", PRICE_PY),
+            ("web/a.js", "export const a = (x) => x;\n"),
+        ],
+    )?;
+    assert_eq!(
+        init_enabled_line(&dir.0)?,
+        "enabled = [\"python\", \"typescript\"]"
+    );
+
+    run(
+        env!("CARGO_BIN_EXE_ripr"),
+        &dir.0,
+        &["init", "--agents", "claude"],
+    )?;
+    let block = fs::read_to_string(dir.0.join("CLAUDE.md")).map_err(|err| err.to_string())?;
+    assert!(
+        block.contains("(Python and TypeScript/JavaScript, preview)"),
+        "{block}"
+    );
+    Ok(())
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn init_enables_typescript_for_a_manifest_less_javascript_repository() -> Result<(), String> {
     for (name, source, test) in [
-        ("js-shallow", "app/price.js", "app/price.test.js"),
+        // Control: the child-directory rule already reads this layout.
+        ("js-shallow-control", "app/price.js", "app/price.test.js"),
         ("js-deep", "web/app/price.js", "web/app/price.test.js"),
     ] {
         let dir = committed_repo(

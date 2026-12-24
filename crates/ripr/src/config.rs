@@ -892,26 +892,26 @@ pub(crate) fn generated_init_config_for_root(root: &Path) -> String {
 /// The `[languages] enabled` list `ripr init` writes for `root`: the detected
 /// preview languages, with `rust` first only when Rust is detected (the same
 /// authority the `ripr check` enable hint uses,
-/// [`crate::domain::enablement_tip_keeps_rust`]). When nothing is detected in a
-/// repository with no Rust, the preview languages whose source is present are
-/// listed instead ([`init_census_preview_languages`]); otherwise the built-in
-/// `["rust"]` stays.
+/// [`crate::domain::enablement_tip_keeps_rust`]). In a repository with no
+/// Rust, the preview languages whose source is present are added to the
+/// detected ones ([`init_census_preview_languages`]). An empty list keeps the
+/// built-in `["rust"]`.
 pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
     let detected = init_detected_preview_languages(root);
-    if detected.is_empty() {
-        let present = init_census_preview_languages(root);
-        return if present.is_empty() {
-            vec![LanguageId::Rust]
-        } else {
-            present
-        };
-    }
     if crate::domain::enablement_tip_keeps_rust(root) {
         let mut enabled = vec![LanguageId::Rust];
         enabled.extend(detected);
-        enabled
+        return enabled;
+    }
+    let present = init_census_preview_languages(root);
+    let enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| detected.contains(language) || present.contains(language))
+        .collect();
+    if enabled.is_empty() {
+        vec![LanguageId::Rust]
     } else {
-        detected
+        enabled
     }
 }
 
@@ -920,14 +920,23 @@ const INIT_CENSUS_ENTRY_CAP: usize = 50_000;
 
 /// Preview languages whose source a Rust-free repository holds in a layout the
 /// project markers miss (#20301), such as `mypkg/price.py` with no
-/// `pyproject.toml`. Empty when the repository has Rust, so a stray script
-/// beside a crate enables nothing. Hidden, `docs`, dependency and build-output
-/// directories, generated files, declarations and tooling or build scripts do
-/// not count.
+/// `pyproject.toml`. The caller has already ruled out the shallow Rust markers.
+///
+/// Empty for a recognized Python project, and when the repository has Rust, so
+/// a stray script beside a crate adds nothing. A `.rs` file anywhere
+/// `workspace_has_rust_source` walks (including a vendored tree) keeps the
+/// list the markers gave, which is `["rust"]` when they detected nothing.
+///
+/// These do not count: hidden, `docs`/`doc`, dependency (including
+/// `fixtures`), virtualenv, cache and build-output directories; generated
+/// files; TypeScript declarations (`.d.ts`); JavaScript and TypeScript tool
+/// config files and files under the root `scripts/` directory; the
+/// repository-root Python build scripts (`setup.py`, `noxfile.py`) and files
+/// under `typing_tests`.
 fn init_census_preview_languages(root: &Path) -> Vec<LanguageId> {
     // A recognized Python project keeps the marker reading, so a build without
     // `lang-python` does not enable TypeScript for its static assets.
-    if crate::domain::enablement_tip_keeps_rust(root) || detect_python_project(root) {
+    if detect_python_project(root) {
         return Vec::new();
     }
     let mut python = false;
@@ -944,12 +953,13 @@ fn init_census_preview_languages(root: &Path) -> Vec<LanguageId> {
                 .flat_map(Path::components)
                 .filter_map(|component| component.as_os_str().to_str())
         };
-        if dirs().any(|dir| dir.starts_with('.') || dir == "docs") {
+        if dirs().any(|dir| matches!(dir, "docs" | "doc")) {
             continue;
         }
         match language {
             LanguageId::Python => {
                 python |= is_detectable_python_source_name(name)
+                    && !is_python_non_product_path(&path)
                     && !dirs().any(is_python_excluded_dir_everywhere);
             }
             LanguageId::TypeScript | LanguageId::JavaScript => {
