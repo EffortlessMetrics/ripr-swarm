@@ -58,12 +58,14 @@ pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
+mod refusal_memo;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
+mod type_name_counts;
 mod unseen_member;
 mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
@@ -616,6 +618,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// RIPR-SPEC-0225 decision 9: [`field_builtin_integer`] answers per
     /// [`FieldIntegerKey`]; the index is immutable, so none goes stale.
     field_integer_memo: SyncMemo<BTreeMap<FieldIntegerKey, Option<&'static str>>>,
+    /// #19968: per assertion of an indexed test, the shared admission's
+    /// answer. It depends on no probe, so every probe reads one answer.
+    refusals: refusal_memo::RefusalMemo,
     withheld: WithheldMacroBindings,
 }
 
@@ -1124,6 +1129,8 @@ impl OwnerPinSyntax {
     /// Fold in the macro bindings of files the diff index withheld.
     pub(in crate::analysis) fn with_withheld(mut self, withheld: WithheldMacroBindings) -> Self {
         self.withheld = withheld;
+        // The held answers read the withheld bindings.
+        self.refusals = refusal_memo::RefusalMemo::default();
         self
     }
 
@@ -2856,7 +2863,10 @@ impl OwnerPinSyntax {
         index: &RustIndex,
         matches_context: bool,
     ) -> Option<AssertionRefusal> {
-        self.context_refusal_inner(test, assertion, index, matches_context, None)
+        self.refusals
+            .get_or_read(test, assertion, index, matches_context, || {
+                self.context_refusal_inner(test, assertion, index, matches_context, None)
+            })
     }
 
     /// [`Self::context_refusal`] with only the Module edge that composes the
@@ -21482,7 +21492,8 @@ pub(in crate::analysis) fn helper_receiver_named_type(
 }
 
 /// How many `struct`, `enum`, `union` or `type` items named `name` the
-/// workspace declares, across every module and file. The per-name table is
+/// workspace declares, across every module and file. Associated types are
+/// not counted: a bare path never names one (#17827). The per-name table is
 /// built once per index (every file masked once), then looked up.
 pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize {
     index
@@ -21491,20 +21502,8 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
             for facts in index.files().values() {
                 let masked = mask_comments_and_strings(&facts.source);
-                for keyword in ["struct", "enum", "union", "type"] {
-                    for offset in whole_word_offsets(&masked, keyword) {
-                        let rest = masked[offset + keyword.len()..].trim_start();
-                        let end = rest
-                            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                            .unwrap_or(rest.len());
-                        if end > 0 {
-                            *counts.entry(rest[..end].to_string()).or_default() += 1;
-                        } else if rest.starts_with('$') {
-                            // `type $n = ..;` in a macro body: the generated
-                            // name is unknown, counted under `$` (#7666).
-                            *counts.entry("$".to_string()).or_default() += 1;
-                        }
-                    }
+                for declared in type_name_counts::declared_type_names(&masked) {
+                    *counts.entry(declared.to_string()).or_default() += 1;
                 }
             }
             counts

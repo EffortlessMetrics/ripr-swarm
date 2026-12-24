@@ -8108,45 +8108,48 @@ pub(crate) fn unestablished_cfg_gates_of_fn(
     name: &str,
     line: usize,
 ) -> Option<BTreeSet<String>> {
-    // Classification asks this of the test's and the owner's file for every
-    // gated refusal, each time re-parsing the whole file (#13754). The answer
-    // is a pure function of the text, the name and the line, so a run scope
-    // computes each query once.
-    super::run_memo::memoize_with(
-        super::run_memo::Product::CfgGatesOfFn,
-        line,
-        name,
-        source,
-        || unestablished_cfg_gates_of_fn_uncached(source, name, line),
-    )
+    // Classification asks this for every refused test of a file and for the
+    // owner, so one parse answers for every function of the text: a file with
+    // a thousand related tests is not parsed a thousand times (#19968).
+    super::run_memo::memoize(super::run_memo::Product::CfgGatesOfFn, 0, source, || {
+        std::rc::Rc::new(cfg_gates_by_fn(source))
+    })
+    .get(name)?
+    .get(&line)?
+    .clone()
 }
 
-fn unestablished_cfg_gates_of_fn_uncached(
-    source: &str,
-    name: &str,
-    line: usize,
-) -> Option<BTreeSet<String>> {
+/// [`unestablished_cfg_gates_of_fn`] of every function in `source`, by name
+/// and `fn` line. Two functions of one name on one line read `None`: neither
+/// is found uniquely. A text that does not parse cleanly holds no function.
+fn cfg_gates_by_fn(source: &str) -> BTreeMap<String, BTreeMap<usize, Option<BTreeSet<String>>>> {
     #[cfg(test)]
     CFG_GATES_OF_FN_PARSES.with(|count| count.set(count.get() + 1));
-    let parse = parse_clean_source_file(source)?;
+    let mut by_fn: BTreeMap<String, BTreeMap<usize, Option<BTreeSet<String>>>> = BTreeMap::new();
+    let Some(parse) = parse_clean_source_file(source) else {
+        return by_fn;
+    };
     let lines = LineIndex::new(source);
-    let mut found = parse
+    for function in parse
         .tree()
         .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
-        .filter(|function| {
-            function
-                .name()
-                .is_some_and(|fn_name| fn_name.text() == name)
-                && function
-                    .fn_token()
-                    .is_some_and(|token| lines.line(token.text_range().start()) == line)
-        });
-    let function = found.next()?;
-    if found.next().is_some() {
-        return None;
+    {
+        let (Some(name), Some(token)) = (function.name(), function.fn_token()) else {
+            continue;
+        };
+        by_fn
+            .entry(name.text().to_string())
+            .or_default()
+            .entry(lines.line(token.text_range().start()))
+            .and_modify(|gates| *gates = None)
+            .or_insert_with(|| unestablished_cfg_gates_around(&function));
     }
+    by_fn
+}
+
+fn unestablished_cfg_gates_around(function: &ast::Fn) -> Option<BTreeSet<String>> {
     let mut gates = BTreeSet::new();
     for node in function.syntax().ancestors() {
         for attr in node.children().filter_map(ast::Attr::cast) {

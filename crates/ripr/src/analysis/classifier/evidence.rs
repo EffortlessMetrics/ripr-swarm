@@ -38,6 +38,7 @@ use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Evidence line for a finding kept out of `reachable_unrevealed` because its
 /// related tests are proximity guesses and a production caller chain leads to
@@ -4006,7 +4007,31 @@ fn transitive_caller_names(
 /// index, or a query against another index, is computed fresh and never
 /// cached, so a key can only ever name the same caller set.
 /// Caller sets by owner slot — the memo payload for `OwnerCallerNames`.
-type OwnerCallerSets = BTreeMap<usize, BTreeSet<(Option<String>, String)>>;
+type OwnerCallerSets = BTreeMap<usize, Arc<CallersByName>>;
+
+/// One owner's transitive callers: the impl types each caller name was found
+/// under. Every related test's every call asks for one name, and an owner in
+/// a large workspace has thousands of callers, so a query must not scan the
+/// set (#19968: that scan ran for an hour on one large code move).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::analysis) struct CallersByName(BTreeMap<String, BTreeSet<Option<String>>>);
+
+impl CallersByName {
+    fn from_set(callers: BTreeSet<(Option<String>, String)>) -> Self {
+        let mut by_name: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
+        for (ty, name) in callers {
+            by_name.entry(name).or_default().insert(ty);
+        }
+        Self(by_name)
+    }
+
+    /// Whether a caller named `name`, of type `ty` when one is given, is held.
+    fn contains(&self, ty: Option<&str>, name: &str) -> bool {
+        self.0.get(name).is_some_and(|types| {
+            ty.is_none_or(|ty| types.iter().any(|held| held.as_deref() == Some(ty)))
+        })
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct OwnerCallerNames {
@@ -4019,8 +4044,8 @@ pub(in crate::analysis) struct OwnerCallerNames {
 
 impl OwnerCallerNames {
     /// Whether a caller named `name` (optionally of type `ty`) reaches
-    /// `owner`: a cache hit scans the cached set under its borrow and never
-    /// clones. Misses walk once, then cache by move.
+    /// `owner`. A hit is one name lookup, made outside the lock so workers
+    /// asking about the same owner do not wait for each other.
     pub(in crate::analysis) fn caller_reaches(
         &self,
         index: &RustIndex,
@@ -4028,19 +4053,21 @@ impl OwnerCallerNames {
         ty: Option<&str>,
         name: &str,
     ) -> bool {
-        let matches = |caller: &(Option<String>, String)| {
-            caller.1 == name && ty.is_none_or(|ty| caller.0.as_deref() == Some(ty))
-        };
         let Some(slot) = self.slot_key(index, owner) else {
-            return transitive_caller_names(owner, index).iter().any(matches);
+            return CallersByName::from_set(transitive_caller_names(owner, index))
+                .contains(ty, name);
         };
-        if let Some(cached) = self.by_owner_slot.borrow().get(&slot) {
-            return cached.iter().any(matches);
-        }
-        let callers = self.walk(owner, index);
-        let found = callers.iter().any(matches);
-        self.by_owner_slot.borrow_mut().insert(slot, callers);
-        found
+        self.callers_at(slot, owner, index).contains(ty, name)
+    }
+
+    fn callers_at(
+        &self,
+        slot: usize,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> Arc<CallersByName> {
+        self.by_owner_slot
+            .get_or_build(&slot, || CallersByName::from_set(self.walk(owner, index)))
     }
 
     /// `transitive_caller_names(owner, index)`, computed once per owner per run.
@@ -4053,14 +4080,11 @@ impl OwnerCallerNames {
         let Some(slot) = self.slot_key(index, owner) else {
             return transitive_caller_names(owner, index);
         };
-        if let Some(cached) = self.by_owner_slot.borrow().get(&slot) {
-            return cached.clone();
-        }
-        let callers = self.walk(owner, index);
-        self.by_owner_slot
-            .borrow_mut()
-            .insert(slot, callers.clone());
-        callers
+        self.callers_at(slot, owner, index)
+            .0
+            .iter()
+            .flat_map(|(name, types)| types.iter().map(move |ty| (ty.clone(), name.clone())))
+            .collect()
     }
 
     /// The cache cells, so tests can inspect them between queries. A guard
