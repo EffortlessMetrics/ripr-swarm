@@ -1,0 +1,23 @@
+# Registers the Python changed-condition reach tests and fixtures (#20271)
+# under the Python preview static facts spec.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_condition_reach.rs::a_call_an_earlier_arm_takes_is_no_boundary_witness",
+  "crates/ripr/tests/python_condition_reach.rs::a_call_an_earlier_return_takes_is_no_boundary_witness",
+  "crates/ripr/tests/python_condition_reach.rs::a_call_that_may_raise_before_the_condition_is_no_boundary_witness",
+  "crates/ripr/tests/python_condition_reach.rs::a_raise_from_the_changed_arm_keeps_the_witness",
+  "crates/ripr/tests/python_condition_reach.rs::a_method_owner_is_read_the_same_way",
+  "crates/ripr/tests/python_condition_reach.rs::a_wrapped_condition_is_not_an_earlier_arm_of_itself",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/condition_reach.rs",
+]
+fixtures = [
+  "fixtures/python_condition_earlier_arm_takes_input",
+  "fixtures/python_condition_earlier_arm_reached_control",
+  "fixtures/python_condition_earlier_return_takes_input",
+  "fixtures/python_condition_earlier_return_untaken_control",
+  "fixtures/python_condition_raise_before_input",
+  "fixtures/python_condition_raise_from_changed_arm_control",
+]

@@ -481,9 +481,18 @@ fn boundary_evidence_from_test_calls(
     }
     // #20271: a call that never gets to the changed line is no witness,
     // whatever its argument equals.
-    let reach = line.zip(owner_source).and_then(|(line, source)| {
-        condition_reach::ConditionReach::read(owner, source, line, &constants, related_candidates)
-    });
+    let reach = line
+        .zip(owner_source)
+        .filter(|_| !rows.is_empty())
+        .and_then(|(line, source)| {
+            condition_reach::ConditionReach::read(
+                owner,
+                source,
+                line,
+                &constants,
+                related_candidates,
+            )
+        });
     let unreached: Vec<Option<condition_reach::Unreached>> = rows
         .iter()
         .map(|row| reach.as_ref().and_then(|reach| reach.unreached(row)))
@@ -964,7 +973,7 @@ fn boundary_evidence_from_test_calls(
                 || !(unread
                     || unplaced_operand
                     || reach.as_ref().is_some_and(|reach| {
-                        reach.excludes_value(&moved.variable, &moved.separating_bound())
+                        reach.excludes_value(&moved.variable, moved.separating_bound())
                     })))
             .then(|| format!("{} == {}", moved.variable, moved.separating_bound())),
             observed_values,

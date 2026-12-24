@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a changed integer condition no longer reads `exposed` because a test passes the boundary value to a call that never gets there. A call an earlier arm or an earlier `return` takes, or one expected to raise before the condition (a step above it raises, or the arguments do not fit the signature), gives the same result on both versions and is no longer counted as a boundary witness (#20271).

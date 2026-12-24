@@ -158,12 +158,21 @@ fn a_call_an_earlier_arm_takes_is_no_boundary_witness() -> Result<(), String> {
         return Err(format!("the arm body never runs: {body}"));
     }
     // Control: the arm is reached and splits the versions.
-    let old = ARMS.replace("n > 3", "n > 9").replace("n > 5", "n > 5");
+    let old = ARMS.replace("n > 3", "n > 9");
     let new = old.replace("n > 5", "n >= 5");
     credited(&old, &new, "elif", &["assert f(5) == 'big'"])
 }
 
 const EXITS: &str = "def f(value, floor=2, flag=False):\n    if flag:\n        return 7\n    if value < floor:\n        return 9\n    return value\n";
+
+/// A changed line inside a wrapped condition is that condition, not a line
+/// after it.
+#[test]
+fn a_wrapped_condition_is_not_an_earlier_arm_of_itself() -> Result<(), String> {
+    let old = "def f(n, on=True):\n    if (on and\n            n > 5):\n        return 'big'\n    return 'small'\n";
+    let new = old.replace("n > 5", "n >= 5");
+    credited(old, &new, "n >=", &["assert f(5) == 'big'"])
+}
 
 #[test]
 fn a_call_an_earlier_return_takes_is_no_boundary_witness() -> Result<(), String> {

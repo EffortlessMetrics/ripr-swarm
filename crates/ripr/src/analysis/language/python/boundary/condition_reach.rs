@@ -27,6 +27,7 @@ use crate::analysis::language::python::guard_atoms::guard_condition_holds;
 use crate::analysis::language::python::module_constants::{
     PythonModuleConstant, visit_exprs_in_statements, visit_statements,
 };
+use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::owner_result_field::dedent;
 use crate::analysis::language::python::range_activation::receiver_skip;
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
@@ -249,7 +250,7 @@ impl<'a> ConditionReach<'a> {
                     Stmt::Return(_) | Stmt::Assign(_) | Stmt::Expr(_) | Stmt::Raise(_)
                 );
             };
-            if line_for_range_start(&text, found.test.range()) == self.line {
+            if self.line <= text.line_for_offset(usize::from(found.test.range().end())) {
                 return true;
             }
             return match self.test_result(&found.test, row, &text) {
@@ -337,6 +338,15 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<GuardedArmGap> {
+    // Only an `elif` chain has an earlier arm; most owners hold none.
+    if !source
+        .lines()
+        .take(owner.end_line)
+        .skip(owner.start_line.saturating_sub(1))
+        .any(|line| line.trim_start().starts_with("elif"))
+    {
+        return None;
+    }
     let constants = super::unrebound_constants(owner, candidates);
     let reach = ConditionReach::read(owner, source, line, &constants, candidates)?;
     if !reach.follows_an_earlier_arm() || setup_side_owner_channel(owner, candidates).is_some() {
@@ -401,7 +411,9 @@ fn line_span(stmt: &Stmt, text: &SourceText<'_>) -> (usize, usize) {
 }
 
 fn owner_function(owner: &PythonOwner, source: &str) -> Option<ast::StmtFunctionDef> {
-    let Mod::Module(module) = parse_module_result(Path::new(&owner.file), source).ok()? else {
+    // Shared, so a read per changed line does not copy the whole module.
+    let parsed = parse_module_shared(Path::new(&owner.file), source).ok()?;
+    let Mod::Module(module) = &*parsed else {
         return None;
     };
     let text = SourceText::new(source);
@@ -475,7 +487,8 @@ fn collect_blockers(
             exit_blockers(found, source, text, &mut Vec::new(), blockers);
             continue;
         }
-        if line_for_range_start(text, found.test.range()) >= line {
+        // The changed line is in this condition, on any line of it.
+        if line <= text.line_for_offset(usize::from(found.test.range().end())) {
             return;
         }
         let in_body = found

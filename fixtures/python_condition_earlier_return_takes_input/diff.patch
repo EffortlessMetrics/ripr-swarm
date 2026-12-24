@@ -1,0 +1,11 @@
+diff --git a/src/shop.py b/src/shop.py
+--- a/src/shop.py
++++ b/src/shop.py
+@@ -1,6 +1,6 @@
+ def price(value, floor=2, flag=False):
+     if flag:
+         return 7
+-    if value < floor:
++    if value <= floor:
+         return 9
+     return value

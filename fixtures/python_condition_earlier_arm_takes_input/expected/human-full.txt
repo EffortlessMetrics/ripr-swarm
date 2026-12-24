@@ -1,0 +1,125 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_condition_earlier_arm_takes_input/input
+config: <cwd>/fixtures/python_condition_earlier_arm_takes_input/input/ripr.toml
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 2 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: 1 related Python test(s) found for owner `size`
+  E2 [findings 1, 2]: observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  E3 [findings 1, 2]: related test tests/test_shop.py:4 test_size uses strong exact value oracle: assert size(6) == "mid"
+  E4 [findings 1, 2]: source function argument value n = 5 at line 5
+  E5 [findings 1, 2]: source function argument value n = 6 at line 6
+
+Finding 1: WARNING src/shop.py:5
+  id: probe:src_shop.py:python_preview:9534d701
+Changed
+  after:          return "big"
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:src/shop.py::size
+  gap id (for scripts): gap:python:src/shop.py:size:return_value:return_value:big
+Language
+  language: python
+  status: preview
+  owner kind: function
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+Evidence
+  shared evidence: E1
+  - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  shared evidence: E2
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches returned value: return "big" (line 5)
+  shared evidence: E3, E4, E5
+Weakness
+  - A strong Python oracle reaches `size`, but static evidence does not place a related test input inside the guarding arm `not (n > 3)`; every observed input leaves the changed line unexecuted. Add a test input that satisfies the guarding condition
+  - missing discriminator not (n > 3): every strong related test input is kept off the changed line, some by an earlier arm (`n > 3`); the changed line never executes under an observed input
+Next step
+  - Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `not (n > 3)`
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:src/shop.py:size:return_value:return_value:big
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: size
+  changed behavior: return_value changed at src/shop.py:5: `return "big"`
+  current test evidence: tests/test_shop.py:4 test_size currently has oracle_strength=strong, oracle_kind=exact_value: assert size(6) == "mid"
+  missing discriminator: not (n > 3)
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `not (n > 3)`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_shop.py
+  suggested test: test_size
+  pytest node: tests/test_shop.py::test_size
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_condition_earlier_arm_takes_input/input && python -m pytest tests/test_shop.py::test_size)
+  verify confidence: high
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_condition_earlier_arm_takes_input/input --diff <cwd>/fixtures/python_condition_earlier_arm_takes_input/diff.patch --mode fast probe:src_shop.py:python_preview:9534d701
+  ripr context --root <cwd>/fixtures/python_condition_earlier_arm_takes_input/input --diff <cwd>/fixtures/python_condition_earlier_arm_takes_input/diff.patch --mode fast --at probe:src_shop.py:python_preview:9534d701
+
+Finding 2: WARNING src/shop.py:4
+  id: probe:src_shop.py:python_preview:aed3df7b
+Changed
+  after:      elif n > 5:
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/shop.py::size
+  gap id (for scripts): gap:python:src/shop.py:size:predicate_boundary:predicate:n>5
+Language
+  language: python
+  status: preview
+  owner kind: function
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+Evidence
+  shared evidence: E1
+  - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  shared evidence: E2
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: elif n > 5: (line 4) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  shared evidence: E3, E4, E5
+Weakness
+  - A strong Python oracle reaches `size`, but static evidence does not place a related test input at the changed predicate boundary. The related test call `assert size(5) == "mid"` at line 5 places n equal to 5 but does not reach the changed predicate `n > 5`: an earlier arm (`n > 3`) takes it
+Repair placement
+  suggested file: tests/test_shop.py
+  suggested test: test_size
+  pytest node: tests/test_shop.py::test_size
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_condition_earlier_arm_takes_input/input && python -m pytest tests/test_shop.py::test_size)
+  verify confidence: high
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_condition_earlier_arm_takes_input/input --diff <cwd>/fixtures/python_condition_earlier_arm_takes_input/diff.patch --mode fast probe:src_shop.py:python_preview:aed3df7b
+  ripr context --root <cwd>/fixtures/python_condition_earlier_arm_takes_input/input --diff <cwd>/fixtures/python_condition_earlier_arm_takes_input/diff.patch --mode fast --at probe:src_shop.py:python_preview:aed3df7b
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

@@ -2146,6 +2146,25 @@ inputs that give the predicates different results. A distinguishing call, an
 unresolved call path or a rebinding that could execute leaves the existing
 verdict in place (#18203).
 
+A strong call is a boundary witness only when it is not proven to stay away
+from the changed condition (#20271). The reader follows the `if` statements to
+the changed line of a function or method that has no decorator other than
+`staticmethod` or `classmethod` and does not run beyond the test calls. A call
+is excluded when an enclosing condition keeps it out, an earlier arm of the
+same chain takes it, or an earlier `if` arm that ends in `return` or `raise`
+takes it, each evaluated by the guarded-arm condition reader; a condition that
+reader cannot evaluate excludes nothing, and loops, `try`, `match` and `with`
+blocks are not followed. A call a test expects to raise (`pytest.raises`,
+`assertRaises`, `suppress`, or a `try` with handlers) is also excluded when its
+arguments do not fit the signature, or when a step before the changed line may
+raise and no `raise` at or after that line names the expected exception. With
+no other witness the finding is `weakly_exposed`, the reason names the
+excluded call and why, and the boundary value is not offered as a repair
+target when the path to the line already excludes it. A changed line under an
+`elif` arm that every strong call is kept off, at least one by an earlier arm,
+reads as an unreached arm (RIPR-SPEC-0260). A call that reaches the condition
+and tells the versions apart keeps its credit.
+
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
 finding class is `static_unknown`, a typed stop reason is emitted, and no
