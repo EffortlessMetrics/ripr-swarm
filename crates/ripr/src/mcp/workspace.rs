@@ -372,7 +372,7 @@ pub(crate) fn available_root<'a>(
             Some(code) => (
                 code.as_str(),
                 code.cause(status.root.source),
-                code.next_step(status.root.source),
+                status.root.next_step(code),
             ),
             None => (
                 "unknown",
@@ -385,10 +385,36 @@ pub(crate) fn available_root<'a>(
             format!(
                 "the workspace root is not usable, so no analysis can run: {cause} ({code}); {next}"
             ),
-            "restart the server with `ripr mcp --stdio --root <repository>`",
+            unavailable_root_restart(status),
         )
         .with_data(json!({ "root_error_code": code }))
     })
+}
+
+/// The restart route for a root refused at startup. Where Git already holds a
+/// repository, it names that directory or how to get a work tree (#20434).
+fn unavailable_root_restart(status: &crate::workspace_status::WorkspaceStatus) -> String {
+    use crate::workspace_status::UnmarkedRoot;
+    match &status.root.unmarked {
+        Some(UnmarkedRoot::InsideRepository(top)) => format!(
+            "restart the server with `ripr mcp --stdio --root {}`, the repository that contains the configured root",
+            quoted_root(top)
+        ),
+        Some(UnmarkedRoot::BareRepository(repository)) => format!(
+            "{}. Then restart the server with `ripr mcp --stdio --root <path>`",
+            crate::work_tree_route::bare_root_work_tree_route_or_plain(repository)
+        ),
+        None => "restart the server with `ripr mcp --stdio --root <repository>`".to_string(),
+    }
+}
+
+/// The root as one shell argument, spelled as every other printed command
+/// spells it.
+fn quoted_root(root: &Path) -> String {
+    crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::root_path_text_for_host(
+        &root.to_string_lossy(),
+        cfg!(windows),
+    ))
 }
 
 fn bounded_detail(detail: impl Into<String>) -> String {
@@ -451,6 +477,26 @@ fn root_cause_text(error: &crate::core_error::CoreError) -> String {
 /// The repository root vanished after the server started: no tool call can
 /// succeed until the server is restarted against a valid root.
 pub(crate) const RESTART_ROOT_GONE_RECOVERY: &str = "the repository root no longer exists, so do not retry: no call can succeed until the server restarts; restart the server with `ripr mcp --stdio --root <repository>` pointing at an existing Git work tree";
+
+/// A failure met after the repository root vanished, replaced by the restart
+/// route. A failure that already carries it keeps its own detail, and a
+/// cancelled attempt stays cancelled.
+fn root_gone_or(root: &Path, failure: AttemptFailure) -> AttemptFailure {
+    if root.is_dir()
+        || crate::analysis::cancellation::current_abort_kind().is_some()
+        || failure.recovery == RESTART_ROOT_GONE_RECOVERY
+    {
+        return failure;
+    }
+    AttemptFailure::new(
+        CODE_ANALYSIS_FAILED,
+        format!(
+            "repository root {} does not exist or is not a directory, so this refresh could not finish",
+            root.display()
+        ),
+        RESTART_ROOT_GONE_RECOVERY,
+    )
+}
 
 /// The command that fetches a shallow clone's missing history, with the root
 /// spelled as every other printed command spells it. The server root is
@@ -740,17 +786,20 @@ impl Snapshot {
             .clone();
         match outcome.kind {
             AnalysisOutcomeKind::UnsupportedInput => {
+                let recovery = conflict_recovery(&outcome, output, source).unwrap_or_else(|| {
+                    format!(
+                        "narrow the diff by retrying ripr_refresh with {}; for a diagnostic of the current input, run `{}` outside MCP",
+                        refresh_retry_arguments(Some("<revision>"), source),
+                        recovery_check_command(&output.root, output.base.as_deref(), source)
+                    )
+                });
                 return Err(AttemptFailure::new(
                     CODE_UNSUPPORTED_PROFILE,
                     format!(
                         "the workspace input is unsupported: {}",
                         limitation_summary(&outcome)
                     ),
-                    format!(
-                        "narrow the diff by retrying ripr_refresh with {}; for a diagnostic of the current input, run `{}` outside MCP",
-                        refresh_retry_arguments(Some("<revision>"), source),
-                        recovery_check_command(&output.root, output.base.as_deref(), source)
-                    ),
+                    recovery,
                 ));
             }
             AnalysisOutcomeKind::AnalysisFailed => {
@@ -930,6 +979,35 @@ fn limitation_summary(outcome: &AnalysisOutcome) -> String {
         .map(|limitation| limitation.kind.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The recovery for conflict markers, which no other `base` can narrow away
+/// (#20434). The instruction is the limitation's own `resolve_conflicts` text;
+/// this adds only the session's calls. A saved-worktree attempt can also read
+/// committed history while the conflict is open; a committed attempt cannot,
+/// because there the markers are the committed content.
+fn conflict_recovery(
+    outcome: &AnalysisOutcome,
+    output: &crate::app::CheckOutput,
+    source: RefreshSource,
+) -> Option<String> {
+    let resolve = outcome.limitations.iter().find(|limitation| {
+        limitation.recovery.kind == crate::analysis_outcome::AnalysisRecoveryKind::ResolveConflicts
+    })?;
+    let detail = &resolve.recovery.detail;
+    let base = output.base.as_deref();
+    let status = format!("git -C {} status", quoted_root(&output.root));
+    Some(match source {
+        RefreshSource::Worktree => format!(
+            "{detail} `{status}` lists the conflicted files: resolve each and `git add` it, then retry ripr_refresh with {}. To read committed history meanwhile, without the unresolved or uncommitted edits, call ripr_refresh with {}",
+            refresh_retry_arguments(base, source),
+            refresh_retry_arguments(base, RefreshSource::Committed),
+        ),
+        RefreshSource::Committed => format!(
+            "{detail} The markers are in committed content: remove them, commit, then retry ripr_refresh with {}",
+            refresh_retry_arguments(base, source),
+        ),
+    })
 }
 
 fn snapshot_identity(
@@ -2909,6 +2987,9 @@ pub(crate) fn run_check_cancellable(
     };
     #[cfg(not(unix))]
     let own_token: Option<AnalysisCancellationToken> = None;
+    // Whichever stage first meets a vanished root (#20434), the answer is the
+    // restart route, not that stage's retry.
+    let attempt = || attempt().map_err(|failure| root_gone_or(root, failure));
     let Some(token) = explicit_token.or(own_token.as_ref()) else {
         return attempt();
     };
@@ -2970,7 +3051,8 @@ fn run_worktree_check(
     // computed: it degrades to a withheld custody carrying the cause.
     let custody = super::repair_card::gather_seam_inventory(&root, config, &output.findings)
         .map_err(|failure| {
-            if crate::analysis::cancellation::current_abort_kind().is_some() {
+            // A vanished root fails the attempt: nothing can be read after it.
+            if crate::analysis::cancellation::current_abort_kind().is_some() || !root.is_dir() {
                 Err(failure)
             } else {
                 Ok(format!(
@@ -3226,6 +3308,13 @@ pub(crate) fn worktree_card_withheld_detail(reason: &str) -> String {
     )
 }
 
+fn head_is_unborn(root: &Path) -> bool {
+    matches!(
+        crate::analysis::probe_head_ref_state(root, mcp_git_timeout().ok().flatten()),
+        crate::analysis::HeadRefState::Unborn
+    )
+}
+
 /// Leads a shared-check detail that names the CLI's `--base` flag (#15105),
 /// so an agent reading the detail alone maps it to this server.
 const CLI_BASE_FLAG_NOTE: &str = "CLI wording: `--base <ref>` is ripr_refresh's `base` argument, `--worktree` is `source: \"worktree\"`, commands run outside MCP";
@@ -3264,6 +3353,14 @@ fn check_failure(
         // `base` can succeed until the server restarts against a valid root,
         // so this filesystem fact outranks each typed route.
         _ if !root.is_dir() => RESTART_ROOT_GONE_RECOVERY.to_string(),
+        // With no commit there is no branch, tag or commit to name as `base`
+        // (#20434). The shared HEAD probe decides; `HEAD` with the worktree
+        // source is the first-commit route the detail prints for the CLI.
+        ("base_unresolvable", _) if head_is_unborn(root) => format!(
+            "this repository has no commit yet, so no `base` resolves for committed history: stage the files to analyze with `git -C {} add <path>`, then call ripr_refresh with {}; or commit once first, then retry ripr_refresh",
+            quoted_root(root),
+            refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
+        ),
         ("base_unresolvable", None) => format!(
             "retry ripr_refresh with the `base` argument set to a branch, tag or commit this repository has (the detail names candidates), for example {}",
             retry(Some("<ref>"))

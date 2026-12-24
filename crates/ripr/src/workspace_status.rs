@@ -53,6 +53,61 @@ pub(crate) struct RootStatus {
     pub(crate) git_work_tree: Option<GitWorkTree>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error_code: Option<RootErrorCode>,
+    /// What Git already holds around an explicit root refused for having no
+    /// repository marker, so no next step says `git init` there. Carries
+    /// absolute paths, so it is never serialized.
+    #[serde(skip)]
+    pub(crate) unmarked: Option<UnmarkedRoot>,
+}
+
+/// A marker-less explicit root where `git init` would nest a second
+/// repository or do nothing (#20434).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum UnmarkedRoot {
+    /// A directory below the repository root held here.
+    InsideRepository(PathBuf),
+    /// The bare repository at the path held here.
+    BareRepository(PathBuf),
+}
+
+impl RootStatus {
+    /// The path-free next step for a refused root: [`RootErrorCode::next_step`]
+    /// unless Git already holds a repository there.
+    pub(crate) fn next_step(&self, code: RootErrorCode) -> &'static str {
+        match self.unmarked {
+            Some(UnmarkedRoot::InsideRepository(_)) => {
+                "pass `--root` the enclosing repository's top-level directory; this root is already inside that repository"
+            }
+            Some(UnmarkedRoot::BareRepository(_)) => {
+                "this is a bare repository with no checked-out source; pass `--root` a work tree of it"
+            }
+            None => code.next_step(self.source),
+        }
+    }
+}
+
+/// How long the bare-repository question may take; doctor gives its tools the
+/// same.
+const BARE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn unmarked_root(root: &Path) -> Option<UnmarkedRoot> {
+    let bare = crate::git::run_git_output_with_deadline(
+        root,
+        &["rev-parse", "--is-bare-repository"],
+        Some(BARE_PROBE_TIMEOUT),
+    )
+    .is_ok_and(|output| {
+        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true"
+    });
+    if bare {
+        return Some(UnmarkedRoot::BareRepository(root.to_path_buf()));
+    }
+    root.ancestors()
+        .skip(1)
+        .find(|ancestor| {
+            ancestor.join(".git").exists() && git_work_tree_for(ancestor) == GitWorkTree::Detected
+        })
+        .map(|ancestor| UnmarkedRoot::InsideRepository(ancestor.to_path_buf()))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -404,7 +459,12 @@ fn validate_root(root: PathBuf, source: RootSource) -> ResolvedRoot {
     };
     let markers = repository_markers(&canonical);
     if markers.is_empty() {
-        return unavailable_root_with_source(source, RootErrorCode::RepositoryMarkerMissing);
+        let mut refused =
+            unavailable_root_with_source(source, RootErrorCode::RepositoryMarkerMissing);
+        if source == RootSource::Explicit {
+            refused.root.unmarked = unmarked_root(&canonical);
+        }
+        return refused;
     }
     // The analysis path consumes the workspace's own configuration, so the
     // status projects the honest posture (#6825): `loaded` with the text
@@ -433,6 +493,7 @@ fn validate_root(root: PathBuf, source: RootSource) -> ResolvedRoot {
             repository_markers: markers,
             git_work_tree: Some(git_work_tree_for(&canonical)),
             error_code: None,
+            unmarked: None,
         },
         project_config_state,
         project_config_identity,
@@ -453,6 +514,7 @@ fn unavailable_root_with_source(source: RootSource, error_code: RootErrorCode) -
             repository_markers: Vec::new(),
             git_work_tree: None,
             error_code: Some(error_code),
+            unmarked: None,
         },
         project_config_state: ProjectConfigState::Unavailable,
         project_config_identity: None,

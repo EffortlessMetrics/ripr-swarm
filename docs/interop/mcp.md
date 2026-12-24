@@ -452,7 +452,7 @@ host-local hash), `failed` with a typed failure code and bounded detail (the
 last-known-good snapshot is kept), `in_flight`, or `workspace_unavailable`.
 A failed attempt's `recovery` follows the cause: for a failure the analysis reports, a deleted root says do not retry and restart the server with
 a valid `--root`, a failure naming a missing merge base on a shallow clone says fetch history before retrying, an oversized diff scope says do not retry the same call and pick a nearer base after the current merge base (the comparison already starts at the merge base) or raise the limit, and only a failure with no
-such cause says to retry `ripr_refresh`. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
+such cause says to retry `ripr_refresh`. A repository with no commit yet says so and names the two routes that work: `git add` the files and call `ripr_refresh` with `{"base":"HEAD","source":"worktree"}`, or commit once and retry. A root that vanishes while the refresh runs answers the same restart route from whichever stage meets it (#20434). Unresolved conflict markers (`unsupported_profile`) carry the analysis's own `resolve_conflicts` instruction, and a saved-worktree attempt also names the `source: committed` read that works meanwhile. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
 An attempt runs to a terminal state and never manufactures a snapshot. A
 `notifications/cancelled` for the running refresh, or end of input during it,
 aborts the analysis through the same bounded cancellation a termination signal
@@ -1130,6 +1130,11 @@ identity_unnameable    budget_overflow     incomplete_inventory
 owner_opt_out
 ```
 
+A `--root` with no repository marker is `workspace_unavailable`. The next step
+says `git init` only where Git holds no repository: a directory below a
+repository root is told to restart at that root (named in `recovery`), and a
+bare repository is told how to add a work tree (#20434).
+
 Before the first successful refresh the evidence tools fail with
 `no_snapshot` and the repair-attempt / receipt reads fail with
 `attempt_not_found`; `superseded` is reachable for a session transaction
@@ -1281,7 +1286,7 @@ only it is the mapping, not an observed `resources/read` response.
 | `attempt_invalid` | `-32603` | state; not retryable as-is | a durable manifest fails canonical validation |
 | `workspace_unavailable` | `-32603` | operator action | restart with `ripr mcp --stdio --root <repository>` |
 | `analysis_failed` | `-32603` | operator action | fix the named cause or pass `base`, then `ripr_refresh` |
-| `unsupported_profile` | `-32603` | operator action; tool-path only, not produced by `resources/read` (`ripr_refresh`) | the workspace input is unsupported; narrow the diff and retry `ripr_refresh` |
+| `unsupported_profile` | `-32603` | operator action; tool-path only, not produced by `resources/read` (`ripr_refresh`) | the workspace input is unsupported; resolve conflict markers first, otherwise narrow the diff and retry `ripr_refresh` |
 | `config_invalid` | `-32603` | operator action; tool-path only, not produced by `resources/read` (`ripr_refresh`) | repair `ripr.toml` (or an invalid `RIPR_GIT_TIMEOUT` in the server `env`, then restart), then `ripr_refresh` |
 | `stale_inventory` | `-32603` | retryable after refresh; tool-path only, not produced by `resources/read` (`ripr_list_repair_attempts`) | re-list the attempt inventory |
 | `owner_opt_out` | `-32603` | state; not an id miss (#14138) | the finding exists but its changed owner carries `#[mutants::skip]`, so `ripr check` withholds it and no gap, limitation, card or repair start is served; `data.reason` is `owner_mutants_skip` |

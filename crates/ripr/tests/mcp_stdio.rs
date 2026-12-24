@@ -48,6 +48,8 @@ mod process_observation;
 #[path = "support/mcp_scope_contract.rs"]
 mod scope_contract;
 
+#[path = "support/mcp_followed_recovery.rs"]
+mod followed_recovery;
 #[cfg(feature = "lang-rust")]
 #[path = "support/mcp_worktree_recovery.rs"]
 mod worktree_recovery;
@@ -6008,7 +6010,19 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
     let base =
         std::env::temp_dir().join(format!("ripr-mcp-root-warn-{}-{stamp}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let plain_dir = base.join("plain");
+    // A plain directory has to sit outside every work tree (#20434), and the
+    // cargo config points TMPDIR inside this checkout.
+    let plain_dir = if cfg!(unix) {
+        PathBuf::from("/tmp").join(format!(
+            "ripr-mcp-root-plain-{}-{stamp}",
+            std::process::id()
+        ))
+    } else {
+        base.join("plain")
+    };
+    let _plain_cleanup = FixtureGuard {
+        root: plain_dir.clone(),
+    };
     let git_dir = base.join("repo");
     std::fs::create_dir_all(&plain_dir).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&git_dir).map_err(|error| error.to_string())?;
