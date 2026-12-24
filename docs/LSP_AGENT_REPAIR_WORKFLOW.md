@@ -73,10 +73,10 @@ Show Status
 
 ## Step 1 — Show Status (`ripr.collectWorkspaceStatus`)
 
-In VS Code, the Command Palette lists `ripr: Show Status` and
-`ripr: Show Main Analysis Limit`. The other commands named in the steps below
-are hidden from it: assign a key to the command ID in Keyboard Shortcuts, or
-call the LSP command from your client.
+In VS Code, the Command Palette lists `ripr: Show Status`,
+`ripr: Refresh Full Analysis` and `ripr: Show Main Analysis Limit`. The other
+commands named in the steps below are hidden from it: assign a key to the
+command ID in Keyboard Shortcuts, or call the LSP command from your client.
 
 **Command palette:** `ripr: Show Status`
 **LSP executeCommand:** `ripr.collectWorkspaceStatus`
@@ -94,6 +94,9 @@ Run this first. The status panel reports:
 Do not proceed to copy a packet if the status is stale or incomplete. Save your
 files, run `ripr: Refresh Full Analysis` (`ripr.refresh` over LSP), then re-run
 Show Status. A CLI `ripr check` does not update the running server.
+If you built a gap ledger and then edited a test, a refresh alone can leave the
+status `stale`: the ledger is older than your files. Rebuild it as described
+under [Working order from a saved change](#working-order-from-a-saved-change).
 
 If the status reports a limitation at the top, go to the
 [Limitation Path](#limitation-path) section below.
@@ -166,10 +169,10 @@ requires a production change is not an actionable test-coverage packet.
 Run the `verify_command` from the packet exactly as provided.
 
 When it is a static comparison (`ripr agent verify`), it compares a before and
-an after snapshot and captures neither; see
-[Working order from a saved change](#working-order-from-a-saved-change). Do not modify the command or substitute a
-different comparison; the packet's verify command is the canonical measure for
-this gap.
+an after snapshot and captures neither. Write the after snapshot first (see
+[Working order from a saved change](#working-order-from-a-saved-change)). Do
+not modify the command or substitute a different comparison; the packet's verify
+command is the canonical measure for this gap.
 
 If the verify command fails (non-zero exit), check whether the edit, the setup
 or a missing input caused it. Do not record a successful run.
@@ -308,7 +311,7 @@ Stop iterating when one of the following is true:
 | `receipt_status: improved`, `latest_attempt_outcome: evidence_improved` | Gap is validated by receipt evidence for this attempt. Record and move to the next gap. |
 | Route quality advises against this repair kind | Record the outcome, read the guidance, escalate or defer. |
 | Two consecutive `unchanged` or `regressed` outcomes | Do not iterate a third time without re-reading route quality and the packet. |
-| Status reports stale or incomplete evidence | Save, run `ripr: Refresh Full Analysis` (`ripr.refresh`), then re-evaluate. |
+| Status reports stale or incomplete evidence | Save, run `ripr: Refresh Full Analysis` (`ripr.refresh`), then re-evaluate. A gap ledger older than your files must also be rebuilt (see Step 1). |
 | Limitation at top with no actionable packet | Follow the [Limitation Path](#limitation-path); do not attempt a bounded edit. |
 
 A receipt with movement `improved` states that evidence moved; it does not close
@@ -348,12 +351,23 @@ reads. After editing the test, write the after snapshot, then run that command:
 ripr check --root . --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json
 ```
 
-Pass the same `--base` to both snapshots, or to neither. The packet's
-`receipt_command` ends in `--status not_run`: replace that with `passed` or
-`failed` for the command named in `--verify-command`. `ripr receipt write`
-saves its record under `target/ripr/receipts/`, which
+Pass the same `--base` to both snapshots, or to neither.
+
+Keep the packet you collected before the edit. To clear a `stale` status after
+the edit, rebuild the ledger from the after snapshot, which leaves the before
+snapshot in place, then run `ripr.refresh`:
+
+```bash
+ripr reports gap-ledger --repo-exposure target/ripr/pilot/after.repo-exposure.json
+```
+
+A rebuilt ledger no longer holds a packet for a gap that the edit closed. The
+kept packet's `receipt_command` ends in `--status not_run`: replace that with
+`passed` or `failed` for the command named in `--verify-command`.
+`ripr receipt write` saves its record under `target/ripr/receipts/`, which
 `ripr.collectReceiptStatus` does not read, so that reply can stay
-`not_available` afterward (a current limitation). Read static movement from the verify output.
+`not_available` afterward (a current limitation). Read static movement from the
+verify output.
 
 ---
 
