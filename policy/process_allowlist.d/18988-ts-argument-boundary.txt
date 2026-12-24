@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_argument_boundary.rs|Command::new|1|typescript-preview|#18988 runs the worktree-built ripr CLI on temporary TypeScript fixtures to verify mutable argument witnesses without a shell, network access or changes to user files.

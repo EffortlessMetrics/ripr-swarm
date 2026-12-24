@@ -1,0 +1,109 @@
+{
+  "coverage_grip_frontier": {
+    "coverage_delta_percent": "0",
+    "interpretation": "behavioral grip improved without line-coverage movement",
+    "quadrants": {
+      "covered_with_ripr_gap": 2,
+      "covered_without_ripr_gap": 0,
+      "uncovered_with_ripr_gap": 0,
+      "uncovered_without_ripr_gap": 1
+    },
+    "ripr_visible_unresolved_delta": -1,
+    "status": "available"
+  },
+  "gate": {
+    "acknowledgement_label": null,
+    "decision": null,
+    "mode": null,
+    "pass_fail_authority": null
+  },
+  "generated_at": "unix_ms:1796824525735",
+  "history": null,
+  "inputs": {
+    "agent_receipt": null,
+    "baseline_debt_delta": null,
+    "coverage": "in/cov.json",
+    "gap_decision_ledger": "in/gap.json",
+    "gate_decision": null,
+    "history": null,
+    "pr_guidance": null,
+    "recommendation_calibration": "in/cal.json",
+    "ripr_zero_status": null
+  },
+  "kind": "pr_evidence_ledger",
+  "limits_note": "Read-only advisory PR evidence ledger over existing static RIPR artifacts; gate-decision remains the pass/fail authority.",
+  "movement": {
+    "acknowledged": 0,
+    "baseline_resolved": 0,
+    "baseline_still_present": 0,
+    "blocking_candidates": 0,
+    "count_source": "not_measured",
+    "new_policy_eligible": 0,
+    "ripr_zero_state": "unknown",
+    "suppressed": 0,
+    "visible_unresolved": 0
+  },
+  "pr": {
+    "base": "main",
+    "head": "HEAD",
+    "labels": [],
+    "number": "local-7"
+  },
+  "repair_receipts": [
+    {
+      "canonical_gap_id": null,
+      "focused_test": null,
+      "receipt": "in/cal.json",
+      "receipt_state": "receipt_movement_improved",
+      "seam_id": "a",
+      "source": "recommendation_calibration",
+      "static_movement": {
+        "artifact": "in/cal.json",
+        "source": "agent_receipt",
+        "state": "improved"
+      }
+    },
+    {
+      "canonical_gap_id": null,
+      "focused_test": null,
+      "receipt": "in/cal.json",
+      "receipt_state": "receipt_missing",
+      "seam_id": "b",
+      "source": "recommendation_calibration",
+      "static_movement": {
+        "artifact": "in/cal.json",
+        "source": "recommendation_calibration",
+        "state": "regressed"
+      }
+    }
+  ],
+  "root": ".",
+  "schema_version": "0.1",
+  "status": "advisory",
+  "suppressions": [],
+  "tool": "ripr",
+  "top_repair_route": {
+    "agent_command": null,
+    "canonical_gap_id": "gap:rust:pricing:discount:threshold-boundary",
+    "gap_id": "gap:pr:pricing:threshold-boundary",
+    "language": "rust",
+    "language_status": "stable",
+    "line": 42,
+    "missing_discriminator": "amount == threshold",
+    "path": "src/pricing.rs",
+    "receipt_command": null,
+    "receipt_state": null,
+    "related_test": "tests/pricing.rs::premium_customer_gets_discount",
+    "repair_route": "AddBoundaryAssertion",
+    "seam_id": null,
+    "source": "gap_decision_ledger",
+    "static_limit_detail": null,
+    "static_limit_kind": null,
+    "suggested_test": "assert_eq!(discount(100, 100), 90)",
+    "verify_command": "cargo xtask fixtures boundary_gap"
+  },
+  "waivers": [],
+  "warnings": [
+    "history input not supplied; waiver age and long-term trends are local to this PR"
+  ]
+}
