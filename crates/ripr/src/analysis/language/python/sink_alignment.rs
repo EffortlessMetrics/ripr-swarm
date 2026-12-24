@@ -1099,6 +1099,10 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// any read (#18742, [`super::dead_local_store`]), so no read of the
     /// result can carry the change.
     pub(in crate::analysis::language::python) changed_local_unread: bool,
+    /// The changed line is a condition that only chooses between same-length
+    /// returned list literals (#20316, [`super::chosen_return_lists`]).
+    pub(in crate::analysis::language::python) chosen_lists:
+        Option<super::chosen_return_lists::ChosenLists>,
 }
 
 /// What the owner source says about the changed line beyond its text: the
@@ -1542,6 +1546,7 @@ pub(super) fn sink_alignment_and_rows(
         guard_entered,
         result_unread_effect,
         changed_local_unread,
+        chosen_lists,
     } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -2123,7 +2128,10 @@ pub(super) fn sink_alignment_and_rows(
                 || (!owner.decorators.iter().any(|name| name == "async_def")
                     && !owner.term_facts.may_yield()))
     };
-    let edit_shape = EditShape::of(old_line_text, line_text);
+    let edit_shape = EditShape {
+        chosen_lists,
+        ..EditShape::of(old_line_text, line_text)
+    };
     // The module-call branch names the owner by the spellings its test imports
     // (`f`, `m.f`), which the identity tokens do not carry.
     let coarse_owner_names = |unit: &AlignmentUnit<'_>| {

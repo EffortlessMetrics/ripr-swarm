@@ -2922,6 +2922,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     or of a yielded element is not read, since code around it or the
     assertion can still see the type. Any other edit keeps the wrappers
     transparent.
+    `len(f(x))` and a literal index `f(x)[1]` or `f(x)[-1]` directly over
+    the owner's result are coarse when the changed line is an `if` or `elif`
+    condition that only chooses between returned list literals (#20316): the
+    owner's body, after an optional docstring, holds nothing but
+    `if`/`elif`/`else` blocks and `return [...]` statements, returns on every
+    path, and every returned list has the same number of plain elements.
+    The length is then the same whichever list comes back. An index is
+    coarse only where every list holds the same parameter or the same
+    literal, so `assert tier(5)[1] == 5` passes on `["gold", n]` and
+    `["base", n]` alike while `tier(5)[0]` keeps its verdict. A decorator,
+    any other statement, `:=`, `await`, `yield`, a starred element, a list
+    of another length, a slice or a computed index keeps the verdict. A
+    condition whose call changes a shared parameter in place on one path
+    only is not modeled.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner
