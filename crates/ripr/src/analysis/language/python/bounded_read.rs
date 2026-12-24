@@ -422,7 +422,9 @@ fn committed_source_capped(
     if len > remaining {
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
-    encoding::decode_source(bytes).map(without_utf8_bom)
+    encoding::decode_source(bytes)
+        .map(without_utf8_bom)
+        .map(crate::analysis::source_text::lf_string)
 }
 
 /// Drop a leading UTF-8 byte-order mark. It is encoding metadata, not source:
@@ -445,9 +447,9 @@ fn without_utf8_bom(text: String) -> String {
 /// grow between that check and this read, and an unclamped read would cache
 /// an over-budget source as a success.
 pub(super) fn source_matches_capped(path: &Path, expected: &str) -> bool {
-    // `expected` is the BOM-free reading; the file on disk may carry the
-    // three BOM bytes too (#18305).
-    let limit = expected.len() + '\u{feff}'.len_utf8();
+    // `expected` is the BOM-free LF reading; the file on disk may carry the
+    // three BOM bytes (#18305) and one `\r` per line (#14230).
+    let limit = expected.len() + '\u{feff}'.len_utf8() + expected.matches('\n').count();
     read_source_capped(path, limit as u64, None).is_ok_and(|actual| actual == expected)
 }
 
@@ -499,7 +501,8 @@ fn read_source_capped(
     if let Some(remaining) = budget {
         *remaining = remaining.saturating_sub(read);
     }
-    Ok(text)
+    // A CRLF checkout reads as its LF checkout and the LF diff (#14230).
+    Ok(crate::analysis::source_text::lf_string(text))
 }
 
 /// Open `path` for reading without following symlinks and without blocking on
