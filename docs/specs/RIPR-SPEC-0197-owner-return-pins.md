@@ -4146,10 +4146,16 @@ the generated function fact (pinned to the invocation line), whose before and
 after are the two tails, and whose sinks and oracles are derived from the new
 tail as for any return-value probe. The finding keeps the original probe's
 identity, family and expression. Admission goes through the ordinary
-owner-return pin with no separate evaluator; three readers learn that the
+owner-return pin with no separate evaluator; four readers learn that the
 invocation on the owner's line is the owner's own definition site, not a
 rival: item nesting (module chain and `cfg` gates read from the invocation),
-the module-scope twin check, and the #7985 macro-definer gate on test files.
+the module-scope twin check, the #7985 macro-definer gate on test files, and
+the crate-wide scan for macros that may write the name, which qualified calls
+(`super::add_five(1)`, `crate::add_five(1)`) go through (#19550). When the
+owner macro's transcriber spells the name itself (`pub fn add_five`), that
+spelling is the owner's template and not a rival definition. Item nesting
+reads an `r#` module by its plain name, as the file scopes do. A path through
+an `r#` module (`super::r#type::add_five(1)`) is still not credited.
 Each exemption covers only the invocation that generates the owner; another
 invocation of the same name, a same-named `fn` in the test's scope, or a
 `use` of another item still refuses.
@@ -4902,8 +4908,12 @@ assertions. This repair shares the existing callback without that larger migrati
     `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
     (`let r: Result<(), &str> = Err("x"); r?;`). An exiting method of a unit
     struct called by its type name at the test root (`S.finish()`) does not
-    read `exposed` either, while a unit struct's quiet method or another unit
-    struct's method of the same name stays `exposed` (#19988). After a root
+    read `exposed` either, and neither does the same call on a value the
+    test binds to that type before the call (`let s = S; s.finish();`,
+    `let s: S = S;`, an alias of the bound name, or a borrow of the type
+    name), while a unit struct's quiet method or another unit
+    struct's method of the same name stays `exposed`, including on a value
+    bound or re-bound to that other type (#19988). After a root
     `panic!`,
     `unreachable!`, an always-failing `?`, a process exit, a root `return` or
     a call of an exiting helper, the return-value family no longer credits a
@@ -5377,6 +5387,11 @@ assertions. This repair shares the existing callback without that larger migrati
   `generated_owner_edits_without_a_discriminating_pin_are_not_credited`,
   `an_expandable_item_macro_owner_stays_withheld_and_says_it_was_read`,
   `an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice`;
+  #19550: `a_generated_owner_called_through_super_is_credited`,
+  `a_generated_owner_whose_template_spells_the_name_is_credited`,
+  `a_generated_owner_inside_an_r_module_is_credited`,
+  `a_generated_owner_beside_a_rival_macro_stays_withheld`,
+  `an_assertion_on_another_function_of_the_generated_name_stays_withheld`;
   verdict-corpus case `shape-hostile-macro-defined-owner`.
 - Unit: `syntax::generated_owner_macros::tests`
   (`the_changed_tail_is_the_one_difference_between_two_expansions`,
@@ -5631,10 +5646,15 @@ unmet condition keeps today's reading:
    counted with comment and string contents erased, so prose neither makes a
    test name the owner nor counts as a call the fold did not see (#17956). An
    argument that is a plain name resolves to an integer literal only when the
-   code of the test spells that name exactly twice: as the binder of one
-   immutable `let name = <integer literal>;` whose block is still open at
-   the call, and as the argument. Any other spelling leaves the fold unread
-   (#17956).
+   code of the test spells that name first as the binder of one immutable
+   `let name = <integer literal>;` whose block is still open at every later
+   spelling, and after that only as a whole argument of the one call
+   (`price(a, a)`: as many times as the call's arguments hold the name, in
+   one flat argument list) or as the whole initializer of another plain `let`
+   (`let b = a;`), which is read through to the literal for up to four
+   copies. Any other spelling leaves the fold unread (#17956, #20188), and so
+   does a `let` under a `cfg` attribute, which may be compiled out. A module
+   `const` argument is not resolved.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
@@ -6203,3 +6223,36 @@ apart.
 
 The rule only withholds the exact reading. The tests are
 `crates/ripr/tests/collapsed_owner_operand.rs`.
+
+### A bare `assert!` on a changed condition takes the context gate (#19988)
+
+For a changed condition (a `predicate` probe), a bare `assert!` now takes
+the same run-context gate as `assert_eq!`. Before, only `assert_eq!` was
+gated for this family, so an `assert!(!over(10))` after
+`if over(5) { return; }` kept a weak credit, and the finding asked for an
+`assert_eq!`. Behind the same guard that `assert_eq!` was refused, so the
+advice made the reading worse.
+
+Now a guarded `assert!` is refused for the same reasons as `assert_eq!` (an
+earlier conditional `return`, a call to a macro ripr cannot expand, a
+closure that returns, a loop body). The finding reads
+`reachable_unrevealed`, carries the "not credited" note, and names the
+guard: move the check before the conditional return. An unguarded `assert!`
+keeps its reading, and a guarded sibling test does not lower it.
+
+An `assert!` inside an `if` branch or a `match` arm keeps the reading it had
+before this gate, because the result that chose the branch is the test's own
+check (`if let Ok(_) = g(2) { assert!(false, "..") }` fails when `g(2)`
+starts to succeed). That holds only when the test body has no `return`, `?`,
+`break` or `continue` anywhere, even after the branch or inside a closure:
+the rule does not work out whether an exit can skip the branch, so any exit
+keeps the refusal. After `if over(5) { return; }` a branch-held `assert!` is
+still refused. A bare `assert!` whose macro name another file may rebind
+(`#[macro_use] extern crate`) also keeps its earlier reading, because this
+gate is about whether the assertion runs. A test
+that also holds an unconditional `assert!(false);` fails on both versions,
+so it reads as an always-failing statement (#19186) and is not credited.
+
+This rule only withholds credit. Reading a guard ripr could decide on
+literals (`if over(5)`, where both versions answer `false`) is not part of
+it. The tests are `crates/ripr/tests/predicate_assert_run_context.rs`.
