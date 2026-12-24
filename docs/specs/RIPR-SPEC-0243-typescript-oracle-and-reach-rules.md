@@ -5722,8 +5722,9 @@ keys); do not take the next number.
 
   Known limits: a source that reaches the owner without spelling its name (a
   computed key, `Object.values` of the module in another file), a getter or
-  a custom object behind one of the listed methods, and a caller named only
-  in markdown, HTML or JSON are not seen.
+  a custom object behind one of the listed methods, a caller named only
+  in markdown, HTML or JSON, and a test that discovery never reads (inside a
+  pruned directory, or excluded by `excluded_file_patterns`) are not seen.
   `tests/returned_literal_pin_tests.rs` pins the reader
   (`a_return_replaced_by_a_literal_is_located` and its refusals) and the
   production path: `a_literal_every_row_already_expects_is_not_exposed`,

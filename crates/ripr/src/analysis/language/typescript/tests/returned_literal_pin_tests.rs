@@ -597,6 +597,16 @@ fn another_source_that_names_the_owner_keeps_exposed() -> Result<(), String> {
             "import { expect, test } from 'vitest';\nimport { isSafe } from '../src/build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
         ),
         (
+            "pin-aliased-build-wrapper",
+            "tests/safe.test.ts",
+            "import { expect, test } from 'vitest';\nimport { isSafe } from '@/build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+        ),
+        (
+            "pin-minified-wrapper",
+            "tests/safe.test.ts",
+            "import { expect, test } from 'vitest';\nimport { isSafe } from '../src/safe.min.js';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+        ),
+        (
             "pin-component",
             "src/App.vue",
             "<script setup>\nimport { isScript } from './script';\n</script>\n",

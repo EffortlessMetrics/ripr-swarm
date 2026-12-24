@@ -468,8 +468,8 @@ fn no_other_source_names_owner(
     })
 }
 
-/// `true` when `text` loads a relative path discovery never reads: one with a
-/// pruned directory (`./build/safe`) or a generated name.
+/// `true` when `text` loads a project path discovery never reads: one with a
+/// pruned directory (`./build/safe`, `@/build/safe`) or a generated name.
 fn loads_an_undiscovered_path(text: &str) -> bool {
     text.match_indices(['\'', '"', '`']).any(|(at, quote)| {
         let (Some(before), Some(after)) = (text.get(..at), text.get(at + quote.len()..)) else {
@@ -479,10 +479,13 @@ fn loads_an_undiscovered_path(text: &str) -> bool {
         ["from", "import", "import(", "require("]
             .iter()
             .any(|opener| before.ends_with(opener))
-            && after.starts_with('.')
+            && [".", "/", "@/", "~/", "#"]
+                .iter()
+                .any(|root| after.starts_with(root))
             && after.split_once(quote).is_some_and(|(path, _)| {
                 path.split('/').any(|part| {
                     part.contains(".generated")
+                        || part.contains(".min")
                         || crate::config::is_typescript_dir_pruned_from_discovery(part)
                 })
             })

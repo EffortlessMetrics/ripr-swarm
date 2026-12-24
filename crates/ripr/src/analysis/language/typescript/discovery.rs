@@ -211,7 +211,7 @@ pub(crate) fn collect_workspace_typescript_files_with_handwritten(
 /// `true` when `path` is a component file whose `<script>` block can call a
 /// TypeScript function (`.vue`, `.svelte`, `.astro`); the workspace scan never
 /// reads these.
-pub(crate) fn is_component_source_path(path: &str) -> bool {
+fn is_component_source_path(path: &str) -> bool {
     let lowered = path.to_ascii_lowercase();
     [".vue", ".svelte", ".astro"]
         .iter()
