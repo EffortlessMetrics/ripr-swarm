@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 /// a function tests call (#12900).
 const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a file or name token with this function, and a production caller that tests call leads to it; their missing assertion does not show the change goes unnoticed";
 
+mod pass_through;
 mod side_flip;
 mod tuple_match;
 pub(in crate::analysis) use tuple_match::assertion_namespace_verified;
@@ -1505,6 +1506,14 @@ impl ClassifiedProbeEvidence {
             .owner_fn
             .map(owner_parameter_names)
             .unwrap_or_default();
+        // #20202: wrappers that only forward the owner's value, so a test
+        // value read through one masks the change as a direct call would.
+        let pass_through_wrappers = context
+            .owner_fn
+            .map(|owner| {
+                pass_through::pass_through_wrapper_names(owner, context.helper_chain.as_ref())
+            })
+            .unwrap_or_default();
         // RIPR-SPEC-0228 keyed reads: only a map insert reads these names,
         // and only one at the owner's top level (not under a branch, loop or
         // closure), in an owner that touches that map nowhere else but to
@@ -2168,15 +2177,27 @@ impl ClassifiedProbeEvidence {
                         .owner_fn
                         .zip(context.probe.before.as_deref())
                         .is_some_and(|(owner, before)| {
-                            crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
-                                owner,
-                                before,
-                                &context.probe.expression,
-                                test,
-                                &assertion.text,
-                            )
+                            let collapses = |text: &str| {
+                                crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
+                                    owner,
+                                    before,
+                                    &context.probe.expression,
+                                    test,
+                                    text,
+                                )
+                            };
+                            collapses(&assertion.text)
+                                || (!mentions_identifier(&assertion.text, &owner.name)
+                                    && pass_through_wrappers.iter().any(|wrapper| {
+                                        collapses(&pass_through::replace_identifier(
+                                            &assertion.text,
+                                            wrapper,
+                                            &owner.name,
+                                        ))
+                                    }))
                         })
                 },
+                pass_through_wrappers: &pass_through_wrappers,
                 asserted_operand_separates_change: &|test, assertion| {
                     context
                         .owner_fn

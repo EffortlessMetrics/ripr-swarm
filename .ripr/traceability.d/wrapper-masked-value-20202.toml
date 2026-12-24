@@ -1,0 +1,10 @@
+# Registers the forwarding-wrapper masked-value controls (#20202) under
+# RIPR-SPEC-0094's observation-unverified owner-value reading.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/wrapper_masked_value.rs::a_masked_value_through_a_forwarding_wrapper_is_not_exposed",
+  "crates/ripr/tests/wrapper_masked_value.rs::a_masked_wrapper_value_reads_like_the_masked_direct_call",
+  "crates/ripr/tests/wrapper_masked_value.rs::a_wrapper_assertion_that_sees_the_change_keeps_its_credit",
+  "crates/ripr/src/analysis/classifier/evidence/pass_through/tests.rs::replace_identifier_renames_whole_identifiers_only",
+]

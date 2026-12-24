@@ -159,6 +159,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// relative to this probe it is masked like a discarded call.
     pub(in crate::analysis) asserted_operand_collapses_change:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #20202: helper-chain wrappers that only forward the owner's value
+    /// (`fn checkout(p: u32) -> u32 { discount(p) }`). A predicate probe reads
+    /// an assertion that masks a wrapper's value as masking the owner's.
+    pub(in crate::analysis) pass_through_wrappers: &'a [String],
     /// #18183: whether this assertion is a boolean integer sign test of the
     /// owner's result whose both-versions fold differs
     /// (`test_grip_evidence::asserted_operand_separates_change`), so the
@@ -315,6 +319,7 @@ fn reveal_evidence_closed_constant(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            pass_through_wrappers: &[],
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
@@ -379,6 +384,7 @@ fn reveal_evidence_with_exit(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            pass_through_wrappers: &[],
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
@@ -463,6 +469,7 @@ fn reveal_evidence_proximity_reach_pinning(
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
+            pass_through_wrappers: &[],
             asserted_operand_separates_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
@@ -6043,6 +6050,23 @@ fn analyze_related_assertions(
                             },
                         ) == OwnerValueFlow::Masked
                     })
+                    // #20202: the same reading of a call of a wrapper that
+                    // only forwards the owner's value.
+                    || (predicate_family
+                        && return_admission.pass_through_wrappers.iter().any(|wrapper| {
+                            owner_field_value_flow(
+                                test,
+                                assertion,
+                                wrapper,
+                                predicate_field,
+                                None,
+                                &|name| {
+                                    (return_admission.owner_value_helper_ignores_argument)(
+                                        test, name,
+                                    )
+                                },
+                            ) == OwnerValueFlow::Masked
+                        }))
                     // #17872: the operand carries the value through
                     // arithmetic that collapses both versions to one.
                     // A boolean test of the value (`.is_positive()`) is
