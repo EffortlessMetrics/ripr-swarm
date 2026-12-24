@@ -4548,7 +4548,8 @@ function outcomeRecoveryStep(
         : undefined;
     })
   );
-  return details.length > 0 ? details.map(capitalizeFirst).join(' ') : undefined;
+  // Per-file limitations can carry different sentences; keep the line readable.
+  return details.length > 0 ? details.slice(0, 3).map(capitalizeFirst).join(' ') : undefined;
 }
 
 /** Drop malformed rows: the payload crosses a process boundary. */
