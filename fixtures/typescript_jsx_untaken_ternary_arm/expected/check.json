@@ -105,7 +105,8 @@
         "static_limits": [],
         "suggested_assertion_shape": "No related test call enters `loading`: observed `Btn` renders: `<Btn />`. Add a test input that exercises the changed behavior.",
         "verify": {
-          "command": "npx --no-install vitest run src/btn.test.tsx"
+          "command": "npx --no-install vitest run src/btn.test.tsx",
+          "cwd": "app"
         },
         "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
