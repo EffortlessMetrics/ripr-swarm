@@ -188,6 +188,12 @@ an `and` chain (split outside quotes and brackets) may be:
   A name, call, float, division, floor division, modulo, shift or bit
   operator is not modelled: the operand stays unread and the row keeps its
   credit;
+- a comparison against a module constant bound to such arithmetic (#17965):
+  with `GB = 1024**3` bound once at module level, `size < GB` reads as
+  `size < 1073741824`. The binding follows the stability rule of the literal
+  constants (bound once, no `global` writer, no attribute write, no dynamic
+  namespace write). Arithmetic over another name (`MB = KB * 1024`) is not
+  read;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the

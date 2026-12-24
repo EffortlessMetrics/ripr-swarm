@@ -170,6 +170,39 @@ index 1111111..2222222 100644
         Ok(self)
     }
 
+    /// Move `m/src/eval.rs` into a second workspace member `n/` (#20001
+    /// control): the changed helper then lives in another package than the
+    /// `VersionReq::matches` caller and the test.
+    fn with_eval_moved_to_other_member(self) -> Result<Self, String> {
+        let member_eval = self.root.join("m/src/eval.rs");
+        let other = self.root.join("n/src");
+        std::fs::create_dir_all(&other)
+            .map_err(|error| format!("create other member directory failed: {error}"))?;
+        std::fs::rename(&member_eval, other.join("eval.rs"))
+            .map_err(|error| format!("move eval.rs into the other member failed: {error}"))?;
+        std::fs::write(
+            self.root.join("n/Cargo.toml"),
+            "[package]\nname = \"otherreq\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .map_err(|error| format!("write other member manifest failed: {error}"))?;
+        std::fs::write(
+            other.join("lib.rs"),
+            "mod eval;\n\npub struct Version {\n    pub major: u64,\n}\n\npub struct Comparator {\n    pub major: u64,\n}\n",
+        )
+        .map_err(|error| format!("write other member lib.rs failed: {error}"))?;
+        std::fs::write(
+            self.root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"m\", \"n\"]\nresolver = \"2\"\n",
+        )
+        .map_err(|error| format!("write workspace manifest failed: {error}"))?;
+        let diff_path = self.root.join("diff.patch");
+        let diff = std::fs::read_to_string(&diff_path)
+            .map_err(|error| format!("read diff failed: {error}"))?;
+        std::fs::write(&diff_path, diff.replace("m/src/eval.rs", "n/src/eval.rs"))
+            .map_err(|error| format!("write diff failed: {error}"))?;
+        Ok(self)
+    }
+
     /// Every finding the changed line produced.
     fn findings(&self) -> Result<Vec<Finding>, String> {
         let output = check_workspace(CheckInput {
@@ -1868,22 +1901,33 @@ fn a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated() -> Result<(), Strin
     assert_still_unrelated(&repo, "default build names the twin")
 }
 
-/// #19992: the same crates as a workspace member, analysed from the
+/// #20001: the same crates as a workspace member, analysed from the
 /// workspace root. The module-qualified hop (`eval::matches_req(..)`) binds
-/// only between items of the root package's library (RIPR-SPEC-0159), so the
-/// helper chain stops below `VersionReq::matches` and the method-entry route
-/// never applies, twin or not. The twin case reads the same as the plain one:
-/// the default-build view is not what declines here (its member reading is
-/// pinned in `default_build_view/tests.rs`). When the hop learns member
-/// libraries, both cases must turn related together.
+/// between items of the member's own library, so the method-entry route
+/// applies from the workspace root just as it does for the root package.
+/// The twin case turns related together with the plain one: the
+/// default-build view's member reading is pinned in
+/// `default_build_view/tests.rs`.
 #[test]
-fn a_workspace_member_stays_outside_the_root_library_entry_route() -> Result<(), String> {
+fn a_workspace_member_reaches_the_helper_through_the_public_method() -> Result<(), String> {
     let plain = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?.into_workspace_member()?;
-    assert_still_unrelated(&plain, "member without a twin")?;
+    assert_related(&plain, "member without a twin")?;
     let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
     let twin = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.into_workspace_member()?;
-    assert_still_unrelated(&twin, "member with a twin behind a declared custom cfg")?;
+    assert_related(&twin, "member with a twin behind a declared custom cfg")?;
     // Control: the same files as the root package keep the route.
     let root = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?;
     assert_related(&root, "root package with the same twin")
+}
+
+/// #20001 control: the qualified hop binds only within the caller's own
+/// package. When `matches_req` lives in a different member's `eval` module,
+/// the member's `eval::matches_req(..)` call names that other member's
+/// module, not its own, so the chain stops and the test stays unrelated.
+#[test]
+fn a_same_named_module_in_another_member_does_not_satisfy_the_hop() -> Result<(), String> {
+    let repo = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?
+        .into_workspace_member()?
+        .with_eval_moved_to_other_member()?;
+    assert_still_unrelated(&repo, "callee in another member's eval module")
 }

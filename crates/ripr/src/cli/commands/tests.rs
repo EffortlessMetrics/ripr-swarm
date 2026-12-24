@@ -4088,7 +4088,11 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
 
     // Workflow hardening: the job token is not persisted into the
     // checkout that PR-controlled code runs in.
-    assert!(workflow.contains("          fetch-depth: 0\n          persist-credentials: false #"));
+    assert!(workflow.contains("          persist-credentials: false #"));
+    // #17925: the checkout holds one commit; the install step's
+    // `fetch-base` input has the action fetch only the base branch.
+    assert!(!workflow.contains("fetch-depth"));
+    assert!(workflow.contains("          install-only: true\n          fetch-base: true # "));
     // Checked-in files under target/ripr and target/ci are removed before
     // any RIPR step, so gate inputs read "when present" come only from
     // this run. The analysis cache is restored outside the checkout, so
@@ -4178,7 +4182,7 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
     assert!(existing_comments.contains("gh api --paginate --slurp"));
     assert!(existing_comments.contains("pulls/$PR_NUMBER/comments"));
     // The command's default output is the file the packet's plan reads.
-    assert!(include_str!("pr_comments_github.rs").contains(
+    assert!(include_str!("pr/comments_github.rs").contains(
         "const DEFAULT_EXISTING_OUT: &str = \"target/ripr/review/existing-comments.json\";"
     ));
     // The capture runs before the guidance exists, so it cannot wait on it.

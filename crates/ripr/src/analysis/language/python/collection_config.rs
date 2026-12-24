@@ -35,19 +35,21 @@
 //! static read cannot know the invocation `rootdir`, and a test is excluded
 //! when any of them excludes it.
 //!
-//! With no such option, the default file names are applied only to a class
-//! that inherits its tests from another module (`imported_mixins.rs`, #17852).
+//! With no `python_files` option, a module must have a name a runner selects by
+//! default, or be named by another file that can run it (`NamedModules::loads`,
+//! #20122).
 //!
 //! Not modelled (credit is unchanged): the default `norecursedirs`, `-k` /
 //! `-m` / `--deselect` selection, `pytest_collection_modifyitems`, positional
 //! arguments given on the command line, and plugins. Those are named limits of
 //! this pass, not claims that the tests run.
 
+use super::source_facts::parse_module_result;
 use super::test_activation::{DeclarationSite, collection_control};
 use super::{PythonFramework, PythonTest};
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -63,16 +65,23 @@ const PYTHON_FUNCTIONS: &str = "pytest.collection(python_functions)";
 const TESTPATHS: &str = "pytest.collection(testpaths)";
 const NORECURSEDIRS: &str = "pytest.collection(norecursedirs)";
 const IGNORE: &str = "pytest.collection(--ignore)";
-/// No runner selects the consumer's module by its name (#17852).
+/// No runner selects the module by its name (#17852, #20122).
 const MODULE_NAME: &str = "pytest.collection(module name)";
 
 /// Withhold credit from every test pytest's collection rules do not select,
 /// or whose collection rules this pass cannot evaluate. `root` is the
-/// workspace root `tests` paths are relative to.
-pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
+/// workspace root `tests` paths are relative to; `sources` are the workspace's
+/// Python files.
+pub(super) fn apply_collection_config(
+    tests: &mut [PythonTest],
+    sources: &HashMap<PathBuf, String>,
+    root: &Path,
+) {
     let mut dirs: BTreeMap<PathBuf, Arc<DirRules>> = BTreeMap::new();
     let mut chains: BTreeMap<PathBuf, Vec<(PathBuf, Arc<DirRules>)>> = BTreeMap::new();
     let mut file_reasons: BTreeMap<PathBuf, Option<&'static str>> = BTreeMap::new();
+    let mut named = NamedModules::new(sources);
+    let mut plain = PlainClasses::default();
     for test in tests.iter_mut() {
         // pytest applies `python_files` to the module that collects the
         // test, which an inherited test does not share (#17852).
@@ -92,13 +101,6 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
             found.retain(|(_, rules)| !rules.is_empty());
             found
         });
-        if test.collected_from.is_some() && !module_name_selected(&collected, chain) {
-            test.activation_controls
-                .push(collection_control(MODULE_NAME, DeclarationSite::Module));
-        }
-        if chain.is_empty() {
-            continue;
-        }
         // `--runxfail` runs a condition-free `xfail` row as an ordinary case,
         // so the cases that leave it out are not the input set: keep the
         // table unread (#17845 review).
@@ -115,10 +117,19 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
                 .iter()
                 .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&collected, dir)))
         });
-        let reason = file_reason.or_else(|| {
+        let configured = file_reason.or_else(|| {
             chain
                 .iter()
                 .find_map(|(_, rules)| rules.test_exclusion(test))
+        });
+        // A configured exclusion says more than the module's name does.
+        let reason = configured.or_else(|| {
+            (!test.doctest_example
+                && !module_name_selected(&collected, chain, || {
+                    test.qualified_name.contains('.') && !plain.holds(sources, &collected, test)
+                })
+                && !named.loads(root, &collected, test))
+            .then_some(MODULE_NAME)
         });
         if let Some(reason) = reason
             && !test
@@ -132,22 +143,24 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
     }
 }
 
-/// Whether a runner selects `file` by its name: unittest's `test*.py`
-/// (importable names only), pytest's `test_*.py` and `*_test.py`, or a
-/// `python_files` option that every pytest section above the file sets, whose
-/// patterns [`IniRules::file_exclusion`] then judges. Asked only of a class
-/// that inherits its tests from another module (#17852): such a class in
-/// `tests/size_cases.py` never runs, however exact its assertions are.
-fn module_name_selected(file: &Path, chain: &[(PathBuf, Arc<DirRules>)]) -> bool {
-    let stem = file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("");
+/// Whether a runner selects `file` by its name: pytest's `test_*.py` and
+/// `*_test.py`, for a `unittest_class` also unittest's `test*.py`
+/// (importable names only) and a package's `__init__.py`, or a `python_files`
+/// option that every pytest section above the file sets, whose patterns
+/// [`IniRules::file_exclusion`] then judges. A test in `tests/size_cases.py`
+/// never runs, however exact its assertions are (#17852, #20122).
+fn module_name_selected(
+    file: &Path,
+    chain: &[(PathBuf, Arc<DirRules>)],
+    unittest_class: impl FnOnce() -> bool,
+) -> bool {
+    let stem = file_stem(file);
     let importable = stem.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
-    if stem.starts_with("test_")
-        || stem.ends_with("_test")
-        || (stem.starts_with("test") && importable)
-    {
+    if stem.starts_with("test_") || stem.ends_with("_test") {
+        return true;
+    }
+    // unittest collects `TestCase` classes only.
+    if (stem == "__init__" || (stem.starts_with("test") && importable)) && unittest_class() {
         return true;
     }
     let mut sections = chain
@@ -155,6 +168,169 @@ fn module_name_selected(file: &Path, chain: &[(PathBuf, Arc<DirRules>)]) -> bool
         .flat_map(|(_, rules)| &rules.configs)
         .peekable();
     sections.peek().is_some() && sections.all(|section| section.python_files.is_some())
+}
+
+fn file_stem(file: &Path) -> &str {
+    file.file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("")
+}
+
+/// Project files outside Python that may run a test module by naming it.
+const RUN_FILES: [&str; 5] = [
+    "Makefile",
+    "noxfile.py",
+    "pyproject.toml",
+    "setup.cfg",
+    "tox.ini",
+];
+
+/// Loader calls that run a module given only its name or the module itself.
+const LOADER_CALLS: [&str; 3] = [
+    "loadTestsFromModule",
+    "loadTestsFromName",
+    "loadTestsFromNames",
+];
+
+/// The words of one file, comments aside.
+struct FileWords {
+    all: BTreeSet<String>,
+    /// The words on its `from ... import *` lines.
+    star: BTreeSet<String>,
+}
+
+/// Files that may run a module no runner selects by name, read only when a
+/// test sits in such a module.
+struct NamedModules<'a> {
+    sources: &'a HashMap<PathBuf, String>,
+    python: BTreeMap<&'a Path, FileWords>,
+    /// Module name to the workspace files that spell it.
+    naming: BTreeMap<String, Vec<&'a Path>>,
+    run_files: BTreeMap<PathBuf, Vec<FileWords>>,
+}
+
+impl<'a> NamedModules<'a> {
+    fn new(sources: &'a HashMap<PathBuf, String>) -> Self {
+        Self {
+            sources,
+            python: BTreeMap::new(),
+            naming: BTreeMap::new(),
+            run_files: BTreeMap::new(),
+        }
+    }
+
+    /// Whether another file may run `test` by naming its module: a workspace
+    /// Python file that names the module together with the test's class or
+    /// function, a star import of it or a loader call (`from .size_cases
+    /// import SizeTest`), or a [`RUN_FILES`] entry above it that names the
+    /// module. A comment does not count. This keeps the prior reading; it
+    /// does not establish that the test runs.
+    fn loads(&mut self, root: &Path, file: &Path, test: &PythonTest) -> bool {
+        let dir = file.parent().unwrap_or(Path::new(""));
+        // A package's `__init__.py` is imported by the package's name.
+        let module = match file_stem(file) {
+            "__init__" => dir.file_name().and_then(|name| name.to_str()).unwrap_or(""),
+            stem => stem,
+        };
+        let member = test
+            .qualified_name
+            .split('.')
+            .next()
+            .unwrap_or(&test.qualified_name);
+        let sources = self.sources;
+        let naming = self.naming.entry(module.to_string()).or_insert_with(|| {
+            sources
+                .iter()
+                .filter(|(_, text)| text.contains(module))
+                .map(|(path, _)| path.as_path())
+                .collect()
+        });
+        for path in naming.iter().copied().filter(|path| *path != file) {
+            let words = self.python.entry(path).or_insert_with(|| {
+                words_of(sources.get(path).map(String::as_str).unwrap_or_default())
+            });
+            if words.star.contains(module)
+                || (words.all.contains(module)
+                    && (words.all.contains(member)
+                        || LOADER_CALLS.iter().any(|call| words.all.contains(*call))))
+            {
+                return true;
+            }
+        }
+        dir.ancestors().any(|above| {
+            self.run_files
+                .entry(above.to_path_buf())
+                .or_insert_with(|| {
+                    RUN_FILES
+                        .iter()
+                        .filter_map(|name| match read_source(root, &above.join(name)) {
+                            Source::Text(text) => Some(words_of(&text)),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .iter()
+                .any(|file| file.all.contains(module))
+        })
+    }
+}
+
+fn words_of(text: &str) -> FileWords {
+    let mut found = FileWords {
+        all: BTreeSet::new(),
+        star: BTreeSet::new(),
+    };
+    for line in text.lines() {
+        let code = line.split('#').next().unwrap_or(line);
+        let words = || {
+            code.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .filter(|word| !word.is_empty())
+                .map(str::to_string)
+        };
+        if code.contains("import *") {
+            found.star.extend(words());
+        }
+        found.all.extend(words());
+    }
+    found
+}
+
+/// The classes of a module that unittest certainly does not collect: every
+/// base, through every class it leads to, is `object` or a class of the
+/// module, and none is a unittest case.
+#[derive(Default)]
+struct PlainClasses {
+    by_file: BTreeMap<PathBuf, BTreeSet<String>>,
+}
+
+impl PlainClasses {
+    fn holds(
+        &mut self,
+        sources: &HashMap<PathBuf, String>,
+        file: &Path,
+        test: &PythonTest,
+    ) -> bool {
+        let Some((class, _)) = test.qualified_name.split_once('.') else {
+            return false;
+        };
+        if test.framework == PythonFramework::Unittest {
+            return false;
+        }
+        self.by_file
+            .entry(file.to_path_buf())
+            .or_insert_with(|| {
+                let parsed = sources
+                    .get(file)
+                    .and_then(|text| parse_module_result(file, text).ok());
+                match parsed {
+                    Some(Mod::Module(module)) => {
+                        super::owners_tests::plain_class_names(&module.body)
+                    }
+                    _ => BTreeSet::new(),
+                }
+            })
+            .contains(class)
+    }
 }
 
 fn relative_to(file: &Path, dir: &Path) -> String {

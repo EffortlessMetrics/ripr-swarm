@@ -48,6 +48,14 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the",
         new: "the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the",
     },
+    // #17336: when every no-path finding is an analyzer limitation, the closing
+    // Note no longer ends by asking for co-located tests. The text is pinned
+    // with its line wrap, which every affected golden shares.
+    WordingMigration {
+        issue: 17336,
+        old: "static model does not yet trace; if\n  none does, add co-located tests that observe the changed behavior.",
+        new: "static model does not yet trace;\n  tests through the public API cannot close ripr's tracing limitation, so add a test only if an\n  independent check (for example running the real tests) confirms none does.",
+    },
     // #17363: a startable preview finding read from a bare `--diff` names the
     // missing base instead of the incomplete-packet reason.
     WordingMigration {

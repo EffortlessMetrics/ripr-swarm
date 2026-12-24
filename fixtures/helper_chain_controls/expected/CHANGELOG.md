@@ -504,6 +504,28 @@ Updated:
 ## Pending — helper_chain_controls (39)
 
 Reason:
+RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+
+Command:
+`cargo xtask goldens bless helper_chain_controls --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — helper_chain_controls (40)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note tail says tests through the public API cannot close ripr's tracing limitation, matching #17919's next step
+
+Command:
+`cargo xtask goldens bless helper_chain_controls --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — helper_chain_controls (41)
+
+Reason:
 RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
 
 Command:
@@ -513,7 +535,7 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 
-## Pending — helper_chain_controls (40)
+## Pending — helper_chain_controls (42)
 
 Reason:
 RIPR-SPEC-0114: #18010 review repair - the limitation suffix names where the owner's helper chain stops, not a first failing edge
@@ -525,7 +547,7 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 
-## Pending — helper_chain_controls (41)
+## Pending — helper_chain_controls (43)
 
 Reason:
 RIPR-SPEC-0114: #18010 helper-chain stop suffix re-blessed on main's public-API next-step wording (#17789)

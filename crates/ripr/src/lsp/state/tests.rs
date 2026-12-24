@@ -2551,6 +2551,7 @@ fn unavailable_adapter_named_path_matches_producer_literal_percent() -> Result<(
             language: "python".to_string(),
             file_count: 1,
             sample_paths: vec!["zpy/pricing_%.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -2595,12 +2596,36 @@ fn unavailable_adapter_incomplete_listing_fail_closes_by_language() -> Result<()
 }
 
 #[test]
+fn unavailable_adapter_nested_python_disclosure_uses_session_root() -> Result<(), String> {
+    let coverage =
+        UnavailableAdapterCoverage::from_preview_advisories(&[PreviewLanguageAdvisory {
+            language: "python".to_string(),
+            file_count: 1,
+            sample_paths: vec!["libs/b/x.py".to_string()],
+            changed_paths: Vec::new(),
+            javascript_file_count: 0,
+            enabled: false,
+            nested_packages: vec!["libs/a".to_string(), "libs/b".to_string()],
+        }]);
+    let disclosure = coverage
+        .nested_python_disclosure(Path::new("/work/mono"))
+        .ok_or_else(|| "expected nested python disclosure".to_string())?;
+    assert_eq!(
+        disclosure.suggested_check_root.as_deref(),
+        Some("/work/mono/libs/b")
+    );
+    assert!(disclosure.lsp_notice_suffix().contains("libs/b"));
+    Ok(())
+}
+
+#[test]
 fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
     let coverage = UnavailableAdapterCoverage::from_preview_advisories(&[
         PreviewLanguageAdvisory {
             language: "python".to_string(),
             file_count: 1,
             sample_paths: vec!["zpy/pricing.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -2609,6 +2634,7 @@ fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
             language: "typescript".to_string(),
             file_count: 1,
             sample_paths: vec!["web/discount.ts".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -2621,6 +2647,7 @@ fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
             language: "python".to_string(),
             file_count: 4,
             sample_paths: vec!["a.py".to_string(), "b.py".to_string(), "c.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),

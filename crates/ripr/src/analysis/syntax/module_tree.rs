@@ -107,6 +107,12 @@ pub(crate) enum RustModuleTreeEdge {
     /// Top-level `#[path = "..."] mod name;`, relative to the declaring
     /// file's directory.
     Path(PathBuf),
+    /// Item-level `#[path = "..."] mod name;` inside one or more inline
+    /// modules. rustc resolves the literal below the directory those
+    /// modules own: the declaring file's module directory, then each inline
+    /// module name (#19984). Unlike `BlockPath`, the loaded file's tests
+    /// are ordinary module tests libtest runs.
+    InlinePath { inline: Vec<String>, path: PathBuf },
     /// `#[path = "..."] mod name;` outside the item tree (function body,
     /// `const` block, …). The file compiles but libtest never runs tests in
     /// the loaded module. `inline` names the inline modules that enclose the
@@ -283,9 +289,21 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                 scan.edges
                     .push(RustModuleTreeEdge::Path(PathBuf::from(path)));
             }
-            ModulePathTarget::Literal(_) => {
-                scan.complete = false;
-                scan.items_complete = false;
+            ModulePathTarget::Literal(path) => {
+                // An item-level `#[path]` inside inline modules names a
+                // file below the directory those modules own (#19984). A
+                // backslash separates components only on Windows, so which
+                // file it names depends on the build host: the scan can no
+                // longer prove a file unreached then, as above.
+                if path.contains('\\') {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                } else {
+                    scan.edges.push(RustModuleTreeEdge::InlinePath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
+                }
             }
             ModulePathTarget::Unknown => {
                 scan.complete = false;

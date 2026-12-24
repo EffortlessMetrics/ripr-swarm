@@ -1,6 +1,6 @@
 use super::admission::PythonAdmissionContext;
 use super::module_constants::{
-    module_literal_constants, module_object_bindings, with_module_rebinding,
+    module_constants_with_arithmetic, module_object_bindings, with_module_rebinding,
 };
 use super::owners_tests::{
     TestImportContext, collect_exported_mixin_tests, collect_imports_from_statements,
@@ -788,7 +788,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_range,
     );
 
-    let module_constants = module_literal_constants(source, &module.body);
+    let module_constants = module_constants_with_arithmetic(source, &module.body);
     collect_owners_from_statements(
         file,
         source,
@@ -915,6 +915,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_import_context,
         &mut snapshot.tests,
     );
+    super::owners_tests::apply_replaced_checks(source, &module.body, &mut snapshot.tests);
     // A sibling module's class may inherit this module's mixins (#17852).
     // Their tests take every module-level pass below with this module's own
     // tests, then move to `exported_mixin_tests` at the end.

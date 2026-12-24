@@ -79,6 +79,12 @@ pub(crate) struct TypeScriptOwner {
     /// set on a top-level declaration whose export name the module binds to
     /// another value (#17992, `module.exports = { price: flat }`).
     pub(crate) commonjs_whole_function: bool,
+    /// Public export names the module binds to another value. A test that
+    /// imports one of these names does not reach the same-named declaration
+    /// unless blocked only by [`commonjs_whole_function`] would also cut
+    /// barrel and wrapper paths for an aliased local (#19408).
+    #[serde(default)]
+    pub(crate) rebound_export_slots: Vec<String>,
     /// `true` for a `ModuleFunction` owner whose declarator initializer is a
     /// call with a function-valued argument (`export const X =
     /// factory("X", (inst, def) => { ... })`). The callback body runs when the
@@ -889,6 +895,7 @@ impl PersistedPartialExtraction {
             "test.for registration",
             "test/it call in loop/callback/nested body",
             "runner registration kind mismatch",
+            "test runner passed to a callback",
         ]
         .into_iter()
         .find(|known| *known == gap.shape)?;
