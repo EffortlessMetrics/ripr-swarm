@@ -3554,6 +3554,10 @@ pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
+mod literal_range_input;
+pub(in crate::analysis) use literal_range_input::{
+    literal_range_call_may_pin, literal_range_operands_vary,
+};
 mod module_const_inline;
 mod owner_fold;
 mod transformed_call;
