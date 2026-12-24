@@ -197,6 +197,22 @@ fn a_name_the_file_does_not_settle_keeps_its_verdict() -> Result<(), String> {
                 "\npub const A: u32 = 2;\npub mod other {{\n    pub const B: u32 = 3;\n}}\n{}",
                 test_module("    use super::*;\n    use super::other::B as A;\n", &twice)
             ),
+            // A raw identifier declares the same name.
+            format!(
+                "\npub const A: u32 = 2;\n{}",
+                test_module(GLOB, &format!("    const r#A: u32 = 3;\n{twice}"))
+            ),
+            // So does a spelling that normalizes to it (KELVIN SIGN is `K`).
+            format!(
+                "\npub const K: u32 = 2;\n{}",
+                test_module(
+                    GLOB,
+                    &format!(
+                        "    const \u{212A}: u32 = 3;\n{}",
+                        test_fn("assert_eq!(price(K, K), 7);")
+                    )
+                )
+            ),
             // One of two declarations is compiled out.
             test_module(
                 GLOB,

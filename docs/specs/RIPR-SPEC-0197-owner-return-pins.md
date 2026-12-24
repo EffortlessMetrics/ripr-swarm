@@ -5544,8 +5544,12 @@ unmet condition keeps today's reading:
    scope is a direct `mod` of the file whose own items include
    `use super::*;` and no macro call; no `use` in the file spells the name;
    the test `fn` holds no item of its own and invokes only standard assertion
-   and formatting macros; and the file defines no `macro_rules!` macro. Any
-   other const argument leaves the fold unread (#20188).
+   and formatting macros, with no `const`, `static` or `use` token in its
+   text; no macro call sits outside a `fn` body in that `mod`; and the file
+   defines no `macro_rules!` macro and its code is ASCII with no raw
+   identifier. Any other const argument leaves the fold unread (#20188). The
+   literal is the const's value in the analyzed tree, also when the diff
+   retunes the const.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter

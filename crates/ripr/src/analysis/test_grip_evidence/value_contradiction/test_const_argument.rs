@@ -18,11 +18,18 @@
 //!   direct item of the file when that scope is a `mod` whose own items
 //!   include `use super::*;` and no macro call;
 //! - no `use` in the file spells the name, the test `fn` holds no item of
-//!   its own (a `use` or `const` in a block is found before the file's), and
-//!   every macro it invokes is one of the standard assertion or formatting
-//!   macros;
+//!   its own (a `use` or `const` in a block is found before the file's), not
+//!   even as the tokens `const`, `static` or `use` inside a macro argument,
+//!   and every macro it invokes is one of the standard assertion or
+//!   formatting macros;
 //! - the file defines no `macro_rules!` macro, which could put an item of
-//!   the name in any scope without spelling a declaration.
+//!   the name in any scope without spelling a declaration, and its code is
+//!   ASCII with no raw identifier, so no other spelling declares the name.
+//!
+//! The literal is the const's value in the analyzed tree. A diff that also
+//! retunes the const does not change the question asked of the owner's
+//! change: with the const as it now is, would the test notice the owner's
+//! old line.
 
 use crate::analysis::RustIndex;
 use crate::analysis::extract::mask_comments_and_strings;
@@ -107,7 +114,9 @@ impl TestScope {
         let entry = index.files().get(test.file.as_path())?;
         let source: &str = &entry.data().source;
         let masked = mask_comments_and_strings(source);
-        if has_word(&masked, "macro_rules") {
+        // A raw identifier (`r#A`) or one that only normalizes to the name
+        // (`\u{212A}` is `K`) declares the name without spelling it.
+        if has_word(&masked, "macro_rules") || masked.contains("r#") || !masked.is_ascii() {
             return None;
         }
         let file = parse_clean_source_file_memoized(source)?.tree();
@@ -134,6 +143,15 @@ impl TestScope {
         if found.next().is_some() {
             return None;
         }
+        // An item written inside a macro argument is tokens, not a node.
+        let range = function.syntax().text_range();
+        let written = masked.get(usize::from(range.start())..usize::from(range.end()))?;
+        if ["const", "static", "use"]
+            .iter()
+            .any(|keyword| has_word(written, keyword))
+        {
+            return None;
+        }
         for node in function.syntax().descendants().skip(1) {
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
                 let path = call.path()?.syntax().text().to_string();
@@ -154,7 +172,15 @@ impl TestScope {
                 return None;
             }
             let mut glob = false;
-            let mut macros = false;
+            // A macro call outside every `fn` body can expand to an item of
+            // the module, also from inside an `extern` block.
+            let mut macros = items.syntax().descendants().any(|node| {
+                ast::MacroCall::can_cast(node.kind())
+                    && !node
+                        .ancestors()
+                        .take_while(|above| above != items.syntax())
+                        .any(|above| ast::Fn::can_cast(above.kind()))
+            });
             for item in items.items() {
                 match item {
                     ast::Item::Use(import) => {
