@@ -103,6 +103,32 @@ pub(super) fn old_source(
         .and_then(|facts| crate::analysis::diff::reconstruct_old_source(&facts.source, changed))
 }
 
+/// Rust index of the reconstructed old file (#17432 and removed-side bound
+/// reading). Built whenever removed lines and old source are both available.
+pub(super) fn reconstructed_old_index(
+    root: &Path,
+    registrations: &[crate::config::TestHarnessRegistration],
+    old_source: Option<&str>,
+    changed: &crate::analysis::diff::ChangedFile,
+) -> Option<RustIndex> {
+    if changed.removed_lines.is_empty() {
+        return None;
+    }
+    let source = old_source?;
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(&changed.path, source)
+        .ok()?;
+    let mut old_index = RustIndex::default();
+    old_index.insert_file(changed.path.clone(), facts, true);
+    crate::analysis::facts::normalize_reconstructed_source_roles(
+        &mut old_index,
+        root,
+        registrations,
+    )
+    .ok()?;
+    Some(old_index)
+}
+
 pub(super) fn removed_type_bounds(
     root: &Path,
     registrations: &[crate::config::TestHarnessRegistration],

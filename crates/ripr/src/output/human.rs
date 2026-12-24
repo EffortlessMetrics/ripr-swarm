@@ -1763,7 +1763,12 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
             if snippet_count == 1 {
                 out.push_str(&enable_snippet_block(output, config));
             }
-            if let Some(hint) = nested_python_root_hint(advisory, &output.root) {
+            if let Some(hint) = crate::output::nested_python_preview::disclosure_from_advisory(
+                advisory,
+                &output.root,
+            )
+            .and_then(|disclosure| disclosure.human_hint())
+            {
                 out.push_str(&hint);
             }
             if advisory.language == "typescript" && advisory.javascript_file_count > 0 {
@@ -1888,65 +1893,6 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
             "\nTo enable, set the `enabled` field of `languages` in {target}:\n\n{enabled_line}\n"
         ),
     }
-}
-
-/// The `--root` hint for a not-enabled Python advisory at a monorepo root
-/// (#13618), from the typed `nested_packages` the pipeline computed. Picks the
-/// package that contains a changed sample path; otherwise lists the packages
-/// without choosing. The suggested path is the analysis root joined with the
-/// package, so it is correct from any working directory.
-///
-/// A `--root <package>` run reads only that package's tests, so the hint says
-/// so (#17537). When the changed files span several packages, no single
-/// `--root` covers them; the hint names each one and points back at enabling
-/// Python at this root instead of picking the first.
-fn nested_python_root_hint(
-    advisory: &crate::analysis::PreviewLanguageAdvisory,
-    root: &Path,
-) -> Option<String> {
-    if advisory.nested_packages.is_empty() {
-        return None;
-    }
-    let containing: Vec<&String> = advisory
-        .nested_packages
-        .iter()
-        .filter(|package| {
-            advisory
-                .sample_paths
-                .iter()
-                .any(|path| path.starts_with(&format!("{package}/")))
-        })
-        .collect();
-    let quoted = |packages: &mut dyn Iterator<Item = &String>| {
-        packages
-            .map(|package| format!("`{package}`"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let names = quoted(&mut advisory.nested_packages.iter());
-    Some(match containing.as_slice() {
-        [] => format!(
-            "\nPython packages found below this root: {names}. Pick the one with your changes and pass it as `ripr check --root <package>`.\n"
-        ),
-        [package] => {
-            // Bind the root to an absolute path with the shared helper so the
-            // command is cwd-independent, and shell-quote it so a hostile
-            // directory name cannot execute when pasted.
-            let target = crate::agent::loop_commands::bound_root_path(&root.join(package));
-            let target = crate::agent::loop_commands::shell_arg(
-                &crate::agent::loop_commands::root_path_display(&target),
-            );
-            format!(
-                "\nPython packages found below this root: {names}. Or analyze the package with the changed files directly: `ripr check --root {target}`; tests in the other packages are then not read.\n"
-            )
-        }
-        several => {
-            let changed = quoted(&mut several.iter().copied());
-            format!(
-                "\nPython packages found below this root: {names}. Your changes are in {changed}; a `--root <package>` run reads one package and none of the others' tests, so enable Python at this root to analyze them together.\n"
-            )
-        }
-    })
 }
 
 /// Copy-paste `[languages] enabled` line for a not-enabled preview advisory.
