@@ -366,27 +366,39 @@ a package, local `precommit` replaces `clippy -p ripr --all-targets` with:
 2. `clippy -p ripr --lib --profile test --message-format=json` once per area
    group, each pass skipping the other groups' areas through Clippy's own
    `--cfg` arguments. The gated areas are split into four groups of similar
-   source size. Every gated file is linted in exactly one pass and every
-   other file in all of them. `ripr_lib_tests` stays unset, so no lint is
-   switched off.
+   source size. A gated file and the modules below it are linted in exactly
+   one pass and every other file in all of them. `ripr_lib_tests` stays
+   unset, so no lint is switched off.
 
 All calls keep `-D warnings`. A pass does not hold the other groups' tests,
 so `dead_code`, `unused_imports` and `unused_macros` can fire there for an
-item only those tests use. A finding of one of these three lints fails the
-run only when every pass that compiled the finding's file reports the same
-lint on an overlapping source range. The whole unit uses an item exactly when
-some pass uses it, so that is when the whole unit reports the finding; an
-unused item is never dropped. Which files a pass compiled is read from the
-unit's dependency file, written after a mark file made when the pass started.
+item only those tests use. The whole unit uses an item exactly when some pass
+uses it. A finding of one of these three lints is therefore set aside only
+when another pass shows the flagged place in use: that pass compiled the
+file, reports nothing of the same lint on that place, and does not flag the
+place's owner. rustc reports an unused type once and stays silent about its
+fields, variants and methods, so a pass that flags the struct or enum a
+finding's diagnostic marks, or an item an `impl` header beside the finding
+names, shows nothing about the member and the finding stays. Each flagged
+place of a diagnostic is judged on its own, and the part of its range that no
+pass shows in use fails the run; an unused item is never dropped. Which files
+a pass compiled is read from the unit's dependency file, written after a mark
+file made when the pass started.
 
-Everything else fails the run: any other error of any pass, a pass that
-failed without a readable error diagnostic (a stopped process, truncated
-output), a usage finding without a primary range or in a file its own pass
-did not compile, and a failed pass whose dependency file cannot be identified.
-The failure names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
+Everything else fails the run: any other error of any pass; a failed pass
+that is not shown to have finished, which needs Cargo's closing
+`could not compile ... due to N previous errors` line with N equal to the
+error diagnostics read (a compiler stopped from outside may already have
+printed some findings); truncated or unparseable output; a usage finding
+without a primary range or in a file its own pass did not compile; and, when
+any usage finding exists, any pass, passing ones included, whose dependency
+file cannot be identified. The failure shows the findings that were read and
+names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
 
 Staging is not used, and the single `--all-targets` call runs as before,
-when `cargo metadata` cannot be read, when the `ripr` package has a target
+when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` is set, when
+`RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`
+package has a target
 the two calls of step 1 do not match exactly (a bench, an example built as a
 test, a binary or library without unit tests, no integration test, a target
 of two kinds), when fewer than two groups exist, for a plan that widens to
@@ -554,7 +566,10 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    `--all-targets` for `ripr`. A helper only one group's tests use is
    reported by three passes and not by the fourth, and the run passes. An
    unused import in a gated test file is reported by its one pass, and the
-   run fails with that finding. With `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`, or on
+   run fails with that finding. A field that the one pass building its
+   struct never reads is reported there while the other passes report the
+   struct, and the run fails with the field's finding. A pass whose compiler
+   is stopped after printing a finding fails the run. With `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`, or on
    a 32 GB host, the single `--all-targets` call runs.
 
 Source resolution precedes combined preparation: only the native remainder may

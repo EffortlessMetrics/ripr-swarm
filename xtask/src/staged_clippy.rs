@@ -12,16 +12,19 @@
 //!
 //! 1. every `ripr` target except the lib-test unit, in two Cargo calls;
 //! 2. the lib-test unit once per area group, each pass skipping the other
-//!    groups' areas. Every gated test file is linted in exactly one pass and
-//!    every other file in all of them.
+//!    groups' areas. A gated test file and the modules below it are linted
+//!    in exactly one pass and every other file in all of them.
 //!
 //! A pass does not see the other groups' tests, so `dead_code`,
 //! `unused_imports` and `unused_macros` can fire there for an item only those
-//! tests use. Such a finding counts only when every pass that compiled its
-//! file reports it too. That is exactly when the whole unit reports it: what
-//! the whole unit uses is the union of what the passes use. A truly unused
-//! item is therefore never dropped. Any other failure of any pass fails the
-//! run, as does anything this module cannot read with certainty.
+//! tests use. What the whole unit uses is the union of what the passes use,
+//! so such a finding is set aside only when another pass that compiled the
+//! file shows the place in use: it stays silent about it and does not flag
+//! the item that owns it (rustc reports an unused type once and says nothing
+//! about its fields, variants and methods). A truly unused item is therefore
+//! never dropped; a finding this rule cannot settle fails the run. Any other
+//! failure of any pass fails the run, as does anything this module cannot
+//! read with certainty, including a pass whose compiler was stopped early.
 //!
 //! Not covered: a lint that needs test files of two groups in one unit to
 //! fire at all. Hosted qualification lints the whole unit and still owns it.
@@ -37,7 +40,7 @@ use serde_json::Value;
 /// 10.6 GB each, two groups 10.6 and 12.3 GB, the whole unit 13.0 GB.
 pub(crate) const LIB_TEST_GROUPS: usize = 4;
 
-/// Set (to anything) to lint the lib-test unit whole on a low-memory host.
+/// Set (to anything but `0`) to lint the lib-test unit whole on a low-memory host.
 pub(crate) const WHOLE_UNIT_VARIABLE: &str = "RIPR_PRECOMMIT_WHOLE_CLIPPY";
 
 const SOURCE_ROOT: &str = "crates/ripr/src";
@@ -208,10 +211,19 @@ struct Range {
     end: u64,
 }
 
+/// One flagged place of a usage-lint diagnostic. rustc can report several
+/// places in one diagnostic (`methods `a` and `b` are never used`), and the
+/// passes can group them differently, so each place is judged on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct UsageFinding {
     lint: String,
-    ranges: Vec<Range>,
+    range: Range,
+    /// The flagged source text, for example an item's name.
+    name: String,
+    /// The diagnostic's other marked places with their source text: the
+    /// struct of a flagged field, the enum of a variant, the `impl` header of
+    /// a method. They name the item whose own finding would hide this one.
+    context: Vec<(Range, String)>,
     rendered: String,
 }
 
@@ -223,11 +235,73 @@ pub(crate) struct PassFindings {
     hard: Vec<String>,
 }
 
+impl PassFindings {
+    /// Whether the pass has a finding that is judged across passes.
+    pub(crate) fn has_usage_findings(&self) -> bool {
+        !self.usage.is_empty()
+    }
+}
+
+fn span_range(span: &Value) -> Option<Range> {
+    Some(Range {
+        file: span["file_name"].as_str()?.replace('\\', "/"),
+        start: span["byte_start"].as_u64()?,
+        end: span["byte_end"].as_u64()?,
+    })
+}
+
+/// The source text a span marks, its lines joined by a space.
+fn span_text(span: &Value) -> String {
+    span["text"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|line| {
+            let text = line["text"].as_str()?;
+            let start = usize::try_from(line["highlight_start"].as_u64()?).ok()?;
+            let end = usize::try_from(line["highlight_end"].as_u64()?).ok()?;
+            Some(
+                text.chars()
+                    .skip(start.saturating_sub(1))
+                    .take(end.saturating_sub(start))
+                    .collect::<String>(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// How many errors Cargo says stopped the lib-test unit, from its closing
+/// `could not compile ... due to N previous errors` line. `None` when no such
+/// line exists, which is what a compiler stopped from outside leaves behind.
+fn reported_error_count(output: &str) -> Option<usize> {
+    let mut total = None;
+    for line in output.lines() {
+        let Some((_, rest)) = line.split_once("could not compile `ripr` (lib test) due to ") else {
+            continue;
+        };
+        let count = rest
+            .split_whitespace()
+            .next()
+            .and_then(|word| word.parse::<usize>().ok())
+            // Older Cargo wrote `due to previous error` for a single error.
+            .unwrap_or(1);
+        total = Some(total.unwrap_or(0) + count);
+    }
+    total
+}
+
 /// Read a failed pass's output. `Err` when it cannot be read with certainty:
-/// no error diagnostic at all, a malformed line, or truncated output.
+/// a malformed line, truncated output, a compiler that was stopped rather than
+/// finishing, or a diagnostic count that differs from the one Cargo reports.
+/// A stopped compiler may already have printed some findings, so the ones it
+/// printed are never taken for the whole list.
 pub(crate) fn pass_findings(output: &str) -> Result<PassFindings, String> {
     if output.contains("output truncated") {
         return Err("the pass's output was truncated".to_string());
+    }
+    if output.contains("process didn't exit successfully") || output.contains("(signal:") {
+        return Err("the pass's compiler was stopped before it finished".to_string());
     }
     let mut findings = PassFindings::default();
     let mut errors = 0_usize;
@@ -263,34 +337,40 @@ pub(crate) fn pass_findings(output: &str) -> Result<PassFindings, String> {
             .unwrap_or(text)
             .trim_end()
             .to_string();
-        let ranges = message["spans"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let spans = message["spans"].as_array().map_or(&[][..], Vec::as_slice);
+        let places = spans
+            .iter()
             .filter(|span| span["is_primary"] == true)
-            .filter_map(|span| {
-                Some(Range {
-                    file: span["file_name"].as_str()?.replace('\\', "/"),
-                    start: span["byte_start"].as_u64()?,
-                    end: span["byte_end"].as_u64()?,
-                })
-            })
+            .map(|span| span_range(span).map(|range| (range, span_text(span))))
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        let context = spans
+            .iter()
+            .filter(|span| span["is_primary"] != true)
+            .filter_map(|span| span_range(span).map(|range| (range, span_text(span))))
             .collect::<Vec<_>>();
         match lint {
-            Some(lint) if USAGE_LINTS.contains(&lint) && !ranges.is_empty() => {
-                findings.usage.push(UsageFinding {
-                    lint: lint.to_string(),
-                    ranges,
-                    rendered,
-                });
+            Some(lint) if USAGE_LINTS.contains(&lint) && !places.is_empty() => {
+                for (range, name) in places {
+                    findings.usage.push(UsageFinding {
+                        lint: lint.to_string(),
+                        range,
+                        name,
+                        context: context.clone(),
+                        rendered: rendered.clone(),
+                    });
+                }
             }
             _ => findings.hard.push(rendered),
         }
     }
-    if errors == 0 {
-        return Err("the pass failed without an error diagnostic".to_string());
+    match reported_error_count(output) {
+        Some(reported) if reported == errors && errors > 0 => Ok(findings),
+        Some(reported) => Err(format!(
+            "the pass printed {errors} error diagnostic(s) but Cargo reports {reported}"
+        )),
+        None => Err("the pass did not report that its compiler finished".to_string()),
     }
-    Ok(findings)
 }
 
 /// One finished lib-test pass.
@@ -307,8 +387,38 @@ fn overlaps(left: &Range, right: &Range) -> bool {
     left.file == right.file && left.start < right.end && right.start < left.end
 }
 
+fn has_word(text: &str, word: &str) -> bool {
+    !word.is_empty()
+        && text
+            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .any(|token| token == word)
+}
+
+/// Whether `outer`, a `dead_code` finding of another pass, may be the reason
+/// that pass says nothing about `finding`. rustc reports an unused struct,
+/// enum, trait or implementing type once and stays silent about its fields,
+/// variants and methods. So silence about a member means "used" only when the
+/// pass does not flag the member's owner: the item `finding`'s diagnostic
+/// marks beside it, or one that an `impl` header beside it names.
+fn may_hide(outer: &UsageFinding, finding: &UsageFinding) -> bool {
+    outer.lint == "dead_code"
+        && finding.lint == "dead_code"
+        && finding
+            .context
+            .iter()
+            .any(|(range, text)| overlaps(&outer.range, range) || has_word(text, &outer.name))
+}
+
 /// The rendered findings that fail the staged lint; empty when it passes.
+///
+/// A usage-lint finding is one the whole unit reports when no pass shows the
+/// place in use. A pass shows that by compiling the file and staying silent
+/// about the place while not flagging its owner ([`may_hide`]). What remains
+/// of the flagged range after every such pass has had its say fails the run.
+/// When any pass's file list is unknown, nothing is reasoned about and every
+/// usage finding fails.
 pub(crate) fn failing_findings(passes: &[Pass]) -> Vec<String> {
+    let lists_known = passes.iter().all(|pass| pass.compiled.is_some());
     let mut failing = BTreeSet::new();
     for (index, pass) in passes.iter().enumerate() {
         let Some(findings) = &pass.findings else {
@@ -316,33 +426,47 @@ pub(crate) fn failing_findings(passes: &[Pass]) -> Vec<String> {
         };
         failing.extend(findings.hard.iter().cloned());
         for finding in &findings.usage {
-            let confirmed = finding.ranges.iter().any(|range| {
-                // A file this pass did not compile cannot carry its finding,
-                // and an unread file list decides nothing: keep the finding
-                // rather than reason about it.
-                let compiles = |pass: &Pass| {
-                    pass.compiled
-                        .as_ref()
-                        .is_none_or(|files| files.contains(&range.file))
-                };
+            let file = &finding.range.file;
+            let compiles = |pass: &Pass| {
                 pass.compiled
                     .as_ref()
-                    .is_none_or(|files| !files.contains(&range.file))
-                    || passes.iter().enumerate().all(|(other_index, other)| {
-                        other_index == index
-                            || !compiles(other)
-                            || other.findings.as_ref().is_some_and(|other| {
-                                other.usage.iter().any(|candidate| {
-                                    candidate.lint == finding.lint
-                                        && candidate
-                                            .ranges
-                                            .iter()
-                                            .any(|other_range| overlaps(range, other_range))
-                                })
+                    .is_some_and(|files| files.contains(file))
+            };
+            if !lists_known || !compiles(pass) {
+                failing.insert(finding.rendered.clone());
+                continue;
+            }
+            let mut remaining = vec![(finding.range.start, finding.range.end)];
+            for (other_index, other) in passes.iter().enumerate() {
+                if other_index == index || !compiles(other) {
+                    continue;
+                }
+                let others = other
+                    .findings
+                    .as_ref()
+                    .map_or(&[][..], |findings| findings.usage.as_slice());
+                if others.iter().any(|outer| may_hide(outer, finding)) {
+                    continue;
+                }
+                remaining = remaining
+                    .iter()
+                    .flat_map(|&(start, end)| {
+                        others
+                            .iter()
+                            .filter(|candidate| {
+                                candidate.lint == finding.lint && candidate.range.file == *file
                             })
+                            .map(move |candidate| {
+                                (
+                                    start.max(candidate.range.start),
+                                    end.min(candidate.range.end),
+                                )
+                            })
+                            .filter(|(start, end)| start < end)
                     })
-            });
-            if confirmed {
+                    .collect();
+            }
+            if !remaining.is_empty() {
                 failing.insert(finding.rendered.clone());
             }
         }
@@ -437,14 +561,21 @@ pub(crate) fn compiled_since(
     }
 }
 
+/// Whether this host lints the lib tests in passes: its memory is known and
+/// below the job cap's limit, and the opt-out variable is unset, empty or `0`.
+pub(crate) fn staging_wanted(memory_bytes: Option<u64>, opt_out: Option<&std::ffi::OsStr>) -> bool {
+    memory_bytes.is_some_and(|memory| memory < crate::cargo_job_cap::LOW_MEMORY_BYTES)
+        && opt_out.is_none_or(|value| value.is_empty() || value == "0")
+}
+
 /// The staged lint for this host, or `None` to lint `ripr` in one call: the
 /// host is not memory-constrained, the caller opted out, or something about
 /// the tree is not the shape staging was checked on. `None` is always sound.
 pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
-    let memory = crate::cargo_job_cap::host_memory_bytes()?;
-    if memory >= crate::cargo_job_cap::LOW_MEMORY_BYTES
-        || std::env::var_os(WHOLE_UNIT_VARIABLE).is_some()
-    {
+    if !staging_wanted(
+        crate::cargo_job_cap::host_memory_bytes(),
+        std::env::var_os(WHOLE_UNIT_VARIABLE).as_deref(),
+    ) {
         return None;
     }
     let decline = |reason: String| {
@@ -474,9 +605,17 @@ pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
         Ok(_) => return decline("cargo metadata failed".to_string()),
         Err(error) => return decline(error),
     };
-    let Some(target_dir) = metadata["target_directory"].as_str() else {
+    // Cargo keeps dependency files in its build directory, which is the
+    // target directory unless `build.build-dir` moves it.
+    let Some(target_dir) = metadata["build_directory"]
+        .as_str()
+        .or_else(|| metadata["target_directory"].as_str())
+    else {
         return decline("cargo metadata names no target directory".to_string());
     };
+    if std::env::var_os("CARGO_BUILD_TARGET").is_some_and(|value| !value.is_empty()) {
+        return decline("CARGO_BUILD_TARGET moves the dependency files".to_string());
+    }
     let targets = metadata["packages"]
         .as_array()
         .into_iter()

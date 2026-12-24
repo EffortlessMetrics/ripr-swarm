@@ -623,8 +623,8 @@ fn run_clippy(
 
 /// `clippy -p ripr --all-targets` in stages that fit a memory-constrained
 /// host: every other target first, then the lib-test unit once per area
-/// group (`staged_clippy`). A finding fails the run exactly when the whole
-/// unit would report it; an unreadable pass fails it too.
+/// group (`staged_clippy`). A finding the whole unit would report fails the
+/// run; so does a finding or a pass that cannot be judged.
 fn run_staged_ripr_clippy(
     root: &Path,
     report: &mut PrecommitReport,
@@ -639,6 +639,7 @@ fn run_staged_ripr_clippy(
     }
     let mut passes = Vec::new();
     let mut unreadable = Vec::new();
+    let mut unlisted = Vec::new();
     let mut last = None;
     for group in 0..plan.groups.len() {
         let args = crate::staged_clippy::lib_test_pass_args(root, plan, group);
@@ -683,10 +684,8 @@ fn run_staged_ripr_clippy(
                 );
             }
         };
-        if findings.is_some()
-            && let Err(reason) = &compiled
-        {
-            unreadable.push(format!(
+        if let Err(reason) = &compiled {
+            unlisted.push(format!(
                 "lib-test pass {} of {}: {reason}",
                 group + 1,
                 plan.groups.len()
@@ -700,14 +699,23 @@ fn run_staged_ripr_clippy(
     let Some((command, error)) = last else {
         return Ok(());
     };
-    let failing = if unreadable.is_empty() {
-        failing_findings(&passes)
-    } else {
-        unreadable
-            .into_iter()
-            .map(|reason| format!("staged Clippy could not judge its findings ({reason}); set {}=1 to lint the unit whole", crate::staged_clippy::WHOLE_UNIT_VARIABLE))
-            .collect()
-    };
+    // A pass's file list matters only when some finding is judged across
+    // passes; then one unknown list, of a passing pass too, settles nothing.
+    if passes.iter().any(|pass| {
+        pass.findings
+            .as_ref()
+            .is_some_and(|findings| findings.has_usage_findings())
+    }) {
+        unreadable.append(&mut unlisted);
+    }
+    // The findings that were read are shown beside what could not be judged.
+    let mut failing = failing_findings(&passes);
+    failing.extend(unreadable.into_iter().map(|reason| {
+        format!(
+            "staged Clippy could not judge its findings ({reason}); set {}=1 to lint the unit whole",
+            crate::staged_clippy::WHOLE_UNIT_VARIABLE
+        )
+    }));
     if failing.is_empty() {
         // Every finding was one a pass reports only because it leaves the
         // other groups' tests out; the whole unit does not report it.
@@ -2935,22 +2943,88 @@ mod tests {
             },
         })
         .to_string();
+        let finished =
+            format!("{dead}\nerror: could not compile `ripr` (lib test) due to 1 previous error");
+        let stopped = format!(
+            "{dead}\nerror: could not compile `ripr` (lib test)\n\nCaused by:\n  process didn't exit successfully: `clippy-driver` (signal: 9, SIGKILL: kill)"
+        );
+        let (finished, stopped) = (finished.as_str(), stopped.as_str());
         // (case, pass outputs: None passes, Some(text) fails with that
-        //  output, whether each pass leaves its dependency file, expect Ok)
-        let cases: [(&str, [Option<&str>; 2], bool, bool); 6] = [
-            ("clean", [None, None], true, true),
-            ("one pass only", [Some(dead.as_str()), None], true, true),
+        //  output, whether each pass leaves its dependency file, expect Ok,
+        //  whether the error shows the finding, whether it names the opt-out)
+        type Case<'a> = (&'a str, [Option<&'a str>; 2], [bool; 2], bool, bool, bool);
+        let cases: [Case<'_>; 9] = [
+            ("clean", [None, None], [true, true], true, false, false),
+            (
+                "one pass only",
+                [Some(finished), None],
+                [true, true],
+                true,
+                false,
+                false,
+            ),
             (
                 "every pass",
-                [Some(dead.as_str()), Some(dead.as_str())],
+                [Some(finished), Some(finished)],
+                [true, true],
+                false,
                 true,
                 false,
             ),
-            ("stopped pass", [Some("signal: 9"), None], true, false),
-            ("no file list", [Some(dead.as_str()), None], false, false),
-            ("clean without file lists", [None, None], false, true),
+            (
+                "stopped pass",
+                [Some("signal: 9"), None],
+                [true, true],
+                false,
+                false,
+                true,
+            ),
+            // A compiler stopped after printing a finding has not printed
+            // its whole list, so what it printed settles nothing.
+            (
+                "stopped after a finding",
+                [Some(stopped), None],
+                [true, true],
+                false,
+                false,
+                true,
+            ),
+            // Cargo's closing count is the evidence that the list is whole.
+            (
+                "no closing count",
+                [Some(dead.as_str()), None],
+                [true, true],
+                false,
+                false,
+                true,
+            ),
+            (
+                "no file list",
+                [Some(finished), None],
+                [false, false],
+                false,
+                true,
+                true,
+            ),
+            // The passing pass is the one that would show the item in use.
+            (
+                "passing pass without a file list",
+                [Some(finished), None],
+                [true, false],
+                false,
+                true,
+                true,
+            ),
+            (
+                "clean without file lists",
+                [None, None],
+                [false, false],
+                true,
+                false,
+                false,
+            ),
         ];
-        for (case, outputs, write_dep_info, expect_ok) in cases {
+        for (case, outputs, write_dep_info, expect_ok, shows_finding, shows_opt_out) in cases {
             let fixture = TestRepo::new()?;
             fixture.write(
                 "Cargo.toml",
@@ -2991,14 +3065,18 @@ mod tests {
                     else {
                         return run_status("git", &["--version".to_string()]);
                     };
-                    if write_dep_info {
-                        fs::write(deps.join("ripr-0000.d"), format!("out.rmeta: {SHARED}\n"))
-                            .map_err(|error| {
+                    let dep_info = deps.join("ripr-0000.d");
+                    if write_dep_info[pass] {
+                        fs::write(&dep_info, format!("out.rmeta: {SHARED}\n")).map_err(
+                            |error| {
                                 PrecommitError::new(
                                     PrecommitFailureKind::Infrastructure,
                                     error.to_string(),
                                 )
-                            })?;
+                            },
+                        )?;
+                    } else {
+                        let _ = fs::remove_file(&dep_info);
                     }
                     match outputs[pass] {
                         None => run_status("git", &["--version".to_string()]),
@@ -3039,7 +3117,7 @@ mod tests {
                 let names_finding = error.contains("function `helper` is never used");
                 let names_opt_out = error.contains(crate::staged_clippy::WHOLE_UNIT_VARIABLE);
                 require(
-                    names_finding == (case == "every pass") && names_opt_out != names_finding,
+                    names_finding == shows_finding && names_opt_out == shows_opt_out,
                     format!("{case}: error {error}"),
                 )?;
                 require(

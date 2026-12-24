@@ -186,9 +186,10 @@ one `clippy -p ripr --all-targets` call, whose lib-test unit reached 13.0 GB
 and was stopped in a 15 GB container (#14201). It lints every other target
 first, then the lib-test unit in four passes of about 10 to 10.6 GB that
 each hold a quarter of the gated test areas. Together the passes lint every
-file, and `dead_code`, `unused_imports` and `unused_macros` findings count
-only when every pass that compiled the file reports them, which is when the
-single-unit lint reports them. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
+file. A `dead_code`, `unused_imports` or `unused_macros` finding is set
+aside only when another pass that compiled the file shows the item in use;
+one the single-unit lint would report, or one that cannot be settled, fails
+the run. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
 the single call instead (it needs the swap file below).
 
 ### Lib unit tests on a small host
