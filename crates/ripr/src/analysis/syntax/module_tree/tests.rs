@@ -175,6 +175,22 @@ fn block_level_path_mod_records_its_enclosing_inline_modules() {
 }
 
 #[test]
+fn item_level_path_mod_inside_inline_modules_records_an_inline_path_edge() {
+    // rustc reads the literal below the directory the inline modules own
+    // (#19984), so the scan names it instead of staying incomplete.
+    let scan = rust_module_tree_scan("mod outer { #[path = \"x.rs\"] mod child; }\n");
+    assert_eq!(
+        scan.edges,
+        vec![RustModuleTreeEdge::InlinePath {
+            inline: vec!["outer".to_string()],
+            path: PathBuf::from("x.rs"),
+        }],
+    );
+    assert!(scan.complete);
+    assert!(scan.items_complete);
+}
+
+#[test]
 fn block_level_path_mod_below_a_moved_inline_module_declares_no_edge() {
     // `#[path]` on the inline module moves the directory the literal is
     // read from, which this scan does not place.
@@ -193,7 +209,6 @@ fn scan_is_incomplete_for_edges_it_cannot_resolve() {
         "#[cfg_attr(unix, path = \"unix.rs\")]\nmod platform;\n",
         "#[cfg_attr(unix, r#path = \"unix.rs\")]\nmod platform_raw;\n",
         "#[path = \"inline\"]\nmod inline { mod child; }\n",
-        "mod outer { #[path = \"x.rs\"] mod child; }\n",
         "fn f() { mod hidden; }\n",
         "cfg_if::cfg_if! { if #[cfg(unix)] { mod unix; } }\n",
         "macro_rules! declare { ($name:ident) => { mod $name; }; }\n",

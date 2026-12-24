@@ -19,6 +19,8 @@
 
 use super::*;
 
+mod omitted_assertion;
+
 /// A named TypeScript limitation derived from a real detected TypeScript construct.
 ///
 /// Each limitation carries the taxonomy `name` (the `typescript_limitation: <name>`
@@ -755,7 +757,7 @@ impl TsAliasGapDisclosure {
 /// Collect `typescript_spy_fabricated_observer` limitations from tests that
 /// spy on the owner and fabricate its return value (#4103 shape 4).
 ///
-/// Real producer: `related_tests::test_spies_owner_with_fabrication_for_owner` detects
+/// Real producer: `related_tests::test_fabricates_owner_spy` detects
 /// `vi.spyOn(module, 'ownerName')` / `jest.spyOn(...)` combined with a
 /// `.mockReturnValue(...)`/`.mockImplementation(...)` family call in the same
 /// test body. Assertions on the spied name observe the fabricated value, not
@@ -768,14 +770,14 @@ impl TsAliasGapDisclosure {
 pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
     owner: &TypeScriptOwner,
     candidates: &[&TypeScriptTest],
+    reexport_index: &ReExportIndex,
 ) -> Vec<TypeScriptNamedLimitation> {
     let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
     // #10028: spy fabrication names the owner in the test body (the
     // fabricated-call string literal or a default-import binding), so the
     // indexed candidates are a sound superset of potential producers.
     for &test in candidates {
-        if test_spies_owner_with_fabrication_for_owner(test, &owner.name, owner.exported_as_default)
-        {
+        if test_fabricates_owner_spy(test, owner, reexport_index) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -793,8 +795,11 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         if !matches!(
             owner.owner_kind,
             OwnerKind::Method | OwnerKind::ClassMethod | OwnerKind::ModuleFunction
-        ) && super::function_replacement::owner_function_replaced_in_file(test, owner)
-        {
+        ) && super::function_replacement::owner_function_replaced_in_file(
+            test,
+            owner,
+            reexport_index,
+        ) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -906,6 +911,7 @@ pub(crate) fn named_limitations_for_oracle_candidates(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     probe_family: &ProbeFamily,
+    argument_witnesses: &[bool],
 ) -> Vec<TypeScriptNamedLimitation> {
     // Only consider oracle-eligible candidates (direct call, imported call, etc.)
     // Heuristic-only (name/proximity) links are not oracle-eligible and cannot
@@ -920,7 +926,11 @@ pub(crate) fn named_limitations_for_oracle_candidates(
 
     let mut saw_conditional_registration = false;
 
-    for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
+    for (index, candidate) in candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.relation.uses_oracle())
+    {
         // #10438: a registration under an unevaluated `if` reaches the owner
         // but earns no credit; its emptied assertion list is not a helper-
         // gated or unresolved oracle, so name the real cause instead.
@@ -938,7 +948,14 @@ pub(crate) fn named_limitations_for_oracle_candidates(
             }
             continue;
         }
-        if !saw_oracle_helper_gated
+        if candidate.test.assertions.is_empty()
+            && let Some(gap) = omitted_assertion::limitation(owner, candidate.test)
+        {
+            saw_custom_matcher |= gap.name == "typescript_custom_matcher_unresolved";
+            if !limitations.iter().any(|existing| existing.name == gap.name) {
+                limitations.push(gap);
+            }
+        } else if !saw_oracle_helper_gated
             && candidate.test.assertions.is_empty()
             && let Some((helper_name, helper_line)) =
                 oracle_helper_gated_call(owner, candidate.test)
@@ -1038,6 +1055,7 @@ pub(crate) fn named_limitations_for_oracle_candidates(
             // condition scopes the dynamic-assertion limitation only; the
             // table-case limitation below keeps its original rule.
             if assertion.has_dynamic_matcher_arg
+                && argument_witnesses.get(index) != Some(&true)
                 && assertion.expected_object_const.is_none()
                 && !saw_dynamic_assertion
             {

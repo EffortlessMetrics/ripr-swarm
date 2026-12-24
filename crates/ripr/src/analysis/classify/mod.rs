@@ -160,7 +160,7 @@ pub(in crate::analysis) use decision::{
     recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
 };
 pub(in crate::analysis) use diff_touched::DiffTouchedTests;
-pub(in crate::analysis) use effect_carrier::EffectStateCarrier;
+pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
 pub(in crate::analysis) use element_field_pin::{
     drop_is_plain, drop_is_plain_in_closed_sources, observes_returned_element_field,
     returned_array_construction_plain, workspace_has_visible_non_plain_drop,
@@ -174,8 +174,8 @@ pub(in crate::analysis) use field_reach::{
 };
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
-    predicate_line_arms_all_agree, propagation_evidence_with_witness, returns_bare_name_tail,
-    same_line_arm_result_in,
+    predicate_line_arms_all_agree, propagation_evidence_with_witness,
+    returned_tuple_holding_predicate, returns_bare_name_tail, same_line_arm_result_in,
 };
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
@@ -218,6 +218,7 @@ pub(in crate::analysis) use indirect_owner::{
 };
 pub(in crate::analysis) use infection::{
     OwnerFileSource, OwnerInputs, exercised_bool_chain_return_sink, infection_evidence_for_owner,
+    is_operator_edit_agreeing_at_equality,
 };
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
@@ -233,6 +234,7 @@ pub(in crate::analysis) use owner_baseline::{
 };
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
+pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
@@ -249,8 +251,10 @@ pub(in crate::analysis) use owner_pin::{
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
-    OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument, owner_field_value_flow,
-    owner_record_read_masked_anywhere, same_file_super_glob, use_may_rebind_owner,
+    OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument,
+    helper_tuple_projection_masks_kept_component, owner_field_value_flow,
+    owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
+    same_file_super_glob, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,

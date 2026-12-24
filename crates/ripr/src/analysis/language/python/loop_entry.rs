@@ -651,7 +651,7 @@ fn single_comparison_operator(condition: &str) -> Option<(&str, usize)> {
             None => {
                 let operator = ["==", "!=", "<=", ">="]
                     .iter()
-                    .find(|op| condition[index..].starts_with(**op))
+                    .find(|op| bytes[index..].starts_with(op.as_bytes()))
                     .map_or_else(
                         || match byte {
                             b'<' => Some("<"),

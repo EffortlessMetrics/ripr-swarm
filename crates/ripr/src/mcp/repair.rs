@@ -27,6 +27,7 @@ use crate::app::repair_attempt::{
     repair_attempt_state_label,
 };
 use crate::app::{FindingNavigation, GapRepairRoute};
+use crate::domain::ReceiptId;
 use crate::output::agent_receipt::AgentReceiptReading;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state_from_receipt_value;
 use serde_json::{Value, json};
@@ -38,12 +39,53 @@ use std::sync::Arc;
 #[path = "repair_freshness_tests.rs"]
 mod freshness_tests;
 
+#[cfg(test)]
+pub(super) fn receipt_id_for_test_wire(wire: impl AsRef<str>) -> Result<ReceiptId, String> {
+    ReceiptId::parse(wire.as_ref()).map_err(|error| error.to_string())
+}
+
 pub(crate) const REPAIR_PACKET_SCHEMA_VERSION: &str = "ripr-mcp-repair-packet-v1";
 pub(crate) const REPAIR_ATTEMPT_SCHEMA_VERSION: &str = "ripr-mcp-repair-attempt-v1";
 pub(crate) const RECEIPT_STATUS_SCHEMA_VERSION: &str = "ripr-mcp-receipt-status-v1";
 
 pub(crate) const REPAIR_ATTEMPT_TEMPLATE: &str = "ripr://repair-attempt/{attempt_id}";
 pub(crate) const RECEIPT_TEMPLATE: &str = "ripr://receipt/{receipt_id}";
+
+/// Durable repair read target: attempt document vs receipt status (#4808).
+pub(crate) enum RepairDurableReadId<'a> {
+    Attempt(&'a str),
+    Receipt(&'a ReceiptId),
+}
+
+/// Owned durable read handle for blocking workers (#4808).
+#[derive(Clone)]
+pub(crate) enum OwnedRepairDurableRead {
+    Attempt(String),
+    Receipt(ReceiptId),
+}
+
+impl OwnedRepairDurableRead {
+    pub(crate) fn from_read_id(target: RepairDurableReadId<'_>) -> Self {
+        match target {
+            RepairDurableReadId::Attempt(id) => Self::Attempt(id.to_string()),
+            RepairDurableReadId::Receipt(id) => Self::Receipt(id.clone()),
+        }
+    }
+
+    pub(crate) fn as_read_id(&self) -> RepairDurableReadId<'_> {
+        match self {
+            Self::Attempt(id) => RepairDurableReadId::Attempt(id.as_str()),
+            Self::Receipt(id) => RepairDurableReadId::Receipt(id),
+        }
+    }
+
+    pub(crate) fn storage_key(&self) -> &str {
+        match self {
+            Self::Attempt(id) => id.as_str(),
+            Self::Receipt(id) => id.as_str(),
+        }
+    }
+}
 
 /// Typed failure codes this slice adds to the shared wire vocabulary. The
 /// reserved codes from slice B stay owned by their states; unknown attempt
@@ -96,7 +138,7 @@ pub(crate) fn repair_attempt_resource_id(uri: &str) -> Option<&str> {
 /// Extract the receipt id from a `ripr://receipt/{receipt_id}` URI. Receipt
 /// ids are attempt-bound: one retained receipt per durable attempt identity.
 /// One trailing slash is normalized away (#9895, `trim_one_trailing_slash`).
-pub(crate) fn receipt_resource_id(uri: &str) -> Option<&str> {
+pub(crate) fn receipt_resource_wire(uri: &str) -> Option<&str> {
     uri.strip_prefix("ripr://receipt/")
         .map(super::gaps::trim_one_trailing_slash)
         .filter(|id| !id.is_empty() && !id.contains('/'))
@@ -461,7 +503,7 @@ fn durable_attempt_document(
     document
 }
 
-fn unknown_attempt(attempt_id: &str, root_present: bool) -> AttemptFailure {
+pub(crate) fn unknown_attempt_identity(attempt_id: &str, root_present: bool) -> AttemptFailure {
     let (detail, recovery) = if root_present {
         (
             format!(
@@ -2000,7 +2042,7 @@ impl WorkspaceSession {
             .with_data(json!({ "current_snapshot_id": current })));
         }
         let Some(root) = root else {
-            return Err(unknown_attempt(attempt_id, false));
+            return Err(unknown_attempt_identity(attempt_id, false));
         };
         let manifest = load_durable_attempt(root, attempt_id)?;
         bounded_document(
@@ -2014,10 +2056,11 @@ impl WorkspaceSession {
     /// latest-file convention and without executing anything.
     pub(crate) fn receipt_status_document(
         &self,
-        receipt_id: &str,
+        receipt_id: &ReceiptId,
         root: Option<&Path>,
         root_identity: Option<&str>,
     ) -> Result<Value, AttemptFailure> {
+        let receipt_id = receipt_id.as_str();
         if self.in_flight {
             return Err(AttemptFailure::new(
                 super::workspace::CODE_ANALYSIS_IN_FLIGHT,
@@ -2061,7 +2104,7 @@ impl WorkspaceSession {
             .with_data(json!({ "current_snapshot_id": current })));
         }
         let Some(root) = root else {
-            return Err(unknown_attempt(receipt_id, false));
+            return Err(unknown_attempt_identity(receipt_id, false));
         };
         let manifest = load_durable_attempt(root, receipt_id)?;
         bounded_document(

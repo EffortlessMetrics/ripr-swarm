@@ -22,7 +22,15 @@ fn kept_flow(body: &str, assertion: &str, kept_field: Option<&str>) -> OwnerValu
         let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
         generated: None,
     };
-    owner_field_value_flow(&test, assertion, "over", kept_field, None, &|_| false)
+    let oracle = OracleFact {
+        text: assertion.to_string(),
+        line: 1,
+        kind: crate::domain::OracleKind::ExactValue,
+        strength: crate::domain::OracleStrength::Strong,
+        observed_tokens: Vec::new(),
+        ok_value_observed: None,
+    };
+    owner_field_value_flow(&test, &oracle, "over", kept_field, None, &|_| false)
 }
 
 /// #14726: under the strict pairing reading, one reaching part does not
@@ -255,6 +263,107 @@ fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
             "{source} in {test_file:?}"
         );
     }
+}
+
+/// #16006: with tuple component `1` kept, only a whole-tuple or `.1` read
+/// on the owner call reaches; a projection to another component masks.
+#[test]
+fn a_kept_tuple_component_refuses_other_field_reads() {
+    let (_, let_bindings) = shadow_facts_for_body_text("");
+    let test = TestSummary {
+        name: "t".to_string(),
+        body: String::new().into(),
+        assertions: Vec::new(),
+        file: "src/lib.rs".into(),
+        start_line: 1,
+        end_line: 1,
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
+        generated: None,
+    };
+    let mask_helper = |_: &str| false;
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0).0, 0);",
+        "pair",
+        1,
+        &mask_helper,
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0), (0, true));",
+        "pair",
+        1,
+        &mask_helper,
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0).1, true);",
+        "pair",
+        1,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(pair(0), (_, 3)));",
+        "pair",
+        0,
+        &mask_helper,
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(pair(0), (true, 3)));",
+        "pair",
+        0,
+        &mask_helper,
+    ));
+    let body = "#[test] fn t() { let r = pair(0); assert!(matches!(r, (_, 3))); }";
+    let (_, let_bindings) = shadow_facts_for_body_text(body);
+    let test = TestSummary {
+        name: "t".to_string(),
+        body: body.into(),
+        assertions: Vec::new(),
+        file: "src/lib.rs".into(),
+        start_line: 1,
+        end_line: 1,
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
+        generated: None,
+    };
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(r, (_, 3)));",
+        "pair",
+        0,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert!(matches!(f(10, 3), (true | false, 3)));",
+        "f",
+        0,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(snd(f(10, 3)), 3);",
+        "f",
+        0,
+        &mask_helper,
+    ));
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(f(10, 3).snd(), 3);",
+        "f",
+        0,
+        &mask_helper,
+    ));
 }
 
 /// #14562: with the changed field `big` kept, the owner's record reaches

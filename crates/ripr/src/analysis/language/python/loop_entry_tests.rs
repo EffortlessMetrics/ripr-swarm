@@ -432,3 +432,25 @@ fn an_in_loop_if_the_reader_cannot_read_keeps_credit() -> Result<(), String> {
     assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn an_in_loop_if_with_a_non_ascii_name_is_read_without_a_panic() -> Result<(), String> {
+    // The comparison scan walks bytes, so a name such as `límite` must not be
+    // split inside a character. Its value is not a literal: credit stays.
+    let owner = "def count(xs, límite):
+    c = 0
+    for x in xs:
+        if x < límite:
+            c += 11
+        c += 1
+    return c
+";
+    let class = classify_at(
+        owner,
+        5,
+        COUNT_IN_LOOP_OLD,
+        &test_of("count", "assert count([1, 2], 0) == 2"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}

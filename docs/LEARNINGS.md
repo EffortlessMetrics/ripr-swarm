@@ -617,7 +617,7 @@ site that must not say defaults while `load_for_root` names `ripr.toml`.
 
 ## 2026-10-03: record-count sharding is not a byte bound (#4999)
 
-`RIPR_REPO_SEAM_CACHE_LIMIT` / `RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS` cap
+`RIPR_REPO_SEAM_CACHE_LIMIT` caps
 how many `ClassifiedSeam` records share one file. They do not cap encoded
 bytes. On `origin/main` `3fb4f1675` the sharded path still did `chunk.to_vec()`
 and `codec::encode(&_shard)` into a full `Vec<u8>`; the single-entry path did
