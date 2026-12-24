@@ -4922,9 +4922,10 @@ assertions. This repair shares the existing callback without that larger migrati
     holding a plain decimal integer or a single name). The same forms with
     a row that separates the versions (`cut(x % 2 + 6)` pinned to `3`,
     `let x = 6;` pinned to `3`) stay `exposed`, and a step outside these
-    forms (an inner loop that binds a name, the column twice, a `let mut`,
-    a second use of the local, a later binding of its name) keeps the
-    reading it had.
+    forms (an inner loop that binds a name or whose array holds an
+    attribute, the column twice, a `let mut`, a second use of the local, a
+    later binding of its name, any `use` inside the test function) keeps
+    the reading it had.
 
 ## Test Mapping
 

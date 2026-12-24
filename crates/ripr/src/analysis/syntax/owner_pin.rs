@@ -11605,7 +11605,13 @@ fn repeat_loop_headers(body: &ast::Expr) -> Vec<ra_ap_syntax::TextRange> {
             };
             let mut cells = array.exprs().peekable();
             cells.peek()?;
-            if array.semicolon_token().is_some()
+            // `[#[cfg(any())] 0]` is empty once compiled.
+            let attributed = array
+                .syntax()
+                .descendants()
+                .any(|node| ast::Attr::can_cast(node.kind()));
+            if attributed
+                || array.semicolon_token().is_some()
                 || !cells.all(|cell| matches!(cell, ast::Expr::Literal(_)))
             {
                 return None;

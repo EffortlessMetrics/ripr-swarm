@@ -174,10 +174,6 @@ pub(super) fn through_local(body: &str, argument: &str) -> Option<String> {
     }
     let binding = ast::LetStmt::cast(pattern.syntax().parent()?)?;
     if binding.let_else().is_some()
-        || binding
-            .syntax()
-            .children()
-            .any(|node| ast::Attr::can_cast(node.kind()))
         || binding.syntax().text_range().end() > used.text_range().start()
     {
         return None;
@@ -221,12 +217,13 @@ pub(super) fn through_local(body: &str, argument: &str) -> Option<String> {
 /// block is in scope for the whole block and comes before a `let` or a loop
 /// binding of an outer block, so `{ use k::x; cut(x) }` beside a loop over
 /// `x` passes `k::x`. The readings here follow bindings only, so any import
-/// inside the function refuses them.
+/// inside the function refuses them. The keyword is looked for as a token,
+/// since an import written inside a macro's arguments is not a parsed item.
 fn imports_a_name(function: &ast::Fn) -> bool {
     function
         .syntax()
-        .descendants()
-        .any(|node| ast::Use::can_cast(node.kind()))
+        .descendants_with_tokens()
+        .any(|element| element.kind() == SyntaxKind::USE_KW)
 }
 
 /// Whether `expression` is built only from single-name paths (pushed to
