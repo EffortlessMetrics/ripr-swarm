@@ -93,6 +93,9 @@ fn a_removed_call_leaves_its_statement_whole() {
     let old = "fn f(a: &str) -> String {\n    let out: String = a.chars().filter(|x| ok(x)).map(|x| up(x)).collect();\n    out\n}\n";
     let new = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .filter(|x| ok(x))\n        .collect();\n    out\n}\n";
     assert_eq!(kept(old, new), (vec![2, 3, 4, 5], vec![2]));
+    // A second edit beside the removed call does not stand for both.
+    let edited = new.replace("ok(x)", "no(x)");
+    assert_eq!(kept(old, &edited), (vec![2, 3, 4, 5], vec![2]));
     let old = "fn f() {\n    let n = g(a, b);\n    h(n.b().c())\n}\n";
     let new = "fn f() {\n    let n = g(\n        a,\n        b,\n    );\n    h(\n        n.c(),\n    )\n}\n";
     assert_eq!(kept(old, new), (vec![6, 7, 8], vec![3]));
@@ -141,6 +144,16 @@ fn an_edit_in_a_wrapped_match_arm_keeps_the_arm_head() {
         "        0 =>\n            a(),\n        1 =>\n            b()\n                .d()\n                .c(),\n",
     );
     assert_eq!(kept(&old, &new), (vec![5, 7], vec![]));
+}
+
+/// The added call shares its line with the calls that did not change.
+#[test]
+fn code_added_while_joining_lines_leaves_its_statement_whole() {
+    let old = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .collect();\n    out\n}\n";
+    assert_eq!(kept(old, ONE_LINE), (vec![2], vec![2, 3, 4]));
+    // An edited step names its own old line.
+    let old = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .filter(|x| no(x))\n        .collect();\n    out\n}\n";
+    assert_eq!(kept(old, ONE_LINE), (vec![2], vec![4]));
 }
 
 #[test]

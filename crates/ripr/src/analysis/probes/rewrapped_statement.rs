@@ -18,8 +18,9 @@
 //!   of them; otherwise the block is compared as one run of tokens;
 //! - only the tokens before the first and after the last difference count as
 //!   shared, so a line between two edits keeps its probe;
-//! - the edit is not a pure deletion. That leaves no changed token on the
-//!   new side, so its statement keeps every line;
+//! - the edit does not leave fewer tokens than it replaced, and does not
+//!   add code while joining lines: no line of the new side then stands for
+//!   the change alone, so its statement keeps every line;
 //! - a changed line is left that the seeding loop reads. An edit in an attribute or a `use`, or only on `} else {` or closers,
 //!   seeds nothing itself, so its whole block is left as it was;
 //! - it is not the `=>` line of the match arm that holds the edit: that line
@@ -148,22 +149,29 @@ fn edited_lines(
     if inert(&new[new_edit.clone()]) || inert(&old[old_edit.clone()]) {
         return None;
     }
-    match (new_edit.is_empty(), old_edit.is_empty()) {
-        // The same tokens: a pure rewrap (trailing commas included).
-        (true, true) => return Some(Default::default()),
-        (false, true) => {
-            new_edit = on_fewest_lines(new, new_edit);
-            kept_new = all_lines(&new[new_edit]);
-            kept_old = BTreeSet::new();
+    // The same tokens: a pure rewrap (trailing commas included).
+    if new_edit.is_empty() && old_edit.is_empty() {
+        return Some(Default::default());
+    }
+    let whole = || (all_lines(new), all_lines(old));
+    // No new line marks a removed call, and an edit beside it would be
+    // reported as the only change.
+    if new_edit.len() < old_edit.len() {
+        return Some(whole());
+    }
+    if old_edit.is_empty() {
+        // Joined onto fewer lines, the added code shares its line with code
+        // that did not change, and the finding there can name that code.
+        let (added, removed) = whole();
+        if added.len() < removed.len() {
+            return Some((added, removed));
         }
-        // Nothing on the new side marks a removed call, and with the old
-        // chain on one line equal neighbours (`.b(..).c(..)`) leave its place
-        // open, so naming one line could name a call that did not change.
-        (true, false) => return Some((all_lines(new), all_lines(old))),
-        (false, false) => {
-            kept_new = all_lines(&new[new_edit]);
-            kept_old = all_lines(&old[old_edit]);
-        }
+        new_edit = on_fewest_lines(new, new_edit);
+        kept_new = all_lines(&new[new_edit]);
+        kept_old = BTreeSet::new();
+    } else {
+        kept_new = all_lines(&new[new_edit]);
+        kept_old = all_lines(&old[old_edit]);
     }
     if !kept_new
         .iter()

@@ -206,9 +206,10 @@ its respelling stays probed.
 Adding one call to `a.chars().filter(..).collect()` makes rustfmt split the
 chain, so the diff holds every line of the statement. Inside one uneven
 replacement block, an added or removed line that holds only tokens both
-sides share seeds no probe, much as Git would leave those lines out had the old
-statement already been wrapped. A pure insertion changes no old token, so its
-removed lines seed nothing and the added line carries the edit.
+sides share seeds no probe. For code added or edited in place, that is what
+Git would show had the old statement already been wrapped. A pure insertion
+changes no old token, so its removed lines seed nothing and the added line
+carries the edit.
 `crates/ripr/src/analysis/probes/rewrapped_statement.rs` owns the decision
 and reads both files with the syntax parser:
 
@@ -224,9 +225,13 @@ and reads both files with the syntax parser:
 - comments and a trailing comma before a closing delimiter are not
   differences. A one-element tuple's comma is, and so is one inside a macro;
 - every line that holds a changed token keeps its probe;
-- a pure deletion, such as a call removed from a chain, leaves no changed token
-  on the new side, and equal neighbouring tokens can leave open which call
-  went. The whole statement is left as it was;
+- an edit that leaves fewer tokens than it replaced, such as a call removed
+  from a chain, has no new line that stands for the removed code. Code added
+  while a statement is joined onto fewer lines shares its line with code that
+  did not change. In both cases the whole statement is left as it was;
+- limit: when one edit removes a call and adds at least as many tokens
+  elsewhere in the same statement, only the lines between and around those
+  tokens are reported, and the removed call is not named on its own;
 - when the edit sits in a match arm, on another line than the arm's `=>`, the
   line with that `=>` keeps its probe too: it carries the arm's finding and its
   `after:` row (RIPR-SPEC-0122);
@@ -290,8 +295,9 @@ all match is a pure re-wrap.
 10. `.flat_map(char::to_lowercase)` added to a one-line chain that rustfmt
     then splits over five lines: one finding, on the added call. Two such
     statements side by side: one finding each.
-11. A call removed from a chain while it is split or joined: the
-    statement keeps every probe it had without this rule.
+11. A call removed from a chain while it is split or joined, alone or beside
+    a second edit, and a call added while the chain is joined: the statement
+    keeps every probe it had without this rule.
 
 ## Test Mapping
 
@@ -332,7 +338,8 @@ all match is a pure re-wrap.
 - `crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs` (Rule 6):
   `a_call_added_to_a_rewrapped_chain_keeps_only_its_line` and
   `neighbouring_statements_are_compared_one_by_one` (example 10),
-  `a_removed_call_leaves_its_statement_whole` (example 11),
+  `a_removed_call_leaves_its_statement_whole` and
+  `code_added_while_joining_lines_leaves_its_statement_whole` (example 11),
   `an_edit_in_a_wrapped_match_arm_keeps_the_arm_head`,
   `a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is`,
   `an_edit_that_seeds_nothing_itself_leaves_its_statement_whole`,
