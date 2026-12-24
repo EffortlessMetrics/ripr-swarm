@@ -363,6 +363,15 @@ Walkthrough...`) covers trusting the workspace, opening a Rust file, checking
 that the server started with `ripr: Diagnose Setup`, reading the first
 finding, and acting on it.
 
+The Command Palette lists only Restart Server, Refresh Full Analysis, Select
+Workspace Root, Show Output, Show Status, Diagnose Setup, Start or Continue
+Repair, Copy Repair Packet at Cursor, Open Settings and Show Main Analysis
+Limit. The other titles below are contributed commands hidden from the
+palette. Code actions on a diagnostic cover the copy and open-test steps. To
+run a hidden command yourself, assign it a key in Keyboard Shortcuts (Copy Top
+Repair Packet already has `Ctrl+Alt+P`). Where this guide names one of them,
+use that key or the matching code action.
+
 - `ripr: Restart Server`
 - `ripr: Refresh Full Analysis`
 - `ripr: Select Workspace Root`
@@ -416,6 +425,11 @@ The code action `Inspect finding: copy context packet` includes `finding_id` and
 without re-running workspace analysis.
 
 ### Start Current Repair
+
+In the Command Palette, run `ripr: Start or Continue Repair`. When no repair
+attempt is live, it does what this section describes. When the attempt it
+selects is live, it runs the after phase for that attempt instead. It does not
+run your test.
 
 The `ripr: Start Current Repair` command is editor-side orchestration over the
 current projected gap. It selects the `ripr` gap or seam diagnostic that
@@ -474,8 +488,12 @@ eligibility.
 
 ### Seam Code Actions
 
-When seam diagnostics are enabled and a diagnostic carries `seam_id`, the LSP
-server can provide seam-aware code actions:
+With default settings a diagnostic offers copy-context (for findings) and
+refresh, plus a repair start listed disabled with the setting to change. The
+actions below need `ripr.diagnosticProfile` set to `full` and a
+**ripr: Refresh Full Analysis**. When seam diagnostics are enabled and a
+diagnostic carries `seam_id`, the LSP server can provide seam-aware code
+actions:
 
 - `Inspect Test Gap - Copy Context`: copies the server-owned agent seam packet
   for the selected test gap through `ripr.collectContext`.
@@ -496,6 +514,7 @@ server can provide seam-aware code actions:
   command that compares the pilot before snapshot to the after snapshot.
 - `Review result: copy receipt command`: copies the `ripr agent receipt`
   command for the selected seam.
+- `Agent handoff: copy repair card`: copies the seam's repair card as JSON.
 - `Write targeted test: copy suggested assertion`: copies a concrete assertion
   suggestion from the seam packet.
 - `Write targeted test: open best related test`: opens the strongest related
@@ -523,14 +542,24 @@ a concrete assertion suggestion, and `Write targeted test: open best related
 test` is shown only when the current analysis snapshot can resolve a related
 test location. Refresh remains available even when no diagnostic is selected.
 
-The agent-loop copy commands are workspace-relative by contract. They use
-`--root .` and the same `target/ripr/pilot` plus `target/ripr/agent` artifact
-paths used by the operator cockpit and generated CI workflow, so paste them in a
-terminal rooted at the open workspace. This keeps command text stable across
-Windows and Unix workspace path separators, including workspace roots with
-spaces, without needing shell-specific quoting for absolute workspace paths. If
-a diagnostic is stale and its `seam_id` no longer maps to the current analysis
-snapshot, the LSP does not emit agent-loop copy actions; refresh analysis first.
+The agent-loop copy commands bind `--root`, and any `>` target, to the open
+workspace's absolute path, shell-quoted when needed, so they work from any
+directory. The `--before`, `--after`, `--verify-json` and `--out` artifact
+arguments stay relative to that root and use the `target/ripr/pilot` and
+`target/ripr/agent` paths. Create those directories before running a command
+that redirects into them.
+
+To run the copied chain by hand, you also need a before snapshot. Before editing
+the test, run the copied after-snapshot command with the output file changed to
+`target/ripr/pilot/repo-exposure.json`. Both snapshots must be taken with the
+same `--base`; `agent verify` rejects snapshots with different bases as
+incomparable, including a `ripr pilot` snapshot compared with a `--base`
+snapshot. The repair start (`ripr agent repair ... --phase before`, then
+`ripr continue`) takes both snapshots itself.
+
+If a diagnostic is stale and its `seam_id` no longer maps to the current
+analysis snapshot, the LSP does not emit agent-loop copy actions; refresh
+analysis first.
 
 ### Gap Cockpit Actions
 
@@ -641,7 +670,8 @@ release archives when `ripr.server.autoDownload` is enabled.
 ## Local Gates
 
 Use the source-build toolchain above (Node 24 or later, npm 11 or later;
-`corepack enable npm` selects the pinned npm):
+`corepack enable npm` selects the pinned npm). The `compile`, `package` and
+`test:e2e` scripts run `cargo xtask`, so the Rust toolchain is also needed:
 
 ```bash
 cd editors/vscode
@@ -706,8 +736,8 @@ LSP diagnostics include a stable JSON `data` payload for editor commands:
 ```json
 {
   "schema_version": "0.1",
-  "finding_id": "probe:src/pricing.rs:88:predicate",
-  "probe_id": "probe:src/pricing.rs:88:predicate",
+  "finding_id": "probe:src_pricing.rs:predicate:76d6a745",
+  "probe_id": "probe:src_pricing.rs:predicate:76d6a745",
   "classification": "weakly_exposed",
   "probe_family": "predicate",
   "confidence": 0.75,
@@ -718,6 +748,9 @@ LSP diagnostics include a stable JSON `data` payload for editor commands:
   }
 }
 ```
+
+This is a subset: the payload also carries fields such as `canonical_gap_id`
+and `diagnostic_id`. Treat the ids as opaque strings.
 
 Diagnostics remain advisory. By default (`[severity.findings]`),
 `weakly_exposed`, `reachable_unrevealed`, `no_static_path` and
@@ -763,7 +796,7 @@ ID: `gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:subtotal=
 - limitation: `oracle_source_location_unavailable` — The producer did not provide an exact assertion source location.
 - limitation: `suggested_assertion_unavailable` — No producer-owned symbol-resolved assertion template is available.
 
-**Fix instruction:** fix site ready — navigate to the test and inspect the oracle
+**Fix instruction:** test location found — open the related test and check what it asserts
 
 ## Related Tests
 - `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: assert_eq!(discounted_total(10_001), 9_501); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
@@ -794,38 +827,41 @@ static classification legible:
 the tests found check this loosely, or a specific value or check is missing.
 
 Strong evidence:
-- reach yes: related tests reach discounted_total
-- observation yes: exact value assertion exists
+- reach yes: Related tests appear to reach `src/lib.rs::discounted_total`: above_threshold_is_discounted, below_threshold_is_unchanged
+- observation yes: Observation evidence is `yes`
 
 Weak / missing evidence:
-- discrimination weak: equality boundary missing
-- missing value or check `discount_threshold (equality boundary)`: observed values do not include the equality-boundary case
+- missing value or check `DISCOUNT_THRESHOLD (equality boundary)`: observed values do not include the equality-boundary case for this predicate (DISCOUNT_THRESHOLD = 10_000)
+
+Recommended next move: Add an exact-value assertion for the equality boundary.
 
 ## Suggested test shape
 - file: `tests/pricing.rs`
 - name: `discounted_total_boundary_test`
-- assertion shape: assert_eq!(discounted_total(/* discount_threshold (equality boundary) */), /* expected */)
-
-## First useful action
-- status: `actionable`
-- action: `write_focused_test`
-- title: Add equality-boundary discriminator test
-- target: `tests/pricing.rs`
-- verify: `ripr agent verify --root . --json`
-- receipt: `ripr agent receipt --root . --json`
+- candidate value: `DISCOUNT_THRESHOLD (equality boundary)`
+- assertion shape: assert_eq!(discounted_total(/* boundary input where subtotal >= DISCOUNT_THRESHOLD */), /* expected */)
+  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)
 
 ## Handoff, verify, and receipt commands
-- packet: `ripr agent packet --root . --seam-id <seam-id> --json > target/ripr/agent/agent-packet.json`
-- brief: `ripr agent brief --root . --seam-id <seam-id> --json > target/ripr/agent/agent-brief.json`
-- after snapshot: `ripr check --root . --base <base-ref> --mode <mode> --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json`
-- verify: `ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > target/ripr/agent/agent-verify.json`
-- receipt: `ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
+- repair (start here): `ripr agent repair --root /path/to/repo --seam-id <seam-id> --phase before`
+- packet: `ripr agent packet --root /path/to/repo --seam-id <seam-id> --json > /path/to/repo/target/ripr/agent/agent-packet.json`
+- brief: `ripr agent brief --root /path/to/repo --seam-id <seam-id> --json > /path/to/repo/target/ripr/agent/agent-brief.json`
+- after snapshot: `ripr check --root /path/to/repo --base <base-ref> --mode <mode> --format repo-exposure-json > /path/to/repo/target/ripr/pilot/after.repo-exposure.json`
+- verify: `ripr agent verify --root /path/to/repo --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > /path/to/repo/target/ripr/agent/agent-verify.json`
+- receipt: `ripr agent receipt --root /path/to/repo --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
 
 ## Limits
 - Static evidence only; this hover does not run mutation testing or prove runtime adequacy.
+- Suggested assertions are work-order guidance, not generated tests or source edits.
 
-Recommended next move: Add an exact-value assertion for the equality boundary.
+## Next step
+Add an exact-value assertion for the equality boundary.
 ```
+
+The block above is abridged: the hover also has `changed behavior`, `How well
+tests check this`, `Evidence`, `Observed values`, `Missing value or check`,
+`Related tests` and `Repair card` sections. While source files are
+uncommitted, the repair line is replaced by the commit command to run first.
 
 The first-useful-action block appears only when
 `target/ripr/reports/first-useful-action.json` exists, matches the current

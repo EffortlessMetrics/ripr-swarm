@@ -9,6 +9,8 @@ The companion human-facing tutorial is
 [Editor First Run To First Receipt](EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md).
 That guide walks the one-time install-and-diagnose path. This guide assumes a
 working RIPR setup and describes the programmatic agent loop.
+In a repository that has no packet yet, or for a before snapshot, start with
+[Working order from a saved change](#working-order-from-a-saved-change).
 
 See [Agent Operating Model](AGENT_OPERATING_MODEL.md) for orchestration
 economics, the scoped-PR contract, and why constraints enable autonomy. See
@@ -306,6 +308,44 @@ Stop iterating when one of the following is true:
 A receipt with movement `improved` states that evidence moved; it does not close
 the gap forever. Future diffs can re-expose the same behavior. The receipt is a
 point-in-time record, not a permanent guarantee.
+
+---
+
+## Working order from a saved change
+
+The server reads packet files; it does not create them. Two routes produce the
+files the steps above need in a Rust repository.
+
+**Repair attempt.** Commit the production change on your branch. Start with the
+`ripr agent repair ... --phase before` command that `ripr pilot`, the
+`full`-profile hover or the `Start repair: copy repair command` action gives.
+Add the focused test and run it yourself, then run the
+`ripr continue --root <root> --attempt <id>` command the first step printed. It
+writes the after snapshot, verify result and receipt under `target/ripr/`,
+reports the static movement, and does not run your test.
+
+**LSP packet.** If `ripr.collectRepairPacket` returns no packet, build the gap
+ledger before editing the test:
+
+```bash
+mkdir -p target/ripr/pilot
+ripr check --root . --format repo-exposure-json > target/ripr/pilot/repo-exposure.json
+ripr reports gap-ledger --repo-exposure target/ripr/pilot/repo-exposure.json
+```
+
+The first file is also the before snapshot that the packet's `verify_command`
+reads. After editing the test, write the after snapshot, then run that command:
+
+```bash
+ripr check --root . --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json
+```
+
+Pass the same `--base` to both snapshots, or to neither. The packet's
+`receipt_command` ends in `--status not_run`: replace that with `passed` or
+`failed` for the command named in `--verify-command`. `ripr receipt write`
+saves its record under `target/ripr/receipts/`, which
+`ripr.collectReceiptStatus` does not read, so that reply can stay
+`not_available` afterward. Read static movement from the verify output.
 
 ---
 

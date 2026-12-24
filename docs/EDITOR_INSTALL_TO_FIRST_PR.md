@@ -99,9 +99,14 @@ language, unavailable adapter, or ambiguous multi-root state.
 
 Open one RIPR diagnostic from the Problems panel and hover it before acting.
 
-The hover or diagnostic actions should identify:
+With default settings the actions only copy context or refresh. Set
+`ripr.diagnosticProfile` to `full`, run `ripr: Refresh Full Analysis`, and use
+the added diagnostic to get the repair, brief, verify and receipt actions.
+Commit the source change on your branch before starting a repair.
 
-- language and status, such as Rust stable/default or preview/advisory;
+On that diagnostic, the hover or actions identify:
+
+- language and status for preview languages;
 - static limits before suggested action language;
 - gap identity and repair route;
 - related test or repair target;
@@ -115,7 +120,13 @@ gate-eligible by default.
 
 ## 5. Repair One Gap
 
-Use one bounded action:
+For a Rust gap, `ripr: Start or Continue Repair` takes the starting snapshot;
+add the test, run it, and run the same command again to write the verify result
+and receipt. That covers step 6 too.
+
+Otherwise use one bounded action. The queue and first-PR commands are hidden
+from the Command Palette (assign keys in Keyboard Shortcuts), and the queue file
+is written by the ripr repository's own tooling:
 
 - copy the current repair packet when the queue selects one validated
   actionable gap;
@@ -132,7 +143,11 @@ or the focused test reveals a real issue.
 
 ## 6. Verify And Receipt
 
-Run the copied verify command. Then run the copied receipt command.
+The copied verify command compares two snapshots and captures neither. Before
+editing the test, run the copied after-snapshot command with the output file
+changed to `target/ripr/pilot/repo-exposure.json` (create `target/ripr/pilot`
+and `target/ripr/agent` first). After the edit, run the after-snapshot command
+as copied, then the copied verify command, then the copied receipt command.
 
 The usual artifacts are:
 
@@ -161,7 +176,8 @@ target/ripr/reports/start-here.{json,md}
 target/ripr/first-pr/start-here.{json,md}
 ```
 
-When the packet is safe, use:
+When the packet is safe, use these commands. They are hidden from the Command
+Palette, so assign them keys in Keyboard Shortcuts:
 
 - `ripr: First PR - Open Packet`
 - `ripr: First PR - Copy Summary`
@@ -180,6 +196,9 @@ path-unsafe, or command-unsafe, regenerate it from the current workspace:
 ```bash
 ripr first-pr --root . --base origin/main --head HEAD
 ```
+
+It composes existing artifacts and runs no analysis. If it reports
+`State: missing artifact`, run the regeneration command it prints and rerun it.
 
 Inside this repository, the compatibility wrapper is:
 

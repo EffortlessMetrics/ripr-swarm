@@ -67,17 +67,19 @@ server still answers a `workspace/diagnostic` request from any client.
 `ripr.collectWorkspaceStatus`, `ripr.collectRepairPacket`,
 `ripr.collectTopLimitation`, `ripr.collectReceiptStatus`, and
 `ripr.showRelatedTest`. The server runs all of them. Clipboard actions
-(`ripr.copy*`) and the client-side `ripr.openRelatedTest` command are offered
-only to clients that advertise them in the `experimental.riprEditor`
-capability, which only the VS Code extension does. Other clients navigate
+(`ripr.copy*`) and the client-side `ripr.openRelatedTest` command are enabled
+only for clients that advertise them in the `experimental.riprEditor`
+capability, which only the VS Code extension does. A client that advertises
+code action `disabledSupport` can see them listed, disabled, with the reason. Other clients navigate
 through `ripr.showRelatedTest` instead.
 
-**Jump to a related test.** A finding that names related tests offers the code
-action "Write targeted test: open best related test" to a client that
-advertises `window.showDocument`. It runs `ripr.showRelatedTest`, and the
-server answers with a `window/showDocument` request for the test file and
-line. A client without `showDocument` is not offered the action. The action
-only navigates: it never edits source and never runs the test. If the
+**Jump to a related test.** For a client that advertises `window.showDocument`,
+a finding that names related tests has a code lens that opens one. With
+`diagnosticProfile = "full"` and a `ripr.refresh`, the added diagnostic for the
+gap also offers the code action "Write targeted test: open best related test".
+Both run `ripr.showRelatedTest`, and the server answers with a
+`window/showDocument` request for the test file and line. A client without
+`showDocument` is not offered either. They only navigate: it never edits source and never runs the test. If the
 analysis input changed since the action was listed (or the request carries no
 analysis identity), the server refuses with an
 `InvalidParams` error that names `ripr.refresh`.
@@ -104,7 +106,7 @@ from a scripted client):
 | Workspace | What the client shows |
 | --- | --- |
 | Git repository with an edited, saved Rust file | Observed with a scripted LSP client: a `weakly_exposed`-style diagnostic on the changed line within about a second |
-| Git repository with **nothing changed** against the base | Observed with a scripted LSP client: no diagnostics, and a hover says ripr found no changed lines against the base. A line with no finding gets no ripr hover once a change is analyzed (#17338). This is the normal clean state, not a broken server. Expected, not observed in an editor: edit a branch condition, save, and the diagnostic appears. Set `baseRef` to compare against another branch |
+| Git repository with **nothing changed** against the base | Observed with a scripted LSP client: one information diagnostic, `ripr-diagnostic-empty-scope`, saying nothing was analyzed and that this is not an all-clear; the hover says the same. A line with no finding gets no ripr hover once a change is analyzed (#17338). This is the normal clean state, not a broken server. Expected, not observed in an editor: edit a branch condition, save, and the diagnostic appears. Set `baseRef` to compare against another branch |
 | **Not a Git work tree** | Observed with a scripted LSP client: a `window/showMessage` warning, "workspace analysis failed ... not inside a Git work tree", whose text ripr itself bounds to 240 characters (ending in `…` when cut, with absolute paths redacted), and the remedy leads the text while the root path trails, so a long root is the part cut. Diff-scoped analysis needs Git: open a folder inside a Git repository so the client sends it as the single `initialize.workspaceFolders` entry (or as `rootUri` when the client sends no folders), run `ripr doctor` for the full remedy, or use `ripr pilot --root .` to explore without history |
 | `ripr` not on the client's `PATH` | Typical editor behavior; wording varies. Clients generally report a failed server start (places to look: Helix `:log-open`, Neovim `:checkhealth vim.lsp`, Zed language server status). Use an absolute path in `cmd` / `command` |
 
@@ -229,7 +231,8 @@ Observed error behavior:
 | Request after `shutdown` | `-32600` invalid request |
 | Unknown method, including one starting with `$/` | `-32601` method not found |
 | Invalid params | `-32602` with the field named |
-| Malformed frame or JSON | `-32700` with a null id, then the server exits with status 0 |
+| Well-framed body that is not JSON | `-32700` with a null id; the session continues |
+| Unreadable or oversized header | `-32700` with a null id, then the server exits with status 0 |
 | `exit` without `shutdown` | Exits with status 2 per LSP §exit (#5249) |
 | Client stops reading output | The server stops after two minutes without write progress |
 
