@@ -48,11 +48,11 @@ Evidence
   - related test tests/test_rules.py:4 test_is_named uses strong exact value oracle: assert is_named("abc")
 
 Weakness
-  - A strong Python oracle reaches `is_named`, but the edit only touches the operand `name.endswith("y")`, and every strong related call lets an operand before `name.endswith("y")` decide the `or` chain, so `name.endswith("y")` is never evaluated; static evidence cannot confirm the edit is discriminated. Add a test: call `is_named` with inputs where every operand before `name.endswith("y")` is false
-  - missing discriminator call `is_named` with inputs where every operand before `name.endswith("y")` is false: the change at line 4 only touches the operand `name.endswith("y")`, and every strong related call lets an operand before `name.endswith("y")` decide the `or` chain, so `name.endswith("y")` is never evaluated
+  - A strong Python oracle reaches `is_named`, but the edit only touches the operand `name.endswith("y")`, and every strong related call lets an operand before `name.endswith("y")` decide the `or` chain, so `name.endswith("y")` is never evaluated; static evidence cannot confirm the edit is discriminated. Add a test: call `is_named` with inputs where `name.endswith("z")` and `name.endswith("y")` differ and every other operand is false
+  - missing discriminator call `is_named` with inputs where `name.endswith("z")` and `name.endswith("y")` differ and every other operand is false: the change at line 4 only touches the operand `name.endswith("y")`, and every strong related call lets an operand before `name.endswith("y")` decide the `or` chain, so `name.endswith("y")` is never evaluated
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `is_named` with inputs where every operand before `name.endswith("y")` is false`
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `is_named` with inputs where `name.endswith("z")` and `name.endswith("y")` differ and every other operand is false`
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
@@ -62,13 +62,14 @@ Python repair card (preview/advisory)
   changed owner: is_named
   changed behavior: return_value changed at src/rules.py:4: `return name.startswith("a") or name.endswith("y")`
   current test evidence: tests/test_rules.py:4 test_is_named currently has oracle_strength=strong, oracle_kind=exact_value: assert is_named("abc")
-  missing discriminator: call `is_named` with inputs where every operand before `name.endswith("y")` is false
-  recommended test shape: Strengthen the existing pytest exact return-value assertion for `call `is_named` with inputs where every operand before `name.endswith("y")` is false`.
+  missing discriminator: call `is_named` with inputs where `name.endswith("z")` and `name.endswith("y")` differ and every other operand is false
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `call `is_named` with inputs where `name.endswith("z")` and `name.endswith("y")` differ and every other operand is false`.
   suggested assertion: Assert the returned value equals the expected value for the changed inputs.
   suggested file: tests/test_rules.py
   suggested test: test_is_named
   pytest node: tests/test_rules.py::test_is_named
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_operand_or_never_evaluated/input && python -m pytest tests/test_rules.py::test_is_named) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_operand_or_never_evaluated/input && python -m pytest tests/test_rules.py::test_is_named)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

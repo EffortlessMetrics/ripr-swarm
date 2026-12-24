@@ -75,20 +75,17 @@ impl PythonOperandEvidence {
         }
     }
 
-    /// The input a discriminating test needs, as one clause.
+    /// The input a discriminating test needs, as one clause. It is the whole
+    /// requirement whether or not the read rows evaluate the edited operand:
+    /// evaluating it is not enough while both versions of it agree.
     pub(super) fn discriminator(&self, owner: &str) -> String {
-        match (self.inactivity, &self.replaced) {
-            (PythonOperandInactivity::NeverEvaluated, _) => format!(
-                "call `{owner}` with inputs where every operand before `{}` is {}",
-                self.operand,
-                self.neutral(),
-            ),
-            (PythonOperandInactivity::SameValue, Some(replaced)) => format!(
+        match &self.replaced {
+            Some(replaced) => format!(
                 "call `{owner}` with inputs where `{replaced}` and `{}` differ and every other operand is {}",
                 self.operand,
                 self.neutral(),
             ),
-            (PythonOperandInactivity::SameValue, None) => format!(
+            None => format!(
                 "call `{owner}` with inputs where `{}` is {} and every other operand is {}",
                 self.operand,
                 self.deciding(),

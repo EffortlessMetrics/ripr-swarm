@@ -8858,14 +8858,26 @@ fn an_added_comparison_requires_a_row_that_changes_the_condition() -> Result<(),
             "    if n == 1 and unit != 'K':",
         )
     };
-    for assertion in ["assert label(5) == '5B'", "assert label(1) == 'one'"] {
+    // The added operand is the whole edit, so the advice names it and the
+    // input that reaches it (#18855), not only the two unequal conditions.
+    let input = "inputs where `unit != 'K'` is false and every other operand is true";
+    for (assertion, observed) in [
+        (
+            "assert label(5) == '5B'",
+            "`unit != 'K'` is never evaluated",
+        ),
+        (
+            "assert label(1) == 'one'",
+            "the same value before and after the edit",
+        ),
+    ] {
         let finding = classify(assertion)?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
         assert!(
             finding
                 .missing
                 .iter()
-                .any(|entry| entry.contains("same truth value")),
+                .any(|entry| entry.contains(observed) && entry.contains(input)),
             "{finding:?}"
         );
     }

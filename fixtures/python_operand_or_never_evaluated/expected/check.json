@@ -56,12 +56,12 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_named`", "infection weak: Related tests reach the changed condition, but no strong related test call activates the edited `and`/`or` operand.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return name.startswith(\"a\") or name.endswith(\"y\") (line 4)", "related test tests/test_rules.py:4 test_is_named uses strong exact value oracle: assert is_named(\"abc\")", "missing discriminator call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false: the change at line 4 only touches the operand `name.endswith(\"y\")`, and every strong related call lets an operand before `name.endswith(\"y\")` decide the `or` chain, so `name.endswith(\"y\")` is never evaluated"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_named`", "infection weak: Related tests reach the changed condition, but no strong related test call activates the edited `and`/`or` operand.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return name.startswith(\"a\") or name.endswith(\"y\") (line 4)", "related test tests/test_rules.py:4 test_is_named uses strong exact value oracle: assert is_named(\"abc\")", "missing discriminator call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false: the change at line 4 only touches the operand `name.endswith(\"y\")`, and every strong related call lets an operand before `name.endswith(\"y\")` decide the `or` chain, so `name.endswith(\"y\")` is never evaluated"],
       "flow_sinks": [
         {"kind":"return_value","text":"return name.startswith(\"a\") or name.endswith(\"y\")","line":4}
       ],
-      "evidence": ["owner: is_named", "owner_kind: function", "missing_discriminator: call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rules.py", "suggested_test_name: test_is_named", "suggested_test_node_id: tests/test_rules.py::test_is_named", "suggested_verify_command: python -m pytest tests/test_rules.py::test_is_named", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_is_named)", "test_verify_command: python -m pytest tests/test_rules.py::test_is_named (test_is_named)", "related_test_relation: syntactic_call (test_is_named)", "test_oracle: exact_value strong (test_is_named)"],
-      "missing": ["A strong Python oracle reaches `is_named`, but the edit only touches the operand `name.endswith(\"y\")`, and every strong related call lets an operand before `name.endswith(\"y\")` decide the `or` chain, so `name.endswith(\"y\")` is never evaluated; static evidence cannot confirm the edit is discriminated. Add a test: call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false."],
+      "evidence": ["owner: is_named", "owner_kind: function", "missing_discriminator: call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rules.py", "suggested_test_name: test_is_named", "suggested_test_node_id: tests/test_rules.py::test_is_named", "suggested_verify_command: python -m pytest tests/test_rules.py::test_is_named", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_is_named)", "test_verify_command: python -m pytest tests/test_rules.py::test_is_named (test_is_named)", "related_test_relation: syntactic_call (test_is_named)", "test_oracle: exact_value strong (test_is_named)"],
+      "missing": ["A strong Python oracle reaches `is_named`, but the edit only touches the operand `name.endswith(\"y\")`, and every strong related call lets an operand before `name.endswith(\"y\")` decide the `or` chain, so `name.endswith(\"y\")` is never evaluated; static evidence cannot confirm the edit is discriminated. Add a test: call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false."],
       "assertion_texts": {
       },
       "activation": {
@@ -69,7 +69,7 @@
         ],
         "missing_discriminators": [
           {
-            "value": "call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false",
+            "value": "call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false",
             "reason": "the change at line 4 only touches the operand `name.endswith(\"y\")`, and every strong related call lets an operand before `name.endswith(\"y\")` decide the `or` chain, so `name.endswith(\"y\")` is never evaluated",
             "flow_sink": {"kind":"return_value","text":"return name.startswith(\"a\") or name.endswith(\"y\")","line":4}
           }
@@ -79,7 +79,7 @@
       ],
       "missing_discriminators": [
         {
-          "value": "call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false",
+          "value": "call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false",
           "reason": "the change at line 4 only touches the operand `name.endswith(\"y\")`, and every strong related call lets an operand before `name.endswith(\"y\")` decide the `or` chain, so `name.endswith(\"y\")` is never evaluated",
           "flow_sink": {"kind":"return_value","text":"return name.startswith(\"a\") or name.endswith(\"y\")","line":4}
         }
@@ -113,8 +113,8 @@
         "changed_owner": "is_named",
         "changed_behavior": "return_value changed at src/rules.py:4: `return name.startswith(\"a\") or name.endswith(\"y\")`",
         "current_test_evidence": "tests/test_rules.py:4 test_is_named currently has oracle_strength=strong, oracle_kind=exact_value: assert is_named(\"abc\")",
-        "missing_discriminator": "call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false",
-        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false`.",
+        "missing_discriminator": "call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false`.",
         "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
         "suggested_location": {
           "test_file": "tests/test_rules.py",
@@ -136,8 +136,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `is_named` with inputs where every operand before `name.endswith(\"y\")` is false`.",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `is_named` with inputs where `name.endswith(\"z\")` and `name.endswith(\"y\")` differ and every other operand is false`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
