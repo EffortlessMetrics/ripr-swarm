@@ -314,7 +314,9 @@ when all of the following conditions hold:
 - no parameter is spelled inside a string, template or comment of the body,
   and the body has no bare `/` (a regex or division), so the renaming never
   changes an expected value or a title;
-- the file contains no `\u` escape, and at most eight calls expand per file.
+- the file contains no `\u` escape outside a string, template or regex
+  literal (inside one it spells no name; a comment is not told apart and
+  still stops expansion), and at most eight calls expand per file.
 
 A top-level call with an inline arrow callback also expands when its same-file
 wrapper invokes that callback exactly once with a named runner import
@@ -325,9 +327,33 @@ title through unchanged. The supplied callback must contain only direct
 registrations through its parameter, with literal titles and inline bodies.
 An adapter that instead calls the supplied body with a plain object of
 functions from inside the runner callback supplies reach only: no assertion in
-that body is credited, and its assertion admission is unresolved. Guards,
-substituted or dropped bodies, rebinding, unresolved forwarding and cross-file
-wrappers do not expand. Unindexed runner calls keep their existing disclosure;
+that body is credited, and its assertion admission is unresolved.
+
+One guard is decided instead of refused (#10439, unjs/pathe
+`test/glob.spec.ts`). A helper declared inside the wrapper's suite callback may
+open with `if (/a|b/.test(label)) { RUNNER.skip(label, () => {}); return; }`
+when the regex has no flag, every alternative is made of letters, digits,
+`_`, `-` and spaces only, `label` is the helper's title parameter and `RUNNER`
+is the import the helper forwards to. A title then matches exactly when it
+contains one of the alternatives, so each registration is decided from its
+literal title: a matching one expands to `RUNNER.skip(title, () => {})`, any
+other as without the guard. Between that helper and the call that hands it
+over, the suite callback may hold
+`helper.skip = (label, body) => RUNNER.skip(label, () => {});`; a registration
+written `it.skip(title, body)` through the callback parameter then expands to
+a skipped registration as well. A skipped registration reaches nothing.
+
+The guard trusts the regex built-in, so it is decided only when loading the
+file runs nothing else before the registrations: every top-level statement is
+an import, a type alias or interface, a function declaration, a `const`,
+`let` or `var` of plain names each left without an initializer or bound to a
+function or a string, number, boolean or `null` literal, or a call of the
+wrapper, and every one of those calls expands. Any
+other statement (an assignment, another call, a class, a block, an export)
+stops the expansion as any other guard does.
+
+Any other guard, substituted or dropped bodies, rebinding, unresolved
+forwarding and cross-file wrappers do not expand. Unindexed runner calls keep their existing disclosure;
 a relative wrapper called with a titled inline callback that uses an `it` or
 `test` parameter in registration position is disclosed without resolving the
 other file. These calls share the same eight-expansion budget.
@@ -2896,6 +2922,19 @@ production-path positives and negatives; the honesty-corpus fixtures
 `typescript_case_call_dropped_fixed_point` must not promote, and
 `typescript_and_to_or_split_row` and `typescript_case_call_dropped_changed_input`
 must stay `exposed`.
+
+A numeric identity operand is a separate case (#11034). When the only edit
+to a first-statement return adds or removes a trailing `+ 0`, `- 0`, `* 1`
+or `/ 1`, the adapter compares the two finite numeric results on each
+strongly asserted call. Each assertion must read a complete call with
+numeric literal arguments. The return expression must have no calls or
+grouping. Equal results across these calls leave infection
+unknown, even if the probe grid never finds a difference. A call returning
+`-0` before the edit and `0` afterwards still separates the versions.
+A string, BigInt, unsupported input or parameter default supplies no such
+numeric evidence. This rule makes no claim of equivalence on other inputs.
+Dropping a literal `+ 0` or `- 0` term stays outside this comparison:
+RIPR-SPEC-0248 excludes literal terms, and their credit stands.
 
 Rule 18 also reads a changed compound assignment to state the owner returns
 (rule 15's `this.total += amount` then `return this.total`; #10850). When the

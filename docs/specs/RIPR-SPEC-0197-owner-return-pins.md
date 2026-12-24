@@ -26,6 +26,7 @@ Linked issues:
 - #6692 (a hand-written `Clone` field pinned by `assert_eq!(recv.clone(), recv)` through derived equality)
 - #19467 (step 1: an inert nested `fn` in the test body does not refuse the
   binding gate)
+- #20115 (the always-failing reading through a `pretty_assertions` import)
 - #6957 (the owner's own enclosing module is not a shadow: nested
   production declarations keep their pin)
 - #6950 (an out-of-line parent module declaring the receiver shadows it:
@@ -260,8 +261,22 @@ wrong credits.
    dependency to the name, and every file on the test's module path keeps
    the root available (no `#![no_std]` without `extern crate std`). Never
    `assert_ne!`, `debug_assert_eq!`, another drop-in or crate-specific
-   qualified `assert_eq!` (`pretty_assertions::assert_eq!`, which needs a
-   manifest check) or a `*_assert_eq!`. Its oracle kind is exact-value,
+   qualified `assert_eq!` (except `pretty_assertions::assert_eq!`, below) or
+   a `*_assert_eq!`. `pretty_assertions::assert_eq!` called by path (#19683)
+   counts on the same terms as `use pretty_assertions::assert_eq;`: the file
+   has no module, import, `extern crate` rename or item-position macro call
+   that could bind the root, and no glob import; and the crate name passes
+   the manifest check below. When the test's body names the crate, every
+   path-qualified `pretty_assertions` assertion the file calls must pass
+   that check, not only the credited one, because an unverified one may
+   expand to an early return; a call in another test does not affect a
+   test that never names the crate. Any mention in the body counts as naming
+   it, a comment included. A macro definition's body is tokens the
+   check cannot read as calls, so a file whose `macro_rules!` or `macro`
+   definitions name the crate admits no path-qualified call, and a test
+   written by a macro, a property block and a doc example (which has no
+   manifest check of its own) stay refused. So does a path-qualified call
+   in a check helper: only a test's own body is read this way. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
@@ -3549,6 +3564,74 @@ Controls and the integer-rule parity rows, each with the class it read before
 this reading, are in `crates/ripr/tests/early_return_int_guard.rs`; fixture
 `rust_int_guard_early_return_exposed` is the corpus case.
 
+#### Rebuilt-parameter length guards (#19534)
+
+A residual of the `&str` reading above: strsim's `sorensen_dice` first
+rebuilds both parameters and only then guards on their lengths, so neither
+the emptiness reading (the guard is not `is_empty()`) nor the
+rebuilt-parameter equality guard landed separately (the guard is not
+`a == b`) reads it. This reading extends the same `&str` owner, the same
+per-call rule and the same opaque tail with one more condition form:
+
+```rust
+pub fn sorensen_dice(a: &str, b: &str) -> f64 {
+    let a: String = a.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    let b: String = b.chars().filter(|&x| !char::is_whitespace(x)).collect();
+    if a.len() < 2 || b.len() < 2 {
+        return 0.99; // was 0.0
+    }
+    0.5 // opaque tail: similarity computation
+}
+// assert_eq!(sorensen_dice("a", "abc"), 0.0);  exposed: rebuilt "a" has length 1
+// assert_eq!(sorensen_dice("ab", "abc"), 0.0); weakly_exposed: the tail answers
+```
+
+The reading is the `&str` reading with these additions:
+
+- before the guards, the owner may hold the exact rebuild `let` for a
+  parameter, `let p: String = p.chars().filter(|&x| !char::is_whitespace(x)).collect();`,
+  binding `p` from `p` itself, once per parameter. A keeping-whitespace
+  filter (`char::is_whitespace(x)` without `!`), another receiver, another
+  statement before or between the rebuilds, or any other `let` ends the
+  rebuild sequence, and the guards behind it are not read, as for any other
+  leading statement;
+- a guard condition may then compare a rebuilt parameter's length,
+  `<rebuilt p>.len() <op> <integer bound>` with `<op>` one of
+  `== != < <= > >=`, joined with the emptiness forms by `!`, `&&`, `||` and
+  parentheses. `!` negates only a parenthesised condition, a further
+  negation, or a `p.is_empty()` atom: a bare `!p.len() < K` is a bitwise
+  not of the length followed by a comparison and refuses. A `.len()`
+  comparison on a parameter that was not rebuilt
+  keeps its earlier reading (the plain `&str` grammar still refuses
+  `a.len() == 0`), and an equality guard `a == b` is not this reading;
+- a call argument for a rebuilt parameter is read from the literal's
+  contents, not its raw length: the rebuilt value is the literal's
+  non-whitespace chars (`char::is_whitespace`), and its length is that
+  value's byte length, as `String::len` counts. So `"a "` rebuilds to
+  length 1 though the raw literal has length 2, and `"é"` rebuilds to
+  length 2 though it is one char. An argument for a parameter that was not
+  rebuilt keeps the raw byte length the emptiness reading uses;
+- both versions are the one reading, the diff changes only the guard's
+  `return` line, and the pin (an exact `assert_eq!`, or a verified
+  same-file tolerance macro through `guard_float_returns`) credits only
+  where the rebuilt lengths provably take the guard in both versions, the
+  versions return different literals through that same exit, and the pin
+  tells those literals apart. Reaching the opaque tail is no evidence.
+
+The owner's declaration checks are the `&str` reading's, and the file may
+additionally bind neither `String` nor `char` (nor declare a module named `char`): the
+rebuild spells both, and a local type or import under either name
+could make the rebuild or its length another value.
+
+Controls that keep their earlier reading are in
+`crates/ripr/tests/early_return_len_guard.rs` and
+`crates/ripr/src/analysis/classify/owner_value/len_guard_tests.rs`: both
+rebuilt lengths reaching the bound (the tail answers), a wide tolerance
+delta that accepts both versions, the equality guard, a
+keeping-whitespace rebuild, a statement before the rebuilds, a rebuild
+whose receiver is not the bound parameter, raw/escaped/non-literal
+arguments, and a pinned literal neither version returns.
+
 #### Same-file tolerance macros on the closed guard route (#19534)
 
 strsim's tests compare floats through a file-local macro rather than
@@ -3853,6 +3936,23 @@ spans lines is not compared. A function in another file that never returns
 without failing (`fn stop() -> ! { std::process::exit(0) }` behind an import)
 is not visible to the scan; that shape still reads the always-failing refusal
 and is a known boundary.
+
+`pretty_assertions::assert_eq!` and `assert_ne!` fail on the same operands as
+the standard macros, so they do not switch this reading off (#20115). An
+unrenamed import whose whole path is `pretty_assertions::assert_eq` or
+`pretty_assertions::assert_ne` (with or without a leading `::`, alone or in a
+list) is not counted as an import that binds a read name, and the same two
+macros spelled through that path are read as the standard ones are. An import
+renamed to anything but its own name, a longer or differently rooted path, any
+other crate, and a file that declares a module or alias named
+`pretty_assertions` (`mod`, `use .. as`, `extern crate .. as`) or imports that
+name through a longer path (`use helpers::pretty_assertions;`) keep the second
+guard above. Whether the name resolves
+to the registry package is the macro-binding question, and it is answered
+first: when an assertion macro the test invokes may be rebound (a dependency
+key renamed onto another package, a foreign glob), the refusal names that
+binding and not the statement, because the statement may not fail under the
+other macro.
 
 The next step for this refusal names a test defect, not a placement problem:
 remove or fix the statement that fails on every run so the test can pass when
@@ -4643,7 +4743,12 @@ assertions. This repair shares the existing callback without that larger migrati
     method of a cast to a primitive integer that answers one value for every
     receiver (`.wrapping_mul(0)` and its siblings, `.pow(0)` and its
     siblings, `.clamp(5, 5)` with one literal spelled twice, `.min(0)` on an
-    unsigned cast, `.checked_shl(8)` on a `u8`); a helper whose exit sits inside a
+    unsigned cast, `.checked_shl(8)` on a `u8`), or a closed literal fold
+    read as the constant it folds to (`* (1 - 1)`, a `let` or `const` bound
+    to `1 - 1`, `.pow(1 - 1)`, `.clamp(1 - 1, 2 - 2)`; only integer literals
+    joined by arithmetic, parentheses, negation and integer casts fold, with
+    checked arithmetic, so a fold naming a value, dividing by zero or using
+    a float keeps its reading; #19988); a helper whose exit sits inside a
     tuple, array, struct literal, cast, range or non-short-circuit operand
     (not an `[x; n]` repeat or the right side of `&&` / `||`), a helper
     whose exit sits in the part a construct evaluates first (the left side

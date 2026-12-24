@@ -14,6 +14,41 @@ pub(super) struct Expansion {
     pub(super) call: Span,
     pub(super) covered: Vec<Span>,
     pub(super) reach_only: bool,
+    /// The helper's title guard was decided for this call.
+    guarded: bool,
+}
+
+/// Loading the file runs nothing ahead of its registrations but imports and
+/// top-level calls of `wrapper`: every other statement is a type, a function
+/// declaration, or a `const`/`let`/`var` of plain names, each without an
+/// initializer or bound to a function or a plain literal. Nothing in such a file can replace a built-in before a
+/// helper's guard is evaluated.
+fn runs_only_calls_of(program: &[Statement<'_>], wrapper: &str) -> bool {
+    program.iter().all(|stmt| match stmt {
+        Statement::ImportDeclaration(_)
+        | Statement::TSTypeAliasDeclaration(_)
+        | Statement::TSInterfaceDeclaration(_)
+        | Statement::FunctionDeclaration(_) => true,
+        Statement::VariableDeclaration(decl) => {
+            decl.kind != VariableDeclarationKind::Using
+                && decl.kind != VariableDeclarationKind::AwaitUsing
+                && decl.declarations.iter().all(|declarator| {
+                    binding_identifier_name(&declarator.id).is_some()
+                        && declarator.init.as_ref().is_none_or(|init| {
+                            matches!(
+                                init,
+                                Expression::ArrowFunctionExpression(_)
+                                    | Expression::FunctionExpression(_)
+                                    | Expression::StringLiteral(_)
+                                    | Expression::NumericLiteral(_)
+                                    | Expression::BooleanLiteral(_)
+                                    | Expression::NullLiteral(_)
+                            )
+                        })
+                })
+        }
+        other => factory_call(other, wrapper).is_some(),
+    })
 }
 
 struct FunctionView<'a> {
@@ -210,6 +245,13 @@ pub(super) fn expansions<'a>(
             }
         }
         let complete = expanded.len() == total;
+        // A decided guard trusts the regex built-in, so the whole file must
+        // show that nothing ran before it (#10439 review).
+        if expanded.iter().any(|expansion| expansion.guarded)
+            && !(complete && runs_only_calls_of(program, name))
+        {
+            return Vec::new();
+        }
         if let Some((last, earlier)) = expanded.split_last_mut() {
             for expansion in earlier {
                 expansion.covered.clear();
@@ -278,10 +320,18 @@ fn expand_call<'a>(
             body.body.statements.as_slice(),
         )
     };
-    let (local, invoke) = match suite_body {
-        [invoke] => (None, sole_call(std::slice::from_ref(invoke))?),
+    let (local, skip_member, invoke) = match suite_body {
+        [invoke] => (None, None, sole_call(std::slice::from_ref(invoke))?),
         [decl, invoke] => (
             Some(definition(decl)?),
+            None,
+            sole_call(std::slice::from_ref(invoke))?,
+        ),
+        // `register.skip = (label, body) => it.skip(label, () => {});`
+        // between the helper and the call that hands it over (#10439).
+        [decl, skip, invoke] => (
+            Some(definition(decl)?),
+            Some(skip),
             sole_call(std::slice::from_ref(invoke))?,
         ),
         _ => return None,
@@ -294,13 +344,22 @@ fn expand_call<'a>(
         return None;
     }
     let mut covered = Vec::new();
+    let mut skipped_titles: Vec<&str> = Vec::new();
+    let mut skip_member_runner = None;
     let (runner, reach_only) = if let Some((name, adapter)) = local {
         if name != register || name == callback {
             return None;
         }
-        let forwarded = forwarding_runner(&adapter, &params, runners)?;
+        let forwarded = forwarding_runner(&adapter, &params, runners, Some(&mut skipped_titles))?;
         if forwarded.0 == name {
             return None;
+        }
+        if let Some(skip) = skip_member {
+            let skips = skip_member_runner_of(skip, name, runners)?;
+            if skips != forwarded.0 || params.contains(&skips) {
+                return None;
+            }
+            skip_member_runner = Some(skips);
         }
         forwarded
     } else if let Some(adapter) = defs.get(register) {
@@ -318,7 +377,7 @@ fn expand_call<'a>(
         if sole_use {
             covered.push(adapter.span);
         }
-        forwarding_runner(adapter, &[], runners)?
+        forwarding_runner(adapter, &[], runners, None)?
     } else {
         (register, false)
     };
@@ -359,9 +418,17 @@ fn expand_call<'a>(
         if matches!(body, Argument::FunctionExpression(function) if function.generator) {
             return None;
         }
-        if !callees(test, register_param) {
+        // `it.skip(...)` through the member the wrapper defines registers
+        // a skipped test, as does a title the helper's guard matches.
+        let skipped = if callees(test, register_param) {
+            skipped_titles
+                .iter()
+                .any(|part| title.value.as_str().contains(part))
+        } else if skip_member_runner.is_some() && member_callee(test, register_param, "skip") {
+            true
+        } else {
             return None;
-        }
+        };
         let mut capture = ReferencesName {
             name: register_param,
             found: false,
@@ -369,6 +436,13 @@ fn expand_call<'a>(
         capture.visit_argument(body);
         if capture.found {
             return None;
+        }
+        if skipped {
+            text.push_str(&format!(
+                "{runner}.skip({}, () => {{}});\n",
+                span_text(source, title.span)?
+            ));
+            continue;
         }
         let body = span_text(source, body.span())?;
         text.push_str(&format!(
@@ -384,6 +458,7 @@ fn expand_call<'a>(
         call: call.span,
         covered,
         reach_only,
+        guarded: !skipped_titles.is_empty(),
     })
 }
 
@@ -418,20 +493,147 @@ impl<'a> Visit<'a> for ReferencesName<'a> {
     }
 }
 
+fn member_callee(call: &CallExpression<'_>, object: &str, property: &str) -> bool {
+    matches!(&call.callee, Expression::StaticMemberExpression(member)
+        if !member.optional
+            && member.property.name == property
+            && matches!(&member.object, Expression::Identifier(id) if id.name == object))
+}
+
+/// `RUNNER.skip(LABEL, () => {})`: registers a skipped test under the label
+/// and runs nothing. Returns the runner's name.
+fn skip_registration<'a>(call: &CallExpression<'a>, label: &str) -> Option<&'a str> {
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return None;
+    };
+    let Expression::Identifier(runner) = &member.object else {
+        return None;
+    };
+    let [
+        Argument::Identifier(title),
+        Argument::ArrowFunctionExpression(empty),
+    ] = call.arguments.as_slice()
+    else {
+        return None;
+    };
+    (!member.optional
+        && member.property.name == "skip"
+        && title.name == label
+        && !empty.r#async
+        && empty.params.items.is_empty()
+        && empty.params.rest.is_none()
+        && empty.body.statements.is_empty())
+    .then_some(runner.name.as_str())
+}
+
+/// `NAME.skip = (label, body) => RUNNER.skip(label, () => {});` as a
+/// statement. Returns the runner's name.
+fn skip_member_runner_of<'a>(
+    stmt: &'a Statement<'a>,
+    name: &str,
+    runners: &Runners<'a>,
+) -> Option<&'a str> {
+    let Statement::ExpressionStatement(statement) = stmt else {
+        return None;
+    };
+    let Expression::AssignmentExpression(assignment) = &statement.expression else {
+        return None;
+    };
+    let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(target) = &assignment.left else {
+        return None;
+    };
+    if assignment.operator != oxc_syntax::operator::AssignmentOperator::Assign
+        || target.optional
+        || target.property.name != "skip"
+        || !matches!(&target.object, Expression::Identifier(id) if id.name == name)
+    {
+        return None;
+    }
+    let Expression::ArrowFunctionExpression(arrow) = &assignment.right else {
+        return None;
+    };
+    let view = FunctionView::arrow(arrow)?;
+    let params = view.params()?;
+    let [label, _body] = params.as_slice() else {
+        return None;
+    };
+    let call = sole_call(&view.body.statements)?;
+    let runner = skip_registration(call, label)?;
+    (matches!(runners.get(runner), Some((false, _))) && !params.contains(&runner)).then_some(runner)
+}
+
+/// The plain alternatives of `/a|b/.test(LABEL)`: a flagless regex whose
+/// alternatives are letters, digits, `_`, `-` and spaces only, so a title
+/// matches exactly when it contains one of them.
+fn title_guard<'a>(test: &'a Expression<'a>, label: &str) -> Option<Vec<&'a str>> {
+    let Expression::CallExpression(call) = test else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return None;
+    };
+    let Expression::RegExpLiteral(regex) = &member.object else {
+        return None;
+    };
+    if !plain(call)
+        || member.optional
+        || member.property.name != "test"
+        || !regex.regex.flags.is_empty()
+        || !matches!(call.arguments.as_slice(), [Argument::Identifier(id)] if id.name == label)
+    {
+        return None;
+    }
+    let parts: Vec<&str> = regex.regex.pattern.text.as_str().split('|').collect();
+    parts
+        .iter()
+        .all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
+        })
+        .then_some(parts)
+}
+
 fn forwarding_runner<'a>(
     adapter: &Definition<'a>,
     outer: &[&str],
     runners: &Runners<'a>,
+    skipped_titles: Option<&mut Vec<&'a str>>,
 ) -> Option<(&'a str, bool)> {
     let params = adapter.view.params()?;
     let [label, body] = params.as_slice() else {
         return None;
     };
-    let call = sole_call(&adapter.view.body.statements)?;
+    // #10439: `if (/a|b/.test(label)) { RUNNER.skip(label, () => {}); return; }`
+    // ahead of the forwarded registration. The caller decides it per title.
+    let (guard, forwarded) = match adapter.view.body.statements.as_slice() {
+        [Statement::IfStatement(guard), rest @ ..] if skipped_titles.is_some() => {
+            (Some(guard), rest)
+        }
+        all => (None, all),
+    };
+    let call = sole_call(forwarded)?;
     let Expression::Identifier(runner) = &call.callee else {
         return None;
     };
     let runner = runner.name.as_str();
+    if let (Some(guard), Some(skipped_titles)) = (guard, skipped_titles) {
+        let Statement::BlockStatement(block) = &guard.consequent else {
+            return None;
+        };
+        let [skip, Statement::ReturnStatement(exit)] = block.body.as_slice() else {
+            return None;
+        };
+        let skip = sole_call(std::slice::from_ref(skip))?;
+        if guard.alternate.is_some()
+            || exit.argument.is_some()
+            || skip_registration(skip, label) != Some(runner)
+        {
+            return None;
+        }
+        *skipped_titles = title_guard(&guard.test, label)?;
+    }
     if !runners.contains_key(runner) || outer.contains(&runner) || params.contains(&runner) {
         return None;
     }

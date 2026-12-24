@@ -2012,7 +2012,7 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
 }
 
 /// The derived module-tree scan bundle every Rust check rewrites in place.
-const SCAN_BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.2/scans.json";
+const SCAN_BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.3/scans.json";
 
 /// The fixture repository's HEAD, read from its git metadata without another
 /// process: `.git/HEAD` names the branch ref the fixture committed on.
