@@ -108,11 +108,14 @@ pub(crate) fn displaced_seam_location(card: &Value) -> Option<(u64, &str)> {
 pub(crate) fn displaced_seam_prefix(card: &Value) -> Option<String> {
     const EXPRESSION_CHARS: usize = 120;
     let (line, expression) = displaced_seam_location(card)?;
+    // A multi-line expression keeps one line: its source indentation and line
+    // breaks would otherwise split the annotation into ragged lines.
+    let expression = expression.split_whitespace().collect::<Vec<_>>().join(" ");
     let expression = if expression.chars().count() > EXPRESSION_CHARS {
         let kept: String = expression.chars().take(EXPRESSION_CHARS).collect();
         format!("{kept}…")
     } else {
-        expression.to_string()
+        expression
     };
     Some(if expression.is_empty() {
         format!("Gap at line {line} of this function: ")

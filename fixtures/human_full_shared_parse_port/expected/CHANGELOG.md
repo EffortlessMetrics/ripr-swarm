@@ -488,3 +488,39 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — human_full_shared_parse_port (39)
+
+Reason:
+RIPR-SPEC-0122: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless human_full_shared_parse_port --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — human_full_shared_parse_port (40)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless human_full_shared_parse_port --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — human_full_shared_parse_port (41)
+
+Reason:
+RIPR-SPEC-0229: #15320 the changed Ok(_) arm's input is computed inside parse_port and parses_valid_port asserts its result exactly, so the finding is the named rust_computed_arm_input limit (class stays weakly_exposed, no canonical gap, shared guidance inlined)
+
+Command:
+`cargo xtask goldens bless human_full_shared_parse_port --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/library-human-lines.json` (hand-edited: not covered by goldens bless; the limited `Ok(_)` arm now prints the limit, its detail and its next step, and no gap id)

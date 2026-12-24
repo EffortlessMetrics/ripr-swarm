@@ -10,12 +10,16 @@ use crate::domain::{FlowSinkFact, FlowSinkKind, Probe, ProbeFamily, SymbolId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-mod collection_argument;
-pub(in crate::analysis) use collection_argument::assertion_observes_collection_argument;
+pub(super) mod collection_argument;
+pub(in crate::analysis) use collection_argument::{
+    assertion_observes_collection_argument, direct_collection_call_reaches_read,
+};
 mod collection_out_parameter;
 pub(in crate::analysis) use collection_out_parameter::{
-    assertion_pins_pushed_collection_count, sole_pushed_buffer_at,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    VectorPushComparison, assertion_pins_pushed_collection_count,
+    pushed_payload_agrees_at_every_call, pushed_payload_lacks_separating_input,
+    sole_pushed_buffer_at, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument,
 };
 
 const SCHEMA_VERSION: u16 = 1;
@@ -152,11 +156,28 @@ pub(in crate::analysis) fn current_path_witness(
 /// resolves, in the owner's file, to a declared workspace enum that declares
 /// that variant. Only such a construction completes the #7063 on-line error
 /// witness ([`constructs_its_error_on_its_line`]); an alias, a `type` alias,
-/// `Self::` or a module path keeps the candidate witness.
+/// `Self::` or a module path keeps the candidate witness. Production reads
+/// [`current_path_witness_with_operators`]; this form keeps every payload
+/// offset a candidate.
+#[cfg(test)]
 pub(in crate::analysis) fn current_path_witness_with(
     probe: &Probe,
     flow_sinks: &[FlowSinkFact],
     declared_error_variant: &dyn Fn(&str) -> bool,
+) -> Option<PropagationWitnessV1> {
+    current_path_witness_with_operators(probe, flow_sinks, declared_error_variant, &|_| false)
+}
+
+/// [`current_path_witness_with`] with `offset_core_is_integer`: for the
+/// unchanged core of a payload offset ([`offset_payload_change`]), whether
+/// the owner gives positive evidence that it is a primitive integer, so the
+/// `+`/`-` around it is built-in arithmetic no overload can absorb. Unknown
+/// reads as `false`, which keeps such an offset a candidate (#15274 review).
+pub(in crate::analysis) fn current_path_witness_with_operators(
+    probe: &Probe,
+    flow_sinks: &[FlowSinkFact],
+    declared_error_variant: &dyn Fn(&str) -> bool,
+    offset_core_is_integer: &dyn Fn(&str) -> bool,
 ) -> Option<PropagationWitnessV1> {
     let owner = probe.owner.clone()?;
     // #6695: a statement-level `.ok_or(Type::Variant)?` returns exactly
@@ -201,7 +222,7 @@ pub(in crate::analysis) fn current_path_witness_with(
                         && !opaque_path_text(&probe.expression))
                     // #7063: the payload-carrying source and its
                     // variant-named sink share no path identity.
-                    || constructs_its_error_on_its_line(probe, sink, declared_error_variant)))
+                    || constructs_its_error_on_its_line(probe, sink, declared_error_variant, offset_core_is_integer)))
     })?;
 
     let edge_kind = edge_kind_for_sink(&sink.kind)?;
@@ -210,8 +231,12 @@ pub(in crate::analysis) fn current_path_witness_with(
     let edge_status = if is_question_mark_sink(sink)
         || returns_itself_on_its_line(probe, sink)
         || accumulates_into_returned_local(probe, sink)
-        || constructs_its_error_on_its_line(probe, sink, declared_error_variant)
-    {
+        || constructs_its_error_on_its_line(
+            probe,
+            sink,
+            declared_error_variant,
+            offset_core_is_integer,
+        ) {
         EdgeStatus::Established
     } else {
         edge_status_for_kind(&edge_kind, &source_identity, &sink_identity)
@@ -418,24 +443,11 @@ pub(in crate::analysis) fn constant_tail_change_witness(
 pub(in crate::analysis) fn early_return_literal_witness(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
-    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
-        return None;
-    }
-    if !probe.expression.trim_start().starts_with("return ") {
-        return None;
-    }
-    let changed_line = probe.location.line.checked_sub(owner.start_line)?;
-    let literal =
-        super::owner_pin::scalar_early_return_exit(&owner.body, &probe.expression, changed_line)?;
+    let (payload, limitation) = early_return_exit(probe, owner, index)?;
     let identity = normalize_semantic_text(&probe.expression);
-    // `direct_return_identity` strips the syntactic `return ` wrapper: the
-    // flow producer names this sink by the payload (`100` for `return 100;`).
-    let payload = direct_return_identity(&probe.expression)?;
-    if !super::boundary_pairing::same_scalar_literal(&payload, &literal) {
-        return None;
-    }
     let sink = sinks.iter().find(|sink| {
         sink.owner.as_ref() == Some(&owner.id)
             && sink.kind == FlowSinkKind::ReturnValue
@@ -470,10 +482,7 @@ pub(in crate::analysis) fn early_return_literal_witness(
             line: sink.line,
         },
         completeness: PathCompleteness::Complete,
-        limitations: vec![
-            "early_return_scalar_literal_owner_exit".into(),
-            "static_local_flow_only".into(),
-        ],
+        limitations: vec![limitation.into(), "static_local_flow_only".into()],
         semantic_digest: String::new(),
     };
     witness.semantic_digest = witness.compute_semantic_digest();
@@ -686,6 +695,135 @@ pub(in crate::analysis) fn changes_constant_owner_tail(
     probe.family == ProbeFamily::ReturnValue
         && probe.owner.as_ref() == Some(&owner.id)
         && constant_owner_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
+}
+
+/// #15198: whether `probe` changes a sibling whole-body direct-return tail
+/// ([`format_tail_witness`], [`concat_tail_witness`], [`result_map_witness`],
+/// [`early_return_literal_witness`], or a fixed-value whole-body tail such as
+/// `Ok(2)` or `u32::MAX` that [`current_path_witness_with_operators`] may
+/// complete). The classifier asks the shared `owner_may_be_swapped` decision
+/// for these probes the same way it does for a constant tail (#15104). A tail
+/// that computes its value is [`changes_computed_whole_body_tail`]'s.
+pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return false;
+    }
+    let identity = normalize_semantic_text(&probe.expression);
+    if format_owner_tail_line(owner, &identity).is_some() {
+        return true;
+    }
+    if concat_literal_tail(owner, index)
+        .is_some_and(|(_, expression, _)| normalize_semantic_text(&expression) == identity)
+    {
+        return true;
+    }
+    if super::owner_pin::result_map::admitted_rewrite(probe, owner, index).is_some() {
+        return true;
+    }
+    early_return_exit(probe, owner, index).is_some()
+        || (whole_body_tail_line(owner, &identity).is_some() && fixed_value_tail(owner))
+}
+
+/// #15198: whether `probe` changes a whole-body tail that computes its value
+/// (`x + 7`, `x.map(double)`). A `cfg` gate alone says less about it than
+/// about a fixed value: other rules already read a gated owner of this shape,
+/// and with a stronger reason. The classifier withholds it only when the
+/// owner's file really holds a same-path twin a test may run instead.
+pub(in crate::analysis) fn changes_computed_whole_body_tail(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+) -> bool {
+    probe.family == ProbeFamily::ReturnValue
+        && probe.owner.as_ref() == Some(&owner.id)
+        && whole_body_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
+        && !fixed_value_tail(owner)
+}
+
+/// Whether the owner's tail reads no parameter or local and runs nothing:
+/// literals, qualified or upper-case paths, and `Ok`/`Err`/`Some` around them.
+fn fixed_value_tail(owner: &crate::analysis::facts::FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let tail = crate::analysis::syntax::parse_clean_source_file(&owner.body)
+        .and_then(|parse| parse.tree().syntax().children().find_map(ast::Fn::cast))
+        .and_then(|function| function.body()?.stmt_list()?.tail_expr());
+    let Some(tail) = tail else {
+        return false;
+    };
+    tail.syntax()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .all(|expression| match expression {
+            ast::Expr::Literal(_)
+            | ast::Expr::ArrayExpr(_)
+            | ast::Expr::TupleExpr(_)
+            | ast::Expr::ParenExpr(_)
+            | ast::Expr::PrefixExpr(_)
+            | ast::Expr::RefExpr(_)
+            | ast::Expr::BinExpr(_) => true,
+            ast::Expr::PathExpr(path) => {
+                let text = path.syntax().text().to_string();
+                text.contains("::") || text.starts_with(|first: char| first.is_ascii_uppercase())
+            }
+            ast::Expr::CallExpr(call) => call.expr().is_some_and(|callee| {
+                ["Ok", "Err", "Some"].contains(&callee.syntax().text().to_string().as_str())
+            }),
+            _ => false,
+        })
+}
+
+/// The payload and limitation name of the changed early `return` that
+/// [`early_return_literal_witness`] completes, or `None` when it reads none.
+/// [`changes_sibling_direct_return_tail_probe`] asks the same question, so
+/// the `cfg` gate covers exactly what the witness completes.
+fn early_return_exit(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<(String, &'static str)> {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return None;
+    }
+    if !probe.expression.trim_start().starts_with("return ") {
+        return None;
+    }
+    let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+    // `direct_return_identity` strips the syntactic `return ` wrapper: the
+    // flow producer names this sink by the payload (`100` for `return 100;`).
+    let payload = direct_return_identity(&probe.expression)?;
+    let limitation = match super::owner_pin::scalar_early_return_exit(
+        &owner.body,
+        &probe.expression,
+        changed_line,
+    ) {
+        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => {
+            "early_return_scalar_literal_owner_exit"
+        }
+        Some(_) => return None,
+        // #15274: beside a parameter or computed exit the literal is not the
+        // owner's only source of its value, but the changed guard `return
+        // <lit>;` still leaves the owner directly when the closed subset
+        // reads the owner as only `if COND { return RET; }` guards and a
+        // tail in both versions (no closure, loop or nested exit). Which
+        // exit a test's call takes is the closed pin's per-call question.
+        None if (super::boundary_pairing::is_whole_decimal_literal(&payload)
+            || super::owner_pin::closed_guard_literal_payload(&payload))
+            && super::owner_pin::closed_guard_return_reads_for_owner(
+                owner,
+                index,
+                changed_line,
+                &probe.expression,
+                probe.before.as_deref(),
+            ) =>
+        {
+            "closed_guard_return_owner_exit"
+        }
+        None => return None,
+    };
+    Some((payload, limitation))
 }
 
 /// The line of the owner's body when that body is exactly one constant
@@ -1105,6 +1243,7 @@ fn constructs_its_error_on_its_line(
     probe: &Probe,
     sink: &FlowSinkFact,
     declared_error_variant: &dyn Fn(&str) -> bool,
+    offset_core_is_integer: &dyn Fn(&str) -> bool,
 ) -> bool {
     if sink.kind != FlowSinkKind::ErrorVariant || sink.line != probe.location.line {
         return false;
@@ -1122,14 +1261,285 @@ fn constructs_its_error_on_its_line(
     // owner; the box is not a call that can drop the changed value.
     let inner = super::text::unboxed_error_expression(inner);
     let call_free = !inner.trim().is_empty()
-        && !inner.contains(['(', ')', '!', '|', '?', ';', '"', '\''])
-        && inner.matches('{').count() <= 1
-        && inner.matches('{').count() == inner.matches('}').count();
+        && (!inner.contains(['(', ')', '!', '|', '?', ';', '"', '\''])
+            && inner.matches('{').count() <= 1
+            && inner.matches('{').count() == inner.matches('}').count()
+            || call_free_tuple_variant(inner))
+        && operator_operands_are_integer(inner, offset_core_is_integer)
+        || offset_payload_change(inner, probe.before.as_deref())
+            .is_some_and(|core| offset_core_is_integer(&core));
     call_free
         && super::text::exact_error_variant(payload).is_some_and(|variant| {
             normalize_semantic_text(&sink.text) == format!("Result::Err({variant})")
                 && declared_error_variant(&variant)
         })
+}
+
+/// #17227: a call-free payload value that applies an operator (`Full(n + 1)`,
+/// `V { line: idx * 2 }`) is built-in arithmetic only when its operands are
+/// primitive integers: `n: Count` with `type Count = Score`, or a
+/// `let n = Score(n);` rebinding, may route `+` through a user `Add` that maps
+/// both versions to one value. Each such value must pass the shared
+/// integer-core evidence (`offset_core_is_integer`); a value with no operator
+/// (`Full(n)`, `Full(2)`, `V { line }`) needs none.
+fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool) -> bool {
+    let inner = inner.trim();
+    let values = match (inner.find('('), inner.find('{')) {
+        (Some(open), _) => inner[open + 1..].strip_suffix(')'),
+        (None, Some(open)) => inner[open + 1..].strip_suffix('}'),
+        (None, None) => Some(inner),
+    };
+    let Some(values) = values else {
+        return false;
+    };
+    bracket_level_items(values).into_iter().all(|value| {
+        // Only a `field: value` label is dropped: the text before the `:`
+        // must be one identifier and the `:` not half of a `::` path
+        // (`Full(n & Mask::M)` stays whole, #17258 review 4821473391).
+        let value = match value.split_once(':') {
+            Some((field, value)) if !value.starts_with(':') && field_label(field.trim()) => value,
+            _ => value,
+        }
+        .trim();
+        // An array value (`[-2, 3]`) is asked about element by element.
+        if let Some(elements) = value
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            return operator_operands_are_integer(elements, is_integer);
+        }
+        // A leading `-` on a numeric literal (`-2`, `-0x2_i32`, `-2.5`)
+        // negates a primitive, which no overload can define.
+        let operand = value.strip_prefix('-').map_or(value, str::trim_start);
+        numeric_literal(operand)
+            || operand.len() == value.len()
+                && !without_turbofish(operand)
+                    .contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
+            || is_integer(value)
+    })
+}
+
+/// Whether `text` is one field label: a Rust identifier, raw (`r#type`) or
+/// Unicode with combining marks (#17258 reviews 4822743587, 4823046030), or
+/// a tuple index (`0`).
+fn field_label(text: &str) -> bool {
+    let name = text.strip_prefix("r#").unwrap_or(text);
+    let mut chars = name.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|first| first == '_' || unicode_ident::is_xid_start(first))
+        && chars.all(unicode_ident::is_xid_continue);
+    identifier || !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// `text` with every `::<..>` generic argument list removed, so a path such
+/// as `Limits::<u8>::MAX` is not read as a comparison (#17258 review
+/// 4821491061). An unbalanced list keeps the rest, angle brackets included.
+fn without_turbofish(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("::<") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 3..];
+        let mut depth = 1usize;
+        let close = after.char_indices().find_map(|(offset, ch)| {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(offset)
+        });
+        let Some(close) = close else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` split at the commas outside any `[..]`.
+fn bracket_level_items(text: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    // Generic arguments after `::<` hold commas too (`Limits::<u8, u16>::MAX`,
+    // #17258 review 4822844995); a bare `<` is a comparison and opens none.
+    let mut generics = 0usize;
+    let mut start = 0;
+    for (offset, ch) in text.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '<' if generics > 0 || text[..offset].ends_with("::") => generics += 1,
+            '>' if generics > 0 => generics -= 1,
+            ',' if depth == 0 && generics == 0 => {
+                items.push(&text[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&text[start..]);
+    items
+}
+
+/// Whether `text` is one numeric literal: digits with any alphanumeric, `_`
+/// or `.` bytes (`2`, `0x2_i32`, `2.5`), or a decimal float whose exponent
+/// carries a sign (`2e-5`, `1.5E+3_f64`). The sign is read only between a
+/// digit-only mantissa and a digit-led exponent, so `0x2e-5` (hex minus five)
+/// and `2usize-x` stay arithmetic.
+fn numeric_literal(text: &str) -> bool {
+    let plain = |part: &str| {
+        part.starts_with(|ch: char| ch.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
+    };
+    match text.find(['+', '-']) {
+        None => plain(text),
+        Some(sign) => {
+            let mantissa = &text[..sign];
+            let exponent = &text[sign + 1..];
+            mantissa.strip_suffix(['e', 'E']).is_some_and(|digits| {
+                digits.starts_with(|ch: char| ch.is_ascii_digit())
+                    && digits
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte == b'_' || byte == b'.')
+            }) && exponent.starts_with(|ch: char| ch.is_ascii_digit())
+                && exponent
+                    .trim_end_matches("f32")
+                    .trim_end_matches("f64")
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'_')
+        }
+    }
+}
+
+/// A tuple-variant construction `Type::Variant(a, b)` whose arguments are
+/// call-free (no nested call, macro, closure, block, `?` or literal string
+/// that may hide one). The parentheses look like a call, so the generic rule
+/// above refuses them; this reading admits them only as the argument list of
+/// the path itself. The caller still requires that path to be a variant of a
+/// declared workspace enum (`declared_error_variant`), so a function path
+/// such as `Wrapper::new(x)` never completes the witness here.
+fn call_free_tuple_variant(inner: &str) -> bool {
+    let inner = inner.trim();
+    let Some(open) = inner.find('(') else {
+        return false;
+    };
+    let path = inner[..open].trim_end();
+    let Some(arguments) = inner[open + 1..].strip_suffix(')') else {
+        return false;
+    };
+    !path.is_empty()
+        && path
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+        && !arguments.trim().is_empty()
+        && !arguments.contains(['(', ')', '{', '}', '[', ']', '!', '|', '?', ';', '"', '\''])
+}
+
+/// #15274: a one-field tuple-variant payload the diff changed only by a
+/// trailing `+ <lit>` / `- <lit>` around the same core expression
+/// (`Full(self.items.len() + 1)` to `Full(self.items.len())`). The offset is
+/// the payload's outermost operation, so every evaluation of the unchanged
+/// core moves the payload by a nonzero constant: no call can drop the change,
+/// unlike a change inside a call's argument (`Full(code(n + 1))`). `before`
+/// is the diff's old line; anything else, including an offset whose core has
+/// an operator that binds looser than `+`/`-`, is refused.
+fn offset_payload_change(inner: &str, before: Option<&str>) -> Option<String> {
+    let before = normalize_semantic_text(before?);
+    let before = before.trim().trim_end_matches(';').trim_end();
+    let before = before.strip_prefix("return ").unwrap_or(before).trim();
+    let before = before.strip_prefix("Err(")?.strip_suffix(')')?;
+    let before = super::text::unboxed_error_expression(before);
+    let (path, after_core, after_offset) = offset_tuple_payload(inner)?;
+    let (before_path, before_core, before_offset) = offset_tuple_payload(before)?;
+    (path == before_path && after_core == before_core && after_offset != before_offset)
+        .then_some(after_core)
+}
+
+/// `Path(core ± lit)` read as `(path, core, signed offset)`; a payload with no
+/// trailing literal offset reads with offset `0`.
+fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
+    let text = text.trim();
+    let open = text.find('(')?;
+    let path = text[..open].trim_end();
+    let argument = text[open + 1..].strip_suffix(')')?;
+    if path.is_empty()
+        || !path
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+    {
+        return None;
+    }
+    // Only the argument's own top level is read: nested calls and indexing
+    // belong to the unchanged core.
+    let mut depth = 0usize;
+    let mut operator = None;
+    let bytes = argument.as_bytes();
+    for (offset, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.checked_sub(1)?,
+            // A quote may hide a bracket from this byte reading.
+            b'"' | b'\'' => return None,
+            b',' | b'{' | b'}' | b';' | b'!' | b'?' | b'|' | b'&' | b'^' | b'<' | b'>' | b'='
+                if depth == 0 =>
+            {
+                return None;
+            }
+            b'.' if depth == 0 && bytes.get(offset + 1) == Some(&b'.') => return None,
+            b'+' | b'-' if depth == 0 => {
+                // A binary operator has an operand before it. The sign of a
+                // float exponent (`1e-20`) belongs to its literal, so the
+                // whole offset reading refuses it (#15274 review).
+                let left = argument[..offset].trim_end();
+                if left.len() == argument[..offset].len() && float_exponent_ends(left) {
+                    return None;
+                }
+                if !left.is_empty() && !left.ends_with(['+', '-', '*', '/', '%']) {
+                    operator = Some(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let whole = |core: &str| core.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(at) = operator {
+        let literal = argument[at + 1..].trim();
+        if super::boundary_pairing::is_whole_decimal_literal(literal) {
+            let value: i128 = super::boundary_pairing::decimal_integer_value(literal)?
+                .parse()
+                .ok()?;
+            let value = if bytes[at] == b'-' {
+                value.checked_neg()?
+            } else {
+                value
+            };
+            let core = whole(&argument[..at]);
+            return (!core.is_empty()).then(|| (path.to_string(), core, value));
+        }
+    }
+    let core = whole(argument);
+    (!core.is_empty()).then(|| (path.to_string(), core, 0))
+}
+
+/// Whether `left` ends in a numeric literal's exponent marker (`1e`, `2.5E`,
+/// `0x` excluded), so a sign right after it is part of that literal.
+fn float_exponent_ends(left: &str) -> bool {
+    let token_start = left
+        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+        .map_or(0, |at| at + 1);
+    let token = &left[token_start..];
+    token.starts_with(|ch: char| ch.is_ascii_digit())
+        && !token.starts_with("0x")
+        && token.ends_with(['e', 'E'])
 }
 
 fn canonical_error_identity(text: &str) -> String {
@@ -1363,9 +1773,75 @@ fn assertion_observes_direct_collection_with_start(
     let Some(subject) = assertion_primary_subject(assertion_text) else {
         return false;
     };
-    subject_names_collection(&subject, receiver)
-        && (count_reads || !reads_only_count(&subject))
-        && (starts_empty || !reads_only_first_element(&subject, receiver))
+    // #18369: `assert_eq!(vec![11], items)` writes the expected value first.
+    // The second operand is the observed subject only when the first is a
+    // literal that names no binding at all, so it cannot be the receiver's
+    // own value or a read of it.
+    let swapped = match compared_sides(assertion_text).as_slice() {
+        [first, second] if *first == subject && is_identifier_free_literal(first) => {
+            Some(second.clone())
+        }
+        _ => None,
+    };
+    std::iter::once(subject).chain(swapped).any(|subject| {
+        subject_names_collection(&subject, receiver)
+            && (count_reads || !reads_only_count(&subject))
+            && (starts_empty || !reads_only_first_element(&subject, receiver))
+    })
+}
+
+/// #18369: an operand that is a literal value and names no binding: numbers,
+/// strings, chars, `true`/`false`, and `vec!`/array/tuple literals of them
+/// (`vec![11]`, `[1, 2]`, `(3, "a")`, `-1`). Any other identifier (a binding,
+/// a const, a call, a path) refuses.
+fn is_identifier_free_literal(text: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let trimmed = masked.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut chars = trimmed.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if ch.is_alphabetic() || ch == '_' {
+            let start = at;
+            let mut end = at + ch.len_utf8();
+            while let Some(&(next_at, next)) = chars.peek() {
+                if next.is_alphanumeric() || next == '_' {
+                    end = next_at + next.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let word = &trimmed[start..end];
+            let is_vec_macro = word == "vec" && trimmed[end..].starts_with('!');
+            if !(is_vec_macro || matches!(word, "true" | "false")) {
+                return false;
+            }
+        } else if ch.is_ascii_digit() {
+            // A number, with any type suffix or exponent (`11u8`, `1e3`).
+            // A `.` belongs to the number only before a digit (`1.5`); `11.len()`
+            // or `11.items` leaves the `.` for the outer loop to refuse.
+            while let Some(&(_, next)) = chars.peek() {
+                let decimal_point = next == '.'
+                    && chars
+                        .clone()
+                        .nth(1)
+                        .is_some_and(|(_, after)| after.is_ascii_digit());
+                if next.is_alphanumeric() || next == '_' || decimal_point {
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+        } else if !matches!(
+            ch,
+            '[' | ']' | '(' | ')' | ',' | '!' | '-' | '"' | '\'' | ' ' | '\n' | '\t' | '&'
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 /// True when `body` proves `receiver` started empty: every assignment to
@@ -1786,7 +2262,7 @@ pub(in crate::analysis) fn field_collection_insert_key(expression: &str) -> Opti
 
 /// Whether `subject` ends in a count of a collection (`.len()`,
 /// `.is_empty()`) rather than a read of its elements.
-fn reads_only_count(subject: &str) -> bool {
+pub(in crate::analysis) fn reads_only_count(subject: &str) -> bool {
     let compact: String = subject.chars().filter(|ch| !ch.is_whitespace()).collect();
     compact.ends_with(".len()") || compact.ends_with(".is_empty()")
 }
@@ -1805,7 +2281,10 @@ fn names_ident(text: &str, ident: &str) -> bool {
     })
 }
 
-fn subject_field_collection_read(subject: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(in crate::analysis) fn subject_field_collection_read(
+    subject: &str,
+    path: &str,
+) -> Option<FieldCollectionRead> {
     let mut bare = subject.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);
@@ -2635,7 +3114,7 @@ fn binding_is_hand_built(masked_body: &str, binding: &str) -> bool {
     declared
 }
 
-fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(super) fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
     let mut bare = side.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);
@@ -2682,6 +3161,9 @@ fn balanced_inner(after_open: &str) -> Option<&str> {
 
 fn first_call_argument(payload: &str) -> Option<String> {
     let mut depth = 0usize;
+    // #19097: open turbofish generic lists (`Ok::<_, ()>(..)`); their commas
+    // do not end the argument.
+    let mut angle = 0usize;
     let mut quote = None;
     let mut escaped = false;
     for (index, character) in payload.char_indices() {
@@ -2694,7 +3176,11 @@ fn first_call_argument(payload: &str) -> Option<String> {
         match character {
             '(' | '[' | '{' => depth = depth.saturating_add(1),
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return payload.get(..index).map(|text| text.trim().to_string()),
+            '<' if angle > 0 || payload[..index].trim_end().ends_with("::") => angle += 1,
+            '>' if angle > 0 && !payload[..index].ends_with('-') => angle -= 1,
+            ',' if depth == 0 && angle == 0 => {
+                return payload.get(..index).map(|text| text.trim().to_string());
+            }
             _ => {}
         }
     }

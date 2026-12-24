@@ -1154,6 +1154,7 @@ fn given_foreign_trait_impl_with_no_related_test_when_classified_then_reach_is_u
             owner.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
                 trait_path: trait_path.to_string(),
                 self_ty: "Money".to_string(),
+                impl_generics: None,
             };
         }
         let mut functions = vec![owner.clone()];
@@ -3207,6 +3208,94 @@ fn property_macro_no_path_becomes_unknown_and_other_classes_are_untouched() {
     assert!(finding.activation.missing_discriminators.is_empty());
     assert_eq!(finding.missing.len(), 1);
     assert!(!finding.missing[0].contains("No detected boundary"));
+}
+
+#[test]
+fn unindexed_test_reach_withholds_definite_no_path_as_static_unknown() {
+    let probe = fragile_fee_probe(ProbeFamily::Predicate, "fragile_fee");
+    let reach_no = StageEvidence::new(
+        StageState::No,
+        Confidence::High,
+        "reach no: No static test path found for the changed owner",
+    );
+    let mut finding = Finding {
+        analysis_scope: AnalysisScope::Diff,
+        confidence_basis: Vec::new(),
+        id: probe.id.0.clone(),
+        canonical_gap: None,
+        probe: probe.clone(),
+        class: ExposureClass::NoStaticPath,
+        ripr: RiprEvidence {
+            reach: reach_no.clone(),
+            infect: reach_no.clone(),
+            propagate: reach_no.clone(),
+            reveal: RevealEvidence {
+                observe: reach_no.clone(),
+                discriminate: reach_no,
+            },
+        },
+        confidence: 0.2,
+        evidence: vec!["reach no: No static test path found for the changed owner".to_string()],
+        missing: vec!["No static test path found".to_string()],
+        flow_sinks: Vec::new(),
+        activation: ActivationEvidence::default(),
+        stop_reasons: Vec::new(),
+        related_tests_matched_total: None,
+        related_tests: Vec::new(),
+        recommended_next_step: None,
+        language: None,
+        language_status: None,
+        owner_kind: None,
+        static_limit_kind: None,
+        changed_sink: None,
+        observed_sink: None,
+        oracle_alignment: None,
+        alignment_reason: None,
+        source_currentness: SourceCurrentness::CandidateCurrent,
+        base_line: None,
+        superseded_alignment_reason: None,
+    };
+
+    withhold_unindexed_test_reach_as_unknown(
+        &mut finding,
+        "instant mode indexes changed Rust files only",
+    );
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(finding.ripr.reach.state, StageState::Unknown);
+    assert!(
+        finding
+            .stop_reasons
+            .contains(&StopReason::TransitiveReachUnresolved)
+    );
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::RustTransitiveReachUnresolved)
+    );
+    assert!(finding.canonical_gap.is_none());
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("partial_index_reach:"))
+    );
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("No static test path"))
+    );
+
+    finding.class = ExposureClass::NoStaticPath;
+    finding.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    withhold_unindexed_test_reach_as_unknown(
+        &mut finding,
+        "instant mode indexes changed Rust files only",
+    );
+    assert_eq!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "a named reach limitation keeps the class"
+    );
 }
 
 const PROC_MACRO_MANIFEST: &str =

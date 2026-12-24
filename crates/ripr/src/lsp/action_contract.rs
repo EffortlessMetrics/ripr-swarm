@@ -19,6 +19,7 @@
 //! disabled-capable client. Missing snapshots and blocked roots stay
 //! omit-only; retained presentation does not grant execution authority.
 
+use super::capabilities::ADVERTISED_CODE_ACTION_KINDS;
 use serde_json::Value;
 use tower_lsp_server::ls_types::{Diagnostic, NumberOrString};
 
@@ -439,6 +440,12 @@ pub(super) fn parse_validated_action_data(
     let action_id = required_payload_string(object, "action_id")?;
     let action_class = required_payload_string(object, "action_class")?;
     let action_kind = required_payload_string(object, "action_kind")?;
+    if !ADVERTISED_CODE_ACTION_KINDS.contains(&action_kind.as_str()) {
+        return Err(
+            "code action data has an unsupported action_kind; ask the client to request code actions again"
+                .to_string(),
+        );
+    }
     if action_class_for_kind(&action_kind) != action_class {
         return Err(format!(
             "code action data action_class `{action_class}` disagrees with action_kind `{action_kind}`"

@@ -67,11 +67,14 @@ pub(crate) struct CheckArtifactIdentityV1 {
     /// Resolved enabled languages (sorted), including the explicit
     /// `--perl-facts` opt-in.
     pub(crate) enabled_languages: Vec<String>,
-    /// Languages an inherited `ripr.toml` enables that this binary was built
-    /// without (sorted). They are not analyzed; the run discloses their
-    /// changed files as a `language_adapter_unavailable` limitation, so an
-    /// artifact recorded without them cannot stand in for a run that names
-    /// them (#16130). Absent when empty, so existing artifacts still load.
+    /// Languages this binary was built without that the configuration would
+    /// otherwise analyze (sorted): an inherited `ripr.toml` lists them
+    /// (#16130), or a list-less `ripr.toml` sits in a detected Python project
+    /// on a binary without `lang-python` (#17502). They are not analyzed; the
+    /// run discloses their changed files as a `language_adapter_unavailable`
+    /// limitation, so an artifact recorded without them cannot stand in for
+    /// a run that names them. Absent when empty, so existing artifacts still
+    /// load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) uncompiled_configured_languages: Vec<String>,
     /// The `CheckInput` analysis-option surface that flows into
@@ -129,6 +132,34 @@ fn rewrite_non_utf8_finding_paths(findings: &[Finding]) -> Vec<Finding> {
                     crate::analysis::stable_path_text(&finding.probe.location.file),
                 );
             }
+            if finding
+                .related_tests
+                .iter()
+                .any(|row| row.file.to_str().is_none())
+            {
+                for reference in &mut finding.evidence {
+                    if !reference.starts_with("related_test_observer: ") {
+                        continue;
+                    }
+                    let mut matches = finding
+                        .related_tests
+                        .iter()
+                        .filter(|row| row.headline_observer_evidence() == *reference);
+                    let Some(row) = matches.next() else {
+                        continue;
+                    };
+                    if matches.next().is_some() {
+                        *reference =
+                            "related_test_observer_missing: ambiguous source location".to_string();
+                    } else if row.file.to_str().is_none() {
+                        *reference = format!(
+                            "related_test_observer: {}:{}",
+                            crate::analysis::stable_path_text(&row.file),
+                            row.line
+                        );
+                    }
+                }
+            }
             for related in &mut finding.related_tests {
                 if related.file.to_str().is_none() {
                     related.file =
@@ -173,8 +204,10 @@ pub(crate) fn load_for_reuse(
 ) -> Result<CheckArtifactV2, crate::core_error::CoreError> {
     // Bounded, and phrased without the host errno (#9851): `not found` for a
     // missing file, a plain cause for a directory, then the command that
-    // writes the artifact.
-    let text = crate::bounded_input::read_to_string(path).map_err(|err| {
+    // writes the artifact. The artifact is the file `--from` names, so it is
+    // read through the regular-file reader: a FIFO at that path would block
+    // the read until some other process opened the write end (#19227).
+    let text = crate::bounded_input::read_regular_input(path).map_err(|err| {
         let detail = crate::bounded_input::read_failure_detail(&err);
         let message = if err.kind() == std::io::ErrorKind::NotFound {
             format!(
@@ -562,7 +595,7 @@ fn analysis_options_identity(
 ) -> Result<AnalysisOptionsIdentity, String> {
     let perl_facts_content_hash = match perl_facts_path {
         Some(path) => {
-            let text = crate::bounded_input::read_to_string(path).map_err(|err| {
+            let text = crate::bounded_input::read_regular_input(path).map_err(|err| {
                 format!(
                     "recorded Perl facts packet {} no longer exists or is unreadable: {}; restore \
                      that packet, or regenerate the artifact with `ripr check --write-artifact`",

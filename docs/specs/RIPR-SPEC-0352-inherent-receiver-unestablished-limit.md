@@ -161,7 +161,10 @@ cause.
   bare-imported unit variant (`UpperCase.apply_to_field`). The identity gate
   resolves it only when exactly one non-aliased `use` of the enum's glob or of
   the variant brings it in, the enum has one declaration, the spelling is not a
-  prelude value and no macro or same-named item can rebind it (#8782); then
+  prelude value and no macro or same-named item can rebind it (#8782). The variant import
+  must belong to the test's own module. When that import directly names an
+  enum declared at the same file's root, rival bindings in sibling modules
+  are outside the test's scope (#11808 item 3). Then
   only the placement input is missing and this rule withholds the gap.
 - Own-scope controls (PR3): a mounted file, a `#[macro_use]` module, a literal
   `#[path]` into another package, a nested `src`, and files with no package
@@ -215,11 +218,11 @@ and never moves a class toward `exposed`; a doubt keeps the current gap.
 
 ## Implementation Mapping
 
-- `classify/receiver_unestablished.rs` owns the rule; `classify/related_tests.rs`
+- `crates/ripr/src/analysis/classify/receiver_unestablished.rs` owns the rule; `classify/related_tests.rs`
   (`inherent_owner_call_resolves_if_macros_trusted`, `PinGate`) and
   `classify/owner_pin.rs` (`macro_binding_is_unambiguous_if_unplaced`) read the
   existing decisions with only the placement input lifted.
-- `analysis/classifier.rs` marks the finding; `analysis/language/rust/mod.rs`
+- `crates/ripr/src/analysis/classifier.rs` marks the finding; `analysis/language/rust/mod.rs`
   consumes the marker; `domain/language.rs` owns the wire value.
 
 ## Metrics

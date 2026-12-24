@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     TypeScriptBunCrossLanguageGrip, TypeScriptBunTestPlacement, bun_cross_language_advisory_packet,
     stable_byte_proof_mode, typescript_preview_card, typescript_preview_card_json_value,
@@ -63,6 +64,81 @@ fn typescript_preview_card_projects_advisory_fields() -> Result<(), String> {
     assert_eq!(json["repair_packet_ready"], false);
     assert_eq!(json["related_test"]["name"], "discount smoke");
     assert_eq!(json["missing_discriminator"], "amount == threshold");
+    Ok(())
+}
+
+/// #17786: `toBe` is named only when the related test is written with
+/// Jest-style matchers. A `node:assert`, chai or AVA test has no such call.
+#[test]
+fn typescript_preview_card_names_jest_matchers_only_for_jest_style_tests() -> Result<(), String> {
+    for (oracle, kind, strength, jest_form) in [
+        (
+            "expect(...).toBeTruthy(...)",
+            OracleKind::SmokeOnly,
+            OracleStrength::Smoke,
+            true,
+        ),
+        (
+            "expect(...).not.toBeNull(...)",
+            OracleKind::SmokeOnly,
+            OracleStrength::Smoke,
+            true,
+        ),
+        (
+            "expect(...).toMatchSnapshot(...)",
+            OracleKind::Snapshot,
+            OracleStrength::Weak,
+            true,
+        ),
+        (
+            "assert.ok(...)",
+            OracleKind::SmokeOnly,
+            OracleStrength::Smoke,
+            false,
+        ),
+        (
+            "assert(...)",
+            OracleKind::SmokeOnly,
+            OracleStrength::Smoke,
+            false,
+        ),
+        (
+            "expect(...).to.be.ok",
+            OracleKind::SmokeOnly,
+            OracleStrength::Smoke,
+            false,
+        ),
+        (
+            "t.truthy(...)",
+            OracleKind::SmokeOnly,
+            OracleStrength::Smoke,
+            false,
+        ),
+        (
+            "t.snapshot(...)",
+            OracleKind::Snapshot,
+            OracleStrength::Weak,
+            false,
+        ),
+    ] {
+        let mut finding = sample_finding(kind, strength);
+        for test in &mut finding.related_tests {
+            test.oracle = Some(oracle.to_string());
+        }
+        let card = typescript_preview_card(&finding)
+            .ok_or_else(|| format!("expected TypeScript preview card for {oracle}"))?;
+        let shape = &card.suggested_assertion_shape;
+        assert_eq!(
+            shape.contains("toBe/toEqual/toStrictEqual"),
+            jest_form,
+            "{oracle}: {shape}"
+        );
+        assert_eq!(
+            shape.contains("from the test's own assertion library"),
+            !jest_form,
+            "{oracle}: {shape}"
+        );
+    }
     Ok(())
 }
 
@@ -1093,6 +1169,7 @@ fn sample_finding(oracle_kind: OracleKind, oracle_strength: OracleStrength) -> F
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
