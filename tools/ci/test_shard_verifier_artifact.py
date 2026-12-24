@@ -757,6 +757,11 @@ class PackedPartitionReceipts(unittest.TestCase):
                          ["export NEXTEST_TEST_THREADS=3"])
         self.assertLess(launch.index("export NEXTEST_TEST_THREADS"), launch.index("env -0 >"))
 
+    def test_namespace_init_opens_a_visible_session_before_the_worker(self):
+        launch = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
+        self.assertIn("/usr/bin/env -i /usr/bin/setsid /bin/bash tools/ci/run-packed-partitions.sh enter", launch)
+        self.assertLess(launch.index("os.getsid(0) != 1"), launch.index("run-packed-partitions.sh worker"))
+
     def test_script_stages_each_native_status_and_continues_after_failure(self):
         for case, first_status, expected in [
             ("success", 0, 0), ("signal", 143, 1), ("missing-junit", 0, 1),

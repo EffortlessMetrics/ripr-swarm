@@ -68,7 +68,7 @@ if [[ "${1:-}" == parallel || "${1:-}" == probe ]]; then
         cd "$1"
         exec /usr/bin/setpriv --reuid "$3" --regid "$4" "$5" --no-new-privs \
           --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
-          /usr/bin/env -i /bin/bash tools/ci/run-packed-partitions.sh enter "$6" "$7"
+          /usr/bin/env -i /usr/bin/setsid /bin/bash tools/ci/run-packed-partitions.sh enter "$6" "$7"
       ' reader "$PWD" "$reader" "$EUID" "$(id -g)" "$groups" "$partition" "$1" < "$scratch/environment" &
     stop[$!]=$control
     live[$!]=$partition
@@ -96,6 +96,8 @@ if [[ "${1:-}" == enter ]]; then
   # Linux terminates all remaining processes in a PID namespace on its
   # init's exit, including tests that created their own process group.
   [[ $$ == 1 ]]
+  # An inherited host session appears as SID 0 here. Child cleanup needs a visible session.
+  /usr/bin/python3 -I -c 'import os, sys; sys.exit(os.getsid(0) != 1 or os.getpgrp() != 1)'
   (IFS= read -r _ < "$RIPR_READER_SCRATCH/$1.stop"; exit 143) &
   /bin/bash tools/ci/run-packed-partitions.sh worker "$1" "$2" &
   wait -n

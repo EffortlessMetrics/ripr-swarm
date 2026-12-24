@@ -1,5 +1,6 @@
 """Produce and consume a same-checkout, same-attempt Nextest build."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -150,7 +151,10 @@ def snapshot(libraries):
     files = product_paths | set(map(Path, libraries)) | {
         GRAPH, BINS, Path(nx), Path("Cargo.lock"), Path(".config/nextest.toml")
     }
-    identities = {str(path): file_identity(path) for path in sorted(files)}
+    # Two readers can validate at once. Keep both within four hashing threads.
+    paths = sorted(files)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        identities = dict(zip(map(str, paths), pool.map(file_identity, paths), strict=True))
     return {"subject": subject(), "files": identities}
 
 
