@@ -1,0 +1,12 @@
+# Registers the wrapped comparison on an unrun receiver fix (#20020) under RIPR-SPEC-0228.
+[[extend]]
+id = "RIPR-SPEC-0228"
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
+fixtures = [
+  "fixtures/rust_field_collection_wrapped_unrun_receiver",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_wrapped_literal_comparison_on_an_unrun_receiver_is_withheld",
+]

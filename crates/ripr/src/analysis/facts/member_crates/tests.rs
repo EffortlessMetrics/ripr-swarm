@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::super::drop_in::temp_workspace;
 use super::*;
 
@@ -382,6 +383,114 @@ fn auto_discovered_target_roots_require_discovery_and_no_shadowing_root() -> Res
     Ok(())
 }
 
+// #19210: a loaded test file earns a reading only through a root Cargo
+// builds by discovery and runs through libtest.
+#[test]
+fn plainly_built_test_roots_refuse_every_explicit_table_of_the_name() -> Result<(), String> {
+    for (manifest, file, expected) in [
+        (PRICING.to_string(), "tests/it.rs", true),
+        (PRICING.to_string(), "tests/sub/it.rs", false),
+        (PRICING.to_string(), "benches/b.rs", false),
+        (PRICING.to_string(), "tests/it.txt", false),
+        (
+            format!("{PRICING}autotests = false\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PRICING}edition = \"2021\"\n[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            true,
+        ),
+        // Edition 2015 (an omitted edition reads as 2015) stops discovery
+        // once any `[[test]]` table exists, unless `autotests = true`.
+        (
+            format!("{PRICING}[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PRICING}edition = \"2015\"\n[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PRICING}autotests = true\n[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            true,
+        ),
+        (
+            format!(
+                "{PRICING}edition.workspace = true\n[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!("{PRICING}[[test]]\nname = \"it\"\npath = \"suite/it.rs\"\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!("{PRICING}[[test]]\nname = \"it\"\nharness = false\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!("{PRICING}[[test]]\nname = \"it\"\ntest = false\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PRICING}edition = \"2021\"\n[[test]]\nname = \"other\"\nrequired-features = [\"x\"]\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            true,
+        ),
+        (
+            format!("{PRICING}[[test]]\npath = \"suite/nameless.rs\"\n"),
+            "tests/it.rs",
+            false,
+        ),
+    ] {
+        let root = temp_workspace("plainly-built-root", &[("Cargo.toml", &manifest)])?;
+        let observed = MemberCrates::new(&root).is_plainly_built_test_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+    }
+    assert!(!MemberCrates::default().is_plainly_built_test_root(Path::new("tests/it.rs")));
+    Ok(())
+}
+
+#[test]
+fn a_path_with_a_symbolic_link_or_a_missing_file_has_no_confirmed_symlink_free_path()
+-> Result<(), String> {
+    let root = temp_workspace(
+        "symlink-free-path",
+        &[("Cargo.toml", PRICING), ("tests/real.rs", "")],
+    )?;
+    let members = MemberCrates::new(&root);
+    assert!(members.path_has_no_symlink(Path::new("tests/real.rs")));
+    assert!(!members.path_has_no_symlink(Path::new("tests/missing.rs")));
+    assert!(!members.path_has_no_symlink(Path::new("../tests/real.rs")));
+    assert!(!MemberCrates::default().path_has_no_symlink(Path::new("tests/real.rs")));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("tests/real.rs"), root.join("tests/linked.rs"))
+            .map_err(|error| format!("symlink: {error}"))?;
+        assert!(!members.path_has_no_symlink(Path::new("tests/linked.rs")));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 // #16277: the root checks that admit a test file's module chain read the
 // manifest of the selected source epoch, so a dirty manifest cannot
 // confirm a root that the committed revision moved, nor refuse one it
@@ -473,6 +582,97 @@ fn test_target_macro_boundaries_refuse_sibling_library_targets() -> Result<(), S
             discovered,
             "bridged={bridged}: fixture must autodiscover the test"
         );
+        assert_eq!(confined, expected, "bridged={bridged}");
+    }
+    Ok(())
+}
+
+#[test]
+fn declared_test_bench_and_example_paths_are_macro_boundaries() -> Result<(), String> {
+    // #5940: ripgrep sets `autotests = false` and declares its integration
+    // test crate by `[[test]] path`. Nothing can depend on a test, bench or
+    // example target however it is declared, so its macro sites stay in it.
+    const PACKAGE: &str = "[package]\nname='demo'\nversion='0.0.0'\nautotests=false\nautobenches=false\nautoexamples=false\n";
+    for (manifest, file, expected) in [
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='tests/tests.rs'\n"),
+            "tests/tests.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='./tests/tests.rs'\n"),
+            "tests/tests.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[bench]]\nname='speed'\npath='perf/speed.rs'\n"),
+            "perf/speed.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[example]]\nname='tour'\npath='demo/tour.rs'\n"),
+            "demo/tour.rs",
+            true,
+        ),
+        // Controls: an undeclared file, a path that leaves the package, a
+        // file the package also names as its library, and a virtual manifest.
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='tests/tests.rs'\n"),
+            "tests/other.rs",
+            false,
+        ),
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='../tests.rs'\n"),
+            "../tests.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PACKAGE}[lib]\npath='tests/tests.rs'\n[[test]]\nname='integration'\npath='tests/tests.rs'\n"
+            ),
+            "tests/tests.rs",
+            false,
+        ),
+        (
+            "[workspace]\n[[test]]\nname='integration'\npath='tests/tests.rs'\n".to_string(),
+            "tests/tests.rs",
+            false,
+        ),
+    ] {
+        let root = temp_workspace("declared-test-root", &[("Cargo.toml", &manifest)])?;
+        let members = MemberCrates::new(&root);
+        let observed = members.is_non_importable_target_root(Path::new(file));
+        // The binary predicate keeps its meaning: a test is not a `[[bin]]`.
+        let binary = members.is_binary_target_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+        assert!(!binary, "{file}: {manifest}");
+    }
+    // A sibling package that mounts the declared test as its library can
+    // export its macros, so the test root is not confined.
+    for (bridged, expected) in [(false, true), (true, false)] {
+        let bridge = if bridged {
+            "[package]\nname='bridge'\nversion='0.0.0'\n[lib]\npath='../demo/tests/tests.rs'\n"
+        } else {
+            "[package]\nname='bridge'\nversion='0.0.0'\n"
+        };
+        let root = temp_workspace(
+            "declared-test-bridge",
+            &[
+                ("Cargo.toml", "[workspace]\nmembers=['demo','bridge']\n"),
+                (
+                    "demo/Cargo.toml",
+                    "[package]\nname='demo'\nversion='0.0.0'\nautotests=false\n[[test]]\nname='integration'\npath='tests/tests.rs'\n",
+                ),
+                ("demo/tests/tests.rs", "mod feature;\n"),
+                ("demo/src/lib.rs", "pub fn f() {}\n"),
+                ("bridge/Cargo.toml", bridge),
+                ("bridge/src/lib.rs", "pub fn g() {}\n"),
+            ],
+        )?;
+        let confined = MemberCrates::new(&root)
+            .is_non_importable_target_root(Path::new("demo/tests/tests.rs"));
+        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(confined, expected, "bridged={bridged}");
     }
     Ok(())
@@ -1359,5 +1559,301 @@ fn build_dependencies_and_other_packages_name_nothing() -> Result<(), String> {
         library_name(&files, "app/src/lib.rs", "wscore/src/pricing.rs")?,
         None
     );
+    Ok(())
+}
+
+/// #11613: the library export summary asks both target-root questions once
+/// per indexed file per owner root, so one analysis answers each file once.
+/// The memo lives with the analysis: a later analysis (a new
+/// `MemberCrates`) reads the manifest anew.
+#[test]
+fn target_root_answers_are_memoized_per_analysis_only() -> Result<(), String> {
+    let custom = format!(
+        "{PRICING}[lib]\npath = \"lib/core.rs\"\n[[bin]]\nname = \"tool\"\npath = \"tool.rs\"\n"
+    );
+    let root = temp_workspace(
+        "target-root-memo",
+        &[("pricing/Cargo.toml", custom.as_str())],
+    )?;
+    let lib = Path::new("pricing/lib/core.rs");
+    let bin = Path::new("pricing/tool.rs");
+    let members = MemberCrates::new(&root);
+    let first = (
+        members.is_custom_lib_path_root(lib),
+        members.is_declared_target_entry(bin),
+    );
+    std::fs::write(root.join("pricing/Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    let same_analysis = (
+        members.is_custom_lib_path_root(lib),
+        members.is_declared_target_entry(bin),
+    );
+    let fresh = MemberCrates::new(&root);
+    let next_analysis = (
+        fresh.is_custom_lib_path_root(lib),
+        fresh.is_declared_target_entry(bin),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (true, true));
+    assert_eq!(same_analysis, first, "one analysis answers each file once");
+    assert_eq!(
+        next_analysis,
+        (false, false),
+        "a new analysis reads the rewritten manifest"
+    );
+    Ok(())
+}
+
+/// #17451: an in-root link holding no manifest or Rust file keeps the
+/// library-root inventory closed; a link reaching Rust source, one leaving
+/// the root, and a `[lib] path` whose `..` steps out of a link do not.
+#[cfg(unix)]
+#[test]
+fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(), String> {
+    let fuzz = "[package]\nname='fuzz'\nversion='0.0.0'\n[[bin]]\nname='parse'\npath='parse.rs'\n";
+    let outside =
+        std::env::temp_dir().join(format!("ripr-member-crates-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).map_err(|error| error.to_string())?;
+    for (link, target, lib, closed) in [
+        ("HomebrewFormula", PathBuf::from("pkg/brew"), None, true),
+        ("alias", PathBuf::from("fuzz"), None, false),
+        ("pkg-alias", PathBuf::from("pkg"), None, true),
+        ("outside", outside.clone(), None, false),
+        (
+            "brew",
+            PathBuf::from("pkg/brew"),
+            Some("brew/../src/lib.rs"),
+            false,
+        ),
+        // A file link's own name decides what Cargo reads (#17720 review):
+        // a member manifest or a Rust source the walk never lists.
+        (
+            "sub/Cargo.toml",
+            PathBuf::from("pkg/brew/sub.toml"),
+            None,
+            false,
+        ),
+        (
+            "fuzz/extra.rs",
+            PathBuf::from("pkg/brew/extra.txt"),
+            None,
+            false,
+        ),
+        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, false),
+    ] {
+        let manifest = match lib {
+            Some(path) => {
+                format!("[package]\nname='demo'\nversion='0.0.0'\n[lib]\npath='{path}'\n")
+            }
+            None => "[package]\nname='demo'\nversion='0.0.0'\n".to_string(),
+        };
+        let root = temp_workspace(
+            "inert-symlink-inventory",
+            &[
+                ("Cargo.toml", "[workspace]\nmembers=['demo','fuzz','sub']\n"),
+                ("demo/Cargo.toml", &manifest),
+                ("demo/src/lib.rs", ""),
+                ("fuzz/Cargo.toml", fuzz),
+                ("fuzz/parse.rs", ""),
+                ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
+                (
+                    "pkg/brew/sub.toml",
+                    "[package]\nname='sub'\nversion='0.0.0'\n[lib]\npath='../fuzz/parse.rs'\n",
+                ),
+                ("pkg/brew/extra.txt", "pub fn extra() {}\n"),
+                ("sub/.keep", ""),
+            ],
+        )?;
+        let link_path = if lib.is_some() {
+            root.join("demo").join(link)
+        } else {
+            root.join(link)
+        };
+        let target = if target.is_absolute() {
+            target
+        } else {
+            root.join(target)
+        };
+        std::os::unix::fs::symlink(&target, &link_path).map_err(|error| error.to_string())?;
+        let inventory = selected_library_roots(&root);
+        let binary = MemberCrates::new(&root).is_binary_target_root(Path::new("fuzz/parse.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(inventory.is_some(), closed, "{link}: {inventory:?}");
+        assert_eq!(binary, closed, "{link}");
+    }
+    let _ = std::fs::remove_dir_all(outside);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parent_step_is_checked_only_after_a_symlink_component() -> Result<(), String> {
+    let root = temp_workspace("parent-step-symlink", &[("real/sub/file.rs", "")])?;
+    std::os::unix::fs::symlink(root.join("real/sub"), root.join("link"))
+        .map_err(|error| error.to_string())?;
+    let crosses = [
+        "link/../x.rs",
+        "link/inner/../../x.rs",
+        "real/../link/../x.rs",
+    ]
+    .map(|path| parent_step_crosses_symlink(&root, &root.join(path)));
+    let plain = ["real/../x.rs", "real/sub/../x.rs", "link/x.rs"]
+        .map(|path| parent_step_crosses_symlink(&root, &root.join(path)));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(crosses, [true; 3]);
+    assert_eq!(plain, [false; 3]);
+    Ok(())
+}
+
+/// `root`-relative spelling of a temp directory from the current directory:
+/// one `..` per directory above the scratch tree, so it keeps leading `..`.
+fn spelled_from_cwd(target: &Path) -> Result<PathBuf, String> {
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    let mut spelled: PathBuf = cwd
+        .components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .map(|_| "..")
+        .collect();
+    spelled.extend(
+        target
+            .components()
+            .filter(|part| matches!(part, Component::Normal(_))),
+    );
+    Ok(spelled)
+}
+
+/// #19173: a relative root with N leading `..` must not contain a path with
+/// more than N, so the ancestor walk never reads a manifest above the root.
+#[test]
+fn a_relative_root_refuses_a_directory_that_escapes_it() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
+    let outer = temp_workspace(
+        "escape-root",
+        &[(
+            "Cargo.toml",
+            "[package]\nname = \"outside\"\nversion = \"0.1.0\"\n",
+        )],
+    )?;
+    // A relative spelling cannot cross Windows volumes.
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    let prefix = |path: &Path| {
+        path.components()
+            .next()
+            .map(|part| part.as_os_str().to_owned())
+    };
+    if prefix(&cwd) != prefix(&outer) {
+        let _ = std::fs::remove_dir_all(&outer);
+        return Ok(());
+    }
+    let escaped = spelled_from_cwd(&outer)?;
+    // Control: the same directory is found when the root really contains it.
+    assert!(
+        nearest_package(&escaped, &escaped).is_some(),
+        "control: a root containing the directory reads its manifest"
+    );
+    for root in [Path::new(""), Path::new("..")] {
+        assert!(
+            nearest_package(root, &escaped).is_none(),
+            "root {root:?} must not read the manifest above it"
+        );
+        assert!(
+            read_manifest(root, &escaped, true).is_err(),
+            "root {root:?}: snapshot manifest read must refuse"
+        );
+        assert!(below_root(&escaped, root).is_none());
+    }
+    assert_eq!(
+        below_root(Path::new("../a/b"), Path::new("..")),
+        Some(Path::new("a/b"))
+    );
+    let _ = std::fs::remove_dir_all(&outer);
+    Ok(())
+}
+
+fn canonical_listing_workspace(name: &str) -> Result<PathBuf, String> {
+    let root = temp_workspace(
+        name,
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"app\", \"sib\"]\n"),
+            ("app/Cargo.toml", "[package]\nname='app'\nversion='0.1.0'\n"),
+            ("app/src/lib.rs", ""),
+            ("app/src/bin/worker.rs", "fn main() {}\n"),
+            (
+                "sib/Cargo.toml",
+                "[package]\nname='sib'\nversion='0.1.0'\n[lib]\npath='../app/src/bin/worker.rs'\n",
+            ),
+        ],
+    )?;
+    // On Windows the canonical form is verbatim (`\\?\C:\..`), the spelling
+    // that #19665 broke; elsewhere it is an ordinary absolute path.
+    std::fs::canonicalize(&root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_canonical_root_lists_manifests_relative_to_itself() -> Result<(), String> {
+    let root = canonical_listing_workspace("listing-relative")?;
+    let mut directories = crate::analysis::workspace::target_manifest_directories(&root)
+        .ok_or("listing must be complete")?;
+    directories.sort();
+    assert_eq!(
+        directories,
+        [PathBuf::new(), PathBuf::from("app"), PathBuf::from("sib")]
+    );
+    let manifests = read_tree_manifests(&root).ok_or("manifests must be read")?;
+    let mut names: Vec<_> = manifests.iter().map(|(dir, _)| dir.clone()).collect();
+    names.sort();
+    assert_eq!(names, directories);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn a_canonical_root_selects_library_roots_in_its_own_spelling() -> Result<(), String> {
+    let root = canonical_listing_workspace("listing-library-roots")?;
+    let lexical_root = lexical(&root);
+    let roots = selected_library_roots(&root).ok_or("library inventory must be known")?;
+    let expected: BTreeSet<PathBuf> = [
+        lexical_root.join("app/src/lib.rs"),
+        lexical_root.join("app/src/bin/worker.rs"),
+    ]
+    .into();
+    assert_eq!(roots, expected);
+    let members = MemberCrates::new(&root);
+    let mut files = members
+        .library_root_files()
+        .ok_or("library roots must be known")?;
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            PathBuf::from("app/src/bin/worker.rs"),
+            PathBuf::from("app/src/lib.rs")
+        ]
+    );
+    // The sibling mounts the binary root as its library: the consumers
+    // compare like with like, so it is seen and the binary claim fails
+    // closed instead of certifying the root.
+    assert!(members.may_be_selected_library_root(Path::new("app/src/bin/worker.rs")));
+    assert!(!members.may_be_selected_library_root(Path::new("app/src/other.rs")));
+    assert!(!members.is_binary_target_root(Path::new("app/src/bin/worker.rs")));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_root_with_a_literal_backslash_leaves_the_inventory_unknown() -> Result<(), String> {
+    let base = temp_workspace("listing-backslash", &[("x/Cargo.toml", ROOT)])?;
+    let odd = base.join("a\\b");
+    std::fs::create_dir_all(&odd).map_err(|error| error.to_string())?;
+    std::fs::write(odd.join("Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    // The forward-slashed spelling names a different, real package; without
+    // the refusal the listing would silently read it instead of `a\b`.
+    let other = base.join("a/b");
+    std::fs::create_dir_all(&other).map_err(|error| error.to_string())?;
+    std::fs::write(other.join("Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    assert!(crate::analysis::workspace::target_manifest_directories(&odd).is_none());
+    assert!(read_tree_manifests(&odd).is_none());
+    assert!(selected_library_roots(&odd).is_none());
+    let _ = std::fs::remove_dir_all(&base);
     Ok(())
 }

@@ -2968,6 +2968,7 @@ fn write_report_packet_index_corpus(
         "missing_assistant_proof",
         "missing_receipts",
         "coverage_grip_present",
+        "malformed_agent_receipt",
     ]
     .into_iter()
     .map(|id| {
@@ -6693,6 +6694,23 @@ fn non_rust_programming_policy_requires_retention_rule() {
             .is_some()
     );
     assert!(non_rust_programming_retention_reason("scripts/check.py").is_none());
+    for path in [
+        "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts",
+        "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path);
+        assert!(
+            reason.is_some_and(|reason| reason.contains("#10760")),
+            "{path}"
+        );
+    }
+    assert!(
+        non_rust_programming_retention_reason(
+            "crates/ripr/tests/fixtures/vitest_for_boundary/run.ts"
+        )
+        .is_none()
+    );
     for path in ["tools/ci/guide-help.py", "tools/ci/test_guide_help.py"] {
         assert!(is_non_rust_programming_candidate(path), "{path}");
         let reason = non_rust_programming_retention_reason(path);
@@ -6707,6 +6725,14 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(non_rust_programming_retention_reason("tools/activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/arbitrary.sh").is_none());
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/input/direct-exact/subject.go"
+        )
+        .is_some_and(|reason| reason.contains("#6545"))
+    );
+    assert!(non_rust_programming_retention_reason("fixtures/other/subject.go").is_none());
+    assert!(non_rust_programming_retention_reason("tools/go-judged-corpus/input/x.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust-extra.sh").is_none());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust-extra.sh").is_none());
     assert!(
@@ -6882,7 +6908,17 @@ fn developer_provisioning_retention_and_side_effect_policy_are_scoped() -> Resul
     ] {
         assert!(non_rust_programming_retention_reason(path).is_none());
         assert!(!super::is_process_policy_candidate(path));
-        assert!(!is_network_policy_candidate(path));
+    }
+    // Network inventory is broader than the provisioning retention/process
+    // scope: an ordinary `.cjs` path is a network-policy candidate (#15786)
+    // even when it is outside the narrow provisioning policies above.
+    for path in [
+        "tools/provision-dev-extra.cjs",
+        "tools/provision-dev.test-extra.cjs",
+        "tools/provision-dev.cjs.extra.cjs",
+        "tools/ordinary.cjs",
+    ] {
+        assert!(is_network_policy_candidate(path), "{path}");
     }
     with_temp_cwd("provisioning-side-effect-policy", |root| {
         write(&root.join("policy/process_allowlist.txt"), "");
@@ -8151,6 +8187,39 @@ fn local_context_detection_flags_machine_and_session_artifacts() {
 }
 
 #[test]
+fn local_context_detection_allows_only_the_codex_project_config_path() {
+    let config = concat!(".", "codex/config.toml");
+    let findings = local_context_line_findings(&format!("writes `{config}` for Codex"));
+    assert!(
+        !findings
+            .iter()
+            .any(|(pattern, _)| pattern == concat!(".", "codex")),
+        "the product config path is not Codex memory: {findings:?}"
+    );
+
+    for other in [
+        concat!(".", "codex/memories/notes"),
+        concat!(".", "codex/sessions"),
+    ] {
+        let line = format!("see `{other}`");
+        let findings = local_context_line_findings(&line);
+        assert!(
+            findings
+                .iter()
+                .any(|(pattern, _)| pattern == concat!(".", "codex")),
+            "{other} must still be flagged: {findings:?}"
+        );
+    }
+    let mixed = format!("{config} and {}", concat!(".", "codex/memories"));
+    assert!(
+        local_context_line_findings(&mixed)
+            .iter()
+            .any(|(pattern, _)| pattern == concat!(".", "codex")),
+        "a memory path beside the config path must still be flagged"
+    );
+}
+
+#[test]
 fn local_context_detection_flags_codex_memory_and_chat_artifacts() {
     let memory_path = format!(
         "{}{}",
@@ -8351,6 +8420,26 @@ fn workflow_trigger_keys(workflow: &str) -> Option<Vec<&str>> {
             .filter_map(|line| line.split_once(':').map(|(key, _)| key))
             .collect(),
     )
+}
+
+#[test]
+fn first_run_install_covers_cargo_install_on_the_shipped_platform_matrix() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/first-run-install.yml"))
+        .map_err(|error| format!("failed to read first-run-install.yml: {error}"))?;
+    for needle in [
+        "os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]",
+        "runs-on: ${{ matrix.os }}",
+        "cargo xtask first-run --install-published",
+        "name: first-run-install-${{ matrix.os }}",
+    ] {
+        if !workflow.contains(needle) {
+            return Err(format!(
+                "first-run-install.yml must keep the Cargo-install first-run matrix cell `{needle}`"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -12192,16 +12281,22 @@ fn golden_drift_human_evidence_classification() {
     let before = include_str!("../../fixtures/manual_let_else_pairing/expected/human.txt");
     let classify =
         |after: &str| super::golden_drift_type(&golden_drift_semantics("human.txt", before, after));
-    let window = before.replace("    - propagation yes: Complete propagation witness reaches returned value: let Some(rhs) = rhs.next() else {", "    - infection unknown: No reachable tests were found, so infection cannot be established");
+    let detail =
+        "    - infection yes: Reachable tests can plausibly activate this changed behavior";
+    assert!(before.contains(detail) && before.contains(" · infection yes ·"));
+    let window = before.replace(
+        detail,
+        "    - infection unknown: No reachable tests were found, so infection cannot be established",
+    );
     assert_eq!(classify(&window), "detail_window_changed");
-    let semantic = window.replace(" · infection unknown ·", " · infection yes ·");
+    let semantic = window.replace(" · infection yes ·", " · infection unknown ·");
     assert_eq!(
         classify(&semantic),
-        "stage_states_changed [infection: unknown -> yes]"
+        "stage_states_changed [infection: yes -> unknown]"
     );
     for malformed in [" · infection nonsense ·", " · reach weak ·", " · "] {
         assert_eq!(
-            classify(&before.replace(" · infection unknown ·", malformed)),
+            classify(&before.replace(" · infection yes ·", malformed)),
             "stage_states_unavailable"
         );
     }
@@ -20757,6 +20852,7 @@ fn dogfood_report_packet_index_scenarios_have_checked_receipts() -> Result<(), S
             ("missing_assistant_proof", "warn"),
             ("missing_receipts", "warn"),
             ("coverage_grip_present", "warn"),
+            ("malformed_agent_receipt", "warn"),
         ] {
             assert!(
                 scenarios.iter().any(|scenario| scenario.name == required.0
@@ -30299,6 +30395,18 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     const CHILD_ENV: &str = "RIPR_XTASK_POLICY_FACADE_CHILD";
     const COMPLETED: &str = "policy facade child checks completed";
     const TEST: &str = "tests::policy_checker_facade_runs_current_repo_checks";
+    // The child's own progress lines, replayed live by the parent below. The
+    // child deadline is longer than the advisory step's outer one (30 minutes
+    // against 20), so an outer deadline discards the captured diagnostic those
+    // phases would otherwise arrive in: the run that hit it (#5044 lane, run
+    // 49071240050) retained only "has been running for over 60 seconds". The
+    // libtest rows stay captured — a second `test <TEST> ... ok` row in the
+    // retained log reads as two observations of this facade.
+    const FORWARDED_PHASES: &[&str] = &[
+        "policy facade phase: ",
+        "policy cargo child start: ",
+        "policy cargo child done after ",
+    ];
     match std::env::var_os(CHILD_ENV) {
         Some(value) if value == "1" => {
             #[cfg(target_os = "linux")]
@@ -30316,7 +30424,22 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let capture = crate::run::capture_isolated_test;
     #[cfg(not(target_os = "linux"))]
-    let capture = crate::run::capture_output_measured;
+    let capture = |program: &str,
+                   args: &[String],
+                   cwd: Option<&std::path::Path>,
+                   envs: &[(&str, &str)],
+                   timeout: std::time::Duration,
+                   error_context: &str| {
+        crate::run::capture_output_measured_forwarding(
+            program,
+            args,
+            cwd,
+            envs,
+            timeout,
+            error_context,
+            FORWARDED_PHASES,
+        )
+    };
     let output = capture(
         &exe.to_string_lossy(),
         &[
@@ -30673,6 +30796,69 @@ fn network_policy_rejects_python_network_and_accepts_parse_only() -> Result<(), 
         assert!(
             !failure.contains("src/clean.py"),
             "clean Python control must not be reported: {failure}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn network_policy_rejects_node_core_transports() -> Result<(), String> {
+    with_temp_cwd("network-policy-node-core", |root| {
+        write(&root.join("policy/network_allowlist.txt"), "");
+        write(
+            &root.join("src/socket.ts"),
+            concat!(
+                "import * as tls from \"node:tls\";\n",
+                "export const open = () => tls.",
+                "connect(443, \"example.invalid\");\n"
+            ),
+        );
+        write(
+            &root.join("src/request.cjs"),
+            concat!(
+                "const http = require(\"node:http\");\n",
+                "http.",
+                "request(\"http://127.0.0.1\");\n",
+                "const net = require(\"node:net\");\n",
+                "net.",
+                "connect(80, \"127.0.0.1\");\n"
+            ),
+        );
+        write(&root.join("src/clean.ts"), "export const value = 1;\n");
+
+        let init = run("git", &["init", "--quiet"])?;
+        if !init.success() {
+            return Err(format!("temporary git init failed with {init}"));
+        }
+        let add = run(
+            "git",
+            &[
+                "add",
+                "policy/network_allowlist.txt",
+                "src/socket.ts",
+                "src/request.cjs",
+                "src/clean.ts",
+            ],
+        )?;
+        if !add.success() {
+            return Err(format!("temporary git add failed with {add}"));
+        }
+
+        let failure = check_network_policy()
+            .expect_err("unallowlisted Node core transports must fail network policy");
+        for (path, pattern) in [
+            ("src/socket.ts", concat!("tls.", "connect(")),
+            ("src/request.cjs", concat!("http.", "request(")),
+            ("src/request.cjs", concat!("net.", "connect(")),
+        ] {
+            assert!(
+                failure.contains(&format!("{path} contains `{pattern}` 1 time(s), allowed 0")),
+                "unexpected network-policy failure: {failure}"
+            );
+        }
+        assert!(
+            !failure.contains("src/clean.ts"),
+            "clean control must not be reported: {failure}"
         );
         Ok(())
     })
@@ -57318,4 +57504,110 @@ jobs:
     assert!(ci_enforced_xtask_invocations(&active).contains(&invocation("publish-crates-io")));
     let conditional = workflow.replace("if: false", "if: github.run_attempt == '1'");
     assert!(ci_enforced_xtask_invocations(&conditional).contains(&invocation("publish-crates-io")));
+}
+
+fn gh_pr_status_rollup_action(
+    rollup: serde_json::Value,
+) -> Result<(String, crate::GhPrStatusReadiness), String> {
+    let fixture = serde_json::json!({
+        "number": 7, "title": "t", "isDraft": false, "mergeStateStatus": "CLEAN",
+        "headRefName": "h", "baseRefName": "main", "reviewDecision": "",
+        "statusCheckRollup": rollup
+    });
+    let pr = parse_gh_pr_status_pull_request(&fixture.to_string())?;
+    let contexts = vec!["rust".to_string()];
+    let readiness = gh_pr_status_readiness(&pr, &contexts, true, Vec::new());
+    Ok((readiness.safe_next_action.to_string(), readiness))
+}
+
+#[test]
+fn gh_pr_status_superseded_failure_does_not_read_as_failure() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"__typename":"CheckRun","name":"rust","workflowName":"CI","status":"COMPLETED","conclusion":"FAILURE",
+         "startedAt":"2026-11-29T05:00:00Z","completedAt":"2026-11-29T05:51:14Z"},
+        {"__typename":"CheckRun","name":"rust","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS",
+         "startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T07:05:29Z"}
+    ]))?;
+    assert!(
+        readiness.failed_checks.is_empty(),
+        "{:?}",
+        readiness.failed_checks
+    );
+    assert_eq!(action, "inspect final merge gates");
+    // Order in the rollup must not matter.
+    let (reversed, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"}
+    ]))?;
+    assert_eq!(reversed, "inspect final merge gates");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_current_failure_after_earlier_success_still_fails() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(readiness.failed_checks.len(), 1);
+    assert_eq!(action, "inspect failure");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_superseded_in_progress_does_not_read_pending() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-11-29T05:00:00Z",
+         "completedAt":"0001-01-01T00:00:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert!(
+        readiness.pending_checks.is_empty(),
+        "{:?}",
+        readiness.pending_checks
+    );
+    assert_eq!(action, "inspect final merge gates");
+    Ok(())
+}
+
+#[test]
+fn gh_pr_status_distinct_check_names_and_undated_runs_are_not_collapsed() -> Result<(), String> {
+    let (action, readiness) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"},
+        {"name":"docs","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"}
+    ]))?;
+    assert_eq!(readiness.failed_checks.len(), 1);
+    assert_eq!(action, "inspect failure");
+    // An undated failure neither wins over nor is hidden by a dated success.
+    let (undated, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(undated, "inspect failure");
+    // The same name in another workflow is another check.
+    let (workflows, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"test","workflowName":"Lint","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}
+    ]))?;
+    assert_eq!(workflows, "inspect failure");
+    // An exact tie cannot say which run is current, so the failure stays.
+    let (tie, _) = gh_pr_status_rollup_action(serde_json::json!([
+        {"name":"rust","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"},
+        {"name":"rust","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-11-29T06:00:00Z","completedAt":"2026-11-29T06:10:00Z"}
+    ]))?;
+    assert_eq!(tie, "inspect failure");
+    Ok(())
+}
+
+#[test]
+fn pr_triage_report_reads_only_current_check_run() -> Result<(), String> {
+    let text = serde_json::json!([{"number":42,"title":"t","body":"","isDraft":false,
+        "mergeStateStatus":"CLEAN","statusCheckRollup":[
+        {"__typename":"StatusContext","context":"ci","state":"FAILURE","startedAt":"2026-11-29T05:00:00Z"},
+        {"__typename":"StatusContext","context":"ci","state":"SUCCESS","startedAt":"2026-11-29T06:00:00Z"}]}])
+    .to_string();
+    let prs = parse_pr_triage_pull_requests(&text)?;
+    assert_eq!(prs[0].checks.len(), 1);
+    assert!(!crate::pr_check_failed(&prs[0].checks[0]));
+    Ok(())
 }

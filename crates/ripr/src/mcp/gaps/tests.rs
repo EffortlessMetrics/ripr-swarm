@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 use std::path::PathBuf;
 
@@ -52,6 +53,91 @@ fn observed_values_are_ranked_toward_related_tests_capped_and_disclosed() -> Res
     Ok(())
 }
 
+fn related_row(name: &str, line: usize) -> crate::domain::RelatedTest {
+    crate::domain::RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/test_slug.py"),
+        line,
+        oracle: None,
+        oracle_kind: crate::domain::OracleKind::Unknown,
+        oracle_strength: crate::domain::OracleStrength::Unknown,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
+}
+
+/// A heavily tested Python owner lists every candidate test with several
+/// per-test evidence lines; the document keeps the first `MAX_RELATED_TESTS`
+/// rows, drops only the per-test lines of omitted rows, and discloses both.
+#[test]
+fn related_tests_and_their_per_test_evidence_are_capped_and_disclosed() -> Result<(), String> {
+    let mut finding = finding()?;
+    let total = MAX_RELATED_TESTS + 5;
+    finding.related_tests = (0..total)
+        .map(|index| related_row(&format!("test_{index}"), 10 + index))
+        .collect();
+    // A retained and an omitted row share one name (two unittest classes
+    // with the same method): that name's lines stay.
+    finding.related_tests[total - 1].name = "test_0".to_string();
+    finding.related_tests_matched_total = Some(total);
+    let mut evidence = vec!["owner: slugify".to_string()];
+    for index in 0..total - 1 {
+        evidence.push(format!("test_framework: unittest (test_{index})"));
+        evidence.push(format!("related_test_relation: direct (test_{index})"));
+    }
+    evidence.push("test_framework: unittest (test_0)".to_string());
+    // Not a per-test line of an omitted row: a parenthesized aside.
+    evidence.push("changed default (see test_9 docs)".to_string());
+    finding.evidence = evidence;
+    let readiness = RepairReadiness::from_finding(&finding, Path::new("/repo"));
+    let core = gap_evidence_core(&finding, "gap:test:1", Path::new("/repo"), &readiness)?;
+    let rows = core["related_tests"]
+        .as_array()
+        .ok_or("related_tests lost")?;
+    let lines: Vec<&str> = core["evidence"]
+        .as_array()
+        .ok_or("evidence lost")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    // Omitted rows: test_8..test_11 (test_12 is renamed test_0).
+    let omitted_names = total - 1 - MAX_RELATED_TESTS;
+    if rows.len() != MAX_RELATED_TESTS
+        || rows[0]["name"] != "test_0"
+        || core["related_tests_total"] != total
+        || core["evidence_omitted"] != 2 * omitted_names
+        || lines
+            .iter()
+            .any(|line| line.ends_with("(test_8)") || line.ends_with("(test_11)"))
+        || !lines.contains(&"related_test_relation: direct (test_7)")
+        || lines
+            .iter()
+            .filter(|line| line.ends_with("(test_0)"))
+            .count()
+            != 3
+        || !lines.contains(&"owner: slugify")
+        || !lines.contains(&"changed default (see test_9 docs)")
+    {
+        return Err(format!(
+            "related tests/evidence not bounded as specified: {core}"
+        ));
+    }
+    // Negative: a finding within the cap keeps every line and omits none.
+    let small = test_finding()?;
+    let readiness = RepairReadiness::from_finding(&small, Path::new("/repo"));
+    let core = gap_evidence_core(&small, "gap:test:1", Path::new("/repo"), &readiness)?;
+    if core["evidence_omitted"] != 0
+        || core["evidence"] != serde_json::json!(small.evidence)
+        || core["related_tests"].as_array().map(Vec::len) != Some(1)
+    {
+        return Err(format!("a small finding must pass through whole: {core}"));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-rust")]
 #[test]
 fn limited_journey_mcp_preserves_shared_guidance_and_refusal() -> Result<(), String> {
@@ -76,7 +162,10 @@ fn limited_journey_mcp_preserves_shared_guidance_and_refusal() -> Result<(), Str
     ));
     let item = GapItem::from_finding(finding, &root)?;
     let expected = crate::output::next_step::reconcile_next_step(finding);
-    assert!(expected.contains("Tests cannot close this static-analysis limitation"));
+    assert!(
+        expected
+            .contains("Tests through the public API cannot close this static-analysis limitation")
+    );
     assert!(expected.contains("entry `outer` -> owner `inner`"));
     assert_ne!(
         finding.recommended_next_step.as_deref(),
@@ -1555,6 +1644,57 @@ fn limitation_names_the_producer_static_limit_ahead_of_readiness_gates() -> Resu
     Ok(())
 }
 
+/// #19934: MCP `ripr_get_top_limitation` recovery matches the human Static
+/// limitation block when the producer records route-specific Python guidance
+/// on `missing`; without that marker the kind-level next step still applies.
+#[test]
+fn python_static_limit_recovery_matches_human_route_guidance() -> Result<(), String> {
+    let mut limited = finding()?;
+    limited.language = Some(crate::domain::LanguageId::Python);
+    limited.class = crate::domain::ExposureClass::NoStaticPath;
+    limited.static_limit_kind =
+        Some(crate::domain::StaticLimitKind::PythonTransitiveReachUnresolved);
+    limited.missing = vec![format!(
+        "{} {}",
+        crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.0,
+        crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.1
+    )];
+    let item = GapItem::from_finding(&limited, Path::new("."))?;
+    let document = item.limitation_document("snapshot:sha256:abc");
+    assert_eq!(
+        limitation_field(&document, "reason")?,
+        crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.0
+    );
+    assert_eq!(
+        limitation_field(&document, "recovery")?,
+        crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.1
+    );
+    let cli = crate::output::human::render_finding(&limited);
+    assert!(
+        cli.contains(&format!(
+            "  Next: {}\n",
+            crate::domain::PYTHON_CALL_ARGUMENT_LIMIT.1
+        )),
+        "{cli}"
+    );
+
+    // Negative control: same kind without the route-specific missing marker
+    // falls back to the kind-level vocabulary.
+    limited.missing = vec!["No related test path was established".to_string()];
+    let fallback = GapItem::from_finding(&limited, Path::new("."))?;
+    let document = fallback.limitation_document("snapshot:sha256:abc");
+    assert_eq!(
+        limitation_field(&document, "reason")?,
+        crate::domain::StaticLimitKind::PythonTransitiveReachUnresolved.describe()
+    );
+    assert_eq!(
+        limitation_field(&document, "recovery")?,
+        crate::domain::StaticLimitKind::PythonTransitiveReachUnresolved
+            .next_step_for_language(Some(crate::domain::LanguageId::Python))
+    );
+    Ok(())
+}
+
 /// Closed gap: an already-gripped `exposed` item's limitation says nothing
 /// remains to do, while an already-gripped non-exposed item keeps the
 /// edit-and-refresh recovery.
@@ -2123,6 +2263,46 @@ fn gap_projection_keeps_an_out_of_root_file_stable() -> Result<(), String> {
     assert_eq!(item.file, expected);
     assert_eq!(item.list_summary["file"], expected.as_str());
     assert_eq!(item.evidence_core["location"]["file"], expected.as_str());
+    Ok(())
+}
+
+/// #19768: `changed_behavior.owner` is the probe owner without its path
+/// prefix on a finding without a canonical gap, and absent when the probe
+/// recorded none. (A canonical gap keeps its bytes: see below.)
+#[test]
+fn get_gap_names_the_probe_owner_in_changed_behavior() -> Result<(), String> {
+    let mut finding = finding()?;
+    finding.canonical_gap = None;
+    finding.probe.owner = Some(crate::domain::SymbolId("src/lru.ts::insert".to_string()));
+    let root = Path::new("repo");
+    let core = gap_evidence_core(&finding, "gap:test:1", root, &ready_readiness())?;
+    if core["changed_behavior"]["owner"] != "insert" {
+        return Err(format!("owner not named: {}", core["changed_behavior"]));
+    }
+    // A canonical gap names its owner in `causal_attribution`; its evidence
+    // bytes (and so its digest and snapshot id) stay as they were.
+    let mut canonical = finding.clone();
+    canonical.canonical_gap = Some(crate::domain::FindingCanonicalGap {
+        id: "gap:rust:src/lib.rs:insert:predicate_boundary:predicate:x==1".to_string(),
+        language: "rust".to_string(),
+        file: "src/lib.rs".to_string(),
+        owner: "insert".to_string(),
+        behavior_kind: "predicate_boundary".to_string(),
+        probe_kind: "predicate".to_string(),
+        normalized_discriminator: "x==1".to_string(),
+    });
+    let core = gap_evidence_core(&canonical, "gap:test:1", root, &ready_readiness())?;
+    if core["changed_behavior"].get("owner").is_some() {
+        return Err(format!(
+            "canonical gap bytes changed: {}",
+            core["changed_behavior"]
+        ));
+    }
+    finding.probe.owner = None;
+    let core = gap_evidence_core(&finding, "gap:test:1", root, &ready_readiness())?;
+    if core["changed_behavior"].get("owner").is_some() {
+        return Err(format!("owner invented: {}", core["changed_behavior"]));
+    }
     Ok(())
 }
 

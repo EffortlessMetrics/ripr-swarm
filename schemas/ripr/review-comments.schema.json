@@ -529,7 +529,8 @@
             "eol_only_churn",
             "verification_only_change",
             "unevaluated_condition",
-            "requested_scope_excluded"
+            "requested_scope_excluded",
+            "evidence_only_change"
           ]
         },
         "producer_stage": {
@@ -566,7 +567,10 @@
             "inspect_failure",
             "declare_handwritten_files",
             "declare_preview_excluded_patterns",
-            "rename_generated_marked_source"
+            "rename_generated_marked_source",
+            "verify_separately",
+            "edit_source",
+            "inspect_unindexed_tests"
           ]
         },
         "detail": { "type": "string", "minLength": 1 }
@@ -708,6 +712,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "strongly_gripped_omitted_seams": {
+          "description": "The part of omitted_by_policy whose class is strongly_gripped (configured off, the default, or visible but not a gap). ripr evaluated these seams and found a discriminating test, so baseline diff does not count them as dropped: when they are the only policy omissions, an absent baseline entry in an analyzed file reads as resolved (#18050). Present only when at least one such seam was omitted.",
+          "type": "integer",
+          "minimum": 1
+        },
         "parser_declined_files": {
           "description": "Changed production files the parser declined (nesting budget, parse error, non-UTF-8). Their lexical fallback extracts no seams, so they are excluded from changed_production_files and absence of a seam in them is not evidence of resolution. Present only when at least one such file exists.",
           "type": "array",
@@ -800,6 +809,52 @@
           "type": "integer",
           "minimum": 0
         },
+        "phase_timings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["phase", "elapsed_ms", "completed", "steps"],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "minLength": 1
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "completed": {
+                "type": "boolean"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step", "elapsed_ms", "completed"],
+                  "properties": {
+                    "step": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "elapsed_ms": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "completed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "phase_timings_measured_through_unix_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
         "completed_artifacts": {
           "type": "array",
           "items": {
@@ -815,7 +870,7 @@
           }
         },
         "reusable_cache_identity": {
-          "type": "string",
+          "type": ["string", "null"],
           "minLength": 1
         },
         "limitations": {

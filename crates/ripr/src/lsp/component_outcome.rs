@@ -317,6 +317,12 @@ pub(super) fn degradation_log_message(
 /// never grow past the bound and never look complete when text was dropped.
 pub(super) const CLIENT_VISIBLE_MESSAGE_CHAR_BOUND: usize = 240;
 
+/// A bounded warning for a surface with no separate recovery field: the
+/// recovery leads, so the cut cannot drop it behind long identifiers.
+pub(super) fn bounded_message_with_recovery(recovery: &str, message: &str) -> String {
+    bounded_message(&format!("{recovery} {message}"))
+}
+
 /// Normalize, path-redact, and size-bound one free-text detail string before
 /// it can reach a client surface. Single source for the LSP path: the
 /// backend's health-failure messages delegate here so error text is governed

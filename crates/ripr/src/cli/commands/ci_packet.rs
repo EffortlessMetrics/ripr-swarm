@@ -55,6 +55,12 @@ use std::process::{Command, Stdio};
 use super::non_empty_string_arg;
 use crate::output::json::CHECK_FINDINGS_BYTES_ENV;
 
+#[path = "ci_packet/sarif_upload.rs"]
+mod sarif_upload;
+
+/// The diff SARIF the workflow uploads to code scanning on a pull request.
+const DIFF_SARIF: &str = "target/ripr/reports/ripr-findings.sarif";
+
 const COMMAND: &str = "reports ci-packet";
 
 const REPORTS: &str = "target/ripr/reports";
@@ -70,6 +76,8 @@ const MUTATION_CALIBRATION: &str = "target/ripr/reports/mutation-calibration.jso
 const COVERAGE_FRONTIER: &str = "target/ripr/reports/coverage-grip-frontier.json";
 const ASSISTANT_PROOF: &str = "target/ripr/reports/test-oracle-assistant-proof.json";
 const POLICY_OPERATIONS: &str = "target/ripr/reports/policy-operations.json";
+const PR_CHECK: &str = "target/ripr/pr/check.json";
+const PR_GAP_LEDGER: &str = "target/ripr/pr/gap-decision-ledger.json";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CiPacketOptions {
@@ -232,12 +240,26 @@ impl CiSettings {
         let event = if event_path.is_empty() {
             Ok(Value::Null)
         } else {
-            fs::read(&event_path)
-                .map_err(|err| format!("cannot read GITHUB_EVENT_PATH {event_path}: {err}; run inside a GitHub Actions pull_request job, or unset GITHUB_EVENT_PATH"))
-                .and_then(|bytes| {
-                    serde_json::from_slice::<Value>(&bytes)
-                        .map_err(|err| format!("GITHUB_EVENT_PATH {event_path} is not JSON: {err}; point GITHUB_EVENT_PATH at the event payload file GitHub Actions provides"))
-                })
+            match crate::bounded_input::read_repository_file_bytes(&event_path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| {
+                    format!("GITHUB_EVENT_PATH {event_path} is not JSON: {err}; point GITHUB_EVENT_PATH at the event payload file GitHub Actions provides")
+                }),
+                Err(err) => {
+                    let message = format!(
+                        "cannot read GITHUB_EVENT_PATH {event_path}: {err}; run inside a GitHub Actions pull_request job, or unset GITHUB_EVENT_PATH"
+                    );
+                    // The byte reader refuses a non-file or oversize input before
+                    // any packet step. Ordinary I/O and JSON errors still belong
+                    // to the advisory label capture, which can be skipped.
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData
+                    ) {
+                        return Err(message);
+                    }
+                    Err(message)
+                }
+            }
         };
         let mut settings = Self::from_event(event.as_ref().unwrap_or(&Value::Null));
         if let Err(err) = event {
@@ -321,7 +343,7 @@ fn parse_pilot_timeout_ms(value: &str) -> Result<Option<u64>, String> {
 
 /// The pilot step's argv. An explicit deadline is a hard limit with no
 /// automatic extension, exactly as `ripr pilot --timeout-ms` (#11205).
-fn pilot_argv(timeout_ms: Option<u64>) -> Vec<String> {
+fn pilot_argv(base_ref: &str, timeout_ms: Option<u64>) -> Vec<String> {
     let mut argv = args(&[
         "pilot",
         "--root",
@@ -333,6 +355,13 @@ fn pilot_argv(timeout_ms: Option<u64>) -> Vec<String> {
         "--max-seams",
         "5",
     ]);
+    // #17423: on a pull request, pilot's current change uses the same base
+    // as check, review-comments and first-pr; without it pilot detected the
+    // default branch, so a PR into another branch got a different change.
+    if !base_ref.is_empty() {
+        argv.push("--base".to_string());
+        argv.push(format!("origin/{base_ref}"));
+    }
     if let Some(ms) = timeout_ms {
         argv.push("--timeout-ms".to_string());
         argv.push(ms.to_string());
@@ -421,7 +450,7 @@ impl PacketRun {
     fn copy(&self, from: &str, to: &str) -> StageResult {
         // Read, then write through the symlink-refusing advisory writer: a
         // plain `fs::copy` follows a planted destination link.
-        let bytes = fs::read(self.path(from))
+        let bytes = crate::bounded_input::read_repository_file_bytes(self.path(from))
             .map_err(|err| format!("cannot copy {from} to {to}: {err}; check the source exists and the destination is writable, then rerun"))?;
         crate::output::file_write::write(&self.path(to), &bytes)
             .map_err(|err| format!("cannot copy {from} to {to}: {err}; check the source exists and the destination is writable, then rerun"))?;
@@ -487,6 +516,41 @@ impl PacketRun {
 
     /// `ripr ARGS > OUT`: the file is truncated before the command runs, as
     /// the shell redirect did.
+    /// #17422: code scanning posts each uploaded result on a changed line as
+    /// a review comment, so the uploaded diff SARIF keeps judged findings
+    /// only, and of those only the ones that name a gap (#18963), and states
+    /// how many it left out (`sarif_upload`). A recorded run wrote no file
+    /// and has nothing to rewrite.
+    fn keep_judged_findings_for_upload(&self) -> StageResult {
+        if self.recorded.is_some() {
+            return Ok(());
+        }
+        let path = self.path(DIFF_SARIF);
+        let text = fs::read_to_string(&path).map_err(|err| {
+            format!("cannot read {DIFF_SARIF}: {err}; rerun the step so `ripr check --format sarif` writes it")
+        })?;
+        let (judged, omitted) = sarif_upload::judged_only(&text)
+            .map_err(|err| format!("{err}; {DIFF_SARIF} was left as written"))?;
+        crate::output::file_write::write(&path, judged.as_bytes()).map_err(|err| {
+            format!(
+                "cannot write {DIFF_SARIF}: {err}; check you can write to that path, then rerun"
+            )
+        })?;
+        if omitted.unjudged > 0 {
+            println!(
+                "Left {} finding(s) ripr could not judge out of the uploaded SARIF, so code scanning does not comment on them; they stay in target/ripr/pr/check.json and the ripr-reports artifact.",
+                omitted.unjudged
+            );
+        }
+        if omitted.exposed > 0 {
+            println!(
+                "Left {} finding(s) that tests appear to notice out of the uploaded SARIF, so code scanning comments only where there is a gap; they stay in target/ripr/pr/check.json and the ripr-reports artifact.",
+                omitted.exposed
+            );
+        }
+        Ok(())
+    }
+
     fn ripr_to(&self, args: &[String], out: &str) -> StageResult {
         self.ripr_to_env(args, out, &[])
     }
@@ -613,7 +677,7 @@ impl PacketRun {
             Role::Advisory,
             true,
             |run| {
-                let argv = pilot_argv(run.settings.pilot_timeout_ms);
+                let argv = pilot_argv(&run.settings.base_ref, run.settings.pilot_timeout_ms);
                 run.ripr(&argv)
             },
         );
@@ -631,9 +695,11 @@ impl PacketRun {
         let top_seam = if self.only.is_empty() {
             self.top_seam.clone()
         } else {
-            fs::read(self.path("target/ripr/pilot/pilot-summary.json"))
-                .ok()
-                .and_then(|bytes| top_seam_id(&bytes))
+            crate::bounded_input::read_repository_file_bytes(
+                self.path("target/ripr/pilot/pilot-summary.json"),
+            )
+            .ok()
+            .and_then(|bytes| top_seam_id(&bytes))
         };
         self.stage(
             "Generate RIPR agent loop artifacts",
@@ -717,8 +783,9 @@ impl PacketRun {
                         "--format",
                         "sarif",
                     ]),
-                    "target/ripr/reports/ripr-findings.sarif",
-                )
+                    DIFF_SARIF,
+                )?;
+                run.keep_judged_findings_for_upload()
             },
         );
 
@@ -1291,7 +1358,9 @@ impl PacketRun {
                 WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
             )?;
         }
-        if let Ok(bytes) = fs::read(self.path("target/ripr/pilot/pilot-summary.json")) {
+        if let Ok(bytes) = crate::bounded_input::read_repository_file_bytes(
+            self.path("target/ripr/pilot/pilot-summary.json"),
+        ) {
             self.top_seam = top_seam_id(&bytes);
         }
         Ok(())
@@ -1357,10 +1426,9 @@ impl PacketRun {
             let _ = fs::remove_file(self.path(&pending));
             return Err(err);
         }
-        fs::rename(
-            self.path(&pending),
-            self.path(WORKFLOW_AGENT_PACKET_ARTIFACT),
-        )
+        let packet = self.path(WORKFLOW_AGENT_PACKET_ARTIFACT);
+        crate::atomic_file::replace_retry::rename_replacing(&self.path(&pending), &packet)
+        .map_err(|err| crate::atomic_file::replace_retry::with_holder_hint(&packet, err))
         .map_err(|err| format!("cannot move the agent packet into place: {err}; check you can write under target/ripr, then rerun"))?;
         self.copy(WORKFLOW_AGENT_PACKET_ARTIFACT, EDITOR_AGENT_PACKET_ARTIFACT)?;
         self.copy(WORKFLOW_AGENT_BRIEF_ARTIFACT, EDITOR_AGENT_BRIEF_ARTIFACT)
@@ -1448,7 +1516,7 @@ impl PacketRun {
         let base = format!("origin/{}", self.settings.base_ref);
         if let Err(err) = self.ripr_to_env(
             &args(&["check", "--root", ".", "--base", &base, "--format", "json"]),
-            "target/ripr/pr/check.json",
+            PR_CHECK,
             &[(CHECK_FINDINGS_BYTES_ENV, "0")],
         ) {
             println!(
@@ -1456,7 +1524,7 @@ impl PacketRun {
                 workflow_data(&err)
             );
         }
-        self.ripr(&args(&[
+        let seam_route = args(&[
             "review-comments",
             "--root",
             ".",
@@ -1465,10 +1533,74 @@ impl PacketRun {
             "--head",
             "HEAD",
             "--check-output",
-            "target/ripr/pr/check.json",
+            PR_CHECK,
             "--out",
             COMMENTS_JSON,
-        ]))
+        ]);
+        self.ripr(&seam_route)?;
+        self.preview_gap_ledger_route(&base, &seam_route)
+    }
+
+    /// #17926: the base/head route projects Rust seams only. When it says
+    /// changed preview-language files were left out and it had no Rust
+    /// production file to judge, the pull request's own `check --base`
+    /// result is rendered through the route that route's warning names:
+    /// a gap ledger from `check.json`, then `review-comments --gap-ledger`
+    /// into the same `comments.json`. The summary comment, the annotations,
+    /// the inline-comment plan and the gate then read the Python or
+    /// TypeScript cards. A pull request that also changed Rust keeps the
+    /// base/head report and its warning.
+    ///
+    /// The ledger is written under `target/ripr/pr`, apart from the
+    /// repository gap ledger. If either child fails, the base/head report
+    /// is written again, so `comments.json` and its run receipt still
+    /// describe one run.
+    fn preview_gap_ledger_route(&mut self, base: &str, seam_route: &[String]) -> StageResult {
+        let report = fs::read(self.path(COMMENTS_JSON))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if !report.as_ref().is_some_and(preview_only_seam_report) {
+            return Ok(());
+        }
+        println!(
+            "RIPR changed preview-language files only: rendering the review comments from the pull request's gap ledger."
+        );
+        let routed = self
+            .ripr(&args(&[
+                "reports",
+                "gap-ledger",
+                "--root",
+                ".",
+                "--check-output",
+                PR_CHECK,
+                "--out",
+                PR_GAP_LEDGER,
+                "--out-md",
+                "target/ripr/pr/gap-decision-ledger.md",
+            ]))
+            .and_then(|()| {
+                self.ripr(&args(&[
+                    "review-comments",
+                    "--root",
+                    ".",
+                    "--base",
+                    base,
+                    "--head",
+                    "HEAD",
+                    "--gap-ledger",
+                    PR_GAP_LEDGER,
+                    "--out",
+                    COMMENTS_JSON,
+                ]))
+            });
+        if let Err(err) = routed {
+            println!(
+                "RIPR kept the base/head review comments: the gap-ledger route failed ({}).",
+                workflow_data(&err)
+            );
+            return self.ripr(seam_route);
+        }
+        Ok(())
     }
 
     fn plan_inline_comments(&mut self) -> StageResult {
@@ -1574,7 +1706,9 @@ impl PacketRun {
             code,
             &argv,
             &self.settings.gate_mode,
-            fs::read(self.path(GATE_DECISION)).ok().as_deref(),
+            crate::bounded_input::read_repository_file_bytes(self.path(GATE_DECISION))
+                .ok()
+                .as_deref(),
         )
     }
 
@@ -1865,7 +1999,7 @@ impl PacketRun {
     }
 
     fn emit_annotations(&mut self) -> StageResult {
-        let bytes = fs::read(self.path(COMMENTS_JSON))
+        let bytes = crate::bounded_input::read_repository_file_bytes(self.path(COMMENTS_JSON))
             .map_err(|err| format!("cannot read {COMMENTS_JSON}: {err}; run the review-comments step that writes it first, then rerun"))?;
         let document = serde_json::from_slice::<Value>(&bytes).map_err(|err| {
             format!(
@@ -1929,6 +2063,17 @@ fn gate_stage_result(
         }
         None => format!("{shown} exited {code}"),
     })
+}
+
+/// A base/head review-comments report that says changed preview-language
+/// files were left out and had no Rust production file in scope (#17926).
+pub(super) fn preview_only_seam_report(report: &Value) -> bool {
+    let warned = crate::output::review_comments::digest::preview_files_unlisted(report);
+    let no_rust = report
+        .pointer("/analysis_scope/changed_production_files")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    warned && no_rust
 }
 
 fn args(values: &[&str]) -> Vec<String> {

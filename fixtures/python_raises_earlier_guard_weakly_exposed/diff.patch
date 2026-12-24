@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -2,5 +2,5 @@ def total(a, b):
+     if not isinstance(b, int):
+         raise TypeError("Expected an int")
+     result = a + b
+-    scaled = result * 2
++    scaled = result * 3
+     return scaled
