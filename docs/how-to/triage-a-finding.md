@@ -17,10 +17,12 @@ findings visible, so the identifier is also the durable reference for later
 review.
 
 ```text
-ripr check --root . --json --suppression-policy .ripr/suppressions.toml
+ripr check --root . --json
 ```
 
-The explicit policy flag is required for suppression-aware findings JSON.
+Once `.ripr/suppressions.toml` exists (step 4), add
+`--suppression-policy .ripr/suppressions.toml` for suppression-aware findings
+JSON; without that file the flag exits `2`.
 Badge-specific formats load the repository manifest and apply the same
 `finding_id` or path-glob (optionally `static_class`-narrowed) matching as
 `--suppression-policy`; prefer an exact finding id when the exception applies
@@ -57,9 +59,10 @@ facts are `related_tests[].miss` (a controlled value) and `related_tests[].why`
 (the sentence). Both are omitted when ripr recorded no reason, for example for
 the test that catches an `exposed` change. A populated `observation_unconfirmed`
 is an unknown, not an established miss. The reason does not change the
-finding's class. Use it to choose a follow-up from the table below. Rust findings carry it today. Python and TypeScript findings do not yet, and
-Perl findings carry only `observation_unconfirmed`, on a narrow set of
-weakly exposed rows. `no_call_path`,
+finding's class. Use it to choose a follow-up from the table below. Rust, Python
+and TypeScript findings carry it (the preview adapters emit a subset of the
+values), and Perl findings carry only `observation_unconfirmed`, on a narrow set
+of weakly exposed rows. `no_call_path`,
 `no_assertion`, `assertion_not_observing`, `assertion_inert`,
 `assertion_admission_unproven` and the legacy `assertion_not_credited` can
 appear under any class, because they describe a single test. The other values
@@ -92,13 +95,17 @@ already supplies the discriminator.
   can name its owner and reason, and has a bounded review or expiry date.
 
 Do not suppress a finding merely to improve a badge. Suppressed findings remain
-in detailed reports and move only into the suppressed badge bucket.
+in detailed reports; badges, and `ripr check` with `--suppression-policy`,
+count them as suppressed rather than as gaps.
 
 ## 4. Add a durable suppression
 
 The current contract is a hand-authored `.ripr/suppressions.toml` file. Start
 from the [suppression example](../suppressions.example.toml), then copy only
 the entries that apply into the repository's `.ripr/suppressions.toml`.
+
+The file must start with `schema_version = 1`; keep that line when you copy
+entries from the example.
 
 Every entry needs:
 
@@ -145,9 +152,11 @@ suppressions.
 
 ## 6. Re-run the normal check
 
-Run the same check mode used by the workflow or local review. Confirm that the
-finding remains visible in detailed output and that only the badge counts move
-to the suppressed bucket. Revisit the exception before its `review_by` or
+Run the same check mode used by the workflow or local review, adding
+`--suppression-policy .ripr/suppressions.toml`. Confirm that the finding is
+still listed (under `Suppressed by policy`, and in JSON with
+`suppressed: true`) and that it has moved from the gap counts to the suppressed
+count. Revisit the exception before its `review_by` or
 `expires` date; an expired entry no longer applies and is reported as a
 warning.
 

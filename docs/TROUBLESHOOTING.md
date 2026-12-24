@@ -41,9 +41,9 @@ Safe next action: you are on `main`, which is the comparison base; edit a tracke
 `ripr` compares your work against a base branch. On the base branch itself
 with a clean tree there is nothing to compare. A plain `ripr check` in the
 default human format analyzes the last commit instead (`--base HEAD~1`) and
-says so on stderr; this message appears when that does not apply, for example
-with an explicit `--base`, another output format, or a first commit with no
-parent.
+says so on stderr; this message appears for a first commit with no parent.
+With an explicit `--base` on a commit that has a parent, the line instead
+suggests `ripr check --base HEAD~1`.
 
 - Edit a tracked file, or switch to your feature branch.
 - To look at work that is already committed on the base branch, pass the
@@ -173,13 +173,12 @@ This is a shallow clone that tracks a single branch: widen it with `git remote s
 
 In GitHub Actions, set `fetch-depth: 0` on actions/checkout instead.
 
-In a shallow clone, a plain `--base` name that matches no ref here (for
-example a typo such as `--base mian`) leads with `No ref named ... exists here`
-and a did-you-mean when a branch or tag name is close. In a full clone there is
-no did-you-mean yet (#17730): the message asks you to check the spelling and,
-with a remote, suggests fetching `origin/<name>`. Check the name against
-`git branch --all` before fetching. The widening follows only as the repair for a
-branch that does live on origin, printed as `git -C <root> ...` when `--root`
+When the name is close to a branch or tag that exists (for example
+`--base mian`), the message leads with `No ref named ... exists here` and a
+did-you-mean. Otherwise it asks you to check the spelling and, with a remote,
+suggests fetching `origin/<name>`. Check the name against `git branch --all`
+before fetching. In a shallow clone, the widening follows only as the repair
+for a branch that does live on origin, printed as `git -C <root> ...` when `--root`
 selects another directory. The fetch creates the remote-tracking ref, not a
 local branch, so rerun with `--base origin/<name>` as the advice says.
 
@@ -233,6 +232,9 @@ Fix: create the directory or pass an existing path with `--root`
 Run ripr from a Cargo workspace root (or restore the missing Cargo.toml), then re-run the analysis.
 ```
 
+The command still exits `0`; the screen reads
+`limitations below (analysis incomplete)`.
+
 `--root` must point at the directory that holds `Cargo.toml`, not at `src`.
 When you run `ripr` without `--root` from inside a crate, it finds the
 nearest `Cargo.toml` on its own.
@@ -256,8 +258,9 @@ a changed file is absent from the working tree during language analysis
 
 `ripr check --diff <file>` reads the patch against the files under the root.
 If the patch was made in another directory or with a path prefix, its paths
-do not match. Create the patch from the repository root, or pass the matching
-`--root`.
+do not match. The command still exits `0`; the screen reads
+`limitations below (analysis incomplete)`. Create the patch from the repository
+root, or pass the matching `--root`.
 
 ## A finding looks wrong
 

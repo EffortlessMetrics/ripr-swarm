@@ -22,6 +22,9 @@ archives for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64.
 `.github/workflows/first-run-archive.yml` runs exactly these two snippets on
 hosted runners when explicitly dispatched and records the timings (#5311).
 
+Both snippets leave the downloaded archive and checksum file in the current
+directory; delete them afterwards, or run the snippet outside your checkout.
+
 Linux and macOS (Bash or zsh):
 
 <!-- prebuilt-snippet:unix -->
@@ -29,12 +32,12 @@ Linux and macOS (Bash or zsh):
 v=0.10.0; case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) t=x86_64-unknown-linux-gnu;; Linux-aarch64) t=aarch64-unknown-linux-gnu;;
   Darwin-x86_64) t=x86_64-apple-darwin;; Darwin-arm64) t=aarch64-apple-darwin;;
-  *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; exit 1;; esac
+  *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; t=unsupported;; esac
 f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
 curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
-  && mkdir ripr-bin && tar xzf $f -C ripr-bin \
+  && mkdir -p ripr-bin && tar xzf $f -C ripr-bin \
   && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
@@ -711,8 +714,8 @@ edit-target file has uncommitted changes. When pilot recommends a repair, run th
 `ripr agent repair ... --phase before` command it prints. That printed command
 is the advanced spelling of the ordinary start `ripr repair <seam-id>`; both
 begin the same before/edit/after attempt, and the ordinary start additionally
-prints the repair card for the seam. The card is long; the command to run next
-is on the `Next, after the test edit:` line, printed just before the card.
+prints a short repair brief for the seam. The command to run next is on the
+`Next, after the test edit:` line, printed just before the brief.
 The printed command carries pilot's seam ID, which names a code
 location across the repository. A `probe:...` ID printed by `ripr check`
 names a finding in one diff; `ripr repair` resolves it to its seam but may then
