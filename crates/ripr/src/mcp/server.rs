@@ -1701,9 +1701,20 @@ impl ServerHandler for McpServer {
     /// A method that is missing says so conventionally (`Method not found:`).
     async fn on_custom_request(
         &self,
-        request: CustomRequest,
-        _: RequestContext<RoleServer>,
+        mut request: CustomRequest,
+        context: RequestContext<RoleServer>,
     ) -> Result<CustomResult, ErrorData> {
+        // #20567: the transport renames a malformed `tools/call` so the SDK
+        // lets it reach this handler; give it its real name back. The SDK
+        // moves a request's extensions into its context before dispatch.
+        if request.method == super::transport::MALFORMED_TOOL_CALL_METHOD
+            && context
+                .extensions
+                .get::<super::transport::MalformedToolCall>()
+                .is_some()
+        {
+            request.method = "tools/call".to_owned();
+        }
         if matches!(
             request.method.as_str(),
             "tools/list" | "prompts/list" | "resources/list" | "resources/templates/list"
