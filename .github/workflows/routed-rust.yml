@@ -778,15 +778,11 @@ jobs:
             echo "Posted the admission refusal comment on PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # #17438: the H request also runs the gates' repository policy preflight on
-  # the admitted PR preview. Policy failures are PR-local and deterministic, yet
-  # they reached the queue: from 2026-12-07 22:00Z to 2026-12-08 22:00Z, 17 of 66
-  # failed or cancelled merge-group runs stopped in `Repository policy preflight`,
-  # 12 of them one PR's file-policy finding that every deeper composition
-  # repeated while GitHub held the failed entry behind a running front. Refusing
-  # it here costs one hosted job per request instead. This is the same
-  # `xtask ci-policy` command; the queue run still repeats it in full on G, so it
-  # proves nothing about G and grants no merge authority.
+  # #17709: H admission runs only product-independent workflow and agent-skill
+  # source checks on the admitted PR preview. Default xtask ci-policy reaches
+  # RIPR and native test enumeration, so its complete policy obligations stay
+  # on G. A passing source preflight is eligibility, never product evidence or
+  # merge authority. Keep this job name stable for existing Result readers.
   admission-policy:
     name: Repository policy preflight for the admitted head
     needs: [admission]
@@ -829,7 +825,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
-          components: llvm-tools-preview
         id: rust_toolchain
 
       - name: Verify hosted Rust toolchain
@@ -844,23 +839,8 @@ jobs:
           shared-key: ripr-swarm-rust-small-${{ runner.os }}
           save-if: false
 
-      - name: Prepare locked owner-return fixture dependencies
-        run: |
-          cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
-          cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
-          cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
-
-      # Every path, declaration and architecture check runs. The test-valued
-      # covered_by build and listing (the nested ripr and xtask test builds,
-      # about 12 of a cold H job's 20 minutes on #17680) is deferred to G, which uses the existing
-      # rule: the Rust route's ci-policy enumerates in full, and the docs-only
-      # route's precommit skips only when no Rust source, manifest, workspace
-      # control file or policy/ path changed, so no listing can differ from the
-      # already-landed base. This run's report discloses it as not enumerated.
-      - name: Repository policy preflight
-        env:
-          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue
-        run: cargo run --locked -p xtask -- ci-policy
+      - name: Workflow and agent-skill source policy
+        run: cargo run --locked -p repo-policy -- preflight
 
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
@@ -1285,7 +1265,8 @@ jobs:
       # docs/how-to/first-rust-test.md (user_journeys), README.md plus
       # docs/*.md, docs/interop/*.md and docs/status/*.md
       # (documented_commands), docs/CI.md's `Run RIPR` step
-      # (generated_review_workflow) and docs/ci/coverage.md (future_clippy). They
+      # (generated_review_workflow), its settings (ripr libtest), and docs/ci/coverage.md
+      # (future_clippy). They
       # need a `ripr` build, so they run only when one of those paths changed;
       # other docs-only PRs build nothing extra. Same runner, token and trust
       # boundary as the precommit step above.
@@ -1296,19 +1277,29 @@ jobs:
           RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
           RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: |
+          set -euo pipefail
           changed="$(mktemp)"
           trap 'rm -f "$changed"' EXIT
           # The same per-entry inventory drives precommit and both selectors.
           cargo policy qualification-scope paths > "$changed"
           unset RIPR_DOCS_QUALIFICATION_SCOPE
           selected=false
+          ci_settings=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              docs/interop/*.md|docs/status/*.md|docs/how-to/first-rust-test.md|docs/ci/coverage.md) selected=true; break ;;
+              docs/CI.md) selected=true; ci_settings=true ;;
+              docs/interop/*.md|docs/status/*.md|docs/how-to/first-rust-test.md|docs/ci/coverage.md) selected=true ;;
               docs/*/*) ;;
-              README.md|docs/*.md) selected=true; break ;;
+              README.md|docs/*.md) selected=true ;;
             esac
           done < "$changed"
+          if [ "$ci_settings" = true ]; then
+            # This libtest embeds docs/CI.md. A moved or absent test can exit 0
+            # with zero cases; require the exact passing line from this execution.
+            contract=cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract
+            cargo test --locked -p ripr --lib "$contract" -- --exact --format=pretty --color=never | tee "$changed"
+            grep -Fxq "test $contract ... ok" "$changed" || { echo "::error::missing exact CI settings contract result"; exit 1; }
+          fi
           if [ "$selected" = true ]; then
             cargo test -p ripr \
               --test cli_reference_doc \
@@ -1741,7 +1732,7 @@ jobs:
             elif [ "$ADMISSION_POLICY_RESULT" != success ]; then
               status=fail; message="repository policy preflight result was $ADMISSION_POLICY_RESULT for the admitted head; fix the policy finding before enqueue"
             else
-              message="current H admitted and repository policy preflight passed; product qualification remains required on the native merge group"
+              message="current H admitted and workflow and agent-skill source policy passed; complete policy and product qualification remain required on the native merge group"
             fi
           elif [ "$ADMISSION_POLICY_RESULT" != skipped ]; then status=fail; message="the H-only repository policy preflight ran outside an H admission request"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"

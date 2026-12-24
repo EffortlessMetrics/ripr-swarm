@@ -6,6 +6,11 @@ any workflow migration. The implementation lives in
 meaning and applicability without selecting a runner, invoking a provider, or
 changing required-check routing.
 
+For the implementation sequence, source owners and acceptance boundaries, see
+[Implement the CI replacement](CI_REPLACEMENT.md). The current pure plan is a
+starting point for that work; it is not yet the operational allocation or Result
+authority described there.
+
 The shared authority can be compiled independently of the RIPR product.
 `xtask/src/product_gate_plan.rs` re-exports it for the existing parity and
 workflow consumers. Pure plan tests live in `repo-policy`; workflow, nextest,

@@ -173,6 +173,33 @@ fn markdown_selector_keeps_provisional_contract_paths() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn workflow_settings_change_requires_a_nonempty_libtest_receipt() -> TestResult {
+    let fixture = Fixture::new()?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("README.md", "Earlier sort key\n")?;
+    fixture.write("docs/CI.md", "Workflow settings\n")?;
+    let base = fixture.commit()?;
+    fixture.write("docs/how-to/triage-a-finding.md", "Prose tip\n")?;
+    let head = fixture.commit()?;
+    let script = docs_scope_shell("Markdown contract tests (ripr and repo-policy asserted docs)")?;
+    let (empty, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "0")?;
+    let name = "cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract";
+    assert_eq!(
+        calls,
+        format!("test --locked -p ripr --lib {name} -- --exact --format=pretty --color=never\n")
+    );
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8(empty.stdout)?.contains("missing exact CI settings contract result"));
+
+    // Once the prefix is landed, the same prose tip has no new settings obligation.
+    let (prose, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
+    assert!(prose.status.success(), "{prose:?}");
+    assert!(calls.is_empty());
+    Ok(())
+}
+
 fn capability_calls(
     fixture: &Fixture,
     script: &str,

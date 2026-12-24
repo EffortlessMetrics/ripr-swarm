@@ -2639,11 +2639,9 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     assert!(!failed_group_stop_violations(&removed).is_empty());
 }
 
-/// #17438: only the H-only admission job may defer the `covered_by`
-/// enumeration. The queue's gates run, the shards and every other routed job
-/// keep the full `ci-policy`.
+/// Only H runs source-policy preflight. Every G route retains its native coverage policy.
 #[test]
-fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
+fn source_policy_is_confined_to_h_and_g_never_defers_listing() -> Result<(), String> {
     const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
     let workflow = yaml_rust2::YamlLoader::load_from_str(ROUTED).map_err(|e| e.to_string())?;
     let [document] = workflow.as_slice() else {
@@ -2656,10 +2654,11 @@ fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String
     let steps = admission["steps"]
         .as_vec()
         .ok_or("admission-policy steps")?;
-    let mut policy_steps = steps.iter().filter(|step| {
-        step["run"].as_str().map(str::trim) == Some("cargo run --locked -p xtask -- ci-policy")
+    let source_steps = steps.iter().filter(|step| {
+        step["run"].as_str().map(str::trim)
+            == Some("cargo run --locked -p repo-policy -- preflight")
     });
-    let policy_step = policy_steps.next().ok_or("H ci-policy step missing")?;
+
     let checks = [
         (
             !WORKFLOW.contains(SWITCH),
@@ -2669,14 +2668,10 @@ fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String
             !SHARDS.contains(SWITCH),
             "rust-test-shards.yml must never defer",
         ),
+        (!ROUTED.contains(SWITCH), "routed jobs must never defer"),
         (
-            ROUTED.matches(SWITCH).count() == 1,
-            "exactly one routed binding",
-        ),
-        (
-            policy_steps.next().is_none()
-                && policy_step["env"][SWITCH].as_str() == Some("deferred-to-merge-queue"),
-            "the unique H ci-policy step must receive the deferral",
+            source_steps.count() == 1,
+            "expected one source-policy step at H",
         ),
         (
             condition.contains("github.event_name == 'pull_request' &&")
