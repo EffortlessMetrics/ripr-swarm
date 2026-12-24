@@ -62,6 +62,7 @@ fn product_step(name: &str) -> bool {
     matches!(
         name,
         "Required Rust tests"
+            | "Required Rust tests (concurrent native partitions)"
             | "Required Rust doctests"
             | "Build the test binaries one memory-heavy crate at a time"
             | "Strict all-features ripr Clippy"

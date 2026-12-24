@@ -88,6 +88,34 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
             JOBS: dict(total_count=len(jobs), jobs=jobs), CHECKS: dict(total_count=1, check_runs=[check])}
 
 
+def packed_fixture():
+    facts = fixture()
+    inventory = facts[JOBS]
+    rows = inventory["jobs"]
+    first = next(row for row in rows if row["name"] == f"{PREFIX} / Rust tests shard 1 of 2")
+    second = next(row for row in rows if row["name"] == f"{PREFIX} / Rust tests shard 2 of 2")
+    rows.remove(second)
+    inventory["total_count"] -= 1
+    first["name"] = f"{PREFIX} / Rust tests packed workspace"
+    first["steps"] = [dict(name=name, status="completed", conclusion="success") for name in (
+        "Build the test binaries one memory-heavy crate at a time",
+        "Check covered-by with the prepared workspace binary",
+        "Upload the xtask binary",
+        "Check native queue group before required tests",
+        "Prepare packed partition receipts",
+        "Required Rust tests (concurrent native partitions)",
+        "Upload partition 1 results",
+        "Upload partition 2 results",
+        "Perl adapter library tests (lang-perl)",
+        "Strict Rust-only ripr library Clippy",
+    )]
+    verifier = next(row for row in rows if row["name"] == f"{PREFIX} / Rust test shards verify")
+    verifier["steps"] = [dict(name=name, status="completed", conclusion="success") for name in (
+        "Validate partition upload IDs", "Check the shards are a complete, disjoint, green cover",
+        "Upload combined test results", "Publish verified test receipt")]
+    return facts
+
+
 class NativeAPI:
     def __init__(self, facts):
         self.facts = copy.deepcopy(facts)
@@ -846,6 +874,42 @@ print(json.dumps(value))
         api = NativeAPI(self.facts)
         api.after[RUN_PATH] = dict(self.facts[RUN_PATH], run_attempt=2)
         self.assertNotIn("hosted_group_digest", OBSERVER.observe(REPO, self.group, api, self.freeze))
+
+
+
+class PackedObserverTests(unittest.TestCase):
+    def test_exact_transition_accepts_old_and_new(self):
+        for facts in (fixture(), packed_fixture()):
+            self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "green")
+
+    def test_packed_steps_are_ordered_unique_and_successful(self):
+        for edit in (
+            lambda steps: steps.pop(),
+            lambda steps: steps.append(copy.deepcopy(steps[-1])),
+            lambda steps: steps.reverse(),
+            lambda steps: next(step for step in steps if step["name"] == "Check native queue group before required tests").update(conclusion="skipped"),
+            lambda steps: next(step for step in steps if step["name"] == "Required Rust tests (concurrent native partitions)").update(status="in_progress"),
+        ):
+            facts = packed_fixture()
+            found = job(facts, f"{PREFIX} / Rust tests packed workspace")
+            edit(found["steps"])
+            self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+
+    def test_packed_without_verifier_or_with_parallel_extra_refuses(self):
+        for step in range(4):
+            facts = packed_fixture()
+            job(facts, OBSERVER.VERIFY)["steps"][step]["conclusion"] = "skipped"
+            self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+        facts = packed_fixture()
+        job(facts, f"{PREFIX} / Rust test shards verify")["steps"] = []
+        self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+        facts = packed_fixture()
+        old = job(fixture(), f"{PREFIX} / Rust tests shard 2 of 2")
+        facts[JOBS]["jobs"].append(old)
+        facts[JOBS]["total_count"] += 1
+        result = OBSERVER.observe(REPO, SHA, NativeAPI(facts))
+        self.assertEqual((result["verdict"], result["reason"]),
+                         ("unknown", "mixed_packed_and_parallel_layout"))
 
 
 if __name__ == "__main__":

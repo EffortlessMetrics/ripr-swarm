@@ -41,15 +41,12 @@ Opted-in `run-context.txt` declares
 `native_list_supervision=native-list-v1`. Its `command` is the selected test
 set, not the full argv. The verifier requires the exact scoped configuration
 and a NUL-delimited argv receipt for the partition list, full list on shard 1,
-and run. Each receipt is the step's declaration, written with `printf` just
-before the native call. It is not an observation of the process that ran
-(#17205). The verifier requires each declaration to equal the canonical argv,
-and `xtask/tests/rust_gate_workflow_contract.rs` requires the three native call
-lines in the committed step to be the canonical commands, so the declared and
-executed text agree in the authenticated workflow blob. Nothing in the lane
-records the argv a selection command received; the `discovery/` frames observe
-the listing of each test binary only. Ephemeral configuration paths may differ
-between shards; each shard must use one path consistently. The same four commit-bound input blobs remain
+and run. `tools/ci/packed-nextest.py` writes the argv from the same list
+it passes to `execvp`. The verifier checks each declaration against the
+canonical argv, including the captured Cargo and Nextest metadata paths.
+These are candidate declarations (#17205). Only the `discovery/` frames
+observe each native listing. Each partition must use one consistent
+supervision configuration path. The same four commit-bound input blobs remain
 mandatory. The required verifier caller supplies
 `--require-native-list-supervision`, so removing both mode fields cannot select
 the legacy contract. Unchanged legacy callers keep their original options and
@@ -881,7 +878,44 @@ and single-platform CI was the root cause enabling both.
   are unchanged. A sidecar from another report cannot qualify changed bytes even
   when both reports have valid coverage rows. Uploading
   the path with `if-no-files-found: ignore` is not admission.
-- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished. The build step's 45 minute limit and the shard job's 90 minute limit are hang guards set from measurement (#19632): on 2026-12-17, 116 green merge-group builds took 16.6 to 27.8 minutes and green shard jobs up to 59.2, so the former 30 and 60 minute limits ejected an entry whenever a hosted runner was slow. Change the two together.
+- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`)
+  starts alongside the hosted `rust-gates.yml` job on the same condition.
+  Gates delegates its default workspace test run with `test-shards: 2`.
+  The `Rust tests packed workspace` job builds the default products once and
+  runs two concurrent `--profile ci --partition hash:N/2` readers on one
+  worker. Each uses a private copy-on-write checkout at the original absolute
+  path, including `target` and Git state. Separate temporary directories and
+  two Nextest test threads per reader bound contention. A mount failure fails
+  the job. A failed merge-group reader stops its sibling, while PR and manual
+  runs retain both readers for diagnostics. The Perl library tests and the
+  Rust-only Clippy check remain separate obligations.
+
+  Preparation serializes the memory-heavy crates (#12719). Cargo first
+  prepares the workspace excluding xtask. Nextest then captures the locked
+  workspace graph and binaries including xtask. The job sets
+  `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. A cached
+  dependency never substitutes for executing tests. Only an already selected
+  manual main qualification can save `ripr-swarm-rust-shards`. The 45-minute
+  build and 90-minute job limits remain hang guards (#19632). The readers
+  share the 40-minute test step limit.
+
+  Before execution both readers list their partition from the same prepared
+  binaries. Reader one also lists the whole workspace. The separate
+  `rust-test-shards-verify` job consumes the producer's stripped `xtask` and
+  downloads both result artifacts by their current-attempt upload IDs.
+  `verify-test-shards --packed`
+  checks the supplied plan and producer digests, Cargo graph, compiler output
+  inventory, repository, checkout, run, attempt, profile, partition, native
+  commands and zero exit. It verifies the ordered input blobs against
+  `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and
+  `.github/workflows/rust-test-shards.yml` at that commit. Each complete JUnit
+  report must match its own list. The lists must be disjoint and their union
+  must equal the full list. A missing, stale or failed partition blocks
+  `Ripr Rust Small Result`. The combined artifact retains `junit.xml` and
+  `run-context.txt`. After successful verification and combined upload, the
+  workflow returns a `verified-v1` receipt binding all three upload IDs to the
+  checkout, run, attempt, plan and producer. Self-hosted execution keeps
+  its single command.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
@@ -1519,7 +1553,7 @@ overflow checks, features, commands and scratch execution remain unchanged.
 The environment-key change can make initial qualification cold.
 
 Separate gate/shard caches restore compatible default-branch entries. Only
-selected manual main qualification may save (shard 1 for tests); no PR/G write
+selected manual main qualification may save (one producer for tests). No PR/G write
 or automatic warmer is added. Missing, incompatible or evicted entries require
 cold recomputation. #7827 pins these domains and mandatory consumers; #7685 owns
 contamination controls. Hit rates, persistence and cold cost require native proof;

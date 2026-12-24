@@ -29,7 +29,7 @@ BOUNDARIES = {
     ),
     ".github/workflows/rust-test-shards.yml": (
         "Build the test binaries one memory-heavy crate at a time",
-        "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+        "Prepare packed partition receipts",
     ),
 }
 SHARDS = ".github/workflows/rust-test-shards.yml"
@@ -576,19 +576,20 @@ class QueueGroupCurrent(unittest.TestCase):
             ("Check native queue group before test build", "queue-build-current"),
             ("Check native queue group before required tests", "queue-test-current"),
             ("Check native queue group before Rust-only Clippy", "queue-clippy-current"),
+            ("Check native queue group before Perl library tests", "queue-perl-current"),
         ):
             step = named_step(SHARDS, name)
             self.assertIn("\n        id: " + identifier + "\n", step)
             self.assertIn("\n        uses: ./.github/actions/queue-group-current\n", step)
 
-    def shard_row(self, shard, guard="failure", test="skipped"):
-        name = f"Ripr Rust Small tests on GitHub Hosted / Rust tests shard {shard} of 2"
+    def shard_row(self, guard="failure", test="skipped"):
+        name = "Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace"
         return {
             "name": name,
             "conclusion": "failure" if guard == "failure" else "success",
             "steps": [
                 {"name": "Check native queue group before required tests", "conclusion": guard},
-                {"name": f"Required Rust tests (shard {shard} of 2)", "conclusion": test},
+                {"name": "Required Rust tests (concurrent native partitions)", "conclusion": test},
             ],
         }
 
@@ -610,7 +611,7 @@ class QueueGroupCurrent(unittest.TestCase):
             "conclusion": None,
             "steps": [{"name": "Stop the obsolete group", "conclusion": None}],
         }
-        f, output = self.shard_classification([self.shard_row(1), self.shard_row(2), pending_stop_job])
+        f, output = self.shard_classification([self.shard_row(), pending_stop_job])
         self.assertEqual(output, "state=never_started")
         self.assertIn("missing shard artifacts are not a shard-cover failure", f.summary.read_text())
         self.assertEqual(f.calls.read_bytes().split(b"\0")[:-1], [
@@ -620,10 +621,11 @@ class QueueGroupCurrent(unittest.TestCase):
 
     def test_shard_classifier_keeps_started_or_unproven_work_on_the_verifier(self):
         cases = (
-            [self.shard_row(1, test="success"), self.shard_row(2)],
-            [self.shard_row(1, test="failure"), self.shard_row(2)],
-            [self.shard_row(1, guard="success", test="skipped"), self.shard_row(2)],
-            [self.shard_row(1)],
+            [self.shard_row(test="success")],
+            [self.shard_row(test="failure")],
+            [self.shard_row(guard="success", test="skipped")],
+            [],
+            [self.shard_row(), self.shard_row()],
         )
         for jobs in cases:
             with self.subTest(jobs=jobs):
@@ -631,9 +633,9 @@ class QueueGroupCurrent(unittest.TestCase):
                 self.assertNotEqual(output, "state=never_started")
 
     def test_shard_classifier_treats_malformed_step_conclusions_as_unknown(self):
-        malformed = self.shard_row(1)
+        malformed = self.shard_row()
         malformed["steps"][0]["conclusion"] = 7
-        _, output = self.shard_classification([malformed, self.shard_row(2)])
+        _, output = self.shard_classification([malformed])
         self.assertEqual(output, "state=unknown")
 
     def test_never_started_classification_disables_download_verify_and_combined_upload(self):
@@ -753,14 +755,16 @@ class QueueGroupCurrent(unittest.TestCase):
                 if failed_guard:
                     self.assertFalse(f.calls.exists(), "later unknown must not re-enable previously obsolete work")
 
-    def test_post_test_clippy_remains_shard_two_only_and_respects_cancellation(self):
-        for shard, cancelled in ((1, False), (2, True)):
-            with self.subTest(shard=shard, cancelled=cancelled):
-                f = Fixture()
-                f.respond([f.row()])
-                self.run_post_test_clippy(f, {"queue-build-current": "success", "queue-test-current": "success"}, shard, cancelled)
-                self.assertFalse(f.marker.exists())
-                self.assertFalse(f.calls.exists())
+    def test_packed_clippy_runs_once_and_respects_cancellation(self):
+        workflow = (ROOT / SHARDS).read_text()
+        job = workflow.split("  rust-test-shard:\n", 1)[1].split("  rust-test-shards-verify:\n", 1)[0]
+        self.assertNotIn("\n    strategy:", job)
+        self.assertEqual(job.count("      - name: " + CLIPPY + "\n"), 1)
+        f = Fixture()
+        f.respond([f.row()])
+        self.run_post_test_clippy(f, {"queue-build-current": "success", "queue-test-current": "success"}, cancelled=True)
+        self.assertFalse(f.marker.exists())
+        self.assertFalse(f.calls.exists())
 
     def test_native_context_is_bound_inside_the_composite(self):
         text = ACTION.read_text()

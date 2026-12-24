@@ -4441,6 +4441,9 @@ mod tests {
     /// Builds the real `ripr` binary and consumes Cargo's artifact identity.
     /// Cargo 1.100's test image no longer sits two parents below the profile.
     fn built_ripr_binary() -> Result<String, String> {
+        if let Some(path) = crate::test_binary::packed_ripr_binary()? {
+            return Ok(path);
+        }
         let mut build_args = vec![
             "build",
             "--locked",

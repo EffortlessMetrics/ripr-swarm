@@ -8,6 +8,42 @@
 
 use std::path::{Path, PathBuf};
 
+/// Packed readers have no local build fallback. Require the CLI selected
+/// from the producer's Cargo messages and recheck its bytes at the point of use.
+pub(crate) fn packed_ripr_binary() -> Result<Option<String>, String> {
+    if std::env::var_os("RIPR_PACKED_TEST_PARTITION").is_none() {
+        return Ok(None);
+    }
+    let path =
+        std::env::var_os("RIPR_TEST_BINARY").ok_or("packed reader has no RIPR_TEST_BINARY")?;
+    let digest =
+        std::env::var("RIPR_PACKED_CLI_SHA256").map_err(|_| "packed reader has no CLI digest")?;
+    verify_packed_cli(Path::new(&path), &digest).map(Some)
+}
+
+fn verify_packed_cli(path: &Path, digest: &str) -> Result<String, String> {
+    if !path.is_absolute()
+        || path.is_symlink()
+        || !path.is_file()
+        || crate::reports::release_server::sha256_file(path)? != digest
+    {
+        return Err(format!("missing or changed packed CLI: {}", path.display()));
+    }
+    selected_path(path)
+}
+
+#[test]
+fn packed_cli_refuses_missing_or_substituted_executables() -> Result<(), String> {
+    let root = TempRoot::new("packed-cli")?;
+    let path = root.touch("ripr")?;
+    let hash = crate::reports::release_server::sha256_file(&path)?;
+    assert_eq!(verify_packed_cli(&path, &hash)?, selected_path(&path)?);
+    std::fs::write(&path, b"different CLI").map_err(|e| e.to_string())?;
+    assert!(verify_packed_cli(&path, &hash).is_err());
+    assert!(verify_packed_cli(&root.root.join("missing"), &hash).is_err());
+    Ok(())
+}
+
 /// Explicit inputs to [`resolve_built_ripr_binary`]; every field is a plain
 /// path so unit tests can stage synthetic target layouts without touching
 /// process-wide environment variables.
