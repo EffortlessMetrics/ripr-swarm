@@ -30806,6 +30806,11 @@ __version__ = version = '1.0'\n",
             "MARKER = \"@generated\"\n\ndef local_helper():\n    return MARKER\n",
         ),
     ] {
+        // A build without `lang-python` refuses a root with Python sources,
+        // so it runs the Rust half of this fixture.
+        if path.ends_with(".py") && cfg!(not(feature = "lang-python")) {
+            continue;
+        }
         std::fs::write(root.join(path), body).map_err(|err| format!("write {path}: {err}"))?;
     }
     // Cargo build output under the root `target/` is noise, not a staging
@@ -30858,6 +30863,9 @@ __version__ = version = '1.0'\n",
         "src/pkg/mentions.py",
         "src/pkg/hand_note.py",
     ] {
+        if expected.ends_with(".py") && cfg!(not(feature = "lang-python")) {
+            continue;
+        }
         if !ignored.iter().any(|path| path == expected) {
             return Err(format!(
                 "JSON must name the ignored file {expected}; got:\n{report}"
@@ -30983,6 +30991,9 @@ __version__ = version = '1.0'\n",
         "src/pkg/mentions.py",
         "src/pkg/hand_note.py",
     ] {
+        if expected.ends_with(".py") && cfg!(not(feature = "lang-python")) {
+            continue;
+        }
         if !dirty_ignored.iter().any(|path| path == expected) {
             return Err(format!(
                 "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"

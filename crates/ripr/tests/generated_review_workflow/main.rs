@@ -2040,13 +2040,13 @@ fn explain_failed_sarif_upload_condition_follows_the_upload_outcomes() -> Result
     Ok(())
 }
 
-#[cfg(unix)]
-mod replay {
-    use std::collections::BTreeMap;
+/// The pull-request fixture repository, on every platform: a test that only
+/// needs `git` and `ripr` runs on Windows too. `replay` adds the Bash half.
+mod pr_fixture {
     use std::error::Error;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Output, Stdio};
+    use std::process::{Command, Stdio};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     type TestResult<T> = Result<T, Box<dyn Error>>;
@@ -2074,36 +2074,6 @@ fn far_above_threshold_discounts() {
     assert_eq!(discounted_total(20_000), 18_000);
 }
 ";
-
-    /// Phrases that mark a printed command as a step for after the test edit
-    /// or the repair, rather than one to run on the checkout as it is.
-    const AFTER_EDIT_MARKERS: &[&str] = &[
-        "after the test edit",
-        "after the focused test edit",
-        "after adding one focused test",
-        "after verify",
-        "without a repair attempt",
-        "after the repair's after phase",
-    ];
-
-    #[derive(Debug, Default)]
-    pub(super) struct Step {
-        pub(super) name: String,
-        pub(super) condition: Option<String>,
-        pub(super) run: Option<String>,
-        env: Vec<(String, String)>,
-    }
-
-    pub(super) struct StepRun {
-        pub(super) name: String,
-        pub(super) exit_code: Option<i32>,
-        pub(super) output: String,
-    }
-
-    pub(super) struct PrintedCommand {
-        pub(super) text: String,
-        pub(super) after_edit: bool,
-    }
 
     pub(super) fn tool_available(tool: &str) -> bool {
         Command::new(tool)
@@ -2185,6 +2155,49 @@ fn far_above_threshold_discounts() {
             )
             .into())
         }
+    }
+}
+
+#[cfg(unix)]
+mod replay {
+    use std::collections::BTreeMap;
+    use std::error::Error;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output, Stdio};
+
+    pub(super) use super::pr_fixture::{git, tool_available, unique_temp_dir, write_pr_fixture};
+
+    type TestResult<T> = Result<T, Box<dyn Error>>;
+
+    /// Phrases that mark a printed command as a step for after the test edit
+    /// or the repair, rather than one to run on the checkout as it is.
+    const AFTER_EDIT_MARKERS: &[&str] = &[
+        "after the test edit",
+        "after the focused test edit",
+        "after adding one focused test",
+        "after verify",
+        "without a repair attempt",
+        "after the repair's after phase",
+    ];
+
+    #[derive(Debug, Default)]
+    pub(super) struct Step {
+        pub(super) name: String,
+        pub(super) condition: Option<String>,
+        pub(super) run: Option<String>,
+        env: Vec<(String, String)>,
+    }
+
+    pub(super) struct StepRun {
+        pub(super) name: String,
+        pub(super) exit_code: Option<i32>,
+        pub(super) output: String,
+    }
+
+    pub(super) struct PrintedCommand {
+        pub(super) text: String,
+        pub(super) after_edit: bool,
     }
 
     pub(super) fn ripr(dir: &Path, args: &[&str]) -> TestResult<Output> {
@@ -3814,21 +3827,21 @@ fn comment_push(
 #[test]
 fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
 -> Result<(), Box<dyn Error>> {
-    if !replay::tool_available("git") {
+    if !pr_fixture::tool_available("git") {
         if std::env::var_os("GITHUB_ACTIONS").is_some() {
             return Err("`git` is not on PATH under GitHub Actions".into());
         }
         eprintln!("SKIPPED a_real_run_rewrites_the_inline_comment: `git` is not on PATH");
         return Ok(());
     }
-    let base = replay::unique_temp_dir("fixed-gap-real")?;
+    let base = pr_fixture::unique_temp_dir("fixed-gap-real")?;
     let ran = real_fixed_gap_run(&base.join("repo"));
     let _ = fs::remove_dir_all(&base);
     ran
 }
 
 fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
-    replay::write_pr_fixture(root)?;
+    pr_fixture::write_pr_fixture(root)?;
     let review = |root: &std::path::Path| -> Result<serde_json::Value, Box<dyn Error>> {
         fs::create_dir_all(root.join("target/ripr/review"))?;
         let output = run_ripr_in(
@@ -3882,7 +3895,7 @@ fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
             "{tests}\n#[test]\nfn at_threshold_discounts() {{\n    assert_eq!(discounted_total(10_000), 9_000);\n}}\n"
         ),
     )?;
-    replay::git(root, &["commit", "-q", "-a", "-m", "test the threshold"])?;
+    pr_fixture::git(root, &["commit", "-q", "-a", "-m", "test the threshold"])?;
     let second_guidance = review(root)?;
     // Precondition: the real run no longer lists the gap.
     assert_eq!(

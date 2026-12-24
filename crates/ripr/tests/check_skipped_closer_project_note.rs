@@ -97,12 +97,28 @@ fn check_stderr(cwd: &Path, extra_args: &[&str]) -> Result<String, String> {
 
 const NOTE: &str = "is a Python project (pyproject.toml)";
 
+/// A build without the language's adapter cannot analyze it at any root, so
+/// the note names the missing Cargo feature and offers neither a `--root` nor
+/// the language list.
+fn assert_names_missing_feature(stderr: &str, feature: &str) {
+    assert!(
+        stderr.contains(&format!("built without Cargo feature `{feature}`")),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Pass `--root"), "{stderr}");
+    assert!(!stderr.contains("`[languages] enabled`"), "{stderr}");
+}
+
 #[test]
 fn a_run_inside_a_python_package_below_a_rust_root_names_the_package() -> Result<(), String> {
     let (_guard, root) = materialize(&[])?;
     let stderr = check_stderr(&root.join("py/pkg/src/pkg"), &[])?;
     assert!(stderr.contains("resolved workspace root to"), "{stderr}");
     assert!(stderr.contains(NOTE), "{stderr}");
+    if cfg!(not(feature = "lang-python")) {
+        assert_names_missing_feature(&stderr, "lang-python");
+        return Ok(());
+    }
     assert!(stderr.contains("Pass `--root ../..`"), "{stderr}");
     let stderr = check_stderr(&root.join("py/pkg"), &[])?;
     assert!(stderr.contains("Pass `--root .`"), "{stderr}");
@@ -133,6 +149,10 @@ fn an_inherited_rust_only_language_list_is_named_instead_of_a_root() -> Result<(
     let (_guard, root) = materialize(&[("ripr.toml", "[languages]\nenabled = [\"rust\"]\n")])?;
     let stderr = check_stderr(&root.join("py/pkg"), &[])?;
     assert!(stderr.contains(NOTE), "{stderr}");
+    if cfg!(not(feature = "lang-python")) {
+        assert_names_missing_feature(&stderr, "lang-python");
+        return Ok(());
+    }
     assert!(!stderr.contains("Pass `--root"), "{stderr}");
     assert!(stderr.contains("`[languages] enabled`"), "{stderr}");
     Ok(())
@@ -155,6 +175,10 @@ fn a_pnpm_workspace_detection_skips_offers_the_package_instead() -> Result<(), S
     ])?;
     let stderr = check_stderr(&root.join("web/clients/shop"), &[])?;
     assert!(stderr.contains("(pnpm-workspace.yaml)"), "{stderr}");
+    if cfg!(not(feature = "lang-typescript")) {
+        assert_names_missing_feature(&stderr, "lang-typescript");
+        return Ok(());
+    }
     assert!(stderr.contains("Pass `--root .` to analyze `"), "{stderr}");
     assert!(!stderr.contains("--root ../.."), "{stderr}");
     Ok(())

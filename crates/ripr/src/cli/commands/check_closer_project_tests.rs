@@ -128,6 +128,8 @@ fn the_offered_root_is_the_outermost_project_that_would_analyze_it() -> Result<(
 
 /// #17722 review: when no project directory would analyze the language, the
 /// note names the language list instead of a `--root` that changes nothing.
+/// A binary without the adapter names its missing Cargo feature, because the
+/// language list cannot help there.
 #[test]
 fn no_offered_root_when_no_project_would_analyze_it() -> Result<(), String> {
     let root = tree(
@@ -139,6 +141,12 @@ fn no_offered_root_when_no_project_would_analyze_it() -> Result<(), String> {
         .ok_or("no note")?;
     assert!(note.contains("is a Python project"), "{note}");
     assert!(!note.contains("Pass `--root"), "{note}");
-    assert!(note.contains("`[languages] enabled`"), "{note}");
+    let compiled = LanguageId::Python.is_available();
+    assert_eq!(note.contains("`[languages] enabled`"), compiled, "{note}");
+    assert_eq!(
+        note.contains("built without Cargo feature `lang-python`"),
+        !compiled,
+        "{note}"
+    );
     Ok(())
 }
