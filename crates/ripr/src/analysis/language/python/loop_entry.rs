@@ -36,6 +36,7 @@ use super::guard_activation::{
     line_rebinds_parameter, owner_body_start, parameter_rebound_before,
 };
 use super::related_tests::PythonRelatedCandidate;
+use super::self_container_reader::builtin_is_unshadowed;
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact;
 
@@ -85,16 +86,12 @@ pub(super) fn python_unentered_loop_fallthrough_gap(
         return None;
     }
     // A preamble that may change the sequence in place (`xs.remove(9)`,
-    // `xs[0] = 9`) leaves the call-time elements unread: the loop no longer
+    // `drop(xs)`) leaves the call-time elements unread: the loop no longer
     // iterates the display the row bound.
     let body_start = owner_body_start(owner_source, owner);
-    let method_on_sequence = format!("{}.", search.sequence);
-    let item_on_sequence = format!("{}[", search.sequence);
-    if lines
-        .get(body_start..search.for_index)
-        .unwrap_or(&[])
-        .iter()
-        .any(|raw| raw.contains(&method_on_sequence) || raw.contains(&item_on_sequence))
+    let reader = SequenceReader::new(owner_source, &search.sequence);
+    if !reader.iterates_the_sequence(lines[search.for_index])
+        || reader.may_change_in(&lines, body_start..search.for_index)
     {
         return None;
     }
@@ -391,44 +388,45 @@ pub(super) fn python_unentered_in_loop_if_gap(
         return None;
     }
     let body_start = owner_body_start(owner_source, owner);
-    let method_on_sequence = format!("{}.", in_loop.sequence);
-    let item_on_sequence = format!("{}[", in_loop.sequence);
-    // A preamble or loop-body statement that may change the sequence in
-    // place leaves the iterated elements unread: later elements need not
-    // be the display the row bound.
     let for_indent = leading_whitespace(lines[in_loop.for_index]);
-    let mut body_end = lines.len();
-    for (index, raw) in lines.iter().enumerate().skip(in_loop.for_index + 1) {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if leading_whitespace(raw) <= for_indent {
-            body_end = index;
-            break;
-        }
-    }
-    let touches_sequence = |raw: &str| {
-        raw.contains(&method_on_sequence)
-            || raw.contains(&item_on_sequence)
-            || line_rebinds_parameter(raw, &in_loop.sequence)
-            || line_rebinds_parameter(raw, &in_loop.element)
-    };
-    if lines
+    let body_end = lines
+        .iter()
+        .enumerate()
+        .skip(in_loop.for_index + 1)
+        .find(|(_, raw)| is_code(raw) && leading_whitespace(raw) <= for_indent)
+        .map_or(lines.len(), |(index, _)| index);
+    // Inside another loop, a statement after this loop runs before its next
+    // pass, so the rest of the owner is read too.
+    let nested_in_loop = lines
         .get(body_start..in_loop.for_index)
         .unwrap_or(&[])
         .iter()
-        .any(|raw| raw.contains(&method_on_sequence) || raw.contains(&item_on_sequence))
-        || lines
-            .get(in_loop.for_index + 1..body_end)
-            .unwrap_or(&[])
-            .iter()
-            .enumerate()
-            .any(|(offset, raw)| {
-                // The `if` header itself only reads the element; a name
-                // followed by its `:` is not a rebinding there.
-                in_loop.for_index + 1 + offset != in_loop.if_index && touches_sequence(raw)
-            })
+        .any(|raw| {
+            let text = raw.trim_start();
+            leading_whitespace(raw) < for_indent
+                && ["for ", "while ", "async for "]
+                    .iter()
+                    .any(|keyword| text.starts_with(keyword))
+        });
+    let scan_end = if nested_in_loop {
+        owner.end_line.min(lines.len())
+    } else {
+        body_end
+    };
+    // A statement that may change the sequence in place leaves the iterated
+    // elements unread: later elements need not be the display the row bound.
+    let reader = SequenceReader::new(owner_source, &in_loop.sequence);
+    let rebinds_in_loop = (in_loop.for_index + 1..body_end).any(|index| {
+        // The `if` header itself only reads the element; a name followed by
+        // its `:` is not a rebinding there.
+        index != in_loop.if_index
+            && (line_rebinds_parameter(lines[index], &in_loop.sequence)
+                || line_rebinds_parameter(lines[index], &in_loop.element))
+    });
+    if rebinds_in_loop
+        || !reader.iterates_the_sequence(lines[in_loop.for_index])
+        || reader.may_change_in(&lines, body_start..in_loop.for_index)
+        || reader.may_change_in(&lines, in_loop.for_index + 1..scan_end)
     {
         return None;
     }
@@ -672,6 +670,93 @@ fn single_comparison_operator(condition: &str) -> Option<(&str, usize)> {
         index += 1;
     }
     found
+}
+
+/// Reads whether an owner may change the sequence it iterates, so that the
+/// loop sees elements other than the display a row bound.
+struct SequenceReader<'a> {
+    owner_source: &'a str,
+    sequence: &'a str,
+}
+
+impl<'a> SequenceReader<'a> {
+    /// Builtins that cannot change a list, tuple, set or dict passed as their
+    /// only argument, nor hand it back under another name.
+    const READ_ONLY_BUILTINS: [&'static str; 11] = [
+        "len", "print", "sum", "min", "max", "any", "all", "bool", "repr", "str", "sorted",
+    ];
+
+    fn new(owner_source: &'a str, sequence: &'a str) -> Self {
+        Self {
+            owner_source,
+            sequence,
+        }
+    }
+
+    /// Whether the `for` header iterates the sequence itself. `enumerate`
+    /// does, unless the module binds that name.
+    fn iterates_the_sequence(&self, header: &str) -> bool {
+        !header.contains("enumerate(") || builtin_is_unshadowed(self.owner_source, "enumerate")
+    }
+
+    /// Whether any code line of `range` may change the sequence.
+    fn may_change_in(&self, lines: &[&str], range: std::ops::Range<usize>) -> bool {
+        lines
+            .get(range)
+            .unwrap_or(&[])
+            .iter()
+            .any(|raw| is_code(raw) && self.may_change(strip_comment(raw)))
+    }
+
+    /// Whether `text` names the sequence anywhere but as the only argument of
+    /// a read-only builtin. An alias (`ys = xs`), a helper call (`add(xs)`) or
+    /// a method through any spelling (`(xs).append(1)`, `list.append(xs, 1)`)
+    /// can all change it, so every other mention counts as a change.
+    fn may_change(&self, text: &str) -> bool {
+        text.match_indices(self.sequence).any(|(start, name)| {
+            let (before, after) = (&text[..start], &text[start + name.len()..]);
+            // `totals` or `subtotal` is another name, `self.total` another
+            // binding.
+            if before
+                .chars()
+                .next_back()
+                .is_some_and(|ch| is_identifier_char(ch) || ch == '.')
+                || after.chars().next().is_some_and(is_identifier_char)
+            {
+                return false;
+            }
+            !self.is_read_only_argument(before, after)
+        })
+    }
+
+    fn is_read_only_argument(&self, before: &str, after: &str) -> bool {
+        let Some(callee) = before.trim_end().strip_suffix('(') else {
+            return false;
+        };
+        if !after.trim_start().starts_with(')') {
+            return false;
+        }
+        let name_start = callee
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| is_identifier_char(*ch))
+            .last()
+            .map_or(callee.len(), |(index, _)| index);
+        let (receiver, name) = callee.split_at(name_start);
+        Self::READ_ONLY_BUILTINS.contains(&name)
+            && !receiver.trim_end().ends_with('.')
+            && builtin_is_unshadowed(self.owner_source, name)
+    }
+}
+
+/// Whether the line holds code: not blank and not a comment.
+fn is_code(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && !trimmed.starts_with('#')
+}
+
+fn is_identifier_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 fn is_identifier(text: &str) -> bool {

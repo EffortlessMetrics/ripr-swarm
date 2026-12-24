@@ -343,8 +343,8 @@ among the literal elements it binds the sequence to.
 The loop is read only when it is a `for` over an owner parameter, bare or
 through `enumerate(<parameter>)`, whose body is exactly that one `if` and
 its `return`, with neither the sequence nor the key parameter rebound
-before the loop and the sequence not used through a method or subscript
-there, which could change it in place. The comparison may read `<element> == <key>` or
+before the loop and the sequence not named there in a way that could
+change it (below). The comparison may read `<element> == <key>` or
 `<key> == <element>`, and literal equality follows the same Python
 semantics as the guard rule.
 
@@ -355,6 +355,13 @@ binding, an element comparison the literal reader does not decide, and an
 `if` inside a loop body whose fall-through is not such a `return`. Only a
 proof that every observed input returns from inside the loop withholds
 credit; an input the loop does not return for keeps `exposed`.
+
+The sequence could change in place wherever its name appears: a method or
+subscript, an alias (`ys = xs`), a helper call (`add(xs)`),
+`list.append(xs, 1)`. Any mention refuses the reading except as the only
+argument of a builtin that cannot change it (`len`, `print`, `sum`, `min`,
+`max`, `any`, `all`, `bool`, `repr`, `str`, `sorted`). A module that binds
+one of those names, or `enumerate` in the loop header, refuses it too.
 
 ## Unentered `if` arms inside a loop body (#17965)
 
@@ -370,9 +377,10 @@ The shape is read only when the changed line sits directly in the arm
 (not in its `else`, and not in a nested block), the loop is a `for` over
 an owner parameter, bare or through `enumerate(<parameter>)`, whose
 first statement is that `if`, the sequence is not rebound before the
-loop and neither the sequence nor the element is rebound or changed in
-place in the preamble or the loop body, and the condition is one
-comparison (`==`, `!=`, `<`, `<=`, `>` or `>=`) between the element and
+loop, neither the sequence nor the element is rebound in the loop body,
+the sequence is not named in the preamble or the loop body in a way that
+could change it (as above; inside another loop, the rest of the owner is
+read too), and the condition is one comparison (`==`, `!=`, `<`, `<=`, `>` or `>=`) between the element and
 one literal, in either order. Literal comparison follows the same
 Python semantics as the guard rule.
 
