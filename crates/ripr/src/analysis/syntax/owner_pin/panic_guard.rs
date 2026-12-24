@@ -138,6 +138,10 @@ fn called_path(group: &SyntaxNode) -> String {
     let mut parts = Vec::new();
     let mut previous = group.prev_sibling_or_token();
     while let Some(NodeOrToken::Token(token)) = previous {
+        if token.kind().is_trivia() {
+            previous = token.prev_sibling_or_token();
+            continue;
+        }
         if !part(&token) {
             break;
         }

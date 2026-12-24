@@ -2026,6 +2026,7 @@ fn a_test_that_panics_on_the_wrong_boundary_result_checks_the_returned_compariso
         "if !thr(100) { unreachable!(); }",
         "if !thr(100) { panic!(\"thr(100) was {}\", thr(100)); }",
         "assert_eq!(1 + 1, 2);\n    if !thr(100) { panic!(\"old\"); }",
+        "// use exit as quit;\n    if !thr(100) { panic!(\"no exit()\"); }",
     ] {
         let findings = beside_a_far_pin(&format!("#[test]\nfn edge() {{\n    {body}\n}}"))?;
         assert_both_read(&findings, true, body)?;
@@ -2056,6 +2057,7 @@ fn a_panic_the_moved_boundary_does_not_reach_is_no_check() -> Result<(), String>
         "#[test]\n#[ignore]\nfn edge() {\n    if !thr(100) { panic!(\"old\"); }\n}",
         "macro_rules! panic { ($($t:tt)*) => { () } }\n\n#[test]\nfn edge() {\n    if !thr(100) { panic!(\"shadowed\"); }\n}",
         "fn quit(n: i32) { if n > 0 { std::process::exit(0) } }\nfn leave() { quit(1) }\n\n#[test]\nfn edge() {\n    leave();\n    if !thr(100) { panic!(\"unreached\"); }\n}",
+        "struct Quit;\nimpl std::fmt::Debug for Quit {\n    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::process::exit(0) }\n}\n\n#[test]\nfn edge() {\n    if !thr(100) { panic!(\"{:?}\", Quit); }\n}",
         "struct Quit;\nimpl Quit { fn now(&self, n: i32) { if n > 0 { std::process::exit(0) } } }\n\n#[test]\nfn edge() {\n    Quit.now(1);\n    if !thr(100) { panic!(\"unreached\"); }\n}",
         "macro_rules! quit { () => { std::process::exit(0) } }\n\n#[test]\nfn edge() {\n    if thr(500) { quit!(); }\n    if !thr(100) { panic!(\"unreached\"); }\n}",
     ] {
@@ -2071,7 +2073,7 @@ fn a_panic_the_moved_boundary_does_not_reach_is_no_check() -> Result<(), String>
         "mod common;\nuse thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n\n#[test]\nfn edge() {\n    common::leave();\n    if !thr(100) { panic!(\"unreached\"); }\n}\n",
         &[(
             "tests/common/mod.rs",
-            "use std::process::exit as quit;\nfn maybe(n: i32) { if n > 0 { quit(0) } }\npub fn leave() { maybe(1) }\n",
+            "mod inner {\n    use std::process::exit as quit;\n    fn maybe(n: i32) { if n > 0 { quit(0) } }\n    pub fn go() { maybe(1) }\n}\npub use inner::go as leave;\n",
         )],
     )?;
     assert_both_read(&elsewhere, false, "a helper file that exits")?;
@@ -2089,19 +2091,22 @@ fn a_panic_the_moved_boundary_does_not_reach_is_no_check() -> Result<(), String>
 #[test]
 fn a_panic_guard_is_no_check_where_the_comparison_does_not_decide_the_return() -> Result<(), String>
 {
-    // An earlier exit answers `thr(100)` in both versions, so the panic
-    // cannot tell them apart.
-    let findings = findings_after(
+    // An earlier exit answers `thr(100)`, or ends the process, in both
+    // versions, so the panic cannot tell them apart.
+    for earlier in [
         "    if x == 100 { return true; }\n",
-        "    x >= 100",
-        "    x > 100",
-        "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n\n#[test]\nfn edge() {\n    if !thr(100) { panic!(\"old\"); }\n}\n",
-    )?;
-    let return_value = family(&findings, "return_value")?;
-    assert_ne!(
-        return_value.class,
-        ExposureClass::Exposed,
-        "{return_value:?}"
-    );
+        "    if x == 100 { std::process::exit(0); }\n",
+    ] {
+        let findings = findings_after(
+            earlier,
+            "    x >= 100",
+            "    x > 100",
+            "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n\n#[test]\nfn edge() {\n    if !thr(100) { panic!(\"old\"); }\n}\n",
+        )?;
+        for name in ["predicate", "return_value"] {
+            let finding = family(&findings, name)?;
+            assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        }
+    }
     Ok(())
 }

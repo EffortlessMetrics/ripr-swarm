@@ -45,7 +45,7 @@ pub(in crate::analysis) fn paired_panic_guard(
                     test,
                     &guard.call,
                     syntax,
-                ) && !may_exit_process(test, owner, index)
+                ) && !may_exit_process(test, index)
             })
         })
 }
@@ -63,90 +63,97 @@ pub(in crate::analysis) fn panic_guard_summary(guard: &PanicGuard) -> String {
 /// Calls that end the process, so a test run stops without a failure.
 const PROCESS_EXITS: &[&str] = &["exit", "_exit", "quick_exit", "abort"];
 
+/// Trait methods that run without their name in the caller's text: a
+/// destructor, a formatter behind `{}`, a dereference.
+const UNNAMED_CALLS: &[&str] = &["drop", "fmt", "deref", "deref_mut"];
+
 /// Whether `test` names anything that may end the process before its guard
-/// runs, on any path: an exit, an indexed function that reaches one through
-/// the names it calls, or a macro whose expansion is not known.
+/// fails, on any path: an exit, an indexed function that reaches one, the
+/// owner included, or a macro whose expansion is not known.
 ///
 /// The execution admission reads an exit only on the test's root path. Names
 /// are matched without their receiver or module, so a namesake refuses too.
-fn may_exit_process(test: &TestSummary, owner: &FunctionSummary, index: &RustIndex) -> bool {
+fn may_exit_process(test: &TestSummary, index: &RustIndex) -> bool {
     let body = mask_comments_and_strings(&test.body);
-    let opaque_macro = body.match_indices('!').any(|(at, _)| {
-        body[at + 1..].trim_start().starts_with(['(', '[', '{'])
-            && identifier_tokens(&body[..at]).last().is_some_and(|name| {
-                body[..at].ends_with(name) && !STD_EXPRESSION_MACROS.contains(name)
+    let opaque_macro = body.match_indices('!').any(|(at, bang)| {
+        let (head, tail) = (body.get(..at), body.get(at + bang.len()..));
+        tail.is_some_and(|tail| tail.trim_start().starts_with(['(', '[', '{']))
+            && head.map(str::trim_end).is_some_and(|head| {
+                identifier_tokens(head).last().is_some_and(|name| {
+                    // `if !(..)` negates; every other name before `!` is a macro.
+                    head.ends_with(name) && *name != "if" && !STD_EXPRESSION_MACROS.contains(name)
+                })
             })
     });
     if opaque_macro {
         return true;
     }
-    let exiting = exiting_functions(index);
-    // A destructor runs without its name in the test.
-    if exiting.contains("drop") {
-        return true;
-    }
-    index
-        .files()
-        .iter()
-        .any(|(path, file)| *path == test.file && renames_an_exit(&file.source))
-        || identifier_tokens(&body).into_iter().any(|name| {
-            PROCESS_EXITS.contains(&name) || (name != owner.name && exiting.contains(name))
-        })
+    let exiting = exiting_names(index);
+    UNNAMED_CALLS.iter().any(|name| exiting.contains(*name))
+        || identifier_tokens(&body)
+            .into_iter()
+            .any(|name| exiting.contains(name))
 }
 
-/// The names of the indexed functions that name a process exit or call,
-/// directly or not, one that does.
-fn exiting_functions(index: &RustIndex) -> BTreeSet<&str> {
-    let renaming = index
+/// The names that may end the process: [`PROCESS_EXITS`], every indexed
+/// function whose body names one of these names, and every name a `use` gives
+/// one of them (`exit as quit`, `pub use leave as stop`).
+fn exiting_names(index: &RustIndex) -> BTreeSet<String> {
+    let mut exiting = PROCESS_EXITS
+        .iter()
+        .map(ToString::to_string)
+        .collect::<BTreeSet<_>>();
+    let renames = index
         .files()
         .iter()
-        .filter(|(_, file)| renames_an_exit(&file.source))
-        .map(|(path, _)| path)
-        .collect::<BTreeSet<_>>();
-    let mut exiting = index
-        .functions()
-        .iter()
-        .filter(|function| {
-            renaming.contains(&function.file)
-                || (PROCESS_EXITS
-                    .iter()
-                    .any(|exit| function.body.contains(exit))
-                    && identifier_tokens(&mask_comments_and_strings(&function.body))
-                        .iter()
-                        .any(|name| PROCESS_EXITS.contains(name)))
-        })
-        .map(|function| function.name.as_str())
-        .collect::<BTreeSet<_>>();
-    while !exiting.is_empty() {
+        .filter(|(_, file)| file.source.contains(" as "))
+        .flat_map(|(_, file)| use_renames(&file.source))
+        .collect::<Vec<_>>();
+    let mut fresh = exiting.clone();
+    while !fresh.is_empty() {
         let callers = index
             .functions()
             .iter()
-            .filter(|function| !exiting.contains(function.name.as_str()))
+            .filter(|function| !exiting.contains(&function.name))
             .filter(|function| {
-                function.calls.iter().any(|call| {
-                    exiting.contains(call.name.rsplit([':', '.']).next().unwrap_or_default())
-                })
+                fresh
+                    .iter()
+                    .any(|name| function.body.contains(name.as_str()))
+                    && identifier_tokens(&mask_comments_and_strings(&function.body))
+                        .into_iter()
+                        .any(|name| fresh.contains(name))
             })
-            .map(|function| function.name.as_str())
-            .collect::<Vec<_>>();
-        if callers.is_empty() {
-            break;
-        }
-        exiting.extend(callers);
+            .map(|function| function.name.clone());
+        let renamed = renames
+            .iter()
+            .filter(|(name, alias)| fresh.contains(name) && !exiting.contains(alias))
+            .map(|(_, alias)| alias.clone());
+        fresh = callers.chain(renamed).collect();
+        exiting.extend(fresh.iter().cloned());
     }
     exiting
 }
 
-/// Whether a file gives a process exit another name (`exit as quit`).
-fn renames_an_exit(source: &str) -> bool {
-    PROCESS_EXITS.iter().any(|exit| {
-        source.match_indices(exit).any(|(at, _)| {
-            source[at + exit.len()..]
-                .split_whitespace()
-                .next()
-                .is_some_and(|next| {
-                    next == "as" && source[at + exit.len()..].starts_with(char::is_whitespace)
-                })
+/// The `name as alias` pairs of a file's `use` items, comments and strings
+/// left out. A cast (`exit as i32`) is no rename.
+fn use_renames(source: &str) -> Vec<(String, String)> {
+    let masked = mask_comments_and_strings(source);
+    masked
+        .split(';')
+        .filter_map(|item| {
+            let tokens = identifier_tokens(item);
+            let start = tokens.iter().rposition(|token| *token == "use")?;
+            Some(
+                tokens
+                    .get(start..)?
+                    .windows(3)
+                    .filter_map(|window| match window {
+                        [name, "as", alias] => Some((name.to_string(), alias.to_string())),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+            )
         })
-    })
+        .flatten()
+        .collect()
 }

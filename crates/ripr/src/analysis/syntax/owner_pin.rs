@@ -426,13 +426,21 @@ impl OwnerPinAssertions {
             .map_or(&[], |tolerance| tolerance.calls.as_slice())
     }
 
-    /// #20216: the `if <call> { panic!(..) }` guards of `function`, when the
-    /// scan read the same function text. Whether a guard runs is
-    /// [`Self::refusal`]'s answer for its key.
+    /// #20216: the `if <call> { panic!(..) }` guards of `function` as its
+    /// source spells them, when the scan read the same function text or its
+    /// alias-written form. Whether a guard runs is [`Self::refusal`]'s answer
+    /// for its key.
     pub(crate) fn panic_guards(&self, function: (usize, usize, &str), body: &str) -> &[PanicGuard] {
         self.functions
             .get(&(function.0, function.1, function.2.to_string()))
-            .filter(|facts| facts.body == BodyFingerprint::of(body))
+            .filter(|facts| {
+                let fingerprint = BodyFingerprint::of(body);
+                facts.body == fingerprint
+                    || facts
+                        .aliased
+                        .as_ref()
+                        .is_some_and(|form| form.body == fingerprint)
+            })
             .map_or(&[], |facts| facts.panic_guards.as_slice())
     }
 
