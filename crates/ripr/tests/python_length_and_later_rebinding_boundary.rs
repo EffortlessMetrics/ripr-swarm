@@ -1,0 +1,351 @@
+//! Public-API cases for boundary inputs the Python reader could not place
+//! (#20255): a condition on a sequence's length, and a parameter the owner
+//! rebinds only after the changed condition.
+//!
+//! Every refusal case also carries a test that passes its input through a
+//! `*args` row, which the reader cannot see, so a refused shape reads
+//! `weakly_exposed` and only a placed boundary reads `exposed`.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+#![cfg(feature = "lang-python")]
+
+use ripr::app::{CheckInput, Mode, OutputFormat, check_workspace_with_config, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-python-length-boundary-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The guard owns only a directory this call created, and owns it
+        // before anything is written inside.
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
+        Ok(scratch)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        std::fs::write(self.0.join(name), text).map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A related test whose input the reader cannot see.
+const UNREAD: &str = "@pytest.mark.parametrize(\"args, expected\", [([[1]], \"small\")])\ndef test_rows(args, expected):\n    assert pick(*args) == expected\n";
+
+/// The one finding on `after`, for the edit that replaces the line `before`
+/// by `after` (or adds `after` when `before` is empty) in `owner`, whose text
+/// already holds `after`.
+fn finding(owner: &str, before: &str, after: &str, tests: &str) -> Result<Value, String> {
+    let line = owner
+        .lines()
+        .position(|text| text == after)
+        .map(|at| at + 1)
+        .ok_or("the owner must hold the changed line")?;
+    let (range, removed) = if before.is_empty() {
+        (format!("{},0", line - 1), String::new())
+    } else {
+        (format!("{line},1"), format!("-{before}\n"))
+    };
+    let diff = format!(
+        "diff --git a/size.py b/size.py\n--- a/size.py\n+++ b/size.py\n@@ -{range} +{line},1 @@\n{removed}+{after}\n"
+    );
+    let scratch = Scratch::create()?;
+    scratch.write("size.py", owner)?;
+    scratch.write("tests/__init__.py", "")?;
+    scratch.write(
+        "tests/test_size.py",
+        &format!("import pytest\nfrom size import pick\n\n\n{tests}"),
+    )?;
+    scratch.write("change.diff", &diff)?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            mode: Mode::Fast,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    let findings = json["findings"].as_array().ok_or("missing findings")?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!("expected one finding: {json}"));
+    };
+    Ok(finding.clone())
+}
+
+fn class(finding: &Value) -> &str {
+    finding["classification"].as_str().unwrap_or("")
+}
+
+fn missing(finding: &Value) -> &str {
+    finding["missing"][0].as_str().unwrap_or("")
+}
+
+/// One exact assertion per `(argument, result)` pair, in one test.
+fn asserts(calls: &[(&str, &str)]) -> String {
+    let lines: String = calls
+        .iter()
+        .map(|(argument, result)| format!("    assert pick({argument}) == \"{result}\"\n"))
+        .collect();
+    format!("def test_pick():\n{lines}\n\n")
+}
+
+/// `pick(xs)` that runs `setup`, then tests `condition`.
+fn owner(setup: &[&str], condition: &str) -> String {
+    let setup: String = setup.iter().map(|line| format!("    {line}\n")).collect();
+    format!("def pick(xs):\n{setup}    {condition}\n        return \"big\"\n    return \"small\"\n")
+}
+
+/// The finding for the condition edit `before` -> `after` behind `setup`.
+fn edited(setup: &[&str], before: &str, after: &str, tests: &str) -> Result<Value, String> {
+    finding(
+        &owner(setup, after),
+        &format!("    {before}"),
+        &format!("    {after}"),
+        tests,
+    )
+}
+
+const FIVE: &str = "[1, 2, 3, 4, 5]";
+const SIX: &str = "[1, 2, 3, 4, 5, 6]";
+const OLD: &str = "if len(xs) > 5:";
+const NEW: &str = "if len(xs) >= 5:";
+
+#[test]
+fn a_literal_length_on_the_boundary_is_credited_beside_an_unread_row() -> Result<(), String> {
+    for (name, setup, name_read, argument) in [
+        ("a list", &[][..], "xs", FIVE),
+        ("a tuple", &[][..], "xs", "(1, 2, 3, 4, 5)"),
+        ("a string", &[][..], "xs", "\"abcde\""),
+        ("nested items", &[][..], "xs", "[[1], f(2), 3, [4, 5], 6]"),
+        (
+            "a comprehension copy",
+            &["ys = [str(x) for x in xs]"][..],
+            "ys",
+            FIVE,
+        ),
+        ("a list copy", &["ys = list(xs)"][..], "ys", FIVE),
+        ("a sorted copy", &["ys = sorted(xs)"][..], "ys", FIVE),
+        (
+            "earlier reads",
+            &[
+                "# xs may be empty",
+                "if not xs:",
+                "    return \"none\"",
+                "first = xs[0]",
+            ][..],
+            "xs",
+            FIVE,
+        ),
+    ] {
+        let found = edited(
+            setup,
+            &format!("if len({name_read}) > 5:"),
+            &format!("if len({name_read}) >= 5:"),
+            &(asserts(&[(argument, "big")]) + UNREAD),
+        )?;
+        assert_eq!(class(&found), "exposed", "{name}: {}", missing(&found));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_length_both_versions_treat_alike_is_a_named_gap() -> Result<(), String> {
+    for (name, before, after, argument, result, needed) in [
+        (
+            "off the boundary",
+            OLD,
+            NEW,
+            "[1, 2]",
+            "small",
+            "len(xs) == 5",
+        ),
+        // `> 5` -> `> 4` differs at 5, not where the new operands are equal.
+        (
+            "a moved bound",
+            OLD,
+            "if len(xs) > 4:",
+            "[1, 2, 3, 4]",
+            "small",
+            "len(xs) == 5",
+        ),
+        // A reversed comparison is false on both sides at the bound itself.
+        (
+            "a reversed operator",
+            OLD,
+            "if len(xs) < 5:",
+            FIVE,
+            "small",
+            "len(xs) == 6",
+        ),
+    ] {
+        let found = edited(&[], before, after, &asserts(&[(argument, result)]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        assert!(
+            missing(&found).contains(needed),
+            "{name}: {}",
+            missing(&found)
+        );
+    }
+    // An unread sibling call may already pass the length, so none is named as
+    // the missing one, but the reason says what the read calls lack.
+    let found = edited(&[], OLD, NEW, &(asserts(&[("[1, 2]", "small")]) + UNREAD))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("none passes len(xs) equal to 5 (observed: 2)"),
+        "{}",
+        missing(&found)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
+    for (name, setup) in [
+        ("an append", &["xs.append(1)"][..]),
+        ("a rebinding to a slice", &["xs = xs[1:]"][..]),
+        ("a rebinding to another name", &["xs = other"][..]),
+        ("an augmented assignment", &["xs += [1]"][..]),
+        ("a slice store", &["xs[0:0] = [1]"][..]),
+        ("a delete", &["del xs[0]"][..]),
+        ("an alias", &["ys = xs", "ys.append(1)"][..]),
+        ("a lambda default", &["g = lambda a=xs.append(1): 0"][..]),
+        ("an f-string field", &["text = f\"{xs.append(1)}\""][..]),
+        ("a call that takes it", &["log(xs)"][..]),
+        ("a loop target", &["for xs in [xs]:", "    pass"][..]),
+        (
+            "a with target",
+            &["with open(\"a\") as xs:", "    pass"][..],
+        ),
+        ("a local len", &["len = max"][..]),
+        (
+            "an arm that takes the bound",
+            &["if len(xs) > 4:", "    return \"big\""][..],
+        ),
+    ] {
+        let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    for (name, build) in [
+        ("a filtered copy", "ys = [x for x in xs if x > 1]"),
+        ("a set", "ys = set(xs)"),
+        ("two loops", "ys = [x for x in xs for _ in xs]"),
+    ] {
+        let found = edited(
+            &[build],
+            "if len(ys) > 5:",
+            "if len(ys) >= 5:",
+            &(asserts(&[(FIVE, "small")]) + UNREAD),
+        )?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    for (name, argument) in [
+        ("a set display", "{1, 1, 1, 1, 1}"),
+        ("a starred item", "[*a, 2, 3, 4, 5]"),
+        ("a comprehension", "[x for x in range(5)]"),
+    ] {
+        let found = edited(&[], OLD, NEW, &(asserts(&[(argument, "big")]) + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}
+
+/// `natural_list` from the issue, with the added arm.
+const NATURAL: &str = "def pick(xs):\n    ys = [str(x) for x in xs]\n    if len(ys) == 1:\n        return ys[0]\n    elif len(ys) > 5:\n        return \"big\"\n    return \"small\"\n";
+
+#[test]
+fn an_added_length_arm_needs_the_bound_and_an_input_that_enters_it() -> Result<(), String> {
+    let added = |tests: &str| finding(NATURAL, "", "    elif len(ys) > 5:", tests);
+    let found = added(&(asserts(&[(FIVE, "small"), (SIX, "big")]) + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    // Five items take the old path, so nothing shows the arm runs.
+    for (argument, result, needed) in [
+        (FIVE, "small", "len(xs) == 6"),
+        (SIX, "big", "len(xs) == 5"),
+    ] {
+        let found = added(&asserts(&[(argument, result)]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{argument}");
+        assert!(missing(&found).contains(needed), "{}", missing(&found));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rebinding_below_the_condition_leaves_the_argument_placeable() -> Result<(), String> {
+    let clamp = |setup: &str, operator: &str| {
+        format!(
+            "def pick(value, floor=None):\n{setup}    if floor is not None and value {operator} floor:\n        value = floor\n        return \"low\"\n    return \"ok\"\n"
+        )
+    };
+    let before = "    if floor is not None and value < floor:";
+    let after = "    if floor is not None and value <= floor:";
+    let read = |setup: &str, tests: &str| finding(&clamp(setup, "<="), before, after, tests);
+
+    let found = read("", &(asserts(&[("2, floor=2", "low")]) + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    // Away from the boundary both versions return the same value.
+    let found = read("", &asserts(&[("1, floor=2", "low")]))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("value == floor"),
+        "{}",
+        missing(&found)
+    );
+
+    for (name, setup) in [
+        ("a rebinding above", "    value = value + 1\n"),
+        (
+            "a walrus above",
+            "    if (value := value + 1) > 9:\n        return \"x\"\n",
+        ),
+        (
+            "a handler name above",
+            "    try:\n        pass\n    except ValueError as value:\n        pass\n",
+        ),
+    ] {
+        let found = read(setup, &(asserts(&[("2, floor=2", "ok")]) + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_condition_a_loop_reads_again_keeps_the_rebound_answer() -> Result<(), String> {
+    let looped = "def pick(value, floor):\n    while value != 0:\n        if value <= floor:\n            return \"low\"\n        value -= 1\n    return \"ok\"\n";
+    let found = finding(
+        looped,
+        "        if value < floor:",
+        "        if value <= floor:",
+        &(asserts(&[("2, 2", "low")]) + UNREAD),
+    )?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("is rebound inside"),
+        "{}",
+        missing(&found)
+    );
+    Ok(())
+}

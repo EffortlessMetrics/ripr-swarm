@@ -1,0 +1,15 @@
+# Registers the #20255 length and later-rebinding boundary reads under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_literal_length_on_the_boundary_is_credited_beside_an_unread_row",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_length_both_versions_treat_alike_is_a_named_gap",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_length_the_owner_can_change_is_not_placed",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::an_added_length_arm_needs_the_bound_and_an_input_that_enters_it",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_rebinding_below_the_condition_leaves_the_argument_placeable",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_condition_a_loop_reads_again_keeps_the_rebound_answer",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/length_boundary.rs",
+  "crates/ripr/src/analysis/language/python/boundary/later_rebinding.rs",
+]
