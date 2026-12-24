@@ -389,6 +389,55 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn an_empty_array_held_in_a_const_never_runs_a_for_of_body() -> Result<(), String> {
+    // #20152 case 2.
+    let (before, after) = loop_edit(LOOP);
+    let verdict = class(
+        before,
+        &after,
+        "  const empty: number[] = [];\n  expect(f(empty)).toBe(0);",
+    )?;
+    assert_eq!(verdict, "reachable_unrevealed");
+    for (name, body) in [
+        (
+            "a filled array held in a const runs the body",
+            "  const xs: number[] = [1];\n  expect(f(xs)).toBe(3);",
+        ),
+        (
+            "a const mentioned again could have been mutated",
+            "  const e: number[] = [];\n  e.push(1);\n  expect(f(e)).toBe(0);",
+        ),
+        (
+            "a let binding is not read",
+            "  let e: number[] = [];\n  expect(f(e)).toBe(0);",
+        ),
+        (
+            "a non-literal initializer is not read",
+            "  const e: number[] = load();\n  expect(f(e)).toBe(0);",
+        ),
+    ] {
+        assert_eq!(class(before, &after, body)?, "exposed", "{name}");
+    }
+    Ok(())
+}
+
+const BRACELESS_IF_LOOP: &str = "export function f(xs: number[]): number {\n  let t = 0;\n  if (xs) for (const x of xs) {\n    t += x * 2;\n  }\n  return t;\n}\n";
+
+#[test]
+fn a_loop_under_a_braceless_if_needs_both_conditions() -> Result<(), String> {
+    // #20152 case 3.
+    let (before, after) = loop_edit(BRACELESS_IF_LOOP);
+    let verdict = class(before, &after, "  expect(f([])).toBe(0);")?;
+    assert_eq!(verdict, "reachable_unrevealed");
+    assert_eq!(
+        class(before, &after, "  expect(f([1])).toBe(3);")?,
+        "exposed",
+        "a filled array enters the if and runs the body"
+    );
+    Ok(())
+}
+
 const PRICE: &str = "export function price(item: { price: number } | null): number {\n  if (item === null) {\n    return 0;\n  }\n  return item.price;\n}\n";
 
 fn price_edit(before: &str) -> (&str, String) {

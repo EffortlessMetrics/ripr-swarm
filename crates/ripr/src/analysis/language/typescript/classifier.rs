@@ -12011,6 +12011,12 @@ fn classify_resolved_owner_once(
         &push_facts,
     );
     let mock_payload_oracle = related_mock_payload_oracle(&related);
+    let error_payload_callback_mismatch = related_candidates_error_payload_callback_mismatch(
+        related_candidates,
+        owner,
+        alias_map,
+        workspace_root,
+    );
 
     // Move flow_sink computation here so it is available to the observation
     // guard and the missing_discriminators gate below (RIPR-SPEC-0098).
@@ -12684,6 +12690,7 @@ fn classify_resolved_owner_once(
                         .iter()
                         .flat_map(|candidate| &candidate.test.assertions)
                         .all(super::oracle::assertion_is_jest_matcher_form),
+                    error_payload_callback_mismatch,
                 )
             }],
         )
@@ -13660,6 +13667,21 @@ fn classify_resolved_owner_once(
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
         _ if let Some(discriminator) = missing_discriminators.first()
+            && matches!(strongest_kind, OracleKind::BroadError)
+            && error_payload_callback_mismatch =>
+        {
+            super::oracle::throws_advice::payload_callback_mismatch_recommendation(
+                &owner.name,
+                super::oracle::throws_advice::throws_advice_form(
+                    related_candidates
+                        .iter()
+                        .filter(|candidate| candidate_observes_owner_call(candidate))
+                        .map(|candidate| candidate.test),
+                ),
+                &discriminator.value,
+            )
+        }
+        _ if let Some(discriminator) = missing_discriminators.first()
             && matches!(strongest_kind, OracleKind::BroadError) =>
         {
             super::oracle::throws_advice::broad_error_recommendation(
@@ -14155,6 +14177,41 @@ fn ts_apply_post_ladder_rules(
         verdict.missing = vec![guard.missing(&context.owner.name)];
         return;
     }
+    // #20152 case 1: a loop body that only scales the loop variable into
+    // an accumulator changes the returned total only when the tested
+    // elements do not sum to zero (`sum([0])`: `0 * 2 === 0 * 3`).
+    if context.single_line_replacement
+        && matches!(context.probe_shape.family, ProbeFamily::ReturnValue)
+        && let Some(old) = context.old_line_text
+        && let Some(source) = context.owner.source_text.as_deref()
+        && let Some(scale) = super::loop_scale_guard::loop_scale_change(
+            source,
+            context.owner.start_line,
+            context.line,
+            old,
+            context.line_text,
+            &context.owner.params,
+        )
+        && let Some(observed_calls) = ts_loop_scale_observed(context, &scale)
+    {
+        let observed = observed_calls.join(", ");
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` only changes `{}` from `{} * {}` to `{} * {}` in the loop over `{}`, and every related test call passes an array whose scaled elements sum to the same `{}` on both versions: observed `{}` calls: {}. The returned value is the same, so no assertion can observe it. Add a case whose array elements do not sum to zero.",
+            context.owner.name,
+            scale.accumulator,
+            scale.variable,
+            scale.old_factor,
+            scale.variable,
+            scale.new_factor,
+            scale.iterable,
+            scale.accumulator,
+            context.owner.name,
+            observed
+        )];
+        return;
+    }
     // #15393: a changed default parameter value no related call lets apply.
     if let Some(unused) = ts_unused_default(context) {
         verdict.class = ExposureClass::WeaklyExposed;
@@ -14550,6 +14607,150 @@ fn ts_apply_post_ladder_rules(
     )];
 }
 
+/// #20152 case 1: the observed owner calls when every one passes an
+/// array literal whose scaled totals agree under both factors, read
+/// with the same strict enumeration as the #8569 unentered-guard
+/// reader (direct relations only, owner-only imports and file names,
+/// no helper calls, every owner reference a readable call). Any call
+/// this reader cannot sum, and any call whose totals differ, keeps
+/// the verdict (`None`).
+fn ts_loop_scale_observed(
+    context: &TsPostLadderContext<'_>,
+    scale: &super::loop_scale_guard::LoopScale,
+) -> Option<Vec<String>> {
+    if context.candidates.is_empty() {
+        return None;
+    }
+    let owner = context.owner;
+    let root = context.workspace_root?;
+    // A recursive or re-exported owner can be re-entered with another input.
+    if !owner_module_names_owner_once(owner, root)
+        && !owner_module_names_owner_once_beside_properties(owner, root, &owner.params)
+    {
+        return None;
+    }
+    let mut observed: Vec<String> = Vec::new();
+    for candidate in context.candidates {
+        if !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+        ) {
+            return None;
+        }
+        let test = candidate.test;
+        let names =
+            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        let receivers = unshadowed_owner_namespace_receivers(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        );
+        let callback = test.body_text.as_str();
+        let masked_body = ts_mask_literals_and_comments(callback);
+        for import in &test.imports_in_file {
+            if context
+                .reexport_index
+                .is_other_default_spy(test, owner, &import.local)
+            {
+                continue;
+            }
+            if import.namespace {
+                if !receivers.contains(&import.local) && !is_test_framework_source(&import.source) {
+                    return None;
+                }
+            } else if import.imported.as_deref() == Some(owner.name.as_str())
+                || import.local == owner.name
+                || (import.imported.as_deref() == Some("default")
+                    && names.contains(&import.local.as_str()))
+            {
+                if !import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    context.alias_map,
+                    context.workspace_root,
+                ) {
+                    return None;
+                }
+            } else if !is_test_framework_source(&import.source) {
+                return None;
+            }
+        }
+        let file_names: Vec<&str> = names
+            .iter()
+            .copied()
+            .chain(receivers.iter().map(String::as_str))
+            .collect();
+        if !test_file_names_owner_only_beside_inert_constants(
+            test,
+            context.all_tests,
+            &file_names,
+            root,
+        ) {
+            return None;
+        }
+        let allowed: Vec<&str> = names
+            .iter()
+            .copied()
+            .chain(["expect", "assert", "test", "it", "describe"])
+            .collect();
+        let registration = super::guard_entry_guard::registration_root_as_test(callback);
+        let mut spy_handles = context
+            .reexport_index
+            .other_default_spy_handles(test, owner);
+        let allowed_receivers = if spy_handles.is_empty() {
+            &receivers
+        } else {
+            spy_handles.extend_from_slice(&receivers);
+            &spy_handles
+        };
+        if !super::guard_entry_guard::calls_only_allowed(&registration, &allowed, allowed_receivers)
+        {
+            return None;
+        }
+        if ["undefined", "NaN", "Infinity"]
+            .iter()
+            .any(|literal| local_identifier_declared_in_test_body(&test.body_text, literal))
+        {
+            return None;
+        }
+        let mut calls = 0usize;
+        for name in names {
+            let masked_body = super::guard_entry_guard::blank_object_keys(&masked_body, name);
+            if local_identifier_declared_in_test_body(&test.body_text, name)
+                || !every_owner_reference_is_a_call(&masked_body, name, &receivers)
+            {
+                return None;
+            }
+            let owner_calls = owner_call_arguments(callback, name, &receivers);
+            if owner_calls.len()
+                != super::guard_entry_guard::owner_reference_count(&masked_body, name)
+            {
+                return None;
+            }
+            for arguments in owner_calls {
+                calls += 1;
+                let (old_total, new_total) = scale.totals(&arguments)?;
+                // Bit equality: totals fold written decimal literals, so
+                // any real difference keeps the credit.
+                if old_total.to_bits() != new_total.to_bits() {
+                    return None;
+                }
+                observed.push(format!("`({})`", arguments.join(", ")));
+            }
+        }
+        if calls == 0 {
+            return None;
+        }
+    }
+    observed.sort();
+    observed.dedup();
+    Some(observed)
+}
+
 /// #18457: the closure the changed line sits in when the owner only passes
 /// it to a call that need not invoke it (`passed_closure_guard`).
 fn ts_passed_closure(
@@ -14935,12 +15136,27 @@ fn ts_excluded_guard_inputs(
                     return None;
                 }
                 calls += 1;
+                // #20152: an argument held in a qualifying test-body `const`
+                // (`const empty: number[] = []; sum(empty)`) reads as the
+                // literal it binds; anything else keeps the written argument.
+                let resolved_arguments: Vec<String> = arguments
+                    .iter()
+                    .map(|argument| {
+                        let trimmed = argument.trim();
+                        if is_bare_identifier(trimmed) {
+                            ts_const_literal_binding(callback, &masked_body, trimmed)
+                                .unwrap_or_else(|| argument.clone())
+                        } else {
+                            argument.clone()
+                        }
+                    })
+                    .collect();
                 let inputs = CallInputs {
                     owner_source: source,
                     params: &params,
                     defaults: &defaults,
                     options: &options,
-                    arguments: &arguments,
+                    arguments: &resolved_arguments,
                 };
                 if !call_excludes_arm(&inputs, conditions) {
                     return None;
@@ -14976,6 +15192,117 @@ fn ts_excluded_guard_inputs(
                 .join(", ")
         ),
     })
+}
+
+/// #20152: the literal text a test-body `const` binds `name` to, when the
+/// binding is the only thing the body does with the name: one `const`
+/// declarator (an optional type annotation is allowed) whose initializer is
+/// an array literal or a primitive literal, and exactly one other mention of
+/// the name in the whole test body (the owner call). A `let`/`var`, a second
+/// declaration, a mutation or any further mention (which is where a mutation
+/// would have to appear) fails closed. `masked` is the length-preserving
+/// masked form of `callback`, so offsets read in one index the other and
+/// mentions inside strings or comments are not counted.
+fn ts_const_literal_binding(callback: &str, masked: &str, name: &str) -> Option<String> {
+    if !is_bare_identifier(name) || masked.len() != callback.len() {
+        return None;
+    }
+    let boundary = |at: usize| {
+        !masked[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+            && !identifier_continues(&masked[at + name.len()..])
+    };
+    let mentions: Vec<usize> = masked
+        .match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|at| boundary(*at))
+        .collect();
+    let [declaration, _call] = mentions.as_slice() else {
+        return None;
+    };
+    let before = masked[..*declaration].trim_end();
+    let before_const = before.strip_suffix("const")?;
+    if before_const.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+        return None;
+    }
+    let rest = callback[*declaration + name.len()..].trim_start();
+    let rest = if let Some(annotated) = rest.strip_prefix(':') {
+        let (annotation, after) = annotated.split_once('=')?;
+        if annotation.trim().is_empty()
+            || annotation.contains([';', '(', ')', '{', '}', '\n'])
+            || after.starts_with(['=', '>'])
+        {
+            return None;
+        }
+        after
+    } else {
+        let after = rest.strip_prefix('=')?;
+        if after.starts_with(['=', '>']) {
+            return None;
+        }
+        after
+    };
+    // The initializer runs to the statement's `;` at bracket depth zero.
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut end = None;
+    for (at, c) in rest.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == open {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ';' if depth == 0 => {
+                end = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let initializer = rest[..end?].trim();
+    let array = initializer.starts_with('[') && initializer.ends_with(']') && {
+        let mut depth = 0usize;
+        let mut closes_at_end = false;
+        for (at, c) in initializer.char_indices() {
+            match c {
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.checked_sub(1)?;
+                    closes_at_end = depth == 0 && at == initializer.len() - 1;
+                    if depth == 0 && !closes_at_end {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        closes_at_end
+    };
+    let quoted = ['"', '\''].iter().any(|quote| {
+        initializer
+            .strip_prefix(*quote)
+            .and_then(|inner| inner.strip_suffix(*quote))
+            .is_some_and(|inner| !inner.contains(*quote))
+    });
+    let primitive = matches!(initializer, "true" | "false" | "null" | "undefined")
+        || (initializer.len() >= 2 && !initializer.contains('\n') && quoted)
+        || {
+            let digits = initializer.strip_prefix('-').unwrap_or(initializer);
+            !digits.is_empty()
+                && digits.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && digits.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && digits.matches('.').count() <= 1
+        };
+    (array || primitive).then(|| initializer.to_string())
 }
 
 /// #18263: `Some` when the changed line edits one arm of a JSX ternary over
@@ -18511,4 +18838,28 @@ fn module_entry_reach_summary(
         "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.{member_hint}",
         owner.name, entries, owner.name
     )
+}
+
+fn related_candidates_error_payload_callback_mismatch(
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    candidates.iter().any(|candidate| {
+        if !candidate_observes_owner_call(candidate) {
+            return false;
+        }
+        let owner_aliases =
+            if matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod) {
+                Vec::new()
+            } else {
+                import_alias_owner_locals(candidate.test, owner, alias_map, workspace_root)
+            };
+        super::error_payload_guard::test_error_payload_callback_mismatch_owner(
+            candidate.test,
+            &owner.name,
+            &owner_aliases,
+        )
+    })
 }

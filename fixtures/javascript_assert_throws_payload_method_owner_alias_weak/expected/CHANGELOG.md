@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_assert_throws_payload_method_owner_alias_weak (2)
+
+Reason:
+RIPR-SPEC-0243 rule 4 (#19535): callback-mismatch missing/advice; related-test oracle remains exact_error_variant strong
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_method_owner_alias_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
