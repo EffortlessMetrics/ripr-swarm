@@ -3,4 +3,5 @@
 id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_collapsed_ternary.rs::a_one_line_owner_with_an_optional_parameter_still_reads_the_collapse",
+  "crates/ripr/tests/typescript_collapsed_ternary.rs::an_optional_tuple_element_or_property_mark_does_not_hide_the_collapse",
 ]

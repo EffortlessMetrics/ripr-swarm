@@ -356,3 +356,22 @@ fn a_one_line_owner_with_an_optional_parameter_still_reads_the_collapse() -> Res
         ],
     )
 }
+
+/// #20260: the mark of an optional tuple element or property (`[string?]`,
+/// `{ a?; b? }`) before the conditional does not hide the collapse either. No
+/// credited twin is pinned: the witness does not read these parameter types.
+#[test]
+fn an_optional_tuple_element_or_property_mark_does_not_hide_the_collapse() -> Result<(), String> {
+    for (name, extra) in [("tuple", "[string?, number?]"), ("property", "{ a?; b? }")] {
+        let head = format!(
+            "export const parse = (input: string, proto?: string, extra?: {extra}): string =>"
+        );
+        assert_rows(
+            "parse",
+            &format!("{head} input;\n"),
+            (1, &format!("{head} proto ? proto + input : input;")),
+            &[(name, &[("parse('b')", "'b'")], "weakly_exposed")],
+        )?;
+    }
+    Ok(())
+}
