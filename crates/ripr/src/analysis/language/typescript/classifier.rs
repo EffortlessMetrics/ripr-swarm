@@ -14020,7 +14020,7 @@ fn classify_resolved_owner_once(
         evidence.push(fact.evidence_line());
     }
     for hint in &bun_bridge_hints {
-        evidence.extend(hint.evidence_lines());
+        evidence.extend(hint.typescript_path_bridge_evidence_lines());
     }
     if let Some(limit) = &static_limit {
         evidence.extend(limit.evidence.iter().cloned());

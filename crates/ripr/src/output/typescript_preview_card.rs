@@ -486,14 +486,52 @@ fn evidence_static_limit_names(finding: &Finding) -> Vec<&str> {
         .collect()
 }
 
+/// Grips read from registered cross-language edge evidence, or `None` when
+/// the finding carries no such row. A finding can arrive from JSON, so this
+/// reading is the same in every build.
+fn registered_edge_grips(
+    finding: &Finding,
+    actionability: &PreviewActionability,
+    placements: &[&str],
+) -> Option<Vec<TypeScriptBunCrossLanguageGrip>> {
+    let edges = crate::analysis::language::registered_edge_evidence_values(finding);
+    if edges.is_empty() {
+        return None;
+    }
+    let grips = edges
+        .iter()
+        .filter_map(|edge| {
+            let suggested_test_file =
+                super::bun_cross_language_registered_edge::suggested_test_file_for_registered_edge(
+                    edge,
+                );
+            let placement = suggested_test_file.as_deref().and_then(|suggested| {
+                placements.iter().copied().find(|candidate| {
+                    keyed_value(candidate, "suggested_test_file").as_deref() == Some(suggested)
+                })
+            });
+            super::bun_cross_language_registered_edge::bun_cross_language_grip_from_registered_edge(
+                edge,
+                actionability,
+                placement,
+            )
+        })
+        .collect();
+    Some(grips)
+}
+
 fn bun_cross_language_grips(
     finding: &Finding,
     actionability: &PreviewActionability,
 ) -> Vec<TypeScriptBunCrossLanguageGrip> {
+    let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
+    if let Some(grips) = registered_edge_grips(finding, actionability, &placements) {
+        return grips;
+    }
+
     let hints = evidence_values(finding, "typescript_bun_ub_bridge_hint: ");
     let verdicts = evidence_values(finding, "typescript_bun_ub_bridge_verdict: ");
     let grips = evidence_values(finding, "typescript_bun_ub_cross_language_grip: ");
-    let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
     if hints.len() != verdicts.len() || hints.len() != grips.len() {
         return Vec::new();
     }
@@ -882,6 +920,10 @@ fn raw_ref_json(raw_ref: &PreviewRawEvidenceRef) -> Value {
         "leg": raw_ref.leg.as_deref(),
         "sample": raw_ref.sample.as_deref(),
     })
+}
+
+pub(crate) fn bun_test_placement_from_evidence(input: &str) -> Option<TypeScriptBunTestPlacement> {
+    bun_test_placement(input)
 }
 
 fn bun_test_placement(input: &str) -> Option<TypeScriptBunTestPlacement> {
