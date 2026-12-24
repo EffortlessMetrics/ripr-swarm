@@ -130,8 +130,7 @@
       "enum": "RelationKind",
       "variant": "method_receiver",
       "disposition": "bounded_preview_mapping",
-      "target": "DirectOwnerCall",
-      "confidence": "High"
+      "target": "advisory_null_reason"
     },
     {
       "enum": "RelationKind",
