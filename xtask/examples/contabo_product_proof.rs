@@ -14,12 +14,13 @@ use std::{
 const OWNER: &str = ".github/workflows/rust-gates.yml";
 const PRODUCT_CONTRACT: &str = ".ci/contabo-product-contract.json";
 const COMMAND_RECEIPT: &str = "target/ripr/contabo/commands.json";
+const POLICY_STEP: &str = "Repository policy preflight";
 const CLIPPY_BUILD_JOBS: &str = "${{ inputs.use-scratch && inputs.cargo-build-jobs || '3' }}";
 const PORTFOLIO: &[&str] = &[
     "Formatting preflight",
     "Agent skill contracts",
     "Prepare locked owner-return fixture dependencies",
-    "Repository policy preflight",
+    POLICY_STEP,
     "Evidence promotion honesty",
     "Strict all-features ripr Clippy",
     "Strict workspace Clippy",
@@ -49,6 +50,34 @@ fn self_hosted_build_jobs(route: &str, value: &str) -> Result<NonZeroUsize, Stri
     value.parse().map_err(|error| {
         format!("consumer Cargo build-job bound must be a positive integer: {error}")
     })
+}
+
+// The protected gate publishes only one half of the native inventory. A
+// detached rehearsal has no qualifying peer and owes both ci-policy reports.
+// Admit only the reviewed Bash (including capture and exit handling) before
+// projecting its subcommand. The terminal row hashes the actual projection.
+fn detached_policy(block: &str, script: &str) -> Result<String, String> {
+    let (header, body) = block
+        .split_once("        run: |\n")
+        .ok_or("missing native policy command block")?;
+    let fields = header
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>();
+    if fields
+        != [
+            "        id: precommit",
+            "        env:",
+            "          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}",
+            "          RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json",
+        ]
+        || body.lines().any(|line| !line.starts_with("          "))
+        || format!("{:x}", Sha256::digest(script.as_bytes()))
+            != "52077bf186d300b7020745107e8996c966b74a57fdfe6e938d4e7303ddc65a14"
+    {
+        return Err("unsupported detached policy owner".into());
+    }
+    Ok(script.replacen("ci-policy-native gate", "ci-policy", 1))
 }
 
 fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String> {
@@ -121,6 +150,13 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
                 .split_once(':')
                 .ok_or("malformed step environment")?;
             let value = value.trim().trim_matches('"');
+            if key == "RIPR_PLAN_DIGEST" {
+                if *name != POLICY_STEP {
+                    return Err(format!("unsupported event projection: {key}"));
+                }
+                // Checked with the exact command below. Never forward this input.
+                continue;
+            }
             let formatting_projection = match key {
                 "NATIVE_FORMATTING_RECEIPT" => {
                     Some(("${{ inputs.native-formatting-receipt }}", ""))
@@ -242,9 +278,16 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
         if runs[0].text.contains("${{") {
             return Err(format!("unsupported run expression: {name}"));
         }
+        let script = if *name == POLICY_STEP {
+            detached_policy(block, &runs[0].text)?
+        } else if runs[0].text.contains("ci-policy-native") {
+            return Err(format!("misplaced native policy command: {name}"));
+        } else {
+            runs[0].text.clone()
+        };
         result.push(Step {
             name: (*name).to_owned(),
-            script: runs[0].text.clone(),
+            script,
             environment,
         });
     }
@@ -308,6 +351,9 @@ fn execute(step: &Step, base: &str, head: &str) -> Result<i32, String> {
             &step.script,
         ])
         .envs(step.environment.iter().cloned())
+        .env_remove("RIPR_PLAN_DIGEST")
+        .env_remove("PACKED_PRODUCER")
+        .env("RIPR_LIB_TEST_AREAS", "")
         .env("BASE_SHA", base)
         .env("HEAD_SHA", head)
         .env("GITHUB_PR_LABELS", "")
@@ -697,6 +743,74 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn detached_policy_uses_only_the_complete_command_and_receipt() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        let jobs = self_hosted_build_jobs("true", "6")?;
+        let policy = portfolio(&source, jobs)?
+            .into_iter()
+            .find(|step| step.name == "Repository policy preflight")
+            .ok_or("missing policy step")?;
+        assert_eq!(
+            policy.environment,
+            [(
+                "RIPR_POLICY_PREFLIGHT_RECEIPT".into(),
+                "target/ripr/reports/policy-preflight.json".into()
+            )]
+        );
+        let row = command_row(&policy, 0, 1);
+        assert_eq!(row["command"], policy.script);
+        // The complete pre-split Bash from c138abcdaa, including the capture
+        // and native exit. The receipt must describe the projected command.
+        assert_eq!(
+            row["command_sha256"],
+            "15e94463860c514d23c14bfa327d38ee2d90aef31147d2dbf002b31ef21d00f9"
+        );
+        let field = "          RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}";
+        let native = "ci-policy-native gate";
+        let exit = "          exit \"$native_exit\"";
+        for changed in [
+            source.replace(field, ""),
+            source.replace(field, &format!("{field}\n{field}")),
+            source.replace(field, "          RIPR_PLAN_DIGEST: unreviewed"),
+            source.replace(
+                "          RIPR_HONESTY_PROFILE:",
+                &format!("{field}\n          RIPR_HONESTY_PROFILE:"),
+            ),
+            source.replace("RIPR_POLICY_PREFLIGHT_RECEIPT:", "OTHER_RECEIPT:"),
+            source.replace("id: precommit", "id: other"),
+            source.replace(exit, &format!("{exit}\n        env:\n{field}")),
+            source.replace(
+                "cargo xtask check-evidence-promotion-honesty",
+                "cargo xtask ci-policy-native gate",
+            ),
+            source.replace(native, "ci-policy"),
+            source.replace(native, "ci-policy-native ripr"),
+            source.replace(native, "ci-policy-native gate || true"),
+            source.replace(
+                native,
+                "ci-policy-native gate\n            cargo xtask ci-policy-native gate",
+            ),
+            source.replace("exit \"$native_exit\"", "exit 0"),
+        ] {
+            assert_ne!(changed, source);
+            let refusal = portfolio(&changed, jobs)
+                .err()
+                .ok_or("unsupported policy accepted")?;
+            assert!(
+                matches!(
+                    refusal.as_str(),
+                    "unsupported detached policy owner"
+                        | "unsupported event projection: RIPR_PLAN_DIGEST"
+                        | "misplaced native policy command: Evidence promotion honesty"
+                ),
+                "{refusal}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn unsupported_owner_projections_and_metadata_refuse() -> Result<(), String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -1249,6 +1363,35 @@ mod linux_shell_tests {
                 clippy.script
             );
             assert_eq!(execute(&clippy, "base", "head")?, native_exit);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn detached_policy_preserves_native_failure_without_split_authority() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|error| error.to_string())?;
+        for (native, capture) in [(0, 0), (37, 0), (0, 29), (37, 29)] {
+            let mut policy = portfolio(&source, self_hosted_build_jobs("true", "6")?)?
+                .into_iter()
+                .find(|step| step.name == "Repository policy preflight")
+                .ok_or("missing policy step")?;
+            for key in ["RIPR_PLAN_DIGEST", "PACKED_PRODUCER", "RIPR_LIB_TEST_AREAS"] {
+                policy.environment.push((key.into(), "foreign".into()));
+            }
+            policy.script = format!(
+                r#"GITHUB_OUTPUT=/dev/null
+cargo() {{
+    [[ ! -v RIPR_PLAN_DIGEST && ! -v PACKED_PRODUCER && -z "$RIPR_LIB_TEST_AREAS" ]] || return 96
+    [[ "$RIPR_POLICY_PREFLIGHT_RECEIPT" == target/ripr/reports/policy-preflight.json ]] || return 97
+    [[ "$#" == 6 && "$*" == 'run -p xtask --message-format=json-render-diagnostics -- ci-policy' ]] || return 98
+    return {native}
+}}
+python3() {{ return {capture}; }}
+{}"#,
+                policy.script
+            );
+            assert_eq!(execute(&policy, "base", "head")?, native);
         }
         Ok(())
     }
