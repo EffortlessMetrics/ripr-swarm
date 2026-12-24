@@ -5,7 +5,7 @@ use super::macro_item_names::{STD_EXPRESSION_MACROS, identifier_tokens};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::syntax::PanicGuard;
 use crate::domain::Probe;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// #20216: a related test that checks the returned comparison without an
 /// assertion, `if !thr(100) { panic!(..) }`, holds input and oracle in one
@@ -89,51 +89,43 @@ fn may_exit_process(test: &TestSummary, index: &RustIndex) -> bool {
         return true;
     }
     let exiting = exiting_names(index);
-    UNNAMED_CALLS.iter().any(|name| exiting.contains(*name)) || names_any(&body, &exiting)
+    UNNAMED_CALLS.iter().any(|name| exiting.contains(*name))
+        || identifier_tokens(&body)
+            .into_iter()
+            .any(|name| exiting.contains(name))
 }
 
-/// The names that may end the process: [`PROCESS_EXITS`], every indexed
-/// function whose body names one of these names, and every name an item gives
-/// one of them ([`item_names`]).
+/// The names that may end the process: [`PROCESS_EXITS`] and every name an
+/// item gives to something that names one of these ([`named_items`]).
 fn exiting_names(index: &RustIndex) -> BTreeSet<String> {
-    let mut exiting = PROCESS_EXITS
+    let sources = index
+        .files()
         .iter()
-        .map(ToString::to_string)
-        .collect::<BTreeSet<_>>();
-    let mut fresh = exiting.clone();
-    while !fresh.is_empty() {
-        let names_fresh = |text: &str| fresh.iter().any(|name| text.contains(name.as_str()));
-        let callers = index
-            .functions()
-            .iter()
-            .filter(|function| !exiting.contains(&function.name))
-            .filter(|function| {
-                names_fresh(&function.body)
-                    && names_any(&mask_comments_and_strings(&function.body), &fresh)
-            })
-            .map(|function| function.name.clone());
-        let items = index
-            .files()
-            .iter()
-            .filter(|(_, file)| names_fresh(&file.source))
-            .flat_map(|(_, file)| item_names(&mask_comments_and_strings(&file.source), &fresh))
-            .filter(|name| !exiting.contains(name));
-        fresh = callers.chain(items).collect();
-        exiting.extend(fresh.iter().cloned());
+        .map(|(_, file)| mask_comments_and_strings(&file.source))
+        .collect::<Vec<_>>();
+    let mut givers = HashMap::<&str, Vec<&str>>::new();
+    for (name, uses) in sources.iter().flat_map(|source| named_items(source)) {
+        for used in uses {
+            givers.entry(used).or_default().push(name);
+        }
     }
-    exiting
+    let mut exiting = PROCESS_EXITS.iter().copied().collect::<BTreeSet<_>>();
+    let mut fresh = PROCESS_EXITS.to_vec();
+    while let Some(name) = fresh.pop() {
+        for giver in givers.get(name).into_iter().flatten() {
+            if exiting.insert(giver) {
+                fresh.push(giver);
+            }
+        }
+    }
+    exiting.into_iter().map(ToString::to_string).collect()
 }
 
-fn names_any(masked: &str, names: &BTreeSet<String>) -> bool {
-    identifier_tokens(masked)
-        .into_iter()
-        .any(|token| names.contains(token))
-}
-
-/// The names a file's items give to one of `names`: a rename in a `use`
-/// (`exit as quit`), and a `const`, `static` or `fn` whose text holds one. The
-/// text is read, not the index, so an item written inside a macro counts too.
-fn item_names(masked: &str, names: &BTreeSet<String>) -> Vec<String> {
+/// Each name a file's items give, beside the names it stands for: a rename in
+/// a `use` (`exit as quit`), and a `const`, `static` or `fn` with every name in
+/// its text. The text is read, not the index, so an item written inside a
+/// macro counts too.
+fn named_items(masked: &str) -> Vec<(&str, BTreeSet<&str>)> {
     let mut found = Vec::new();
     for keyword in ["use", "const", "static", "fn"] {
         for (at, _) in masked.match_indices(keyword) {
@@ -152,17 +144,15 @@ fn item_names(masked: &str, names: &BTreeSet<String>) -> Vec<String> {
             let tokens = identifier_tokens(item);
             if keyword == "use" {
                 found.extend(tokens.windows(3).filter_map(|window| match window {
-                    [name, "as", alias] if names.contains(*name) => Some(alias.to_string()),
+                    [name, "as", alias] => Some((*alias, BTreeSet::from([*name]))),
                     _ => None,
                 }));
                 continue;
             }
             let mut tokens = tokens.into_iter().skip_while(|token| *token == "mut");
             // `const fn` is read at its `fn`.
-            if let Some(name) = tokens.next().filter(|name| *name != "fn")
-                && tokens.any(|token| names.contains(token))
-            {
-                found.push(name.to_string());
+            if let Some(name) = tokens.next().filter(|name| *name != "fn") {
+                found.push((name, tokens.collect()));
             }
         }
     }
