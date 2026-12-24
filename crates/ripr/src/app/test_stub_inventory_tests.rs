@@ -125,7 +125,7 @@ fn nonboundary_route_and_explicit_command_share_classified_placement() -> Result
         );
         assert_eq!(route.finding_id, finding.id);
         assert!(
-            matches!(route.decision, StubRouteDecision::Stub { ref file, line: 2, kind }
+            matches!(route.decision, StubRouteDecision::Stub { ref file, line: 2, kind, .. }
             if file == "src/lib.rs" && kind == family),
             "{route:?}"
         );
