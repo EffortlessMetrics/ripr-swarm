@@ -958,6 +958,37 @@ fn check_retained_producer(
     {
         problems.push("packed producer: missing or narrowed library build".into());
     }
+    let cli = &parsed["package_cli"];
+    let expected = serde_json::json!([
+        "build",
+        "--locked",
+        "-p",
+        "ripr",
+        "--bin",
+        "ripr",
+        "--message-format=json-render-diagnostics"
+    ]);
+    if cli["cargo_argv"] != expected
+        || cli["cargo_exit"].as_u64() != Some(0)
+        || !cli["sha256"].as_str().is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        || !cli["units"].as_array().is_some_and(|units| {
+            units
+                .iter()
+                .all(|u| u["profile"]["test"].as_bool() == Some(false) && u["fresh"].is_boolean())
+                && units.iter().filter(|u| u["executable"].is_string()).count() == 1
+                && units.iter().any(|u| {
+                    u["target"]["name"] == "ripr"
+                        && u["executable"].is_string()
+                        && u["executable"] == parsed["cli"]
+                })
+        })
+    {
+        problems.push("packed producer: missing or invalid package-only CLI".into());
+    }
     let Some(graph) = read_named(dir, "cargo.json", MAX_BYTES, tag, problems) else {
         return;
     };

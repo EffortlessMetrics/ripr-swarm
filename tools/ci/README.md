@@ -8,6 +8,15 @@ default-feature CLI. `verify-product` rechecks that product against
 `PACKED_PRODUCER` without compiling. Each `read` does the same before
 listing or running the prepared binaries. A mismatch fails the job.
 
+The package selector runs once with
+`cargo build --locked -p ripr --bin ripr --message-format=json-render-diagnostics`.
+Workspace members can change dependency features under the same CLI path.
+Before Nextest restores that path, the producer freezes the package bytes
+and records their digest, Cargo units, arguments, status and elapsed time.
+The two scoreboard tests, SARIF schema, mixed-language evidence and pilot
+checks consume the frozen copy. The standalone package harness still owns
+its build. All assertions run in their original tests.
+
 `run-packed-partitions.sh parallel` runs two logical partitions. On hosted
 Ubuntu only the mount setup uses sudo. Each private PID and mount namespace
 overlays the checkout at its original path, then drops elevated privileges

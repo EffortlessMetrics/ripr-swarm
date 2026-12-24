@@ -1147,6 +1147,12 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
                     "build_settings":{"RIPR_LIB_TEST_AREAS":""},
                     "attempt": options.attempt, "checkout": options.sha, "plan_digest": options.plan_digest},
         "ripr_library_cfgs": [],
+        "cli":"/target/debug/ripr",
+        "package_cli": {
+            "cargo_argv":["build","--locked","-p","ripr","--bin","ripr","--message-format=json-render-diagnostics"],
+            "cargo_exit":0, "sha256":"c".repeat(64),
+            "units":[{"target":{"name":"ripr"},"executable":"/target/debug/ripr","profile":{"test":false},"fresh":true}]
+        },
         "compiler_artifacts_sha256": sha(units.as_bytes()),
         "files": {
             "target/nextest/ci/prepared/cargo.json": {"sha256":sha(b"{}")},
@@ -1167,6 +1173,12 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
     fs::write(&graph, "different").map_err(|e| e.to_string())?;
     assert!(!verify(&pin));
     fs::write(&graph, "{}").map_err(|e| e.to_string())?;
+    for key in ["cargo_argv", "units", "cargo_exit", "sha256"] {
+        let mut missing = manifest.clone();
+        missing["package_cli"][key] = serde_json::Value::Null;
+        fs::write(&manifest_file, missing.to_string()).map_err(|e| e.to_string())?;
+        assert!(!verify(&sha(missing.to_string().as_bytes())));
+    }
     for (areas, cfgs) in [("none", vec![]), ("", vec!["ripr_lib_test_skip=\"cli\""])] {
         let mut narrowed = manifest.clone();
         narrowed["subject"]["build_settings"]["RIPR_LIB_TEST_AREAS"] = areas.into();
