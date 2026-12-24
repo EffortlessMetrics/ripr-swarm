@@ -136,6 +136,12 @@ pub(super) type ReboundIntegerUseByOwner =
 /// the work is identical across probes.
 #[derive(Default)]
 pub(crate) struct CallIdentityMemos {
+    /// #19968: per owner name, the positions in `index.tests()` of the
+    /// asserting, not ignored tests whose raw body spells that name. The
+    /// answer reads the index alone, so every finding on one owner shares one
+    /// pass over the workspace's tests.
+    pub(super) asserting_tests_spelling:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
     shapes: std::sync::OnceLock<BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>>>,
@@ -363,12 +369,6 @@ pub(crate) struct CallIdentityMemos {
     /// #19619: which indexed files may compile another file's text (`mod`,
     /// `#[path]`, `include!`), read once per index.
     test_file_mounts: std::sync::OnceLock<test_file_type::Mounts>,
-    /// #19968: per owner name, the positions in `index.tests()` of the
-    /// asserting, not ignored tests whose raw body spells that name. The
-    /// answer reads the index alone, so every finding on one owner shares one
-    /// pass over the workspace's tests.
-    pub(super) asserting_tests_spelling:
-        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
 }
 
 impl CallIdentityMemos {
