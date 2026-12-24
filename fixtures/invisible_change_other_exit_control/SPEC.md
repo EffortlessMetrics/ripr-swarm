@@ -23,7 +23,7 @@ The return-value finding stays `exposed`: one asserted input reaches the
 changed expression and separates the versions.
 
 ```expected-classes
-probe:PENDING -> exposed
+probe:src_lib.rs:return_value:6abe99d7 -> exposed
 ```
 
 ## Must Not

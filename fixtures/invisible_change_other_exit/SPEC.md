@@ -25,7 +25,7 @@ returned expression, so a call returns the same value in both when the
 expression agrees there or when an unchanged guard returns first.
 
 ```expected-classes
-probe:PENDING -> weakly_exposed
+probe:src_lib.rs:return_value:6abe99d7 -> weakly_exposed
 ```
 
 ## Must Not
