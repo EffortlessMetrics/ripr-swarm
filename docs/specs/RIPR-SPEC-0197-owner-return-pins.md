@@ -1634,9 +1634,19 @@ general combinator, callback or mutation adequacy.
      helper only a macro generates, and a duplicate definition in another
      module of the file are refused.
    - The helper runs to its end on every call: no attributes other than
-     `#[track_caller]`, no generic parameters or `where` clause, not `async`,
+     `#[track_caller]`, no generic parameters or `where` clause, not
      `const` or `unsafe`, no `self` parameter, and no `return`
-     anywhere in its body. A `?` in its body is allowed only when every
+     anywhere in its body. An `async fn` helper only builds a future when
+     called, so it is refused unless the test polls that future to completion
+     wherever it names the helper (#20539): every mention of the helper's name
+     in the test is the callee of a direct call that is the operand of
+     `.await` (`check(10, false).await;`), outside any closure, `async` block
+     or nested `fn`, and the helper holds no closure or `async` block of its
+     own. One other mention (`let _ = check(..)`, `tokio::spawn(check(..))`,
+     `let f = check(..); f.await`, a macro operand such as
+     `tokio::join!(check(..))`) refuses the helper for that test. The
+     helper-credit pass that lends the helper's calls and assertions to the
+     test applies the same reading, so both refuse together. A `?` in its body is allowed only when every
      eager call of the helper in the test is the operand of a `?`
      (`check(..)?;` in a `Result` test, #14116): an error that skips the
      borrowed assertion then leaves the test and fails it, as a `?` in a

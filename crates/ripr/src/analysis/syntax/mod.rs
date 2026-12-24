@@ -113,6 +113,7 @@ pub(crate) use nesting::{
     parse_clean_source_file_memoized, rust_nesting_refusal, string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
+pub(crate) use ra::awaited_wherever_named;
 pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
 pub(crate) use ra::fn_name_binding_count_before;
@@ -130,6 +131,7 @@ pub(crate) use ra::{
     passes_call_making_closure, passes_call_making_closure_many,
     unconditionally_invoked_param_positions, visible_module_static_names,
 };
+use ra::{every_mention_awaited, helper_defers_code};
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{
     ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,

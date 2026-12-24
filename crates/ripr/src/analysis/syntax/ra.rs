@@ -5,12 +5,16 @@ use ra_ap_syntax::{
     AstNode, SourceFile, SyntaxKind, SyntaxNode, TextSize,
     ast::{self, HasAttrs, HasGenericArgs, HasGenericParams, HasModuleItem, HasName},
 };
+mod awaited_helper;
 mod closure_callbacks;
 #[cfg(test)]
 mod module_scope_walk_tests;
 mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
+pub(crate) use awaited_helper::{
+    awaited_wherever_named, every_mention_awaited, helper_defers_code,
+};
 pub(crate) use closure_callbacks::{
     ForwardedCallbackParam, InvokedCallbackParam, LendableNames, call_making_closure_positions,
     closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
