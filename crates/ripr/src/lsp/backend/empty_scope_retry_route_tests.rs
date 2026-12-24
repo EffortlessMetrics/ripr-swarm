@@ -90,7 +90,13 @@ fn empty_scope_disclosure_names_untracked_files_instead_of_base_advice() -> Resu
     let complete = AnalysisOutcome::new(
         AnalysisOutcomeKind::CompleteNoFindings,
         AnalysisIdentity::default(),
-        AnalysisOutcomeCounts::default(),
+        AnalysisOutcomeCounts {
+            changed_file_count: 1,
+            changed_line_count: 1,
+            candidate_line_count: 1,
+            probe_count: 1,
+            finding_count: 0,
+        },
         Vec::new(),
     )?;
     if empty_scope_disclosure(Some(&complete), None, false, &untracked).is_some() {
