@@ -842,6 +842,105 @@ fn a_local_from_another_source_keeps_the_existing_verdict() -> Result<(), String
     Ok(())
 }
 
+/// #17686: a membership subject that is an attribute of a parameter.
+const ATTR_OWNER: &str = "class Response:\n    def __init__(self, status):\n        self.status_code = status\n\n\ndef cacheable(response):\n    return response.status_code in (200, 500)\n";
+const ATTR_OLD: &str = "    return response.status_code in (200, 500, 404)";
+
+fn attr_tests(status: &str) -> String {
+    format!(
+        "from src.conv import Response, cacheable\n\n\ndef test_cacheable():\n    assert cacheable(Response({status})) is True\n"
+    )
+}
+
+#[test]
+fn a_parameter_attribute_subject_withholds_credit() -> Result<(), String> {
+    let finding = finding_at(ATTR_OWNER, 7, ATTR_OLD, &attr_tests("200"))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["response.status_code == 404".to_string()]
+    );
+    // The advised case clears the gap (#17706): the object may carry the
+    // removed member, so the other rules' verdict stands.
+    assert_eq!(
+        class_at(ATTR_OWNER, 7, ATTR_OLD, &attr_tests("404"))?,
+        ExposureClass::Exposed
+    );
+    // `not in` engages the same way.
+    let negated = ATTR_OWNER.replace(" in (200, 500)", " not in (200, 500)");
+    assert_eq!(
+        class_at(
+            &negated,
+            7,
+            &ATTR_OLD.replace(" in (", " not in ("),
+            &attr_tests("200").replace("is True", "is False")
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_self_or_nested_attribute_subject_keeps_the_existing_verdict() -> Result<(), String> {
+    // `self.attr` and `p.a.b` do not engage: no attribute discriminator.
+    for (owner, old) in [
+        (
+            "class View:\n    def cacheable(self):\n        return self.status_code in (200, 500)\n",
+            "        return self.status_code in (200, 500, 404)",
+        ),
+        (
+            "def cacheable(response):\n    return response.meta.status_code in (200, 500)\n",
+            "    return response.meta.status_code in (200, 500, 404)",
+        ),
+    ] {
+        let line = owner.lines().count();
+        let finding = finding_at(owner, line, old, &attr_tests("200"))?;
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.contains("status_code ==")),
+            "{owner}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_object_the_rule_cannot_read_names_no_member() -> Result<(), String> {
+    // The object's class, its default or its builder may already supply 404:
+    // credit is withheld and no case is advised.
+    let default = ATTR_OWNER.replace("self, status)", "self, status=404)");
+    let test = |object: &str| {
+        format!(
+            "from src.conv import Response, cacheable\nfrom tests.support import Reply, reply\n\n\ndef test_cacheable():\n    assert cacheable({object}) is True\n"
+        )
+    };
+    for (owner, object) in [
+        (ATTR_OWNER, "Reply(200)"),
+        (ATTR_OWNER, "reply"),
+        (ATTR_OWNER, "Response(HTTPStatus.NOT_FOUND)"),
+        (ATTR_OWNER, "Response(400 + 4)"),
+        (default.as_str(), "Response()"),
+    ] {
+        let finding = finding_at(owner, 7, ATTR_OLD, &test(object))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{object}");
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.contains("status_code ==")),
+            "{object}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    // A method call spells the request method its object carries.
+    let view = "def allowed(request):\n    return request.method in (\"POST\", \"PUT\")\n";
+    let old = "    return request.method in (\"POST\", \"PUT\", \"GET\")";
+    let tests = "from django.test import RequestFactory\nfrom src.conv import allowed\n\n\ndef test_allowed():\n    assert allowed(RequestFactory().get(\"/\")) is True\n";
+    assert_eq!(class_at(view, 2, old, tests)?, ExposureClass::Exposed);
+    Ok(())
+}
+
 /// #18094: the humanize `ordinal` shape, a computed left operand.
 const ORDINAL: &str = "def ordinal(value):\n    if value % 100 in (11, 12, 13):\n        return f\"{value}th\"\n    return str(value)\n";
 const ORDINAL_OLD: &str = "    if value % 100 in (11, 12):";

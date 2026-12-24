@@ -1,0 +1,24 @@
+{
+  "id": "python_parameter_attribute_membership_no_credit_stays_weak",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_parameter_attribute_membership_no_credit",
+  "vector": "membership_member_removed_subject_parameter_attribute",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
