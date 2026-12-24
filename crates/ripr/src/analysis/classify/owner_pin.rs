@@ -64,6 +64,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod single_exit_unwrap;
 mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
@@ -7847,6 +7848,14 @@ impl OwnerReturnPin {
                     });
                 (!owner_binds_exit_names).then_some(*head)
             }
+            // A one-exit owner returning the standard `Option` / `Result`.
+            ReturnPathGate::Any => single_exit_unwrap::wrapper(
+                &self.owner_file,
+                self.owner_start_line,
+                &self.name,
+                &assertion.text,
+                index,
+            ),
             _ => None,
         };
         let unwrap_read: fn(&str) -> Option<&str> =
@@ -8162,13 +8171,18 @@ impl OwnerReturnPin {
                     Some((expected, call))
                 });
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
+                // #20377: beside a one-exit owner the unwrapped pin is its
+                // wrapped twin, so the call text is kept and every per-call
+                // check the twin passes through reads this pin too.
+                let keeps_call_text = matches!(self.path, ReturnPathGate::Any);
                 let shape = |at: usize| {
-                    unwrap_read(operands[at])
-                        .and_then(|call| self.awaited_call_shape(poll_context, call, &self.name))
+                    let inner = unwrap_read(operands[at])?;
+                    let call = self.awaited_call_shape(poll_context, inner, &self.name)?;
+                    Some((call, keeps_call_text.then_some(inner)))
                 };
                 match (shape(0), shape(1)) {
-                    (Some(call), None) => Some((call, operands[1], None)),
-                    (None, Some(call)) => Some((call, operands[0], None)),
+                    (Some((call, text)), None) => Some((call, operands[1], text)),
+                    (None, Some((call, text))) => Some((call, operands[0], text)),
                     _ => None,
                 }
             });
