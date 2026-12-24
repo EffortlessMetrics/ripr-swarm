@@ -5,4 +5,5 @@
   `ripr config validate` can check a different file from a subdirectory,
   describes `ripr config show`, says the Bun UB profile needs
   `ripr doctor --verbose`, and corrects smaller flag, progress and
-  severity statements (#20326)
+  severity statements. The cargo-mutants migration guide now says the gate
+  does not honor `#[mutants::skip]` (#20326)

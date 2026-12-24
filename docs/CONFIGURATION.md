@@ -1089,9 +1089,11 @@ Not every surface honors the opt-out:
 - **Left out, with the reason named:** the `ripr check` formats `human`,
   `human-full`, `github`, `missed-txt`, `repo-exposure-json`,
   `repo-exposure-summary-json`, `repo-exposure-md`, `repo-seams-json` and
-  `repo-seams-md`; and the MCP gap tools (`ripr_list_gaps` omits the finding,
-  and `ripr_get_gap`, `ripr_get_repair_card` and `ripr_prepare_repair` refuse
-  it as `owner_opt_out`).
+  `repo-seams-md`, and `ripr check --output-dir`; the MCP tools `ripr_refresh`,
+  `ripr_workspace_status` and `ripr_list_gaps` (which omit the finding) and
+  `ripr_get_gap`, `ripr_get_repair_card` and `ripr_prepare_repair` (which refuse
+  it as `owner_opt_out`); and the language server's
+  `ripr.collectWorkspaceStatus` command.
 - **Still shown, marked with the reason:** `json`, `json-compact`, `json-terse`
   and `check-findings-json` set `withheld_by` on the finding and leave it out of
   the class counts. `ripr explain` states the withholding (on its first line, or
@@ -1101,17 +1103,19 @@ Not every surface honors the opt-out:
 - **Left out silently or by count only:** `sarif` and `sarif-compact` (a
   `withheld_by_owner_opt_out` count), `agent` (names the reason only when every
   finding is withheld), the `badge-*` and `repo-badge-*` formats (a lower
-  count), and LSP finding diagnostics (the `ripr.collectWorkspaceStatus`
-  command reports the count and reason).
+  count), LSP finding diagnostics with their hover and code lens, and
+  `ripr.collectContext` for the finding's id.
 - **Still reported, so you can be asked to test the owner:** the `ripr check`
   formats `repo-sarif`, `repo-sarif-compact` and `agent-seam-packets-json`;
-  `ripr diff`, `pilot`, `repair`, `review-comments` (and `annotations` over its
-  output), `gate check` (which can block on it), `pr-evidence`, `rerun`,
-  `reports ci-packet`, `first-pr --run-chain` and `evidence-health`;
-  `ripr agent repair`, `start`, `brief`, `packet`, `card` and `stub`; and LSP
-  seam diagnostics and their hover (`full` profile). Reports built from these
-  outputs can repeat the owner: for example, `repo-badge-*` with a
-  `--gap-ledger` built from `ripr pilot` artifacts still counts it.
+  `ripr diff`, `pilot`, `repair`, `continue`, `review-comments` (and
+  `annotations` over its output), `gate check` and `gate evaluate` (either can
+  block on it), `pr-evidence`, `rerun`, `reports ci-packet`,
+  `first-pr --run-chain` and `evidence-health`; `ripr agent repair`, `start`,
+  `brief`, `packet`, `card`, `stub`, `status` and `review-summary` (the last two
+  by seam ID); and LSP seam diagnostics and their hover (`full` profile).
+  Reports built from these outputs can repeat the owner: for example,
+  `swarm queue` and `repo-badge-*` with a `--gap-ledger` built from
+  `ripr pilot` artifacts still count it.
 
 There is no setting to turn the opt-out off; remove the attribute to see the
 findings again.
