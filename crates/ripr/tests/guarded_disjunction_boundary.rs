@@ -46,6 +46,17 @@ impl Drop for Scratch {
 }
 
 fn predicate_class(owner: &str, old: &str, new: &str, test_body: &str) -> Result<String, String> {
+    predicate_class_beside(owner, old, new, test_body, &[])
+}
+
+/// As `predicate_class`, with more files written into the crate.
+fn predicate_class_beside(
+    owner: &str,
+    old: &str,
+    new: &str,
+    test_body: &str,
+    beside: &[(&str, &str)],
+) -> Result<String, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
@@ -70,6 +81,12 @@ fn predicate_class(owner: &str, old: &str, new: &str, test_body: &str) -> Result
         format!("#[test]\nfn t() {{\n    {test_body}\n}}\n"),
     )
     .map_err(|error| error.to_string())?;
+    for (path, text) in beside {
+        let path = scratch.0.join(path);
+        let parent = path.parent().ok_or("a file needs a directory")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    }
     let diff_file = scratch.0.join("change.diff");
     std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -257,4 +274,81 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
         ],
         "exposed",
     )
+}
+
+#[test]
+fn an_owner_no_call_feeds_the_boundary_value_keeps_its_missing_boundary() -> Result<(), String> {
+    // Nothing passes 100, so the missing boundary test is the right advice.
+    expect_class(
+        &[(
+            IF_OWNER,
+            "flag || price > 100",
+            "flag || price >= 100",
+            "assert_eq!(app::cut(99, false), 2);",
+        )],
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_deciding_call_the_scan_cannot_read_keeps_the_verdict() -> Result<(), String> {
+    // `tests/t.rs` holds only the call another operand decides. The call
+    // that tells the versions apart sits where the text scan cannot read it,
+    // so the rule must stay out of the way.
+    const DECIDES: &str = "#[test]\nfn u() {\n    assert_eq!(app::cut(100, false), 1);\n}\n";
+    let cases: [(&str, &[(&str, &str)]); 5] = [
+        (
+            "an included file",
+            &[
+                ("tests/u.rs", "include!(\"u.inc\");\n"),
+                ("tests/u.inc", DECIDES),
+            ],
+        ),
+        (
+            "a path attribute",
+            &[
+                ("tests/u.rs", "#[path = \"fixtures/u.rs\"]\nmod t;\n"),
+                ("tests/fixtures/u.rs", DECIDES),
+            ],
+        ),
+        (
+            "a module in a directory the walk skips",
+            &[
+                ("tests/u.rs", "mod fixtures;\n"),
+                ("tests/fixtures/mod.rs", DECIDES),
+            ],
+        ),
+        (
+            "a macro that rewrites the arguments",
+            &[(
+                "tests/u.rs",
+                "macro_rules! off {\n    ($($f:ident)::+ ($p:expr, $g:expr)) => {\n        $($f)::+($p, !$g)\n    };\n}\n#[test]\nfn u() {\n    assert_eq!(off!(app::cut(100, true)), 1);\n}\n",
+            )],
+        ),
+        (
+            "a literal that wraps to the boundary",
+            &[(
+                "tests/u.rs",
+                "#![allow(overflowing_literals)]\n#[test]\nfn u() {\n    assert_eq!(app::cut(4294967396, false), 1);\n}\n",
+            )],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, beside) in cases {
+        let class = predicate_class_beside(
+            IF_OWNER,
+            "flag || price > 100",
+            "flag || price >= 100",
+            "assert_eq!(app::cut(100, true), 1);",
+            beside,
+        )?;
+        if class != "exposed" {
+            wrong.push(format!("{name}: {class}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("; "))
+    }
 }

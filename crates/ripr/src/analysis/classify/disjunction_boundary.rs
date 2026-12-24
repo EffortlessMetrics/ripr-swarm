@@ -5,15 +5,18 @@
 //! branch on either side of a `>` to `>=` edit. This reading only ever
 //! withholds boundary credit, and only when it has read every call of the
 //! owner in full: each one spells the guards as `true` or `false` and the
-//! compared argument as a plain decimal number, and none of them holds every
-//! guard false while sitting on the boundary. Anything it cannot read that
-//! way keeps the reading the condition had without it.
+//! compared argument as a plain decimal number, at least one passes the
+//! boundary value, and none of them holds every guard false while sitting on
+//! the boundary. Anything it cannot read that way keeps the reading the
+//! condition had without it. So does an owner no call feeds the boundary
+//! value: "add a boundary test" is then the right advice.
 //!
 //! "Every call" means every call in the files the analysis indexed, and the
 //! reading runs only on a complete workspace index. A file the workspace
 //! walk leaves out (a configured exclusion, a generated marker, an ignored
 //! directory such as `fixtures`, a symlink) is outside every reading, this
-//! one included.
+//! one included. A macro defined in another file that rewrites the arguments
+//! of a call spelled inside its invocation is not seen either.
 
 use super::super::rust_index::{FunctionSummary, RustIndex};
 use crate::domain::Probe;
@@ -157,12 +160,13 @@ pub(in crate::analysis) fn boundary_no_call_decides(
         return None;
     }
     let mut definitions = 0usize;
-    let mut calls = 0usize;
+    let mut boundary_calls = 0usize;
     for (path, file) in index.files().iter() {
         let source: &str = &file.data().source;
         if reads_code_outside_the_index(path, source, index) {
             return None;
         }
+        let mut defines_macros = None;
         for (start, _) in source.match_indices(owner.name.as_str()) {
             let after = &source[start + owner.name.len()..];
             if source[..start].chars().next_back().is_some_and(is_word)
@@ -171,7 +175,7 @@ pub(in crate::analysis) fn boundary_no_call_decides(
                 continue;
             }
             // A macro defined beside a call may rewrite the call's tokens.
-            if source.contains("macro_rules") {
+            if *defines_macros.get_or_insert_with(|| source.contains("macro_rules")) {
                 return None;
             }
             if source[..start].trim_end().ends_with("fn")
@@ -211,7 +215,8 @@ pub(in crate::analysis) fn boundary_no_call_decides(
             // A literal past the parameter's type wraps under
             // `allow(overflowing_literals)`.
             let fed = decimal(arguments[compared_at]).filter(|fed| *fed <= largest)?;
-            let mut decides = fed == boundary_value;
+            let at_boundary = fed == boundary_value;
+            let mut decides = at_boundary;
             for (at, negated) in &guards {
                 // An operand `flag` is false for `false`; `!flag` for `true`.
                 let operand_false = match arguments[*at] {
@@ -224,10 +229,10 @@ pub(in crate::analysis) fn boundary_no_call_decides(
             if decides {
                 return None;
             }
-            calls += 1;
+            boundary_calls += usize::from(at_boundary);
         }
     }
-    if definitions != 1 || calls == 0 {
+    if definitions != 1 || boundary_calls == 0 {
         return None;
     }
     let others = new
