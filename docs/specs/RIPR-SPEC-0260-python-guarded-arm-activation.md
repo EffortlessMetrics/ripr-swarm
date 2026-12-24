@@ -88,7 +88,9 @@ bind:
   capture, `|` and builtin class patterns are read). Unlike an unread `if`
   condition, an undecided loop or `match` exit is not a proof that the line
   runs: the finding is `weakly_exposed`, says no input is shown to get past
-  it, and names no missing input. A `try` body that only may raise, a
+  it, and names no missing input; where a message-pin reading already
+  withholds credit, that reading is reported instead, since it names the
+  missing check. A `try` body that only may raise, a
   `with` body, and an exit nested deeper (a `return` under an `if` inside a
   loop) are not read and keep the existing verdict, as does a run with no
   readable call row.

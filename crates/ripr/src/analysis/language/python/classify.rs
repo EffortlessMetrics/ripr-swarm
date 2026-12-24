@@ -2308,6 +2308,10 @@ fn classify_change_for_owner_inner<'a>(
             })
         })
         .flatten();
+    // An undecided loop or `match` exit names no input, so it gives way to a
+    // message-pin reading, which names the missing check (#20142).
+    let guarded_arm_gap = guarded_arm_gap
+        .filter(|gap| message_pin_gap.is_none() || !gap.passage_not_established());
     // Class-attribute text gate (#15294): a changed class-body string constant
     // is exposed only when a related assertion carries a literal that the old
     // text accepts and the new text rejects. A non-string value (#16009) is
