@@ -88,7 +88,7 @@ class WorkflowFixture(unittest.TestCase):
         names = re.findall(r'\$\{?([A-Z][A-Z0-9_]*)', self.result)
         values = dict.fromkeys(names, '')
         values.update(ADMISSION_RESULT='success', ADMISSION_STATUS='admitted',
-                      PROOF_PHASE='qualification', TRUSTED_ADMISSION_GENERATION='',
+                      PROOF_PHASE='qualification', PLAN_RESULT='success', TRUSTED_ADMISSION_GENERATION='',
                       REQUEST_BASE_REF='main',
                       SOURCE_REVIEW_RESULT='success',
                       ADMISSION_REASON='admitted', ADMISSION_CUT_STATUS='inactive',
@@ -228,6 +228,11 @@ class HistorySyncScopeTests(WorkflowFixture):
         self.assert_result(self.synced(GITHUB_PR_EVIDENCE='generated'), False,
                            'requires github to record PR evidence')
 
+    def test_product_success_cannot_cover_a_missing_or_rejected_plan(self) -> None:
+        for outcome in ('', 'cancelled', 'skipped', 'failure', 'neutral'):
+            with self.subTest(outcome=outcome):
+                self.assert_result(self.results(PLAN_RESULT=outcome), False, 'qualification plan')
+
     def test_ordinary_hosted_product_still_passes(self) -> None:
         self.assert_result(self.results(), True, 'selected implementation job succeeded')
 
@@ -284,7 +289,7 @@ class NativeAdmissionTests(WorkflowFixture):
         return execute(step_block(self.source, 'Select native proof phase'), values)
 
     def admitted(self, **overrides: str) -> tuple[int, str, str]:
-        values = dict(PROOF_PHASE='admission',
+        values = dict(PROOF_PHASE='admission', PLAN_RESULT='skipped',
                       TRUSTED_ADMISSION_GENERATION='native-h-admission-v1',
                       GITHUB_RESULT='skipped', GITHUB_TESTS_RESULT='skipped',
                       DOCS_GATE_RESULT='skipped', VSCODE_SELECT_RESULT='skipped',
@@ -658,7 +663,8 @@ cargo() {
     def check_wiring(self, source: str) -> None:
         admission = source.split('\n  admission:\n', 1)[1].split('\n  rust-github:\n', 1)[0]
         names = ('Isolate formatting toolchain', 'Install formatting toolchain',
-                 'Verify formatting toolchain', 'Format admitted integration before allocation')
+                 'Verify formatting toolchain', 'Compile and bind the protected qualification plan',
+                 'Preserve the issued plan for Result', 'Format admitted integration before allocation')
         condition = ("        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && "
                      "steps.scope.outputs.docs_only == 'false' }}")
         previous = admission.index('      - name: Select native proof phase\n')
@@ -669,11 +675,13 @@ cargo() {
             self.assertGreater(position, previous)
             previous = position
             block = admission[position:].split('\n      - ', 1)[0]
-            self.assertEqual(block.count(condition), 1)
+            guard = (condition if name.startswith('Format admitted') else
+                     "        if: steps.phase.outputs.proof_phase == 'qualification'\n")
+            self.assertEqual(block.count(guard), 1)
             self.assertNotIn('continue-on-error:', block)
             self.assertNotIn('working-directory:', block)
         self.assertIn('          toolchain: 1.100.0\n          components: rustfmt\n', admission)
-        self.assertIn('uses: ./.github/actions/verify-hosted-rustup', admission)
+        self.assertIn('uses: ./.admission-trusted/.github/actions/verify-hosted-rustup', admission)
         self.assertIn('          EXPECTED_FORMATTING_SHA: ${{ github.sha }}', admission)
         self.assertIn('      formatting_receipt: ${{ steps.formatting.outputs.receipt }}', admission)
         self.assertEqual(source.count('          cargo fmt --check\n'), 1)
@@ -817,7 +825,7 @@ class DocsGateBaseTests(unittest.TestCase):
         (self.root / 'change.md').write_text('Changelog only')
         self.head = self.commit('docs candidate')
         self.git('update-ref', 'refs/remotes/origin/main', self.old)
-        self.env.update(BASE_SHA=self.base, EXPECTED_G=self.head)
+        self.env.update(BASE_SHA=self.base, EXPECTED_G=self.head, CONTROLLER=self.base)
 
     def git(self, *args):
         return subprocess.run(['git', *args], cwd=self.root, env=self.env,
@@ -845,11 +853,18 @@ class DocsGateBaseTests(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'origin/main'), self.old)
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.head)
 
+    def test_main_advancing_after_allocation_does_not_shrink_scope(self):
+        result = self.execute_gate(CONTROLLER=self.old)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.outputs.read_text().splitlines(),
+                         [f'protected_main={self.old}', f'base={self.base}', f'head={self.head}'])
+
     def test_binding_does_not_hide_real_rust_changes(self):
         # A speculative event base is not accepted main. The Rust scope owner
         # consumes both identities and tests the full per-entry union directly.
         self.git('--git-dir', str(self.remote), 'update-ref', 'refs/heads/main', self.old)
-        result = self.execute_gate()
+        self.assertNotEqual(self.execute_gate().returncode, 0)
+        result = self.execute_gate(CONTROLLER=self.old)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.outputs.read_text().splitlines(),
                          [f'protected_main={self.old}', f'base={self.base}', f'head={self.head}'])
@@ -858,7 +873,8 @@ class DocsGateBaseTests(unittest.TestCase):
     def test_workflow_binds_event_base_and_checked_out_integration(self):
         source = WORKFLOW.read_text()
         job = source.split('  docs-gate:\n', 1)[1].split('\n  result:', 1)[0]
-        self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}', job)
+        self.assertIn('BASE_SHA: ${{ github.event.merge_group.base_sha || needs.admission.outputs.trusted_sha }}', job)
+        self.assertIn('CONTROLLER: ${{ needs.admission.outputs.trusted_sha }}', job)
         self.assertIn('EXPECTED_G: ${{ github.sha }}', job)
         self.assertIn('timeout-minutes: 90', job)
         self.assertLess(job.index('Freeze docs qualification identities'), job.index('cargo fetch'))

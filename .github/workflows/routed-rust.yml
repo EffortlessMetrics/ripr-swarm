@@ -156,6 +156,13 @@ jobs:
     outputs:
       status: ${{ steps.candidate.outputs.status }}
       proof_phase: ${{ steps.phase.outputs.proof_phase }}
+      plan_sha256: ${{ steps.plan.outputs.plan_sha256 }}
+      plan_identity: ${{ steps.plan.outputs.plan_identity }}
+      plan_tree: ${{ steps.plan.outputs.plan_tree }}
+      vscode: ${{ steps.plan.outputs.vscode }}
+      docs_markdown: ${{ steps.plan.outputs.docs_markdown }}
+      docs_capability: ${{ steps.plan.outputs.docs_capability }}
+      plan_artifact: ${{ steps.issued.outputs.artifact-id }}
       formatting_receipt: ${{ steps.formatting.outputs.receipt }}
       native_admission_generation: ${{ steps.candidate.outputs.native_admission_generation }}
       reason: ${{ steps.candidate.outputs.reason }}
@@ -265,7 +272,7 @@ jobs:
         with:
           ref: ${{ steps.trusted.outputs.sha }}
           path: .admission-trusted
-          sparse-checkout: .github/actions/pr-candidate-admission
+          sparse-checkout: .github/actions
           persist-credentials: false
       - name: Verify trusted admission bundle
         shell: bash
@@ -521,25 +528,6 @@ jobs:
             [ "$rc_cut" -eq 0 ] || { echo "::error::constituent PR #${c_pr} hard-cut admission refused: $(jq -r '.reason + ": " + .detail' "$cut_result")"; exit 1; }
             [ "$(jq -r '.status' "$cut_result")" = "admitted" ] || { echo "::error::constituent PR #${c_pr} hard-cut admission refused: $(jq -r '.reason + ": " + .detail' "$cut_result")"; exit 1; }
           done < <(jq -r '.[] | "\(.pr)\t\(.head)\t\(.docs_only)"' <<<"$CONSTITUENTS")
-      - name: Select admitted qualification scope
-        id: scope
-        shell: bash
-        env:
-          DOCS_ONLY: ${{ needs.detect-docs-only.outputs.docs_only }}
-          ADMISSION_STATUS: ${{ steps.candidate.outputs.status }}
-          ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
-          HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          case "$DOCS_ONLY" in true|false) ;; *) echo "::error::docs-only scope is unavailable"; exit 1 ;; esac
-          # Importing history is a composition transaction even if its net diff
-          # is Markdown-only. Only trusted admission can select this profile.
-          if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$HISTORY_SYNC_STATUS" = validated ]; then
-            [ "$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = pull_request:admitted:history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
-            DOCS_ONLY=false
-          fi
-          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
       # EXPECTED_BASE is the admitted base B0: the PR base this request carried,
       # which the helper also requires to be the first parent of tested G. It is
       # not the declared destination base B of the PR body. Live main must
@@ -673,16 +661,16 @@ jobs:
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
       # #8198: reject formatting before any product job can be allocated.
-      # H checks its preview separately. Only G/full qualification emits this receipt.
+      # The controller shares this isolated toolchain. H checks its preview separately.
       - name: Isolate formatting toolchain
-        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        if: steps.phase.outputs.proof_phase == 'qualification'
         run: |
           rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
           mkdir -- "$rustup_home"
           printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
 
       - name: Install formatting toolchain
-        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        if: steps.phase.outputs.proof_phase == 'qualification'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
@@ -690,10 +678,81 @@ jobs:
         id: formatting_toolchain
 
       - name: Verify formatting toolchain
-        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
-        uses: ./.github/actions/verify-hosted-rustup
+        if: steps.phase.outputs.proof_phase == 'qualification'
+        uses: ./.admission-trusted/.github/actions/verify-hosted-rustup
         with:
           toolchain: ${{ steps.formatting_toolchain.outputs.name }}
+
+      - name: Compile and bind the protected qualification plan
+        if: steps.phase.outputs.proof_phase == 'qualification'
+        id: plan
+        shell: bash
+        env:
+          PROTECTED_MAIN: ${{ steps.trusted.outputs.sha }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          CONSTITUENTS: ${{ steps.entry.outputs.constituents }}
+          LABELS: ${{ steps.entry.outputs.labels }}
+          ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
+        run: |
+          set -euo pipefail
+          [[ "$PROTECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          case "$GITHUB_EVENT_NAME" in
+            merge_group) base="$GROUP_BASE" ;;
+            pull_request) base="$(git rev-parse HEAD^1)" ;;
+            workflow_dispatch)
+              [[ "$GITHUB_REF" = refs/heads/main || "$GITHUB_REF" = refs/heads/master ]]
+              base="$GITHUB_SHA" ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$(git rev-parse --is-shallow-repository)" = true ]]; then
+            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
+          fi
+          # Keep Cargo configuration, source, target and working directory
+          # outside the candidate. Git supplies the integration objects only.
+          root=$(mktemp -d "$RUNNER_TEMP/ripr-plan.XXXXXXXX")
+          git worktree add --quiet --detach "$root/control" "$PROTECTED_MAIN"
+          cd "$root/control"
+          export CARGO_TARGET_DIR="$root/target"
+          args=(qualification-plan --source "$GITHUB_WORKSPACE" --protected-main "$PROTECTED_MAIN"
+                --event-base "$base" --head "$GITHUB_SHA" --constituents "$CONSTITUENTS"
+                --labels "$LABELS" --reason "$ADMISSION_REASON")
+          plan="$RUNNER_TEMP/qualification.json"
+          cargo run --locked -q -p repo-policy -- "${args[@]}" --out "$plan" > "$root/issued"
+          "$CARGO_TARGET_DIR/debug/repo-policy" "${args[@]}" --verify "$plan" > "$root/verified"
+          cmp "$root/issued" "$root/verified"
+          cat "$root/verified" >> "$GITHUB_OUTPUT"
+          cat "$root/verified" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Preserve the issued plan for Result
+        if: steps.phase.outputs.proof_phase == 'qualification'
+        id: issued
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qualification.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Select admitted qualification scope
+        id: scope
+        shell: bash
+        env:
+          DOCS_ONLY: ${{ steps.phase.outputs.proof_phase == 'admission' && needs.detect-docs-only.outputs.docs_only || steps.plan.outputs.docs_only }}
+          ADMISSION_STATUS: ${{ steps.candidate.outputs.status }}
+          ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
+          HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          case "$DOCS_ONLY" in true|false) ;; *) echo "::error::docs-only scope is unavailable"; exit 1 ;; esac
+          # Importing history is a composition transaction even if its net diff
+          # is Markdown-only. Only trusted admission can select this profile.
+          if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$HISTORY_SYNC_STATUS" = validated ]; then
+            [ "$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = pull_request:admitted:history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
+            DOCS_ONLY=false
+          fi
+          echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
 
       - name: Format admitted integration before allocation
         if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
@@ -892,7 +951,7 @@ jobs:
       run-advisory-reports: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
       upload-success-artifacts: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
 
-  # The hosted required test phase as two nextest partitions (#10507). It starts
+  # One exact workspace produces two concurrent Nextest readers. It starts
   # with the hosted gates job, not after it: the merge queue ejects an entry
   # whose required context is still pending at its status-check timeout, and
   # gates-then-shards (about 44 + 32 minutes) outlived it on every code entry
@@ -915,6 +974,7 @@ jobs:
       actions: read
       checks: read
     with:
+      plan-digest: ${{ needs.admission.outputs.plan_sha256 }}
       artifact-name: ripr-rust-small-github
 
   # A merge group fails as a whole once either hosted lane has failed, but the
@@ -1067,7 +1127,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      selected: ${{ steps.surface.outputs.selected }}
+      selected: ${{ steps.confirm.outputs.selected }}
     steps:
       - name: Fetch exact extension comparison history without blobs
         id: extension_history
@@ -1169,6 +1229,18 @@ jobs:
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
           { echo "### VS Code Surface Detection"; echo ""; echo "- selected: \`$selected\`"; echo "- reason: \`$reason\`"; } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Require the plan to cover the extension surface
+        id: confirm
+        env:
+          PLANNED: ${{ needs.admission.outputs.vscode }}
+          DETECTED: ${{ steps.surface.outputs.selected }}
+        run: |
+          set -euo pipefail
+          case "$PLANNED:$DETECTED" in
+            true:true|true:false|false:false) echo "selected=$PLANNED" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::missing or narrower extension plan"; exit 1 ;;
+          esac
+
   vscode-e2e:
     name: vscode extension e2e
     needs: [vscode-select]
@@ -1202,7 +1274,8 @@ jobs:
         id: docs-scope
         timeout-minutes: 2
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || needs.admission.outputs.trusted_sha }}
+          CONTROLLER: ${{ needs.admission.outputs.trusted_sha }}
           EXPECTED_G: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -1212,9 +1285,12 @@ jobs:
           # The event base may be provisional. Fetch the protected branch into
           # FETCH_HEAD only; never rebind origin/main to that speculative base.
           git fetch --no-tags --refmap= origin refs/heads/main
-          protected_main="$(git rev-parse --verify FETCH_HEAD^{commit})"
-          accepted="$(git merge-base --all "$protected_main" "$BASE_SHA")"
-          [[ "$protected_main" =~ ^[0-9a-f]{40}$ && "$accepted" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs protected ancestry is incomplete or ambiguous"; exit 1; }
+          # Confirm C is still protected. A landing after planning must never
+          # shrink the pending history the controller selected.
+          protected_main="$CONTROLLER"
+          [[ "$protected_main" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$protected_main" FETCH_HEAD
+          git merge-base --is-ancestor "$protected_main" "$BASE_SHA"
           printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$protected_main" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -1284,6 +1360,7 @@ jobs:
       # boundary as the precommit step above.
       - name: Markdown contract tests (ripr and repo-policy asserted docs)
         env:
+          PLANNED: ${{ needs.admission.outputs.docs_markdown }}
           RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
           RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
           RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
@@ -1305,6 +1382,7 @@ jobs:
               README.md|docs/*.md) selected=true ;;
             esac
           done < "$changed"
+          case "$PLANNED:$selected" in true:true|false:false) ;; *) echo "::error::docs scope disagrees with the issued plan"; exit 1 ;; esac
           if [ "$ci_settings" = true ]; then
             # This libtest embeds docs/CI.md. A moved or absent test can exit 0
             # with zero cases; require the exact passing line from this execution.
@@ -1312,7 +1390,7 @@ jobs:
             cargo test --locked -p ripr --lib "$contract" -- --exact --format=pretty --color=never | tee "$changed"
             grep -Fxq "test $contract ... ok" "$changed" || { echo "::error::missing exact CI settings contract result"; exit 1; }
           fi
-          if [ "$selected" = true ]; then
+          if [ "$PLANNED" = true ]; then
             cargo test -p ripr \
               --test cli_reference_doc \
               --test troubleshooting_guide \
@@ -1330,6 +1408,7 @@ jobs:
       # boundary as the precommit step above.
       - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)
         env:
+          PLANNED: ${{ needs.admission.outputs.docs_capability }}
           RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
           RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
           RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
@@ -1346,7 +1425,8 @@ jobs:
               docs/status/SUPPORT_TIERS.md|docs/LANGUAGE_ADAPTER_PREVIEW.md|docs/specs/*) selected=true; break ;;
             esac
           done < "$changed"
-          if [ "$selected" = true ]; then
+          case "$PLANNED:$selected" in true:true|false:false) ;; *) echo "::error::docs scope disagrees with the issued plan"; exit 1 ;; esac
+          if [ "$PLANNED" = true ]; then
             cargo xtask capability-docs --check
             cargo xtask check-capability-producers
           else
@@ -1377,7 +1457,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out trusted admission bundle for the review recheck
-        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+        if: needs.admission.result == 'success' && (github.event_name == 'workflow_dispatch' || (needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))))
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.admission.outputs.trusted_sha }}
@@ -1618,6 +1698,109 @@ jobs:
             [ "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")" ]
           done
           python3 "$trusted/.github/actions/pr-candidate-admission/history_sync_live.py" --repository "$REPOSITORY" --pr "$PR_NUMBER" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --integration "$EXPECTED_G" --source "$SYNC_SOURCE" --destination-base "$SYNC_BASE" --expect-digest "$EXPECTED_DIGEST"
+      - name: Read the admission plan by immutable artifact ID
+        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.plan_artifact != ''
+        id: read-plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.admission.outputs.plan_artifact }}
+          path: ${{ runner.temp }}/issued
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Collect the current attempt job listing
+        id: native
+        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          url="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          for attempt in 1 2 3; do
+            if gh api --method GET "$url" > "$RUNNER_TEMP/jobs.json" &&
+              jq -e '(.total_count == (.jobs | length)) and (.total_count > 0)' "$RUNNER_TEMP/jobs.json" > /dev/null; then exit 0; fi
+            sleep "$attempt"
+          done
+          echo "::error::complete native job inventory is unavailable"
+          exit 1
+      - name: Match qualified jobs to the issued plan
+        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification'
+        id: verified-plan
+        shell: bash
+        env:
+          PR_HEAD: ${{ needs.admission.outputs.head }}
+          NATIVE_FRAME: ${{ steps.native.outcome }}
+          PRODUCER: ${{ needs.rust-github-tests.outputs.producer }}
+          ONE: ${{ needs.rust-github-tests.outputs.shard-1-id }}
+          TWO: ${{ needs.rust-github-tests.outputs.shard-2-id }}
+          VERIFIED: ${{ needs.rust-github-tests.outputs.verified }}
+          EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}
+          DOWNLOAD: ${{ steps.read-plan.outcome }}
+          ARTIFACT_ID: ${{ needs.admission.outputs.plan_artifact }}
+          PLAN_SHA: ${{ needs.admission.outputs.plan_sha256 }}
+          PLAN_TREE: ${{ needs.admission.outputs.plan_tree }}
+          PLAN_ID: ${{ needs.admission.outputs.plan_identity }}
+          PROTECTED_MAIN: ${{ needs.admission.outputs.trusted_sha }}
+          ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          MEMBERS: ${{ needs.admission.outputs.constituents }}
+          DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}
+          DOCS_MARKDOWN: ${{ needs.admission.outputs.docs_markdown }}
+          DOCS_CAPABILITY: ${{ needs.admission.outputs.docs_capability }}
+          VSCODE: ${{ needs.admission.outputs.vscode }}
+          GATES: ${{ needs.rust-github.result }}
+          TESTS: ${{ needs.rust-github-tests.result }}
+          DOCS: ${{ needs.docs-gate.result }}
+          EDITOR: ${{ needs.vscode-e2e.result }}
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/issued/qualification.json"
+          [[ "$DOWNLOAD" = success && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -f "$plan" && ! -L "$plan" ]]
+          [[ "$PLAN_SHA" =~ ^[0-9a-f]{64}$ && "$PLAN_TREE" =~ ^[0-9a-f]{40}$ && "$PROTECTED_MAIN" =~ ^[0-9a-f]{40}$ ]]
+          test "$(sha256sum "$plan" | cut -d ' ' -f 1)" = "$PLAN_SHA"
+          test "$PLAN_ID" = "plan-v1:$GITHUB_REPOSITORY:$PROTECTED_MAIN:$GITHUB_SHA:$PLAN_TREE:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA"
+          jq -se --argjson members "$MEMBERS" '
+            length == 1 and (.[0] |
+              .version == "plan-v1" and .repository == env.GITHUB_REPOSITORY and
+              .event_name == env.GITHUB_EVENT_NAME and .reason == env.ADMISSION_REASON and
+              .run_id == env.GITHUB_RUN_ID and .run_attempt == env.GITHUB_RUN_ATTEMPT and
+              .scope.head == env.GITHUB_SHA and .tree == env.PLAN_TREE and
+              .scope.protected_main == env.PROTECTED_MAIN and .constituents == $members and
+              .scope.event_base == (if env.GITHUB_EVENT_NAME == "merge_group" then env.GROUP_BASE else env.PROTECTED_MAIN end) and
+              .selection.docs_only == (env.DOCS_ONLY | fromjson) and
+              .selection.rust == (.selection.docs_only | not) and
+              .selection.vscode == (env.VSCODE | fromjson) and
+              .selection.docs_markdown == (env.DOCS_MARKDOWN | fromjson) and
+              .selection.docs_capability == (env.DOCS_CAPABILITY | fromjson) and
+              .expected_results == {"rust-github":env.GATES,"rust-github-tests":env.TESTS,"docs-gate":env.DOCS,"vscode-e2e":env.EDITOR} and
+              (.expected_results | all(. == "success" or . == "skipped")) and
+              (.obligations | type == "array" and length > 0) and
+              ([.obligations[].id] | length == (unique | length)) and
+              ([.obligations[].result_key] | length == (unique | length)) and
+              ([.obligations[] | select(.disposition == "execute") | .producer] | unique) ==
+                ([.expected_results | to_entries[] | select(.value == "success") | .key] | sort))
+          ' "$plan" > /dev/null || { echo "::error::qualification does not match the exact admission plan"; exit 1; }
+          test "$NATIVE_FRAME" = success
+          path=.github/actions/pr-candidate-admission/qualification_result.py
+          trusted="$GITHUB_WORKSPACE/.admission-trusted"
+          test "$(git -C "$trusted" rev-parse HEAD)" = "$PROTECTED_MAIN"
+          [[ -f "$trusted/$path" && ! -L "$trusted/$path" ]]
+          test "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")"
+          python3 -I "$trusted/$path" "$plan" "$RUNNER_TEMP/jobs.json"
+          if [[ "$DOCS_ONLY" = false ]]; then
+            [[ "$PRODUCER" =~ ^[0-9a-f]{64}$ ]]
+            combined="${VERIFIED##*:}"
+            for id in "$ONE" "$TWO" "$combined"; do
+              [[ "$id" =~ ^[1-9][0-9]{0,15}$ && "$id" -le 9007199254740991 && "$id" != "$ARTIFACT_ID" ]]
+            done
+            [[ "$ONE" != "$TWO" && "$ONE" != "$combined" && "$TWO" != "$combined" ]]
+            test "$VERIFIED" = "verified-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA:$PRODUCER:$ONE:$TWO:$combined"
+            if [[ "$ADMISSION_REASON" = candidate_current_unique_bounded ]]; then test "$EVIDENCE" = produced; fi
+          else
+            test "$DOCS_ONLY" = true
+            [[ -z "$PRODUCER$ONE$TWO$VERIFIED$EVIDENCE" ]]
+          fi
+          printf 'Verified qualification plan %s\n' "$PLAN_ID" >> "$GITHUB_STEP_SUMMARY"
       # The optional observer reads the resolved step name from this attempt's
       # Result job. Missing telemetry must never change the protected decision.
       - name: Hosted group receipt ${{ needs.rust-github.outputs.group_digest }}
@@ -1633,6 +1816,7 @@ jobs:
         env:
           ADMISSION_RESULT: ${{ needs.admission.result }}
           PROOF_PHASE: ${{ needs.admission.outputs.proof_phase }}
+          PLAN_RESULT: ${{ steps.verified-plan.outcome }}
           FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}
           EXPECTED_FORMATTING_RECEIPT: ${{ format('rustfmt-v1:{0}:{1}:{2}:{3}:1.100.0', github.repository, github.sha, github.run_id, github.run_attempt) }}
           TRUSTED_ADMISSION_GENERATION: ${{ needs.admission.outputs.native_admission_generation }}
@@ -1699,7 +1883,7 @@ jobs:
                     then $first_failure - $last_success else null end;
                   def proof_lane:
                     .name == "Ripr Rust Small on GitHub Hosted / Rust gates" or
-                    (.name | test("Rust tests shard [12] of 2$"));
+                    .name == "Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace";
                   if (.total_count | type) != "number" or
                     (.jobs | type) != "array" or
                     .total_count > (.jobs | length) or
@@ -1772,12 +1956,13 @@ jobs:
           elif [ "$GITHUB_TESTS_RESULT" != "success" ]; then status=fail; message="GitHub-hosted sharded tests result was $GITHUB_TESTS_RESULT"
           elif [ -n "$superseded_detail" ]; then status=fail; message="$superseded_detail"
           fi
+          if [ "$status:$PROOF_PHASE:$result_nonrequest" = pass:qualification:false ] && [ "$PLAN_RESULT" != success ]; then
+            status=fail; message="qualification plan or selected result is missing, stale or invalid"
+          fi
           if [ "$superseded_guard_only" = true ] && [ -n "$superseded_detail" ] &&
             { [[ "$message" == "GitHub-hosted job result was "* ]] || [[ "$message" == "GitHub-hosted sharded tests result was "* ]]; }; then message="$superseded_detail"
           elif [ -n "$superseded_detail" ] && [ "$message" != "$superseded_detail" ]; then message="$message; $superseded_detail"; fi
-          # #12437: PR evidence may be recorded not_applicable only for a history-sync
-          # admission of this exact pull_request head. Every succeeded implementation
-          # job must then carry exactly that record, and no other run may carry any.
+          # #12437, #15217: only the two exact-head exceptions below may omit PR evidence.
           sync_record=""
           if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ]; then
             if [ "$PROOF_PHASE:$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != qualification:pull_request:admitted:history_sync_admitted:validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
@@ -1790,9 +1975,7 @@ jobs:
               sync_record="not_applicable:history_sync:$ADMISSION_HEAD"
             fi
           fi
-          # #15217: a verified mechanical relocation of this exact head moves test
-          # bodies without changing a token, so diff-scoped PR evidence is recorded
-          # not_applicable for it, on its pull_request run or its singleton group.
+          # Verified test-only relocation applies to the PR or its singleton group.
           if [ "$ADMISSION_REASON" = mechanical_relocation_admitted ]; then
             if [ "$ADMISSION_STATUS" != admitted ] || [ -n "$sync_record" ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
               status=fail; message="mechanical relocation requires consistent exact-head admission and full product scope"
