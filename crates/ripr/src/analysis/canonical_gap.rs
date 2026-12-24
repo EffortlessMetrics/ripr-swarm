@@ -141,6 +141,11 @@ pub(crate) fn probe_id_names_seam(
     } else {
         return false;
     };
+    // #20497: a diff probe on `return Err(..)` is minted from the statement.
+    let mint = |candidate: &ClassifiedSeam, ordinal: u32| match prefix {
+        "probe" => reminted_diff_probe_id(candidate, seams, ordinal),
+        _ => reminted_probe_id(candidate, prefix, ordinal),
+    };
     let explicit_ordinal = item
         .rsplit_once(':')
         .and_then(|(_, fp)| fp.rsplit_once('.'))
@@ -148,25 +153,25 @@ pub(crate) fn probe_id_names_seam(
     let Some(ordinal) = explicit_ordinal else {
         // No ordinal: the bare base ID names every seam re-minting it;
         // the caller owns the resulting ambiguity.
-        if reminted_probe_id(entry, prefix, 1).as_deref() != Some(item) {
+        if mint(entry, 1).as_deref() != Some(item) {
             return false;
         }
-        let Some(base) = reminted_probe_id(entry, prefix, 1) else {
+        let Some(base) = mint(entry, 1) else {
             return false;
         };
         return seams
             .iter()
-            .any(|candidate| reminted_probe_id(candidate, prefix, 1).as_deref() == Some(&*base));
+            .any(|candidate| mint(candidate, 1).as_deref() == Some(&*base));
     };
-    if reminted_probe_id(entry, prefix, ordinal).as_deref() != Some(item) {
+    if mint(entry, ordinal).as_deref() != Some(item) {
         return false;
     }
-    let Some(base) = reminted_probe_id(entry, prefix, 1) else {
+    let Some(base) = mint(entry, 1) else {
         return false;
     };
     let sharing = seams
         .iter()
-        .filter(|candidate| reminted_probe_id(candidate, prefix, 1).as_deref() == Some(&*base))
+        .filter(|candidate| mint(candidate, 1).as_deref() == Some(&*base))
         .count();
     match prefix {
         // `repo-probe:` ordinals CAN be rank-bound: the repo producer's
@@ -176,7 +181,7 @@ pub(crate) fn probe_id_names_seam(
         "repo-probe" => {
             let mut rank = 0u32;
             for candidate in seams {
-                if reminted_probe_id(candidate, prefix, 1).as_deref() == Some(&*base) {
+                if mint(candidate, 1).as_deref() == Some(&*base) {
                     rank += 1;
                     if candidate.seam.id() == entry.seam.id() {
                         return rank == ordinal;
@@ -245,9 +250,60 @@ pub(crate) fn probe_id_carries_ordinal(item: &str) -> bool {
             .is_some_and(|(_, fingerprint)| fingerprint.contains('.'))
 }
 
+/// Re-mint the `probe:` ID `ripr check` prints for one seam (#20497).
+///
+/// The diff producer mints an error-path probe on a `return Err(..)`
+/// statement from the whole statement, while the `error_variant` seam carries
+/// only the operand, so the seam's own text re-mints an ID check never
+/// printed. The statement is read from the `return_value` seam the inventory
+/// holds on the same line of the same owner; without that sibling (a tail
+/// `Err(..)`, or a filtered inventory) the seam's own text stands.
+fn reminted_diff_probe_id(
+    entry: &ClassifiedSeam,
+    seams: &[ClassifiedSeam],
+    ordinal: u32,
+) -> Option<String> {
+    let statement = (entry.seam.kind() == SeamKind::ErrorVariant)
+        .then(|| return_statement_of(entry, seams))
+        .flatten();
+    reminted_probe_id_from(
+        entry,
+        "probe",
+        statement.as_deref().unwrap_or(entry.seam.expression()),
+        ordinal,
+    )
+}
+
+/// The `return <operand>` statement whose operand is this seam, as the
+/// sibling `return_value` seam spells it.
+fn return_statement_of(entry: &ClassifiedSeam, seams: &[ClassifiedSeam]) -> Option<String> {
+    let operand = super::normalize_rust_expression(entry.seam.expression());
+    let statement = format!("return {operand}");
+    seams
+        .iter()
+        .find(|sibling| {
+            sibling.seam.kind() == SeamKind::ReturnValue
+                && sibling.seam.file() == entry.seam.file()
+                && sibling.seam.owner() == entry.seam.owner()
+                && sibling.seam.display_line() == entry.seam.display_line()
+                && super::normalize_rust_expression(sibling.seam.expression()) == statement
+        })
+        .map(|sibling| sibling.seam.expression().to_string())
+}
+
 /// Re-mint the probe ID for one seam at `ordinal`, or `None` when the
 /// seam's kind names no probe family.
 fn reminted_probe_id(entry: &ClassifiedSeam, prefix: &str, ordinal: u32) -> Option<String> {
+    reminted_probe_id_from(entry, prefix, entry.seam.expression(), ordinal)
+}
+
+/// [`reminted_probe_id`] over the source text the producer minted from.
+fn reminted_probe_id_from(
+    entry: &ClassifiedSeam,
+    prefix: &str,
+    expression: &str,
+    ordinal: u32,
+) -> Option<String> {
     const FAMILIES: [crate::domain::ProbeFamily; 8] = [
         crate::domain::ProbeFamily::Predicate,
         crate::domain::ProbeFamily::ReturnValue,
@@ -267,7 +323,7 @@ fn reminted_probe_id(entry: &ClassifiedSeam, prefix: &str, ordinal: u32) -> Opti
                 &sanitized,
                 family.as_str(),
                 &owner.0,
-                &super::normalize_rust_expression(entry.seam.expression()),
+                &super::normalize_rust_expression(expression),
                 ordinal,
             )
             .0

@@ -1,0 +1,8 @@
+# `error_path` finding ID on a `return Err(..)` statement names its gap (#20497).
+[[extend]]
+id = "RIPR-SPEC-0011"
+tests = [
+  "crates/ripr/src/analysis/canonical_gap/tests.rs::error_path_probe_on_a_return_statement_names_its_error_variant_seam",
+  "crates/ripr/src/analysis/canonical_gap/tests.rs::return_and_tail_error_seams_of_one_variant_keep_separate_probe_ids",
+  "crates/ripr/tests/task_first_facade/error_return_probe_id.rs::repair_resolves_the_error_path_id_check_prints_for_a_return_statement",
+]
