@@ -6211,6 +6211,59 @@ helper whose parameter or return type differs from the owner's return type, an
 glob and a helper another module imports by name all keep `weakly_exposed`.
 The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
 
+### The operand reads a wrapper's result (#20202)
+
+`fn checkout(price: u32) -> u32 { discount(price) }` returns `discount`'s
+result unchanged, so `assert_eq!(checkout(100).min(1), 1)` says no more about
+`discount` than `assert_eq!(discount(100).min(1), 1)` does. Both are
+`weakly_exposed` when `discount(100)` moves from 100 to 90.
+
+The operand's syntax tree is evaluated once per version, starting from its one
+call of the owner or of a function that forwards the owner's result. Every
+integer keeps its own type, so a cast, `to_string().len()` and
+`std::cmp::min(..)` are read as well as the methods below. A test local is
+read through its `let` when the test binds that name once, immutably, before
+the assertion. If an expression around the call has one value on both versions
+while the call has two, nothing outside that expression can tell the versions
+apart, and the assertion is not an exact observation. A local that hides the
+change decides only when no other call stands beside it: `low + checkout(100)`
+still shows the change.
+
+Types and standard functions are read by their spelling, so no answer is given
+when the test's, the owner's or a wrapper's file declares or imports something
+under such a name (`type u8 = u16;`, `mod std { .. }`, `fn Some(..)`).
+
+A call whose own value is not evaluated counts as two different values, so an
+expression that drops it is still read: `Some(checkout(n)).is_some()`, another
+element of a tuple or an array, `{ checkout(n); 7 }`, and a helper that never
+reads its argument.
+
+Credit is withheld only where the value is shown to be gone. An operand that
+is not read keeps its credit, and so does one that differs between the
+versions (`checkout(100).min(95)`, `u32::max(checkout(100), 95)`,
+`[checkout(100), 1][0]`), including where the owner-value reading cannot
+follow the owner's own call through the same shape.
+
+The wrapper reading applies only to a chain whose every hop returns the inner
+call's result, and only to an assertion that does not name the owner. It only
+withholds credit.
+
+These shapes still read `exposed` although the assertion passes on both
+versions, through a wrapper and on the owner alike: a call whose argument is a
+loop variable (`for p in [100] { assert_eq!(checkout(p).min(1), 1) }`), a
+path-qualified call of the owner (`shop::discount(100).min(1)`), and a method
+from a trait the test declares. Five shapes are not read for a wrapper's
+result and keep its credit: an element of a `vec!`, the length of an array, a
+range's `contains`, a closure passed to `Some(..).map`, and a helper with
+several parameters.
+
+Every expression between the call and the one that drops it has to be read,
+since one that is not may panic on one version only:
+`{ let _ = 95 - checkout(100); 7 }` keeps its credit. So does a call the
+evaluation reads but finds no value for, such as an owner that underflows.
+
+The tests are `crates/ripr/tests/masked_wrapper_operand.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call
@@ -6221,8 +6274,8 @@ When the owner declares a primitive integer return, the call's arguments are
 literals and the operand folds, the operand is evaluated at the owner's
 baseline value and at its changed value. Equal results mean the assertion
 passes on both versions, so it is not an exact observation of the change.
-Different results, or anything that does not fold (`size(100).abs()`, a
-receiver, a test local in the operand), keep the exact reading.
+Different results, or anything that does not fold (a receiver, an unknown
+function), keep the exact reading.
 
 A boolean test of the value is one more folded method, not a rule of its own.
 `assert_eq!(size(100).is_positive(), true)` is capped because both versions
