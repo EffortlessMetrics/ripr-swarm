@@ -124,7 +124,7 @@ pub(in crate::analysis) use arm_selection::{
 };
 pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, binding_return_assertion_runs,
-    evaluate_binding_return_flow, same_file_binding_helpers,
+    evaluate_binding_return_flow, same_file_binding_helpers, same_file_functions_named,
 };
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
