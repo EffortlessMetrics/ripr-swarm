@@ -6097,6 +6097,14 @@ These shapes still read `exposed` although the assertion passes on both
 versions, through a wrapper and on the owner alike: a call whose argument is a
 loop variable (`for p in [100] { assert_eq!(checkout(p).min(1), 1) }`), a
 path-qualified call of the owner (`shop::discount(100).min(1)`), and a method
-from a trait the test declares.
+from a trait the test declares. Five shapes are not read for a wrapper's
+result and keep its credit: an element of a `vec!`, the length of an array, a
+range's `contains`, a closure passed to `Some(..).map`, and a helper with
+several parameters.
+
+One reading is lost in the other direction. When the owner panics on the old
+version and the assertion drops the value (`(checkout(100), 7).1`), only the
+panic fails the test, and the assertion reads `weakly_exposed` as it does on
+the owner's own call.
 
 The tests are `crates/ripr/tests/masked_wrapper_operand.rs`.
