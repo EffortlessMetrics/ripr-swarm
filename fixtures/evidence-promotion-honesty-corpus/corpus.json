@@ -27995,6 +27995,22 @@
       "probe_family": "error_path",
       "assertions": [
         {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_err_early_return_appended_conversion_stays_weak",
       "language": "rust",
       "tier": "pure",
