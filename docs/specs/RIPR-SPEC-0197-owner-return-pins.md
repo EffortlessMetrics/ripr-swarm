@@ -2873,7 +2873,10 @@ idx + 1 });` got no pin and read as a gap although
    (`fixtures/err_early_return_converted_same_variant_control`). So does any
    indexed file that spells the method's name in code other than after a `.`
    or `::`, since it may define its own
-   (`fixtures/err_early_return_workspace_map_err_control`). The diff must
+   (`fixtures/err_early_return_workspace_map_err_control`). An index that
+   leaves workspace files out, such as `--mode instant`, cannot show that, so
+   it reads no converted exit
+   (`crates/ripr/tests/converted_exit_partial_index.rs`). The diff must
    leave every line of the exit alone: a conversion the diff appends removes
    no line, yet the old exit may have built the pinned error
    (`fixtures/err_early_return_appended_conversion_control`), so without the

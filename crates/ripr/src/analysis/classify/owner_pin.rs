@@ -6436,6 +6436,13 @@ impl OwnerReturnPin {
         Some(self)
     }
 
+    /// #15274: whether the pin took another exit for the standard `map_err`,
+    /// `ok_or` or `ok_or_else`. Only a complete index can show that no
+    /// workspace type defines its own method of that name.
+    pub(in crate::analysis) fn reads_converted_exit(&self) -> bool {
+        matches!(&self.path, ReturnPathGate::ErrVariant { converters, .. } if !converters.is_empty())
+    }
+
     /// #15274 (#17301 review 7491260436): whether an error-variant pin
     /// ([`ReturnPathGate::ErrVariant`]) may read the new owner alone. Its
     /// gate shows the changed arm is the new owner's only source of the

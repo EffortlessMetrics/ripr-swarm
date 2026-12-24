@@ -1373,6 +1373,7 @@ impl ClassifiedProbeEvidence {
                     context.owner_suffix_unchanged,
                 )
             })
+            .filter(|pin| context.workspace_complete || !pin.reads_converted_exit())
             .filter(|pin| {
                 // #17305: the new text of the owner's only changed line.
                 let sole_change = context
