@@ -4368,13 +4368,12 @@ fn worktree_commit_match_reads_through_autocrlf_conversion_warnings() -> std::io
 
     fs::write(dir.join("README"), "edited\n")?;
     // The fixture reaches the warning path: plain git reports it on stderr.
-    let warned = Command::new("git")
-        .args(["diff", "--quiet", &head, "--", "."])
-        .current_dir(&dir)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .output()?;
+    let warned = crate::git::run_git_output_with_deadline(
+        &dir,
+        &["diff", "--quiet", &head, "--", "."],
+        None,
+    )
+    .map_err(|err| std::io::Error::other(err.to_string()))?;
     assert!(
         String::from_utf8_lossy(&warned.stderr).contains("CRLF"),
         "fixture must make git warn about CRLF conversion"
