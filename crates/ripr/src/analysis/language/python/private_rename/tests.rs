@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
-//! #20251: which renames of a private Python name are proven.
+//! #20251: which renames of a private Python name are established.
 
 use super::super::super::private_rename::tests::line_by_line_diff;
 use super::super::bounded_read::{CappedReadError, CappedWorkspaceSources};
@@ -276,12 +276,12 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
             "_old = 1\ntry:\n    f()\nexcept E as _old:\n    pass\n",
         ),
     ];
-    let proven = cases
+    let quiet = cases
         .into_iter()
         .map(|(case, before)| (case, renamed(before, "_old", "_new", &[])))
         .filter(|(_, lines)| !lines.is_empty())
         .collect::<Vec<_>>();
-    assert_eq!(proven, Vec::new());
+    assert_eq!(quiet, Vec::new());
 }
 
 #[test]

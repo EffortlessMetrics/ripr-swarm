@@ -39,7 +39,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Added lines of `changed` that only apply a proven private rename.
+/// Added lines of `changed` that only apply an established private rename.
 pub(crate) fn private_rename_lines(
     changed: &ChangedFile,
     counterparts: &BTreeMap<usize, &ChangedLine>,

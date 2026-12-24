@@ -1,7 +1,7 @@
 //! #20251: the text half of the private-rename guard the Python and
 //! TypeScript adapters share. An adapter proves from its own syntax tree that
 //! `_old` was renamed to `_new` throughout one file; this module names the
-//! changed lines whose only difference is a proven rename.
+//! changed lines whose only difference is an established rename.
 
 use crate::analysis::diff::ChangedLine;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,14 +42,14 @@ pub(super) fn identifier_renames(old: &str, new: &str) -> Option<BTreeMap<String
 const MAX_RENAMED_DECLARATIONS: usize = 32;
 
 /// Added lines whose only difference from their paired old line is one or
-/// more renames that `proven(old name, new name, old line, new line)` accepts
+/// more renames that `establishes(old name, new name, old line, new line)` accepts
 /// at some paired line whose text `declares` the new name. A name with two
-/// proven declarations is ambiguous and proves nothing.
+/// established declarations is ambiguous and proves nothing.
 pub(super) fn rename_only_lines(
     added: &[ChangedLine],
     counterparts: &BTreeMap<usize, &ChangedLine>,
     declares: impl Fn(&str, &str) -> bool,
-    mut proven: impl FnMut(&str, &str, usize, usize) -> bool,
+    mut establishes: impl FnMut(&str, &str, usize, usize) -> bool,
 ) -> BTreeSet<usize> {
     let pairs = added
         .iter()
@@ -75,7 +75,7 @@ pub(super) fn rename_only_lines(
     }
     let mut established = BTreeMap::<&str, Option<&str>>::new();
     for (from, to, old_line, new_line) in declarations {
-        if proven(from, to, *old_line, new_line) {
+        if establishes(from, to, *old_line, new_line) {
             established
                 .entry(from)
                 .and_modify(|to| *to = None)

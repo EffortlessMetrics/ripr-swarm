@@ -74,7 +74,7 @@ const ATTRIBUTE_READERS: [&str; 4] = ["getattr", "setattr", "hasattr", "delattr"
 const PACKAGING_FILES: [&str; 2] = ["pyproject.toml", "setup.cfg"];
 const MAX_PACKAGING_BYTES: u64 = 1 << 20;
 
-/// Added lines of `changed` that only apply a proven private rename.
+/// Added lines of `changed` that only apply an established private rename.
 pub(super) fn private_rename_lines(
     root: &Path,
     changed: &ChangedFile,

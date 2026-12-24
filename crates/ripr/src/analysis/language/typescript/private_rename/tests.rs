@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
-//! #20251: which renames of an unexported TypeScript name are proven.
+//! #20251: which renames of an unexported TypeScript name are established.
 
 use super::super::super::private_rename::tests::line_by_line_diff;
 use super::*;
@@ -148,12 +148,12 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
         ),
         ("a broken file", "const OLD = 1;\nexport const x = OLD +;\n"),
     ];
-    let proven = cases
+    let quiet = cases
         .into_iter()
         .map(|(case, before)| (case, renamed("a.ts", before)))
         .filter(|(_, lines)| !lines.is_empty())
         .collect::<Vec<_>>();
-    assert_eq!(proven, Vec::new());
+    assert_eq!(quiet, Vec::new());
     for markup in [
         "<p>OLD {OLD}</p>",
         "<OLD />",
