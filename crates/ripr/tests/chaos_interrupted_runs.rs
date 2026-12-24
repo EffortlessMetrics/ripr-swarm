@@ -1544,7 +1544,13 @@ exit 66
                     .ok_or_else(|| format!("malformed /proc/{pid}/stat"))?;
                 Ok(state != "Z" && state != "X")
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            // ENOENT: reaped before open. ESRCH: reaped between open and read.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32) =>
+            {
+                Ok(false)
+            }
             Err(error) => Err(format!("observe exporter descendant {pid}: {error}")),
         }
     }
