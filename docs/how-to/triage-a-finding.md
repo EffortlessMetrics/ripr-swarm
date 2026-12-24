@@ -83,6 +83,7 @@ already supplies the discriminator.
 | ripr could not confirm that this assertion observes the changed behavior | `observation_unconfirmed` | This is an unknown, not a found miss: an assertion may already exist. Check by hand whether it observes the changed value before changing the test; if it does, treat it as an analyzer gap and file a follow-up. |
 | the preview adapter could not confirm that this assertion observes the changed behavior | `observation_unconfirmed` | The TypeScript and JavaScript form of the row above: the same unknown, not a found miss, with the reason named. Check by hand whether the assertion observes the changed behavior. |
 | no test input reaches `<boundary>` | `missing_input` | Add a case whose input is the boundary value named. |
+| no input this test passes was seen reaching (or entering, or selecting) `<value>` | `missing_input` | The TypeScript and JavaScript form of the row above, read from one test file's text. Check for an input ripr could not see, then add the case. |
 | no assertion pins `<value>` | `missing_exact_assertion` | Assert the exact value named, such as the error variant or field. |
 
 ## 3. Choose fix, follow-up, or suppression
@@ -152,11 +153,13 @@ suppressions.
 
 ## 6. Re-run the normal check
 
-Run the same check mode used by the workflow or local review, adding
-`--suppression-policy .ripr/suppressions.toml`. Confirm that the finding is
-still listed (under `Suppressed by policy`, and in JSON with
-`suppressed: true`) and that it has moved from the gap counts to the suppressed
-count. Revisit the exception before its `review_by` or
+Run the same check mode used by the workflow or local review. For a findings
+format (such as the default, `--format json`, `github` or `sarif`), add
+`--suppression-policy .ripr/suppressions.toml`; badge formats load that file
+themselves and refuse the flag. In the default output, confirm that the finding
+is still listed under `Suppressed by policy` and has moved from the gap counts
+to the suppressed count; in JSON it carries `suppressed: true`. In a badge
+format, confirm the suppressed count. Revisit the exception before its `review_by` or
 `expires` date; an expired entry no longer applies and is reported as a
 warning.
 

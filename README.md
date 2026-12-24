@@ -126,9 +126,9 @@ published-versus-development split and build times.
 
 ## What you get
 
-The repair and agent features here need the 0.11 development build: the 0.10.0
-release has no `ripr repair`, `agent repair`, `continue`, `status`, `mcp` or
-`init --agents`.
+Several repair and agent features here are not in the 0.10.0 release. The 0.11
+alpha packages add `agent repair` and `mcp`; `ripr repair`, `continue`,
+`status` and `init --agents` need the development build.
 
 | Task | Use ripr to | Start here |
 | --- | --- | --- |

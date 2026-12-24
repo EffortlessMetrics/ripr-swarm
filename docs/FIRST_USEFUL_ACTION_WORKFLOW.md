@@ -80,8 +80,10 @@ ripr first-action \
   --out-md target/ripr/reports/first-useful-action.md
 ```
 
-The block lists every input flag. Drop each flag whose file does not exist: a
-named file that cannot be read makes the status `missing_required_artifact`.
+The block lists the artifact flags. Drop each flag whose file does not exist,
+since a named file that cannot be read makes the status
+`missing_required_artifact`. Keep at least one: with none, the command exits
+`2`.
 
 Use the command fields in the generated report for follow-up work. Do not
 hand-roll a broader agent task when the report already names one seam, one
@@ -145,14 +147,17 @@ do that before assigning a focused-test task.
 
 ## Verify Movement
 
-The after-phase command of a repair attempt verifies movement itself. The
-report's manual verify command works only if you took the before snapshot before
-editing the test. Either way, the before and after static evidence are compared
+The after-phase command of a repair attempt verifies movement itself. A
+report's `ripr agent verify` command works only if you took the before snapshot
+before editing the test. Either way, the before and after static evidence are compared
 and the machine-readable result is written to:
 
 ```text
 target/ripr/workflow/agent-verify.json
 ```
+
+A report routed from a gap ledger can instead name a project test or fixture
+command; that command does not write this file.
 
 Read movement conservatively:
 

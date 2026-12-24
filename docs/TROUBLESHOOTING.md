@@ -175,9 +175,10 @@ In GitHub Actions, set `fetch-depth: 0` on actions/checkout instead.
 
 When the name is close to a branch or tag that exists (for example
 `--base mian`), the message leads with `No ref named ... exists here` and a
-did-you-mean. Otherwise it asks you to check the spelling and, with a remote,
-suggests fetching `origin/<name>`. Check the name against `git branch --all`
-before fetching. In a shallow clone, the widening follows only as the repair
+did-you-mean. Otherwise, with no remote, it asks you to check the spelling and
+add a remote if the ref lives elsewhere; with a remote, it suggests fetching,
+after which a branch is named `<remote>/<name>` (usually `origin/<name>`).
+Check the name against `git branch --all` before fetching. In a shallow clone, the widening follows only as the repair
 for a branch that does live on origin, printed as `git -C <root> ...` when `--root`
 selects another directory. The fetch creates the remote-tracking ref, not a
 local branch, so rerun with `--base origin/<name>` as the advice says.
