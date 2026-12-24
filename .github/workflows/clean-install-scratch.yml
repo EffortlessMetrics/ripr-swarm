@@ -485,7 +485,8 @@ jobs:
       - name: Too-old userspace must refuse (Amazon Linux 2, glibc 2.26)
         run: |
           set -uo pipefail
-          out=$(docker run --rm -v "$RUNNER_TEMP/ripr:/opt/ripr:ro" amazonlinux:2 bash -c 'ldd --version | head -n1; /opt/ripr --version' 2>&1); rc=$?
+          rc=0
+          out=$(docker run --rm -v "$RUNNER_TEMP/ripr:/opt/ripr:ro" amazonlinux:2 bash -c 'ldd --version | head -n1; /opt/ripr --version' 2>&1) || rc=$?
           echo "$out"; echo "old_glibc_exit=$rc"
           [ "$rc" != 0 ] && echo "$out" | grep -q 'GLIBC_2\.[0-9]*.* not found'
 
@@ -582,3 +583,45 @@ jobs:
         run: |
           & $env:RIPR_EXE --version; if ($LASTEXITCODE -ne 0) { throw "version exit $LASTEXITCODE" }
           & $env:RIPR_EXE check --no-such-flag 2>$null; "bad_flag_exit=$LASTEXITCODE"; if ($LASTEXITCODE -eq 0) { throw 'bad flag exited 0' }
+          exit 0
+      - name: Clean Windows userspace without the Visual C++ runtime (Server Core container)
+        shell: pwsh
+        run: |
+          $dir = Split-Path $env:RIPR_EXE
+          docker images --format '{{.Repository}}:{{.Tag}}' | Select-String -Pattern 'servercore|nanoserver'
+          $img = 'mcr.microsoft.com/windows/servercore:ltsc2025'
+          docker run --rm -v "${dir}:C:\payload:ro" $img cmd /c "dir C:\Windows\System32\vcruntime140*.dll & C:\payload\ripr.exe --version & echo clean_exit=%ERRORLEVEL%"
+          "docker_exit=$LASTEXITCODE"
+          exit 0
+
+  crt-static-probe:
+    # Does a statically linked C runtime remove the Visual C++ runtime imports,
+    # and does that binary start in the same clean container?
+    name: crt-static probe (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build ripr with +crt-static (workspace release profile)
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          rustup show active-toolchain
+          cargo build --locked --release -p ripr --target x86_64-pc-windows-msvc 2>&1 | Select-Object -Last 15
+          if ($LASTEXITCODE -ne 0) { throw "build exit $LASTEXITCODE" }
+      - name: Imports and clean-container run
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path target\x86_64-pc-windows-msvc\release\ripr.exe
+          "size $((Get-Item $exe).Length)"
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          & $dumpbin /nologo /dependents $exe | Select-String -Pattern '\.dll'
+          & $exe --version
+          $dir = Split-Path $exe
+          docker run --rm -v "${dir}:C:\payload:ro" mcr.microsoft.com/windows/servercore:ltsc2025 cmd /c "C:\payload\ripr.exe --version & echo clean_exit=%ERRORLEVEL%"
+          "docker_exit=$LASTEXITCODE"
+          exit 0
