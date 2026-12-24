@@ -1,0 +1,263 @@
+//! An owner whose tail is a struct, array or tuple literal, read one leaf at
+//! a time (#20262).
+//!
+//! `Row { total: a + b }` against `Row { total: a - b }` holds the same value
+//! at `f(11, 0)`, and `[Row { total: 0 }, Row { total: a + b }]` holds the
+//! same element 0 at every input. Each leaf expression of the literal becomes
+//! its own function, read by the ordinary [`OwnerFold`], and an assertion is
+//! compared only on the leaves its field and index projection selects.
+//!
+//! Like the other readings here this only withholds credit: a leaf the fold
+//! does not complete, a shape that differs between the versions, or a
+//! projection the literal does not spell keeps the assertion's reading.
+
+use super::owner_fold::{Folded, OwnerFold, apply_edits};
+use super::{FoldHelpers, bool_payload_operand_range, strip_parens};
+use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
+use ra_ap_syntax::{
+    AstNode,
+    ast::{self, HasName},
+};
+use std::collections::BTreeMap;
+
+/// One step from a value to a part of it: `.total`, `.0` or `[1]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Field(String),
+    Index(usize),
+}
+
+/// One leaf expression of the tail literal, on both versions.
+struct Leaf {
+    path: Vec<Step>,
+    current: OwnerFold,
+    baseline: OwnerFold,
+    /// Whether the two versions spell this leaf differently.
+    changed: bool,
+}
+
+/// The leaves of a literal tail shared by both owner versions.
+pub(super) struct CompositeTail {
+    leaves: Vec<Leaf>,
+}
+
+impl CompositeTail {
+    /// `None` unless both versions' tails are literals of one shape that
+    /// holds at least one struct or array, over parameters of one declared
+    /// integer width: that width bounds the leaf arithmetic, whose own type
+    /// (a field's) the function text does not name.
+    pub(super) fn read(current: &str, baseline: &str, helpers: &FoldHelpers) -> Option<Self> {
+        let current_leaves = leaf_functions(current)?;
+        let baseline_leaves = leaf_functions(baseline)?;
+        if current_leaves.len() != baseline_leaves.len() {
+            return None;
+        }
+        let leaves = current_leaves
+            .into_iter()
+            .zip(baseline_leaves)
+            .map(|(current, baseline)| {
+                if current.path != baseline.path {
+                    return None;
+                }
+                let read = |text: &str| {
+                    let range = bool_payload_operand_range(text)?;
+                    Some(
+                        OwnerFold::read(text)?
+                            .with_operand_range(Some(range))
+                            .with_helpers(helpers.clone()),
+                    )
+                };
+                Some(Leaf {
+                    changed: current.expression != baseline.expression,
+                    current: read(&current.function)?,
+                    baseline: read(&baseline.function)?,
+                    path: current.path,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { leaves })
+    }
+
+    /// Whether some leaf's two versions differ somewhere, by `differ`.
+    pub(super) fn versions_differ(&self, differ: impl Fn(&OwnerFold, &OwnerFold) -> bool) -> bool {
+        self.leaves
+            .iter()
+            .any(|leaf| differ(&leaf.current, &leaf.baseline))
+    }
+
+    /// Whether the part `projection` selects holds one value on both versions
+    /// at `arguments`: `Some(false)` when every selected leaf agrees and no
+    /// leaf differs at all, `Some(true)` when they agree while a leaf outside
+    /// the selection differs, `None` otherwise. Every leaf the change can
+    /// reach must also complete on both versions, so that one version
+    /// panicking outside the selection is not read as agreement: the leaves
+    /// spelled differently, or all of them when the change sits ahead of the
+    /// literal.
+    pub(super) fn agrees_at(
+        &self,
+        projection: &[Step],
+        receiver: Option<&BTreeMap<String, i128>>,
+        arguments: &[String],
+    ) -> Option<bool> {
+        let spelled_changed = self.leaves.iter().any(|leaf| leaf.changed);
+        let mut selected = false;
+        let mut differs_elsewhere = false;
+        for leaf in &self.leaves {
+            let under = leaf.path.starts_with(projection);
+            selected |= under;
+            if !under && spelled_changed && !leaf.changed {
+                continue;
+            }
+            let value = |fold: &OwnerFold| {
+                let values = fold.call_values(arguments)?;
+                match fold.at(receiver, &values)? {
+                    Folded::Scalar(value) => Some(value),
+                    Folded::Tuple(_) => None,
+                }
+            };
+            let differs = value(&leaf.current)? != value(&leaf.baseline)?;
+            if under && differs {
+                return None;
+            }
+            differs_elsewhere |= differs;
+        }
+        selected.then_some(differs_elsewhere)
+    }
+}
+
+struct LeafFunction {
+    path: Vec<Step>,
+    expression: String,
+    /// The owner with its tail replaced by this leaf. The return type reads
+    /// `bool`, which names no width, so the parameters' width guards it.
+    function: String,
+}
+
+fn leaf_functions(text: &str) -> Option<Vec<LeafFunction>> {
+    let parse = parse_clean_source_file(text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let tail = function.body()?.tail_expr()?;
+    let return_type = function.ret_type()?.ty()?.syntax().text_range();
+    let mut leaves = Vec::new();
+    let mut aggregate = false;
+    collect_leaves(tail.clone(), &mut Vec::new(), &mut leaves, &mut aggregate)?;
+    if !aggregate {
+        return None;
+    }
+    leaves
+        .into_iter()
+        .map(|(path, expression)| {
+            let function = apply_edits(
+                text,
+                vec![
+                    (return_type, "bool".to_string()),
+                    (tail.syntax().text_range(), expression.clone()),
+                ],
+            )?;
+            Some(LeafFunction {
+                path,
+                expression,
+                function,
+            })
+        })
+        .collect()
+}
+
+/// The leaf expressions of `expression` with their paths; `aggregate` is set
+/// once a struct or array literal is met. A functional update (`..rest`)
+/// or a repeat array (`[x; n]`) is not read.
+fn collect_leaves(
+    expression: ast::Expr,
+    path: &mut Vec<Step>,
+    leaves: &mut Vec<(Vec<Step>, String)>,
+    aggregate: &mut bool,
+) -> Option<()> {
+    let parts: Vec<(Step, ast::Expr)> = match expression {
+        ast::Expr::RecordExpr(record) => {
+            *aggregate = true;
+            let list = record.record_expr_field_list()?;
+            if list.spread().is_some() || list.dotdot_token().is_some() {
+                return None;
+            }
+            list.fields()
+                .map(|field| {
+                    let name = field.field_name()?.text().to_string();
+                    Some((Step::Field(name), field.expr()?))
+                })
+                .collect::<Option<_>>()?
+        }
+        ast::Expr::ArrayExpr(array) => {
+            *aggregate = true;
+            if array.semicolon_token().is_some() {
+                return None;
+            }
+            array
+                .exprs()
+                .enumerate()
+                .map(|(index, element)| (Step::Index(index), element))
+                .collect()
+        }
+        ast::Expr::TupleExpr(tuple) => tuple
+            .fields()
+            .enumerate()
+            .map(|(index, element)| (Step::Field(index.to_string()), element))
+            .collect(),
+        leaf => {
+            leaves.push((path.clone(), leaf.syntax().text().to_string()));
+            return Some(());
+        }
+    };
+    for (step, part) in parts {
+        path.push(step);
+        collect_leaves(part, path, leaves, aggregate)?;
+        path.pop();
+    }
+    Some(())
+}
+
+/// `operand` split into what it reads a part of and the path to that part:
+/// `f(1, 2)[1].total` is `f(1, 2)` and `[1]`, `.total`; `&v.total` is `v` and
+/// `.total`. An operand with no projection is itself. `None` for an index
+/// that is not an integer literal.
+pub(super) fn split_projection(operand: &str) -> Option<(String, Vec<Step>)> {
+    let unprojected = || Some((operand.to_string(), Vec::new()));
+    let wrapped = format!("const RIPR: () = {};", operand.trim());
+    let Some(mut expression) = parse_clean_source_file_memoized(&wrapped).and_then(|parse| {
+        parse
+            .tree()
+            .syntax()
+            .children()
+            .find_map(ast::Const::cast)
+            .filter(|item| item.name().is_some())?
+            .body()
+    }) else {
+        return unprojected();
+    };
+    let mut path = Vec::new();
+    loop {
+        expression = strip_parens(expression)?;
+        expression = match expression {
+            ast::Expr::RefExpr(reference) => reference.expr()?,
+            ast::Expr::FieldExpr(field) => {
+                path.push(Step::Field(field.name_ref()?.syntax().text().to_string()));
+                field.expr()?
+            }
+            ast::Expr::IndexExpr(index) => {
+                let position = index.index()?.syntax().text().to_string();
+                path.push(Step::Index(position.parse().ok()?));
+                index.base()?
+            }
+            base => {
+                if path.is_empty() {
+                    return unprojected();
+                }
+                path.reverse();
+                return Some((base.syntax().text().to_string(), path));
+            }
+        };
+    }
+}
