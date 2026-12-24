@@ -1,0 +1,25 @@
+# An exact pin of a call whose literal arguments take an earlier return
+# confirms nothing about a later changed return line (#20277).
+[[extend]]
+id = "RIPR-SPEC-0164"
+tests = [
+  "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_str_guard_the_call_takes_withholds_credit_from_the_added_tail",
+  "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_crate_qualified_or_let_bound_call_is_read_the_same_way",
+  "crates/ripr/tests/rust_tail_after_earlier_exit.rs::an_integer_guard_the_call_takes_withholds_credit_from_the_changed_tail",
+  "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_call_that_reaches_the_changed_tail_keeps_its_credit",
+  "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_guard_the_arguments_do_not_decide_keeps_the_reading",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation/earlier_exit.rs",
+  "crates/ripr/src/analysis/test_stub/expected_value.rs",
+]
+fixtures = [
+  "fixtures/rust_tail_after_earlier_exit",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_tail_after_earlier_exit",
+  "fixtures/evidence-promotion-honesty-corpus/cases/20277-rust-tail-after-earlier-exit.json",
+]

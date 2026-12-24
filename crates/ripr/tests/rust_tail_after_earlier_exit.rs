@@ -1,0 +1,214 @@
+//! #20277: an exact pin of a call whose literal arguments take an earlier
+//! return confirms nothing about a later changed return line.
+//!
+//! `parse("-1")` returns at `if s.starts_with('-') { return Err(..); }`, so
+//! the added tail lines `.ok()` and `.ok_or(E::Other)` never run for it, and
+//! `assert_eq!(parse("-1"), Err(E::Invalid(0)))` passes on both versions.
+//! Those tail findings must not read `exposed`. A call that reaches the tail,
+//! and a guard the arguments do not decide, keep today's reading.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+    }
+}
+
+fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
+    let path = root.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {file}: {error}"))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("write {file}: {error}"))
+}
+
+/// A crate with `old` as the base `src/lib.rs`, `new` as the head, and
+/// `test` as `tests/t.rs`.
+fn materialize(old: &str, new: &str, test: &str) -> Result<(TempDirGuard, PathBuf), String> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-tail-after-earlier-exit-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let guard = TempDirGuard(root.clone());
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(&root, "src/lib.rs", old)?;
+    write(&root, "tests/t.rs", test)?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(&root, "src/lib.rs", new)?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
+    Ok((guard, root))
+}
+
+/// `(line, family, class)` for every `return_value` and `error_path`
+/// finding on a line from `lines`.
+fn findings(
+    old: &str,
+    new: &str,
+    test: &str,
+    lines: &[u64],
+) -> Result<Vec<(u64, String, String)>, String> {
+    let (_guard, root) = materialize(old, new, test)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&root)
+        .args(["check", "--quiet", "--base", "HEAD~1", "--format", "json"])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "check failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| format!("JSON: {error}"))?;
+    let all = json["findings"]
+        .as_array()
+        .ok_or_else(|| format!("no findings: {json}"))?;
+    let selected: Vec<(u64, String, String)> = all
+        .iter()
+        .filter_map(|finding| {
+            let line = finding["probe"]["line"].as_u64()?;
+            let family = finding["probe"]["family"].as_str()?;
+            (lines.contains(&line) && matches!(family, "return_value" | "error_path")).then(|| {
+                (
+                    line,
+                    family.to_string(),
+                    finding["classification"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+        })
+        .collect();
+    if selected.is_empty() {
+        return Err(format!("no return finding on lines {lines:?}: {json}"));
+    }
+    Ok(selected)
+}
+
+const ENUM: &str =
+    "#[derive(Debug, PartialEq)]\npub enum E {\n    Invalid(usize),\n    Other,\n}\n\n";
+
+fn parse_old() -> String {
+    format!(
+        "{ENUM}pub fn parse(s: &str) -> Result<u32, E> {{\n    s.parse().ok()\n        .ok_or(E::Invalid(0))\n}}\n"
+    )
+}
+
+/// The issue's edit: a new `starts_with` guard, and two added tail lines
+/// (lines 13 and 14) that turn every tail error into `E::Other`.
+fn parse_new() -> String {
+    format!(
+        "{ENUM}pub fn parse(s: &str) -> Result<u32, E> {{\n    if s.starts_with('-') {{\n        return Err(E::Invalid(0));\n    }}\n    s.parse().ok()\n        .ok_or(E::Invalid(0))\n        .ok()\n        .ok_or(E::Other)\n}}\n"
+    )
+}
+
+const TAIL_LINES: &[u64] = &[13, 14];
+
+fn assert_withheld(found: &[(u64, String, String)], what: &str) -> Result<(), String> {
+    if found.iter().any(|(_, _, class)| class == "exposed") {
+        return Err(format!(
+            "{what}: a pin of a call that returns before the line must not credit it: {found:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_str_guard_the_call_takes_withholds_credit_from_the_added_tail() -> Result<(), String> {
+    let found = findings(
+        &parse_old(),
+        &parse_new(),
+        "use app::*;\n\n#[test]\nfn negative_is_invalid() {\n    assert_eq!(parse(\"-1\"), Err(E::Invalid(0)));\n}\n",
+        TAIL_LINES,
+    )?;
+    assert_withheld(&found, "parse(\"-1\")")?;
+    if !found.iter().all(|(_, _, class)| class == "weakly_exposed") {
+        return Err(format!("the tail lines read weakly_exposed: {found:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crate_qualified_or_let_bound_call_is_read_the_same_way() -> Result<(), String> {
+    for test in [
+        "#[test]\nfn negative_is_invalid() {\n    assert_eq!(app::parse(\"-1\"), Err(app::E::Invalid(0)));\n}\n",
+        "use app::*;\n\n#[test]\nfn negative_is_invalid() {\n    let got = parse(\"-1\");\n    assert_eq!(got, Err(E::Invalid(0)));\n}\n",
+    ] {
+        let found = findings(&parse_old(), &parse_new(), test, TAIL_LINES)?;
+        assert_withheld(&found, test)?;
+    }
+    Ok(())
+}
+
+const GUARD_OLD: &str = "#[derive(Debug, PartialEq)]\npub enum E {\n    Invalid(usize),\n    Other,\n}\n\npub fn check(n: i32) -> Result<u32, E> {\n    if n < 0 {\n        return Err(E::Invalid(0));\n    }\n    Err(E::Other)\n}\n";
+const GUARD_NEW: &str = "#[derive(Debug, PartialEq)]\npub enum E {\n    Invalid(usize),\n    Other,\n}\n\npub fn check(n: i32) -> Result<u32, E> {\n    if n < 0 {\n        return Err(E::Invalid(0));\n    }\n    Err(E::Invalid(1))\n}\n";
+
+#[test]
+fn an_integer_guard_the_call_takes_withholds_credit_from_the_changed_tail() -> Result<(), String> {
+    let found = findings(
+        GUARD_OLD,
+        GUARD_NEW,
+        "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(check(-1), Err(E::Invalid(0)));\n}\n",
+        &[11],
+    )?;
+    assert_withheld(&found, "check(-1)")
+}
+
+#[test]
+fn a_call_that_reaches_the_changed_tail_keeps_its_credit() -> Result<(), String> {
+    for test in [
+        "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(check(5), Err(E::Invalid(1)));\n}\n",
+        "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(check(0), Err(E::Invalid(1)));\n}\n",
+        "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(check(-1), Err(E::Invalid(0)));\n    assert_eq!(check(5), Err(E::Invalid(1)));\n}\n",
+    ] {
+        let found = findings(GUARD_OLD, GUARD_NEW, test, &[11])?;
+        if !found.iter().any(|(_, _, class)| class == "exposed") {
+            return Err(format!(
+                "{test}: a call that reaches the tail must keep credit: {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_guard_the_arguments_do_not_decide_keeps_the_reading() -> Result<(), String> {
+    let old = GUARD_OLD.replace("n < 0", "n < limit()");
+    let new = GUARD_NEW.replace("n < 0", "n < limit()");
+    let helper = "\nfn limit() -> i32 {\n    0\n}\n";
+    let found = findings(
+        &format!("{old}{helper}"),
+        &format!("{new}{helper}"),
+        "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(check(5), Err(E::Invalid(1)));\n}\n",
+        &[11],
+    )?;
+    if !found.iter().any(|(_, _, class)| class == "exposed") {
+        return Err(format!("an undecided guard keeps credit: {found:?}"));
+    }
+    Ok(())
+}
