@@ -1435,7 +1435,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "non_mutating_check",
             "target/ripr/reports/ci-policy.{json,md}",
             false,
-            true,
+            false,
             "Runs the existing repository policy and complete change-set/whitespace checks with nine-scan collect-all, without formatting or local selected Clippy. CI retains its explicit cargo fmt --check and full workspace/all-target Clippy obligations. Does not produce a local precommit receipt.",
         ),
         command_entry(
@@ -1443,7 +1443,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "non_mutating_check",
             "target/ripr/reports/{ci-policy,file-policy}-native-gate.{json,md}",
             false,
-            false,
+            true,
             "Hosted Linux qualification only. Run the policy gate with the packed RIPR inventory explicitly pending. Only the protected result can join both sides.",
         ),
         command_entry(
@@ -1451,7 +1451,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "non_mutating_check",
             "target/ripr/reports/file-policy-native-ripr.json",
             false,
-            false,
+            true,
             "Hosted Linux qualification only. List package-native RIPR selectors from the current verified packed producer without recompilation.",
         ),
         command_entry(
