@@ -1,19 +1,183 @@
 {
   "schema": "ripr-mutation-spot-check-corpus-v1",
-  "note": "Pinned checkouts for .github/workflows/mutation-spot-check.yml. The first five are the recorded 2026-11-04 receipt; the rest widen the sample (small pure-logic crates, a proc-macro crate, a macro-heavy crate; adler, either, heck and pathdiff were added 2026-12-09 as crates no fix had been tuned on). Add mutants_args only to narrow a slow crate; the receipt records them.",
+  "note": "Scratch corpus for the 2026-12-24 Rust test-library accuracy sweep (rstest, proptest, quickcheck, insta, mockall, assert_cmd, trybuild, doctests, assertion-macro crates). Not for merge.",
   "repos": [
-    { "name": "rust-hex", "url": "https://github.com/KokaKiwi/rust-hex", "rev": "e25a8701f7f6b5ec4acedffcb4a45cfb69cc34eb" },
-    { "name": "semver", "url": "https://github.com/dtolnay/semver", "rev": "280ebcb6edac3aa4cdc545dbff8a26c5ac4861fe" },
-    { "name": "strsim-rs", "url": "https://github.com/rapidfuzz/strsim-rs", "rev": "dacc84c0dc61eff0ee0ff66962bcf2e17018ad26" },
-    { "name": "bytesize", "url": "https://github.com/bytesize-rs/bytesize", "rev": "66a3715e33369e99cb428bcd5aee32291f8e0a94" },
-    { "name": "humantime", "url": "https://github.com/tailhook/humantime", "rev": "76c8929b4cc286f675322475a8e1841f35bafc57" },
-    { "name": "fastrand", "url": "https://github.com/smol-rs/fastrand", "rev": "7a1cc2c69ebde6cb3442809213db3fe19a2cb0ba" },
-    { "name": "humansize", "url": "https://github.com/LeopoldArkham/humansize", "rev": "be4ac44adcb8610dbcf7fc9e609c0f17b1bd32dd" },
-    { "name": "indoc", "url": "https://github.com/dtolnay/indoc", "rev": "79ab4aa68838fd831e577e1e192161c718325e60" },
-    { "name": "itoa", "url": "https://github.com/dtolnay/itoa", "rev": "1577ed901354d0d7448ac162328f9dbf5183124c" },
-    { "name": "adler", "url": "https://github.com/jonas-schievink/adler", "rev": "a94f525f62698d699d1fb3cc9112db8c35662b16" },
-    { "name": "either", "url": "https://github.com/rayon-rs/either", "rev": "1e4326df5972eb4a0ced66cb3b67fa0c5aca8493" },
-    { "name": "heck", "url": "https://github.com/withoutboats/heck", "rev": "252c1906cefefb8d13ecad7fce7b8f27ce6437e0" },
-    { "name": "pathdiff", "url": "https://github.com/Manishearth/pathdiff", "rev": "bf1ea6a5e528f6f244b93f533bf02229fd9ec45e" }
+    {
+      "name": "convert-case",
+      "url": "https://github.com/rutrum/convert-case",
+      "rev": "637e1aec1717e3a4af07dff1c1dec7a4eb971b2a"
+    },
+    {
+      "name": "croner",
+      "url": "https://github.com/hexagon/croner-rust",
+      "rev": "3716513b143aac7a4cdf095611d67ccf21a51a71",
+      "mutants_args": [
+        "--shard=0/3"
+      ]
+    },
+    {
+      "name": "parse_datetime",
+      "url": "https://github.com/uutils/parse_datetime",
+      "rev": "b6f8feb87c296f7b18a03af85fae7c0d70519dbd",
+      "mutants_args": [
+        "--shard=0/2"
+      ]
+    },
+    {
+      "name": "comfy-table",
+      "url": "https://github.com/nukesor/comfy-table",
+      "rev": "e8e1b899d286bd2bb3781352ec7b0e8937683a60",
+      "mutants_args": [
+        "--shard=0/2"
+      ]
+    },
+    {
+      "name": "line-clipping",
+      "url": "https://github.com/ratatui/line-clipping",
+      "rev": "1ff1f01f9a4f4c88d63b7a4bc62ef66ff3e474d4"
+    },
+    {
+      "name": "textdistance",
+      "url": "https://github.com/life4/textdistance.rs",
+      "rev": "a3e5d583d93d749622269088dd59e3463ddc70a5"
+    },
+    {
+      "name": "atoi",
+      "url": "https://github.com/pacman82/atoi-rs",
+      "rev": "12e7055d71c9cf4cd9756bc487a678625a43fa27"
+    },
+    {
+      "name": "unescaper",
+      "url": "https://github.com/hack-ink/unescaper",
+      "rev": "778df2b37528f04ac6ea81b17be4cdab1f0631bf"
+    },
+    {
+      "name": "btoi",
+      "url": "https://github.com/niklasf/rust-btoi",
+      "rev": "b8cb1769b8cd9c4c4c90836384fa730a50365ec3"
+    },
+    {
+      "name": "leb128",
+      "url": "https://github.com/gimli-rs/leb128",
+      "rev": "0ead770972afb083bb6d7cfbddda99f5bd6f76d0"
+    },
+    {
+      "name": "http-range-header",
+      "url": "https://github.com/MarcusGrass/http-range-header",
+      "rev": "a876a6faf6688941f5e7162bdb0256101baa9aa8"
+    },
+    {
+      "name": "snailquote",
+      "url": "https://github.com/euank/snailquote",
+      "rev": "e3e0ce09f275011d8734b87906472aa1a46df6c2"
+    },
+    {
+      "name": "similar",
+      "url": "https://github.com/mitsuhiko/similar",
+      "rev": "f30cd3daddc2cc6a61e3c294c9ab5be3221da2ce",
+      "mutants_args": [
+        "--shard=0/4"
+      ]
+    },
+    {
+      "name": "colored",
+      "url": "https://github.com/mackwic/colored",
+      "rev": "5204a26619e10fda0adc77f07588811d6102a40d"
+    },
+    {
+      "name": "ansi-to-html",
+      "url": "https://github.com/Aloso/to-html",
+      "rev": "1367559c4fc6be02da5a9dccf3307c9ce80006d6",
+      "mutants_args": [
+        "--package=ansi-to-html"
+      ]
+    },
+    {
+      "name": "rpick",
+      "url": "https://github.com/bowlofeggs/rpick",
+      "rev": "dd7cceb7bc42107f15b6ec248bf726888d22b7b4"
+    },
+    {
+      "name": "nearly",
+      "url": "https://github.com/se-mo/nearly",
+      "rev": "4aaf68c6b822c5a58a8b5cf94ce42e2f81e9eea5",
+      "mutants_args": [
+        "--package=nearly",
+        "--shard=0/3"
+      ]
+    },
+    {
+      "name": "hexyl",
+      "url": "https://github.com/sharkdp/hexyl",
+      "rev": "6ecc29b9c8c84d08a7e860f7f69c22b113b480ea"
+    },
+    {
+      "name": "pastel",
+      "url": "https://github.com/sharkdp/pastel",
+      "rev": "01d4252aa794f1331834948f133e75c64532be46",
+      "mutants_args": [
+        "--shard=0/2"
+      ]
+    },
+    {
+      "name": "bitflags",
+      "url": "https://github.com/bitflags/bitflags",
+      "rev": "8384f6f6e1fd1ab3f448ccf17d400a9e1d6a5280",
+      "mutants_args": [
+        "--shard=0/2"
+      ]
+    },
+    {
+      "name": "float_eq",
+      "url": "https://github.com/jtempest/float_eq-rs",
+      "rev": "3fa380ef8e2e86f10e66f17076c6269922a3359d",
+      "mutants_args": [
+        "--package=float_eq",
+        "--shard=0/3"
+      ]
+    },
+    {
+      "name": "email_address",
+      "url": "https://github.com/johnstonskj/rust-email_address",
+      "rev": "60732d4123de8e76d0c68bfd0d2618f02b603a2e"
+    },
+    {
+      "name": "lab",
+      "url": "https://github.com/TooManyBees/lab",
+      "rev": "8a73a7cbdd44340f18422c50912676811675a360"
+    },
+    {
+      "name": "sunrise",
+      "url": "https://github.com/nathan-osman/rust-sunrise",
+      "rev": "2e7d1fd5d77ca753bd18ca914594ac391ccbe953"
+    },
+    {
+      "name": "iban",
+      "url": "https://github.com/JohnPeel/iban",
+      "rev": "f137a99504e7774c33b3c9b5cac059e6751c0da4"
+    },
+    {
+      "name": "shell-quote",
+      "url": "https://github.com/allenap/shell-quote",
+      "rev": "177d9ec5f8b214f1be7c9df0d1e8c282591b1d82"
+    },
+    {
+      "name": "unicode-display-width",
+      "url": "https://github.com/jameslanska/unicode-display-width",
+      "rev": "1f853b13d0d2e98cae79f4efc320dd52b907a056"
+    },
+    {
+      "name": "spath",
+      "url": "https://github.com/cratesland/spath",
+      "rev": "d63ec7ee753d082444c278a66c4e0d3c3c92339b",
+      "mutants_args": [
+        "--package=spath"
+      ]
+    },
+    {
+      "name": "sketches-ddsketch",
+      "url": "https://github.com/mheffner/rust-sketches-ddsketch",
+      "rev": "5456e9c38df787e0060b161a89b5479711eba529"
+    }
   ]
 }
