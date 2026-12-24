@@ -10,7 +10,7 @@
 //!
 //! The memo is thread-local: a caller opts in on its own thread with
 //! [`enter`]. The analysis thread enters one, and each parallel classification
-//! worker enters its own (rayon `map_init` in the Rust language analysis), so
+//! worker holds its own for the whole pass (the Rust language analysis), so
 //! workers memoize independently and never share entries. A thread without a
 //! scope (tests, other analyses) computes every product directly, exactly as
 //! before. Nothing outlives the outermost scope, so no product can be served
