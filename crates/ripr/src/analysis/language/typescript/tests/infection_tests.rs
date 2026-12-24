@@ -222,6 +222,12 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
         ),
         ("noop", "  return n;", "  return n + 0;", "arithmetic_noop"),
         (
+            "respell",
+            "  return n === 5;",
+            "  return n === 5.0;",
+            "literal_respell",
+        ),
+        (
             "floor-factor",
             "  return Math.floor(n * 0.9);",
             "  return Math.floor(n * 0.8);",
@@ -616,6 +622,172 @@ fn switch_return_with_a_competing_test_stays_unknown() -> Result<(), String> {
     Ok(())
 }
 
+fn guard_decided_change(
+    label: &str,
+    guard: &str,
+    old: &str,
+    new: &str,
+    test: &str,
+) -> Result<Finding, String> {
+    let source =
+        format!("export function label(hash?: string): string {{\n{guard}  return {new};\n}}\n");
+    finding_for(
+        label,
+        &source,
+        5,
+        &format!("  return {old};"),
+        &format!("  return {new};"),
+        test,
+    )
+}
+
+#[test]
+fn a_condition_an_earlier_guard_decides_reads_not_exposed() -> Result<(), String> {
+    // #18937 (ufo `withFragment`): past `!hash || hash === "#"` the
+    // `hash === ""` arm can never run, so an exact oracle on the live arm
+    // does not discriminate an edit to the condition or its dead arm.
+    let test = "import { label } from \"../src/price\";\ntest(\"label\", () => {\n  expect(label(\"abc\")).toBe(\"#abc\");\n});\n";
+    let guard = "  if (!hash || hash === \"#\") {\n    return \"none\";\n  }\n";
+    for (label, old, new) in [
+        (
+            "guard-decided-dead-arm",
+            "hash === \"\" ? \"\" : \"#\" + hash",
+            "hash === \"\" ? \"Stryker was here!\" : \"#\" + hash",
+        ),
+        (
+            "guard-decided-condition-false",
+            "hash === \"\" ? \"\" : \"#\" + hash",
+            "false ? \"\" : \"#\" + hash",
+        ),
+    ] {
+        let finding = guard_decided_change(label, guard, old, new, test)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert_eq!(finding.class, ExposureClass::InfectionUnknown, "{label}");
+        assert!(
+            has_evidence(
+                &finding,
+                "typescript_infection: unknown (guard_decided_condition)"
+            ),
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.ripr.infect.summary.contains("guard"),
+            "{label}: {}",
+            finding.ripr.infect.summary
+        );
+    }
+    // Control: `if (!hash) return;` does not decide `hash === "#"`, so an
+    // exact test that passes "#" keeps the exposed reading.
+    let control_test = "import { label } from \"../src/price\";\ntest(\"label\", () => {\n  expect(label(\"#\")).toBe(\"tag\");\n});\n";
+    let control = guard_decided_change(
+        "guard-undecided-control",
+        "  if (!hash) {\n    return \"none\";\n  }\n",
+        "hash === \"#\" ? \"other\" : \"#\" + hash",
+        "hash === \"#\" ? \"tag\" : \"#\" + hash",
+        control_test,
+    )?;
+    assert_eq!(
+        control.class,
+        ExposureClass::Exposed,
+        "control: {:?}",
+        control.evidence
+    );
+    // Control: an edit to the live arm past the full guard stays exposed.
+    let live = guard_decided_change(
+        "guard-decided-live-arm",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash === \"\" ? \"\" : \"!\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        live.class,
+        ExposureClass::Exposed,
+        "live: {:?}",
+        live.evidence
+    );
+    // Regression (#20073 review): a flipped condition takes the other arm
+    // past the guard, so it must not read guard-decided infection_unknown.
+    let flipped = guard_decided_change(
+        "guard-flipped-condition",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash !== \"\" ? \"\" : \"#\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        flipped.class,
+        ExposureClass::WeaklyExposed,
+        "flipped: {:?}",
+        flipped.evidence
+    );
+    assert!(
+        !has_evidence(
+            &flipped,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "flipped: {:?}",
+        flipped.evidence
+    );
+    // Regression: a reachable literal replacement is not decided past the
+    // guard; it must not read guard-decided infection_unknown.
+    let reachable = guard_decided_change(
+        "guard-reachable-literal",
+        guard,
+        "hash === \"\" ? \"\" : \"#\" + hash",
+        "hash === \"Stryker was here!\" ? \"\" : \"#\" + hash",
+        test,
+    )?;
+    assert_eq!(
+        reachable.class,
+        ExposureClass::WeaklyExposed,
+        "reachable: {:?}",
+        reachable.evidence
+    );
+    assert!(
+        !has_evidence(
+            &reachable,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "reachable: {:?}",
+        reachable.evidence
+    );
+    // Regression (#20073 review): `flag == hash` is not bare `hash`, so a
+    // `!hash` guard decides nothing about it; the edit must stay revealed
+    // (exposed or weakly exposed), never guard-decided infection_unknown.
+    let comparison = guard_decided_change(
+        "guard-loose-comparison",
+        guard,
+        "flag == hash ? \"\" : \"#\" + hash",
+        "flag == hash ? \"\" : \"Stryker was here!\"",
+        test,
+    )?;
+    assert!(
+        matches!(
+            comparison.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ),
+        "comparison: {:?} {:?}",
+        comparison.class,
+        comparison.evidence
+    );
+    assert!(
+        !has_evidence(
+            &comparison,
+            "typescript_infection: unknown (guard_decided_condition)"
+        ),
+        "comparison: {:?}",
+        comparison.evidence
+    );
+    Ok(())
+}
+
 #[test]
 fn an_unmodeled_shape_in_an_untaken_arm_reads_the_stronger_no_fact() -> Result<(), String> {
     let untaken = literal_arm("infect-literal-untaken", "price(2)")?;
@@ -760,5 +932,73 @@ fn old_template_content_is_found_through_a_two_hunk_diff() -> Result<(), String>
         result?.findings.iter().any(|f| f.probe.location.line == 13),
         "line 13 must stay reported"
     );
+    Ok(())
+}
+
+#[test]
+fn an_inline_throw_message_requires_a_call_entering_the_same_guard() -> Result<(), String> {
+    let old = "  if (b === 0) throw new Error(\"zero\");";
+    let new = "  if (b === 0) throw new Error(\"nope\");";
+    let classify = |label, before: &str, after: &str, assertion: &str| {
+        let source = format!(
+            "export function price(a: number, b: number): number {{\n{after}\n  return a / b;\n}}\n"
+        );
+        let test = format!(
+            "import {{ price }} from '../src/price';\ntest('price', () => {{\n  {assertion}\n}});\n"
+        );
+        finding_for(label, &source, 2, before, after, &test)
+    };
+    let nonzero = "expect(price(0, 2)).toBe(0); expect(price(8, -2)).toBe(-4);";
+    let missed = classify("inline-throw-missed", old, new, nonzero)?;
+    assert_eq!(
+        missed.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        missed.missing
+    );
+    assert_eq!(missed.ripr.infect.state, StageState::No);
+    assert!(missed.ripr.infect.summary.contains("b === 0"));
+    assert!(missed.activation.missing_discriminators.is_empty());
+    assert!(
+        missed
+            .missing
+            .iter()
+            .any(|note| note.contains("changed throw"))
+    );
+    assert!(
+        !missed
+            .missing
+            .iter()
+            .any(|note| note.contains("line never runs"))
+    );
+
+    for (label, assertion) in [
+        ("entered", "expect(() => price(1, 0)).toThrow('nope');"),
+        (
+            "mixed",
+            "expect(price(8, 2)).toBe(4); expect(() => price(1, 0)).toThrow();",
+        ),
+        (
+            "unknown",
+            "const b = Number(0); expect(price(8, b)).toBe(4);",
+        ),
+        ("spread", "expect(price(...[8, 0])).toBe(4);"),
+    ] {
+        let finding = classify(label, old, new, assertion)?;
+        assert_ne!(finding.ripr.infect.state, StageState::No, "{label}");
+    }
+    for (label, before, after) in [
+        ("guard-only", old.replace("===", "!=="), old.to_string()),
+        ("both", old.replace("===", "!=="), new.to_string()),
+        (
+            "also-return",
+            format!("{old} return 0;"),
+            format!("{new} return 2;"),
+        ),
+        ("rebind", format!("  b = 0;{old}"), format!("  b = 0;{new}")),
+    ] {
+        let finding = classify(label, &before, &after, nonzero)?;
+        assert_ne!(finding.ripr.infect.state, StageState::No, "{label}");
+    }
     Ok(())
 }

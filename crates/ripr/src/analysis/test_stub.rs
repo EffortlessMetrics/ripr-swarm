@@ -130,10 +130,14 @@ pub(crate) struct RustTestStub {
     pub(crate) input_setup: Option<String>,
 }
 
+/// Next step after a proposed return-value assertion cannot distinguish the operators.
+pub(crate) const SAME_BOUNDARY_OUTPUT_GUIDANCE: &str = "Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.";
+
 /// Typed reason no stub was produced. Every refusal names what blocked it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TestStubRefusal {
     NotAGap,
+    SameBoundaryOutput,
     CrossLanguage,
     NotRustSource,
     ObserverRequired,
@@ -147,6 +151,7 @@ pub(crate) enum TestStubRefusal {
     OwnerGeneric,
     OwnerGenericImpl,
     ParameterUnsupported,
+    FormatterParameter,
     NoReturnValue,
     OpaqueReturn,
     OutOfLineTestModule,
@@ -159,6 +164,7 @@ impl TestStubRefusal {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::NotAGap => "not_a_gap",
+            Self::SameBoundaryOutput => "same_boundary_output",
             Self::CrossLanguage => "cross_language_target",
             Self::NotRustSource => "not_rust_source",
             Self::ObserverRequired => "observer_required",
@@ -172,6 +178,7 @@ impl TestStubRefusal {
             Self::OwnerGeneric => "owner_generic",
             Self::OwnerGenericImpl => "owner_generic_impl",
             Self::ParameterUnsupported => "parameter_unsupported",
+            Self::FormatterParameter => "formatter_parameter",
             Self::NoReturnValue => "no_return_value",
             Self::OpaqueReturn => "opaque_return",
             Self::OutOfLineTestModule => "out_of_line_test_module",
@@ -184,6 +191,9 @@ impl TestStubRefusal {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::NotAGap => "the seam is not a reported gap",
+            Self::SameBoundaryOutput => {
+                "the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them"
+            }
             Self::CrossLanguage => "the test target is in another language",
             Self::NotRustSource => "the owner is not a Rust source file",
             Self::ObserverRequired => {
@@ -210,6 +220,9 @@ impl TestStubRefusal {
             }
             Self::ParameterUnsupported => {
                 "a parameter or the return type uses `impl Trait`, an unnamed pattern, a module-relative path the test cannot reach, or an associated type the stub cannot name through this impl"
+            }
+            Self::FormatterParameter => {
+                "a parameter is a `&mut fmt::Formatter`, which a test cannot build, and the text the owner writes leaves only through it; call the owner from a small type's `Display::fmt` in the test and assert on the formatted string"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -602,6 +615,13 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
     let Some(parse) = parse_clean_source_file(scope.parse_unit) else {
         return false;
     };
+    let expected = normalize_test_fn_text(rendered);
+    // A previous ripr wrote the pre-change prompt for this same test.
+    // Match that complete rendering too so --write preserves an existing stub.
+    let previous = expected.contains(PREDICATE_CHANGE_HINT).then(|| {
+        // Every prompt in the stub: one per mutable output.
+        expected.replace(PREDICATE_CHANGE_HINT, " before the predicate change")
+    });
     parse
         .tree()
         .syntax()
@@ -616,10 +636,11 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
             let end = usize::from(range.end());
             // The whole fn item — attributes, signature, and body — sits inside
             // the uniqueness scope.
-            start >= scope.range.start
-                && end <= scope.range.end
-                && normalize_test_fn_text(&function.syntax().text().to_string())
-                    == normalize_test_fn_text(rendered)
+            if start < scope.range.start || end > scope.range.end {
+                return false;
+            }
+            let actual = normalize_test_fn_text(&function.syntax().text().to_string());
+            actual == expected || previous.as_ref() == Some(&actual)
         })
 }
 
@@ -1165,7 +1186,17 @@ fn stub_body(
         ));
     }
     let mut arguments = Vec::new();
+    // A free function or inherent method that takes a `&mut Formatter`
+    // has no value a test can write for it: `Formatter` has no public
+    // constructor, so `let mut f: Formatter = todo!()` could never be
+    // filled in (#18827). A trait's own `fmt` method is left to the
+    // format-trait rule above and its direct-call fallback.
+    let trait_fmt_method =
+        signature.name == "fmt" && matches!(signature.container, OwnerContainer::TraitImpl { .. });
     for (param, binding) in signature.params.iter().zip(bindings) {
+        if !trait_fmt_method && is_formatter_parameter(&param.ty) {
+            return Err(TestStubRefusal::FormatterParameter);
+        }
         let declared = impl_stand_in(&param.ty).unwrap_or_else(|| param.ty.clone());
         let ty = rebase_paths(
             &concrete_type(&declared, owner_self, owner_trait),
@@ -1321,6 +1352,13 @@ fn stub_body(
                     )
                 })
                 .flatten();
+            if seam.kind() == SeamKind::PredicateBoundary
+                && value_hint
+                    .as_ref()
+                    .is_some_and(expected_value::ExpectedHint::same_boundary_output)
+            {
+                return Err(TestStubRefusal::SameBoundaryOutput);
+            }
             let hint = if !derived_inputs.is_empty() {
                 format!(" for {}", inputs_text(&written_inputs))
             } else if value_hint.is_some()
@@ -2251,6 +2289,10 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
     }
 }
 
+/// The value contract a predicate-boundary prompt ends with.
+const PREDICATE_CHANGE_HINT: &str =
+    " after the predicate change (what the changed code returns now)";
+
 /// A predicate change alters which branch the written inputs reach, so the
 /// label names which side to pin: what the changed code returns now, the
 /// same rule as the repair card and the `ripr init --agents` block (#17726).
@@ -2258,7 +2300,7 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
 /// current value passes against the working tree the loop verifies.
 fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
-        format!("{hint} after the predicate change (what the changed code returns now)")
+        format!("{hint}{PREDICATE_CHANGE_HINT}")
     } else {
         hint
     }
@@ -2293,6 +2335,30 @@ fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
         }
         _ => format!(" for these inputs (`{}`)", one_line(seam.expression())),
     }
+}
+
+/// A `&mut Formatter` parameter, by any of the spellings the owner file can
+/// use for `std::fmt::Formatter`. A reference lifetime and the formatter's
+/// own lifetime argument are ignored, and so is a leading `::`. The match is
+/// by spelling: a file's own type named `Formatter` is refused too, which
+/// withholds a stub and never offers a wrong one.
+fn is_formatter_parameter(ty: &str) -> bool {
+    // The type is read as written: `&mut` may be followed by a newline and a
+    // path may space its `::` (`std :: fmt :: Formatter`), so collapse
+    // whitespace before the reference and drop it inside the path.
+    let ty = ty.split_whitespace().collect::<Vec<_>>().join(" ");
+    strip_mut_reference(&ty).is_some_and(|inner| {
+        let inner: String = inner.split_whitespace().collect();
+        let path = strip_generic_arguments(&inner);
+        matches!(
+            path.strip_prefix("::").unwrap_or(path),
+            "Formatter"
+                | "fmt::Formatter"
+                | "std::fmt::Formatter"
+                | "core::fmt::Formatter"
+                | "alloc::fmt::Formatter"
+        )
+    })
 }
 
 /// The format spec (`""` for `Display`, `":?"` for `Debug`, ...) when the
@@ -2606,14 +2672,17 @@ fn full_use_path(tree: &ast::UseTree) -> String {
     full.trim_start_matches("::").to_string()
 }
 
-fn name_suffix(kind: SeamKind) -> &'static str {
+/// The ending of a generated test name for a probe kind. The one table:
+/// `ripr agent stub` and the repair packet's `recommended_test.name` both
+/// read it, so the two cannot name the same gap differently (#19136).
+pub(crate) fn name_suffix(kind: SeamKind) -> &'static str {
     match kind {
-        SeamKind::PredicateBoundary => "boundary_discriminator",
+        SeamKind::PredicateBoundary => "boundary_test",
         SeamKind::ErrorVariant => "exact_error_variant",
-        SeamKind::ReturnValue => "return_value_discriminator",
-        SeamKind::FieldConstruction => "field_discriminator",
+        SeamKind::ReturnValue => "return_value_test",
+        SeamKind::FieldConstruction => "field_test",
         SeamKind::SideEffect => "side_effect_observer",
-        SeamKind::MatchArm => "match_arm_discriminator",
+        SeamKind::MatchArm => "match_arm_test",
         SeamKind::CallPresence => "call_presence_observer",
     }
 }
@@ -2701,9 +2770,10 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+pub(in crate::analysis) use expected_value::condition_value;
 mod format_alignment;
 mod length_inputs;
-mod match_inputs;
+pub(in crate::analysis) mod match_inputs;
 mod receiver;
 mod reused_inputs;
 

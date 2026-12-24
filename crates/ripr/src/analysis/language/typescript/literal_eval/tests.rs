@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn agree(old: &str, new: &str, params: &[&str], args: &[&str]) -> Option<bool> {
@@ -201,6 +202,203 @@ fn unsupported_inputs_stay_unknown() {
     assert_eq!(agree("n + 1", "n + 2", &params, &[]), None);
     // mixed-type coercion is not modelled
     assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), None);
+}
+
+/// #19680: `replaceAll` edited to `replace` agrees on an input with one
+/// match, and a doubled input (two matches) separates them; an input with
+/// two matches differs at once.
+#[test]
+fn replace_all_to_replace_agrees_on_one_match_and_separates_on_two() {
+    let old = "s.replaceAll(\"-\", \"_\")";
+    let new = "s.replace(\"-\", \"_\")";
+    assert_eq!(agree(old, new, &["s"], &["\"a-b\""]), Some(true));
+    assert_eq!(agree(old, new, &["s"], &["\"a-b-c\""]), Some(false));
+    // A `$` replacement pattern and a regex pattern are not evaluated.
+    assert_eq!(
+        agree(
+            "s.replaceAll(\"-\", \"$&\")",
+            "s.replace(\"-\", \"$&\")",
+            &["s"],
+            &["\"a-b\""]
+        ),
+        None
+    );
+    assert_eq!(
+        agree(
+            "s.replaceAll(/-/g, \"_\")",
+            "s.replace(/-/g, \"_\")",
+            &["s"],
+            &["\"a-b\""]
+        ),
+        None
+    );
+}
+
+/// #19680: changed `slice` bounds agree on an input shorter than both, and
+/// a long probe input separates them; an input past the smaller bound
+/// differs at once.
+#[test]
+fn changed_slice_bounds_agree_on_a_short_input_and_separate_on_a_long_one() {
+    let old = "s.slice(0, 10)";
+    let new = "s.slice(0, 8)";
+    assert_eq!(agree(old, new, &["s"], &["\"abc\""]), Some(true));
+    assert_eq!(agree(old, new, &["s"], &["\"abcdefghijkl\""]), Some(false));
+    assert_eq!(
+        agree("s.slice(-2)", "s.slice(-3)", &["s"], &["\"ab\""]),
+        Some(true)
+    );
+    assert_eq!(
+        agree("s.slice(-2)", "s.slice(-3)", &["s"], &["\"abcd\""]),
+        Some(false)
+    );
+    // A fractional bound is not evaluated.
+    assert_eq!(
+        agree("s.slice(0, 1.5)", "s.slice(0, 2.5)", &["s"], &["\"a\""]),
+        None
+    );
+}
+
+#[test]
+fn slice_follows_javascript_bounds() {
+    assert_eq!(
+        string_methods::slice("abcdef", 1.0, Some(3.0)),
+        Some("bc".to_string())
+    );
+    assert_eq!(
+        string_methods::slice("abcdef", -2.0, None),
+        Some("ef".to_string())
+    );
+    assert_eq!(
+        string_methods::slice("abcdef", 4.0, Some(2.0)),
+        Some(String::new())
+    );
+    assert_eq!(
+        string_methods::slice("abc", 0.0, Some(99.0)),
+        Some("abc".to_string())
+    );
+    assert_eq!(
+        string_methods::slice("abc", -99.0, Some(-1.0)),
+        Some("ab".to_string())
+    );
+    assert_eq!(string_methods::slice("abc", 0.5, None), None);
+    assert_eq!(string_methods::slice("abc", 0.0, Some(1e10)), None);
+    assert_eq!(string_methods::slice("caf\u{e9}", 0.0, Some(2.0)), None);
+}
+
+fn agree_over_arrays(old: &str, new: &str, params: &[&str], args: &[&str]) -> Option<bool> {
+    let params: Vec<String> = params.iter().map(|p| p.to_string()).collect();
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    return_expressions_agree_over_arrays(Path::new("owner.ts"), old, new, &params, &args)
+}
+
+#[test]
+fn a_dropped_sort_agrees_on_a_sorted_input_and_separates_on_an_unsorted_one() {
+    // #19680: `[...xs].sort((a, b) => a - b)` edited to `[...xs]`.
+    let old = "[...xs].sort((a, b) => a - b)";
+    let new = "[...xs]";
+    assert_eq!(
+        agree_over_arrays(old, new, &["xs"], &["[1, 2, 3]"]),
+        Some(true)
+    );
+    assert_eq!(
+        agree_over_arrays(old, new, &["xs"], &["[3, 1, 2]"]),
+        Some(false)
+    );
+    // A one-element input agrees, and the appended least element separates.
+    assert_eq!(agree_over_arrays(old, new, &["xs"], &["[5]"]), Some(true));
+    // The default order compares string forms: `[10, 9]` is already sorted.
+    let old = "[...xs].sort()";
+    assert_eq!(
+        agree_over_arrays(old, new, &["xs"], &["[10, 9]"]),
+        Some(true)
+    );
+    assert_eq!(
+        agree_over_arrays(old, new, &["xs"], &["[9, 10]"]),
+        Some(false)
+    );
+    assert_eq!(
+        agree_over_arrays("xs.toSorted()", "xs", &["xs"], &["['a', 'b']"]),
+        Some(true)
+    );
+    assert_eq!(
+        agree_over_arrays("xs.toSorted()", "xs", &["xs"], &["['b', 'a']"]),
+        Some(false)
+    );
+}
+
+#[test]
+fn a_flipped_comparator_separates_unless_every_element_ties() {
+    let old = "[...xs].sort((a, b) => a - b)";
+    let new = "[...xs].sort((a, b) => b - a)";
+    assert_eq!(
+        agree_over_arrays(old, new, &["xs"], &["[1, 2]"]),
+        Some(false)
+    );
+    assert_eq!(
+        agree_over_arrays(old, new, &["xs"], &["[4, 4]"]),
+        Some(true)
+    );
+}
+
+#[test]
+fn unsupported_array_shapes_keep_the_verdict() {
+    let new = "[...xs]";
+    // An inconsistent comparator, a comparator that is not a concise arrow,
+    // a fractional element in the default order, a hole, a nested array,
+    // another method and an optional call are all unread.
+    for old in [
+        "[...xs].sort(() => 1)",
+        "[...xs].sort((a, b) => a)",
+        "[...xs].sort(cmp)",
+        "[...xs].sort((a, a2) => { return a - a2 })",
+        "[...xs].reverse()",
+        "xs?.toSorted()",
+    ] {
+        assert_eq!(
+            agree_over_arrays(old, new, &["xs"], &["[1, 2]"]),
+            None,
+            "{old}"
+        );
+    }
+    assert_eq!(
+        agree_over_arrays("[...xs].sort()", new, &["xs"], &["[1.5, 2]"]),
+        None
+    );
+    assert_eq!(
+        agree_over_arrays("[...xs].sort()", new, &["xs"], &["[1, , 2]"]),
+        None
+    );
+    assert_eq!(
+        agree_over_arrays("[...xs].sort()", new, &["xs"], &["[[1], [2]]"]),
+        None
+    );
+    // Arrays compare by identity, which is not read.
+    assert_eq!(
+        agree_over_arrays("xs === xs", "true", &["xs"], &["[1]"]),
+        None
+    );
+}
+
+#[test]
+fn the_readers_that_keep_credit_refuse_arrays() {
+    // #19680: only rule 18's withdrawal reads arrays.
+    assert_eq!(
+        agree("[...xs].sort()", "[...xs]", &["xs"], &["[2, 1]"]),
+        None
+    );
+    let params = vec!["xs".to_string()];
+    let args = vec!["[2, 1]".to_string()];
+    assert_eq!(
+        expected_literal_splits_versions(
+            Path::new("owner.ts"),
+            "[...xs].sort()",
+            "[...xs]",
+            &params,
+            &args,
+            "[1, 2]",
+        ),
+        None
+    );
 }
 
 #[test]

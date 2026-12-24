@@ -284,13 +284,21 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
             && repair_command.ends_with(" --phase before"),
         "{repair_command}"
     );
+    // The step summary shows the public `ripr repair` spelling `ripr check`
+    // prints; the JSON artifacts keep the advanced form (#17620).
+    let repair_display = repair_command
+        .strip_prefix("ripr agent repair --root . --seam-id ")
+        .and_then(|rest| rest.strip_suffix(" --phase before"))
+        .map(|seam| format!("ripr repair {seam} --root ."))
+        .ok_or("repair start is not the seam-bound template")?;
 
     let summary = fs::read_to_string(base.join("step-summary.md"))?;
     assert!(
         summary.len() < 4096 && summary.lines().count() <= 32,
         "{summary}"
     );
-    assert_eq!(summary.matches(repair_command).count(), 1, "{summary}");
+    assert_eq!(summary.matches(&repair_display).count(), 1, "{summary}");
+    assert!(!summary.contains(repair_command), "{summary}");
     for name in [
         "ripr/reports/start-here.md",
         "ripr/reports/index.md",
@@ -318,7 +326,7 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
         .nth(1)
         .ok_or("summary has no First-run status block")?;
     assert!(
-        first_block.starts_with(&format!("- Start repair: `{repair_command}`\n")),
+        first_block.starts_with(&format!("- Start repair: `{repair_display}`\n")),
         "the First-run status block must lead with the repair start:\n{}",
         first_block.lines().take(4).collect::<Vec<_>>().join("\n")
     );
@@ -445,7 +453,7 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
             .ok_or_else(|| format!("summary has no {heading:?} block"))?;
         assert!(
             block.starts_with(&format!(
-                "- Repair start: `{repair_command}`\n- After the test edit: run the after-phase command"
+                "- Repair start: `{repair_display}`\n- After the test edit: run the after-phase command"
             )),
             "{heading:?} must lead with the repair start:\n{}",
             block.lines().take(4).collect::<Vec<_>>().join("\n")
@@ -463,7 +471,7 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
         .ok_or("summary has no Agent review packet block")?;
     assert!(
         packet.starts_with(&format!(
-            "- Receipt: No agent receipt yet. None is expected before a repair: the after-phase command the before phase prints writes it after the focused test edit.\n- Start repair: `{repair_command}`\n- After the test edit: run the after-phase command"
+            "- Receipt: No agent receipt yet. None is expected before a repair: the after-phase command the before phase prints writes it after the focused test edit.\n- Start repair: `{repair_display}`\n- After the test edit: run the after-phase command"
         )),
         "the review packet must lead with the repair start:\n{packet}"
     );
@@ -507,7 +515,7 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
         .map(|command| command.text.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     assert!(
-        runnable.contains(repair_command),
+        runnable.contains(repair_display.as_str()),
         "the repair start must be printed as runnable now: {runnable:?}"
     );
     assert!(
@@ -590,10 +598,11 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
             clone.to_str().ok_or("non-utf8 path")?,
         ],
     )?;
-    let started = replay::bash(&clone, repair_command, &[])?;
+    // The summary prints the public spelling (#17620); run what it prints.
+    let started = replay::bash(&clone, &repair_display, &[])?;
     assert!(
         started.status.success(),
-        "`{repair_command}` failed from a fresh clone: {}",
+        "`{repair_display}` failed from a fresh clone: {}",
         String::from_utf8_lossy(&started.stderr)
     );
 
@@ -3621,6 +3630,295 @@ fn generated_update_only_plan_sends_no_count_only_review() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// #17596, seen on scratch PR #17581: the comment asked for a boundary test,
+/// push 2 added it, and the comment stayed on the PR unchanged. The loop runs
+/// the three commands the generated workflow runs on every push, with the
+/// comment GitHub would hold after each one.
+#[test]
+fn a_fixed_gap_rewrites_its_inline_comment_once_and_a_returning_gap_restores_it()
+-> Result<(), Box<dyn Error>> {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-fixed-gap-comment-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(root.join("target/ripr/review"))?;
+    let ran = fixed_gap_comment_loop(&root);
+    let _ = fs::remove_dir_all(&root);
+    ran
+}
+
+fn fixed_gap_comment_loop(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    let key = "ripr:9c577a49308bc7b2:src/lib.rs:16";
+    // The scope a complete diff-scoped `review-comments` run discloses.
+    let scope = serde_json::json!({
+        "scope": "diff_scoped_changed_files", "cap_omitted_seams": 0, "omitted_by_policy": 0,
+        "changed_files": ["src/lib.rs"], "changed_production_files": ["src/lib.rs"]
+    });
+    let reported = serde_json::json!({"analysis_scope": scope, "comments": [{
+        "id": "g", "gap_state": "actionable", "dedupe_key": key,
+        "missing_discriminator": "200 (equality boundary)",
+        "placement": {"path": "src/lib.rs", "line": 16, "side": "RIGHT"}
+    }], "summary_only": [], "suppressed": []});
+    let fixed = serde_json::json!({
+        "analysis_scope": scope, "comments": [], "summary_only": [], "suppressed": []
+    });
+    let incomplete = serde_json::json!({
+        "analysis_scope": scope, "status": "incomplete",
+        "comments": [], "summary_only": [], "suppressed": []
+    });
+    // Another gap fell out of the document under the cap: this one might have too.
+    let mut capped_scope = scope.clone();
+    capped_scope["cap_omitted_seams"] = serde_json::json!(1);
+    let capped = serde_json::json!({
+        "analysis_scope": capped_scope, "comments": [], "summary_only": [], "suppressed": []
+    });
+    // One push: write the guidance, then run the workflow's three commands.
+    let push = |guidance: &serde_json::Value,
+                held: Option<&str>|
+     -> Result<Vec<PublishRequest>, Box<dyn Error>> {
+        fs::write(
+            root.join("target/ripr/review/comments.json"),
+            guidance.to_string(),
+        )?;
+        comment_push(root, held.map(|body| ("src/lib.rs", 16, body)))
+    };
+    let calls = |requests: &[PublishRequest]| -> Vec<(String, String)> {
+        requests
+            .iter()
+            .map(|request| (request.method.clone(), request.endpoint.clone()))
+            .collect()
+    };
+    let patch = || ("PATCH".to_string(), "pulls/comments/4847205137".to_string());
+
+    // Push 1: the gap is reported and its card is posted in a review.
+    let first = push(&reported, None)?;
+    assert_eq!(
+        calls(&first),
+        [("POST".to_string(), "pulls/42/reviews".to_string())]
+    );
+    let card = first[0].payload["comments"][0]["body"]
+        .as_str()
+        .ok_or("the review carries no comment body")?
+        .to_string();
+    assert!(
+        card.contains("**ripr: missing boundary assertion**"),
+        "{card}"
+    );
+
+    // An incomplete analysis lists nothing either; the comment is untouched.
+    assert_eq!(calls(&push(&incomplete, Some(&card))?), []);
+    assert_eq!(calls(&push(&capped, Some(&card))?), []);
+
+    // Push 2: the test was added. The same comment is rewritten to one line.
+    let second = push(&fixed, Some(&card))?;
+    assert_eq!(calls(&second), [patch()]);
+    let resolved = second[0].payload["body"]
+        .as_str()
+        .ok_or("the PATCH carries no body")?
+        .to_string();
+    assert_eq!(
+        resolved,
+        format!(
+            "~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123abc`.\n\n<!-- ripr:dedupe={key} presentation=resolved-v1 -->"
+        )
+    );
+
+    // Push 3: nothing changed, so nothing is sent.
+    assert_eq!(calls(&push(&fixed, Some(&resolved))?), []);
+
+    // Push 4: the test was removed again. The comment gets its card back.
+    let fourth = push(&reported, Some(&resolved))?;
+    assert_eq!(calls(&fourth), [patch()]);
+    assert_eq!(fourth[0].payload["body"], card.as_str());
+    Ok(())
+}
+
+/// What the generated workflow runs for inline comments on one push, over
+/// the `target/ripr/review/comments.json` already in `root`: capture the
+/// comment GitHub holds (`held`: path, line, body), plan, write the requests.
+fn comment_push(
+    root: &std::path::Path,
+    held: Option<(&str, u64, &str)>,
+) -> Result<Vec<PublishRequest>, Box<dyn Error>> {
+    let review = root.join("target/ripr/review");
+    let comments = held.map_or_else(Vec::new, |(path, line, body)| {
+        vec![serde_json::json!({
+            "id": 4847205137u64,
+            "user": {"login": "github-actions[bot]", "type": "Bot"},
+            "path": path, "line": line, "position": 3, "side": "RIGHT",
+            "body": body
+        })]
+    });
+    fs::write(
+        review.join("pages.json"),
+        serde_json::json!([comments]).to_string(),
+    )?;
+    for args in [
+        &[
+            "pr-comments",
+            "existing",
+            "--root",
+            ".",
+            "--raw",
+            "target/ripr/review/pages.json",
+        ][..],
+        &[
+            "pr-comments",
+            "plan",
+            "--root",
+            ".",
+            "--pr-guidance",
+            "target/ripr/review/comments.json",
+            "--existing-comments",
+            "target/ripr/review/existing-comments.json",
+            "--mode",
+            "inline",
+            "--event-name",
+            "pull_request",
+            "--pull-request",
+            "42",
+            "--head-repo",
+            "o/r",
+            "--base-repo",
+            "o/r",
+            "--out",
+            "target/ripr/review/comment-publish-plan.json",
+            "--out-md",
+            "target/ripr/review/comment-publish-plan.md",
+            "--token-available",
+            "--write-permission",
+        ][..],
+    ] {
+        let output = run_ripr_in(root, args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+    }
+    let plan: serde_json::Value = serde_json::from_str(&fs::read_to_string(
+        review.join("comment-publish-plan.json"),
+    )?)?;
+    Ok(run_pr_comments_requests(root, &plan)?.0)
+}
+
+/// #17596 with nothing written by hand: the guidance on both pushes comes
+/// from `ripr review-comments` on a real two-commit pull request. The loop
+/// above uses hand-written guidance, which cannot show that the document a
+/// real run writes once the test is added lets the comment be rewritten. It
+/// does not carry zero policy omissions: the fixed seam is itself counted
+/// there.
+#[test]
+fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
+-> Result<(), Box<dyn Error>> {
+    if !replay::tool_available("git") {
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err("`git` is not on PATH under GitHub Actions".into());
+        }
+        eprintln!("SKIPPED a_real_run_rewrites_the_inline_comment: `git` is not on PATH");
+        return Ok(());
+    }
+    let base = replay::unique_temp_dir("fixed-gap-real")?;
+    let ran = real_fixed_gap_run(&base.join("repo"));
+    let _ = fs::remove_dir_all(&base);
+    ran
+}
+
+fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
+    replay::write_pr_fixture(root)?;
+    let review = |root: &std::path::Path| -> Result<serde_json::Value, Box<dyn Error>> {
+        fs::create_dir_all(root.join("target/ripr/review"))?;
+        let output = run_ripr_in(
+            root,
+            &[
+                "review-comments",
+                "--root",
+                ".",
+                "--base",
+                "origin/trunk",
+                "--head",
+                "HEAD",
+                "--out",
+                "target/ripr/review/comments.json",
+            ],
+        )?;
+        if !output.status.success() {
+            return Err(format!(
+                "ripr review-comments failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        Ok(serde_json::from_str(&fs::read_to_string(
+            root.join("target/ripr/review/comments.json"),
+        )?)?)
+    };
+
+    // Push 1: the boundary gap is reported and posted.
+    let first_guidance = review(root)?;
+    let first = comment_push(root, None)?;
+    assert_eq!(first.len(), 1, "{first_guidance}");
+    assert_eq!(first[0].endpoint, "pulls/42/reviews");
+    let posted = &first[0].payload["comments"][0];
+    let path = posted["path"]
+        .as_str()
+        .ok_or("posted comment has no path")?;
+    let line = posted["line"]
+        .as_u64()
+        .ok_or("posted comment has no line")?;
+    let card = posted["body"]
+        .as_str()
+        .ok_or("posted comment has no body")?;
+    assert_eq!(path, "src/lib.rs");
+
+    // Push 2: the author adds the boundary test the comment asked for.
+    let tests = fs::read_to_string(root.join("tests/pricing.rs"))?;
+    fs::write(
+        root.join("tests/pricing.rs"),
+        format!(
+            "{tests}\n#[test]\nfn at_threshold_discounts() {{\n    assert_eq!(discounted_total(10_000), 9_000);\n}}\n"
+        ),
+    )?;
+    replay::git(root, &["commit", "-q", "-a", "-m", "test the threshold"])?;
+    let second_guidance = review(root)?;
+    // Precondition: the real run no longer lists the gap.
+    assert_eq!(
+        second_guidance["comments"],
+        serde_json::json!([]),
+        "{second_guidance}"
+    );
+    // The fixed seam is judged, found not actionable and counted as a policy
+    // omission. This is the state a rule that refused every policy omission
+    // would never rewrite the comment on.
+    assert!(
+        second_guidance["analysis_scope"]["omitted_by_policy"]
+            .as_u64()
+            .is_some_and(|omitted| omitted > 0),
+        "{second_guidance}"
+    );
+    let second = comment_push(root, Some((path, line, card)))?;
+    assert_eq!(second.len(), 1, "{second_guidance}");
+    assert_eq!(second[0].method, "PATCH");
+    assert_eq!(second[0].endpoint, "pulls/comments/4847205137");
+    let resolved = second[0].payload["body"]
+        .as_str()
+        .ok_or("the PATCH carries no body")?;
+    assert!(
+        resolved.starts_with(
+            "~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123abc`."
+        ),
+        "{resolved}"
+    );
+
+    // Push 3: nothing changed, so nothing is sent.
+    let third = comment_push(root, Some((path, line, resolved)))?;
+    assert!(third.is_empty(), "{third:?}");
+    Ok(())
+}
+
 /// The CI summary's PR review summary and Recommended next test blocks
 /// print commands a reader copies on
 /// another machine. When `ripr agent start` bound them to the runner's
@@ -6090,9 +6388,9 @@ fn start_here_commands_in_the_summary_are_shown_from_the_repository_root()
         assert!(!text.contains(abs), "{case}\n{text}");
     }
     for line in [
-        "- Start repair: `ripr agent repair --root . --seam-id abc --phase before`\n",
+        "- Start repair: `ripr repair abc --root .`\n",
         "- Receipt path: `./target/ripr/receipts/abc.json`\n",
-        "- Safe next action command: `ripr agent repair --root . --seam-id abc --phase before`\n",
+        "- Safe next action command: `ripr repair abc --root .`\n",
         "- Repair target: `src/lib.rs`\n",
         "- Related test: `tests/pricing.rs`\n",
     ] {
@@ -6108,7 +6406,7 @@ fn start_here_commands_in_the_summary_are_shown_from_the_repository_root()
         "{missing_base}"
     );
     for line in [
-        "- Repair start: `ripr agent repair --root . --seam-id abc --phase before`\n",
+        "- Repair start: `ripr repair abc --root .`\n",
         "- Agent packet: `ripr agent packet --root . --seam-id abc`\n",
         "ripr agent receipt --root . --seam-id abc`\n",
         "cargo test --manifest-path ./Cargo.toml discount`\n",
