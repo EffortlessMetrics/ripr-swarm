@@ -2845,11 +2845,14 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
+        && compound_atom_downgrade.is_none()
         && let Some(gap) = &operand_gap
     {
         // No strong related call activates the edited `and`/`or` operand
         // (#18855, #18856). A call variant above names the input itself, so
-        // it keeps its more specific advice.
+        // it keeps its more specific advice. An atom on receiver state
+        // (#18217) stays with the compound-atom arm below, which offers no
+        // repair target for an operand no test input binds.
         operand_downgraded = true;
         (
             ExposureClass::WeaklyExposed,

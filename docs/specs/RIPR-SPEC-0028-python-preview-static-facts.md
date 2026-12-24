@@ -3042,8 +3042,13 @@ result only when every operand is a comparison, a `not` or such an affix test.
 The rule only withholds: a mixed chain, a conditional expression, an operand
 it cannot read on the way, or no resolved call at all, leaves the reading to
 the other rules.
+When the edited operand compares receiver state inside a
+compound condition (#18217), that rule's reading stands and no repair card
+names the operand, because no test input binds it.
 
-Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`.
+Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`
+and
+`crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_on_receiver_state_offers_no_repair_card`.
 Fixtures: `python_operand_or_never_evaluated`, `python_operand_and_added_true`
 (both stay `weakly_exposed`) and the credited control
 `python_operand_and_added_false`.

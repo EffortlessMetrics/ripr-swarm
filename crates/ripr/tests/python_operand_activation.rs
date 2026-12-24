@@ -65,13 +65,18 @@ fn classes_for(row: &Row) -> Result<Vec<String>, String> {
     for (path, text) in files {
         fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
     }
-    let classes = finding_classes(&root);
+    let findings = check_findings(&root);
     let _ = fs::remove_dir_all(&root);
-    classes
+    Ok(findings?
+        .iter()
+        .filter_map(|finding| finding.get("classification"))
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect())
 }
 
-/// The class of every finding, from the JSON report.
-fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
+/// Every finding of the JSON report.
+fn check_findings(root: &Path) -> Result<Vec<serde_json::Value>, String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args([
@@ -88,16 +93,41 @@ fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let report: serde_json::Value = serde_json::from_str(&stdout)
         .map_err(|error| format!("parse check JSON: {error}\n{stdout}"))?;
-    let findings = report
+    report
         .get("findings")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| format!("no findings array:\n{stdout}"))?;
-    Ok(findings
-        .iter()
-        .filter_map(|finding| finding.get("classification"))
-        .filter_map(serde_json::Value::as_str)
-        .map(str::to_string)
-        .collect())
+        .cloned()
+        .ok_or_else(|| format!("no findings array:\n{stdout}"))
+}
+
+/// The skipped operand compares receiver state, which no test input binds
+/// (#18217). The finding stays weak and must not turn into a repair card that
+/// asks only for a call reaching the operand.
+#[test]
+fn a_skipped_operand_on_receiver_state_offers_no_repair_card() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|error| format!("tempdir: {error}"))?;
+    let root = root.path();
+    let source = "class Gate:\n    def __init__(self, x):\n        self.x = x\n\n    def ok(self, flag):\n        if flag and self.x > 4:\n            return 1\n        return 0\n";
+    let test = "from gate import Gate\n\n\ndef test_ok():\n    assert Gate(5).ok(False) == 0\n";
+    let diff = "diff --git a/gate.py b/gate.py\n--- a/gate.py\n+++ b/gate.py\n@@ -5,4 +5,4 @@\n     def ok(self, flag):\n-        if flag and self.x > 3:\n+        if flag and self.x > 4:\n             return 1\n         return 0\n";
+    for (path, text) in [
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+        ("gate.py", source),
+        ("test_gate.py", test),
+        ("change.diff", diff),
+    ] {
+        fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    let findings = check_findings(root)?;
+    let [finding] = findings.as_slice() else {
+        return Err(format!("expected one finding, got {findings:?}"));
+    };
+    if finding["classification"] != "weakly_exposed" || !finding["python_repair_card"].is_null() {
+        return Err(format!(
+            "expected weakly_exposed without a repair card, got {finding}"
+        ));
+    }
+    Ok(())
 }
 
 /// Each `exposed` row's native test passes on the old line and stops
