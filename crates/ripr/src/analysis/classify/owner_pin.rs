@@ -6202,6 +6202,40 @@ fn collect_exit_records(expression: &ast::Expr, records: &mut Vec<ast::RecordExp
     }
 }
 
+/// #20273: whether a changed early `return Err(..);` may share its value
+/// with another exit of `owner`, so that an assertion naming the variant
+/// does not show the changed exit ran. `false` when the RIPR-SPEC-0197
+/// early `Err` gates read it as the owner's only source of that value
+/// (every other exit builds `Ok(..)` or a different variant of the same
+/// type, and the body has no `?`), and when the probe is no early
+/// `return Err(..)` this reader can place in the owner.
+pub(in crate::analysis) fn early_err_may_share_its_value(
+    probe: &Probe,
+    owner: &FunctionSummary,
+) -> bool {
+    if !matches!(
+        probe.family,
+        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+    ) || !probe
+        .expression
+        .trim()
+        .strip_prefix("return")
+        .is_some_and(|value| value.trim_start().starts_with("Err("))
+    {
+        return false;
+    }
+    let Some(changed_line) = probe.location.line.checked_sub(owner.start_line) else {
+        return false;
+    };
+    return_path_gate_from(
+        &owner.body,
+        &probe.expression,
+        probe.before.as_deref(),
+        changed_line,
+    )
+    .is_none()
+}
+
 /// A changed whole returned closure can confirm observation only through
 /// its admitted application pin, even when the arithmetic model is unknown.
 pub(in crate::analysis) fn returned_closure_pin_required(
