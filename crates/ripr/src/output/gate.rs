@@ -394,6 +394,15 @@ pub(crate) fn build_gate_decision_report(
         // review's stop is deliberately not carried over.
         warnings.extend(budget_stopped_scope_warning(scope));
     }
+    // #20346, #20354: the guidance can say outside `analysis_scope` that its
+    // findings are not the whole story. Carried verbatim, so zero candidates
+    // from such a document never reads as `pass`. No candidate changes and
+    // nothing blocks because of it.
+    warnings.extend(
+        guidance_coverage_warnings(&pr_guidance)
+            .into_iter()
+            .map(str::to_string),
+    );
     let policy = GatePolicy {
         mode: input.mode,
         threshold: DEFAULT_THRESHOLD.to_string(),
@@ -1721,6 +1730,43 @@ fn budget_stopped_scope_warning(scope: &Value) -> Option<String> {
                  regenerate the gate input, then rerun"
             .to_string(),
     })
+}
+
+/// True for a review-comments warning that says the guidance does not cover
+/// the whole change: preview-language files were not projected
+/// (`preview_language_findings_not_projected`), or the evidence was not read
+/// from, or not shown to match, the head commit (`worktree_differs_from_head`,
+/// `worktree_head_unverified`). The producers own the tokens; each opens its
+/// message with one followed by `:`.
+pub(crate) fn is_guidance_coverage_warning(message: &str) -> bool {
+    use crate::output::review_comments::digest::PREVIEW_NOT_PROJECTED;
+    use crate::output::review_comments_receipt::{
+        WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+        WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+    };
+    [
+        PREVIEW_NOT_PROJECTED,
+        WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+        WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+    ]
+    .iter()
+    .any(|token| {
+        message
+            .strip_prefix(token)
+            .is_some_and(|rest| rest.starts_with(':'))
+    })
+}
+
+/// The guidance document's coverage warnings, in producer order.
+fn guidance_coverage_warnings(pr_guidance: &Value) -> Vec<&str> {
+    pr_guidance
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning["message"].as_str().or_else(|| warning.as_str()))
+        .filter(|message| is_guidance_coverage_warning(message))
+        .collect()
 }
 
 fn top_level_status(

@@ -342,6 +342,12 @@ Top-level decision derivation order:
 The evaluator may return a non-zero exit code only for `blocked` or
 `config_error`.
 
+A PR guidance warning that says the guidance does not cover the whole change is
+copied verbatim into `warnings[]`, so the status is never `pass`:
+`preview_language_findings_not_projected` (#20346), `worktree_differs_from_head`
+and `worktree_head_unverified` (#20354). It is warning-only: no candidate is
+added, changed or blocked because of it.
+
 The Markdown report discloses the one case where `advisory` says nothing about
 findings (#7445): when the mode is `visible-only`, the status is `advisory`,
 no advisory, suppressed or unknown-confidence candidate and no warning was

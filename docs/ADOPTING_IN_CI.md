@@ -187,8 +187,11 @@ guidance, so a failing CI gate can be approximated before pushing. It is an
 approximation: the workflow's `gate evaluate` also reads the repo-exposure report,
 PR labels JSON, SARIF policy, agent verify/receipt evidence and calibration
 files, which `gate check` does not take. Commit your
-change first; it reads committed history only. The workflow's settings map to
-flags:
+change first: the diff is the committed `base...head` range, but the evidence is
+read from the working tree. If tracked files differ from the head commit, or the
+two cannot be compared, the decision carries a `worktree_differs_from_head` or
+`worktree_head_unverified` warning and does not read `pass`. The workflow's
+settings map to flags:
 
 | Workflow setting | Local flag |
 | --- | --- |

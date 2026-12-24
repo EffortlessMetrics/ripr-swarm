@@ -289,6 +289,19 @@ fn baseline_create_report_from_gate_decision_value(
     let mut entries = Vec::new();
     let mut skipped = BaselineCreateSkipped::default();
     let mut warnings = Vec::new();
+    // #20346, #20354: a decision whose guidance did not cover the whole change
+    // yields a baseline that does not either; say so at creation time, or
+    // `Entries: 0` reads as nothing to record.
+    warnings.extend(
+        value
+            .get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|warning| crate::output::gate::is_guidance_coverage_warning(warning))
+            .map(str::to_string),
+    );
     if subject_analyzer_version.is_none() {
         // Fail-closed disclosure (issue #7421): a baseline without a recorded
         // producing build cannot later distinguish "debt fixed" from
