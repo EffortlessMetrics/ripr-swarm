@@ -2638,12 +2638,15 @@ impl PythonAdapter {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let mut counterparts = changed.aligned_counterparts();
+            // A quiet export line carries no rewrite, as an import does not.
+            let added_quiet = [import_ranges, &new_export_ranges].concat();
+            let removed_quiet = [&old_import_ranges[..], &old_export_ranges].concat();
             no_behavior::unpair_runs_without_code(
                 changed,
                 string_line_ranges.as_deref(),
                 no_behavior::ImportLines {
-                    added: import_ranges,
-                    removed: &old_import_ranges,
+                    added: &added_quiet,
+                    removed: &removed_quiet,
                 },
                 &mut counterparts,
             );

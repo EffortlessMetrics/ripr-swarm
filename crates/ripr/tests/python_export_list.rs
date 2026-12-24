@@ -169,6 +169,12 @@ fn code_removed_where_an_export_line_now_stands_keeps_its_finding() -> Result<()
     let old = format!("{list}STRICT = True\nMODE = 1\n");
     let new = format!("{list}__all__ += [\"second\"]\nMODE = 2\n");
     assert_eq!(edit(&old, &new)?, ["MODE = 2", "STRICT = True"]);
+    // A quiet line above the export line does not hide the removed code either.
+    for above in ["from os import sep", "# also second", ""] {
+        let old = format!("{list}STRICT = True\n");
+        let new = format!("{list}{above}\n__all__ += [\"second\"]\n");
+        assert_eq!(edit(&old, &new)?, ["STRICT = True"], "{above}");
+    }
     // The mirror: code that lands on a removed export line is new code.
     let old = format!("{list}__all__ += [\"second\"]\nMODE = 1\n");
     let new = "__all__ = [\"first\", \"second\"]\nSTRICT = True\nMODE = 2\n";
@@ -232,6 +238,12 @@ fn an_export_edit_that_may_do_more_keeps_its_finding() -> Result<(), String> {
             "a list added to a tuple",
             "__all__ = (\"first\",)\n".to_string(),
             "__all__ = (\"first\",)\n__all__ += [\"second\"]\n".to_string(),
+            "__all__ += [\"second\"]",
+        ),
+        (
+            "a list added to an annotated tuple",
+            "__all__: tuple = (\"first\",)\n".to_string(),
+            "__all__: tuple = (\"first\",)\n__all__ += [\"second\"]\n".to_string(),
             "__all__ += [\"second\"]",
         ),
         (
