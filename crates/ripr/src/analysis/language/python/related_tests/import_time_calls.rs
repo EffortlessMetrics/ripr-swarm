@@ -19,6 +19,7 @@
 //! the helper to be the file's only binding of its name.
 
 use rustpython_parser::ast::{Expr, Stmt};
+use std::collections::HashSet;
 
 use super::super::PythonOwner;
 use super::HelperCaller;
@@ -28,21 +29,19 @@ use super::HelperCaller;
 pub(in crate::analysis::language::python) fn import_time_called_functions(
     statements: &[Stmt],
 ) -> Vec<String> {
-    let mut names: Vec<String> = statements
-        .iter()
-        .enumerate()
-        .filter_map(|(index, stmt)| match stmt {
-            Stmt::FunctionDef(def) => Some((index, def.name.as_str())),
-            _ => None,
-        })
-        .filter(|(index, name)| {
-            statements
-                .iter()
-                .skip(index + 1)
-                .any(|later| top_level_call_name(later) == Some(*name))
-        })
-        .map(|(_, name)| name.to_string())
-        .collect();
+    // One pass from the end, so each `def` sees the names called after it.
+    // Searching the later statements once per `def` made a test module's cost
+    // grow with the square of its test count (#17318).
+    let mut called_later: HashSet<&str> = HashSet::new();
+    let mut names: Vec<String> = Vec::new();
+    for stmt in statements.iter().rev() {
+        if let Stmt::FunctionDef(def) = stmt
+            && called_later.contains(def.name.as_str())
+        {
+            names.push(def.name.to_string());
+        }
+        called_later.extend(top_level_call_name(stmt));
+    }
     names.sort();
     names.dedup();
     names

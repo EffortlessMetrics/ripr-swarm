@@ -216,10 +216,20 @@ relates through that dunder (#13776, example 7):
    or constructs the class for `__init__` (`constructor_call`). For a caller
    that is not a dunder, the call itself must be on such a receiver: the class
    imported from the owner's module called through (`Parser.parse(`),
-   constructed inline (`Parser(...).parse(`), bound once to a local (`p =
+   constructed inline (`Parser(...).parse(`), bound to a local (`p =
    Parser(...)` then `p.parse(`), or a setup-hook or literal fixture instance
    of the class. A separate reference to the class beside `Other().parse()`
-   relates nothing (#18375). The nearest
+   relates nothing (#18375). The calls are read from the parsed body, so
+   `Parser(...)` and `.parse(` on separate lines are one call. Every binding
+   of a local receiver in the body must be a construction of the class. Any
+   other one withholds the relation, because the call may then run on another
+   object: a test parameter, a walrus, `for`, comprehension, `with`, tuple or
+   `except` target, an import, a `case` capture, a `global` declaration, or a
+   nested `def`, `class` or parameter of that name (#18332). `with
+   Parser(...) as p` counts among them, because `__enter__` may return
+   another object. The reading does
+   not follow order or scope, so a name reused in an unrelated comprehension
+   withholds it too. The nearest
    caller the test relates to is named in the `helper_owner_call: <caller>
    calls ...` evidence line.
 

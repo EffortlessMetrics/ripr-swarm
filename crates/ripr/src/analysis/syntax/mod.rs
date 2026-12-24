@@ -24,10 +24,13 @@ mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
 pub(crate) mod renamed_import;
+pub(crate) mod scoped_binding;
 mod tolerance_macro;
 mod top_level_loads;
+mod trybuild;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;
+pub(crate) use trybuild::{TrybuildProfile, TrybuildSelection, trybuild_selections};
 pub(crate) mod run_memo;
 mod source_snapshot;
 pub(crate) use constant_return::returns_only_a_literal;
@@ -44,8 +47,11 @@ pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::dereferenced_identifier;
+pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
+pub(crate) use owner_pin::table_binds_input_around;
+pub(crate) use owner_pin::table_input_column_around;
 #[cfg(test)]
 pub(crate) use owner_pin::take_binding_free_index_count;
 pub(crate) use owner_pin::unraw as unraw_identifier;
@@ -66,6 +72,7 @@ pub(crate) use owner_pin::{
 pub(crate) use owner_pin::{
     ClaimsMacroKind, block_expr_scope_executes, claims_macro_names, claims_payload_variant,
     decimal_u8, is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,
+    qualified_drop_in_root,
 };
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
@@ -76,7 +83,9 @@ pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
 };
 pub(crate) use generated_owner_macros::{
-    ExpandedOwnerMacro, expand_owner_macro_at, expand_owner_macro_with_invocation,
+    ExpandedOwnerMacro, changed_owner_tail, expand_owner_macro_at,
+    expand_owner_macro_with_invocation, generated_owner_invocation_start,
+    generated_owner_macro_template_span,
 };
 pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{
@@ -106,6 +115,7 @@ pub(crate) use nesting::{
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
+pub(crate) use ra::fn_name_binding_count_before;
 #[cfg(test)]
 pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;

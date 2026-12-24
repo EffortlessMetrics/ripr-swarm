@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_attribute_unpack_keeps_helper_reach (5)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_attribute_unpack_keeps_helper_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_attribute_unpack_keeps_helper_reach (1)
 
 Reason:

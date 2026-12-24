@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_assertion_helper_method_rebinding (16)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_method_rebinding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_assertion_helper_method_rebinding (1)
 
 Reason:
@@ -206,3 +217,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_assertion_helper_method_rebinding (18)
+
+Reason:
+RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
+
+Operation:
+Scoped mechanical transformation of only the retired verify-confidence line; unrelated active wording migrations were not swept.
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

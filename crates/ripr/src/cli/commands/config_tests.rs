@@ -361,6 +361,37 @@ fn validate_parser_rejects_unknown_arguments_and_missing_root() -> Result<(), St
     Ok(())
 }
 
+/// #16387: `config show` lists detected languages, so a walk that stopped at
+/// its entry budget must say so; a complete walk adds no warning.
+#[test]
+fn show_discloses_a_partial_language_scan() -> Result<(), String> {
+    let root = temp_workspace("show-partial-scan")?;
+    for index in 0..4 {
+        fs::write(root.join(format!("note-{index}.txt")), "")
+            .map_err(|err| format!("write note: {err}"))?;
+    }
+    let options = |json| ConfigShowOptions {
+        root: root.clone(),
+        root_explicit: true,
+        json,
+    };
+    let disclosure = "language detection partial";
+
+    let partial = show_config_with_budget(&options(false), 1)?;
+    assert!(partial.contains(disclosure), "{partial}");
+    let partial: serde_json::Value =
+        serde_json::from_str(&show_config_with_budget(&options(true), 1)?)
+            .map_err(|err| format!("parse show JSON: {err}"))?;
+    assert!(
+        partial["warnings"].to_string().contains(disclosure),
+        "{partial}"
+    );
+
+    let complete = show_config(&options(false))?;
+    assert!(!complete.contains(disclosure), "{complete}");
+    Ok(())
+}
+
 #[test]
 fn show_without_ripr_toml_reports_built_in_defaults_and_auto_detected_languages()
 -> Result<(), String> {

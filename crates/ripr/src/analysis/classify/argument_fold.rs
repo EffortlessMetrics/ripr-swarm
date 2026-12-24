@@ -11,7 +11,9 @@
 
 mod parse_helper;
 
-use super::value_transfer::{EvalOutcome, ExactInputs, TypedValue, evaluate_initializer};
+use super::value_transfer::{
+    EvalOutcome, ExactInputs, TypedValue, evaluate_initializer, fold_literal_integer,
+};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
@@ -99,6 +101,36 @@ impl<'a> FoldScope<'a> {
     pub(super) fn zero_const(self, name: &str) -> bool {
         self.const_value(name)
             .is_some_and(|value| value.trim_start_matches('0').is_empty())
+    }
+
+    /// Whether the one `const`/`static` of the file named `name` has a
+    /// closed literal fold to zero (`= 1 - 1;`, #19988), under the same
+    /// single-declaration and visibility guards as [`Self::const_value`].
+    pub(super) fn folded_const_is_zero(self, name: &str) -> bool {
+        let Some(source) = self.file_source else {
+            return false;
+        };
+        if !is_const_like(name) || file_imports(source, name) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(source);
+        let [at] = [
+            declaration_offsets(&masked, "const", name),
+            declaration_offsets(&masked, "static", name),
+        ]
+        .concat()[..] else {
+            return false;
+        };
+        if !self.sees_declaration(&masked, at) {
+            return false;
+        }
+        let Some(initializer) = masked[at..]
+            .split_once('=')
+            .map(|(_, rest)| rest.split(';').next().unwrap_or(rest))
+        else {
+            return false;
+        };
+        fold_literal_integer(initializer).as_deref() == Some("0")
     }
 
     /// The decimal value the one nullary free function `fn name() -> u64 { 1000 }`
