@@ -2316,14 +2316,27 @@ fn classify_change_for_owner_inner<'a>(
     let class_attr_gap = static_limit
         .is_none()
         .then(|| {
-            class_attr_pin::python_class_attr_pin_gap(
+            // #20389: a changed field default whose only assertions read
+            // another field, or a value the test passed for that field.
+            super::class_field_default::python_class_field_default_gap(
                 line_text,
                 old_line_text,
                 owner,
                 owner_source,
                 line,
                 &related_candidates,
+                all_tests,
             )
+            .or_else(|| {
+                class_attr_pin::python_class_attr_pin_gap(
+                    line_text,
+                    old_line_text,
+                    owner,
+                    owner_source,
+                    line,
+                    &related_candidates,
+                )
+            })
             .or_else(|| {
                 // #16009: the same reading for a non-string class attribute
                 // value, through the class methods that read the name.
