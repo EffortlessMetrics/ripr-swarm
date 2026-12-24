@@ -1,0 +1,9 @@
+diff --git a/src/retries.py b/src/retries.py
+--- a/src/retries.py
++++ b/src/retries.py
+@@ -1,4 +1,4 @@
+ def setup_hook(retries=3):
+-    if retries < 0:
++    if retries <= 0:
+         raise ValueError("retries")
+     return retries

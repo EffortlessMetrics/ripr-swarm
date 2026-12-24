@@ -21,22 +21,24 @@ ripr check --root fixtures/self_comparison_float_nan_stays_weak/input \
 
 ## Then
 
-The documented contrast for the #13037 self-comparison heuristic. ripr does
-not establish whether equality on the compared place is reflexive, so it reads
-the copy comparison conservatively: both findings stay `weakly_exposed` and the
-related row reads `exact_value` / `weak`. This is a known underclaim
-(#16227), never a credit the assertion did not earn.
+The documented contrast for the #13037 self-comparison heuristic (#16227).
+`call_deletion` still cannot read a non-reflexive copy comparison without an
+owner-side witness, so that finding stays `weakly_exposed` with a `weak`
+related row. The `side_effect` probe on the same push admits the copy
+comparison only through the non-reflexive `f64` push authority: it promotes to
+`exposed` with a `strong` related row. Ordinary derived-equality controls
+remain capped elsewhere.
 
 The findings' expected classes (read against `expected/check.json` by
 `check-fixture-contracts`, #12928):
 
 ```expected-classes
 probe:src_lib.rs:call_deletion:ad2dbd4c -> weakly_exposed
-probe:src_lib.rs:side_effect:962e7ca0 -> weakly_exposed
+probe:src_lib.rs:side_effect:962e7ca0 -> exposed
 ```
 
 ## Must Not
 
-- Report `exposed` from the copy comparison.
+- Promote the `call_deletion` finding from the copy comparison.
 - Claim the assertion cannot fail.
 - Claim runtime mutation adequacy.

@@ -4,7 +4,6 @@ code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
   "crates/ripr/src/analysis/language/typescript/direct_comparison.rs",
   "crates/ripr/src/analysis/language/typescript/returned_value_witness.rs",
-  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
 ]
 tests = [
   "crates/ripr/src/analysis/language/typescript/tests/returned_expression_tests.rs::a_numeric_expectation_that_fails_on_both_versions_does_not_pin_an_offset",

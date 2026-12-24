@@ -186,17 +186,72 @@ fn direct_argument(
             return None;
         }
         let raw = source.get(arg.span().start as usize..arg.span().end as usize)?;
-        let value = boundary_input::integer_literal(raw.strip_prefix('-').unwrap_or(raw))?;
+        let value = boundary_input::integer_literal(raw)?;
         if !boundary_input::is_safe_number_integer(value) {
             return None;
         }
-        Some((
-            if raw.starts_with('-') { -value } else { value },
-            expected.value,
-            line,
-        ))
+        Some((value, expected.value, line))
     })
     .ok()?
+}
+
+/// Reach can match an extension-stripped module name. A positive result
+/// needs the actual file. In particular Vitest can prefer owner.js to
+/// owner.ts even for the same extensionless relative specifier.
+pub(super) fn exact_owner_file(root: &Path, test: &Path, source: &str, owner: &Path) -> bool {
+    if !(source.starts_with("./") || source.starts_with("../"))
+        || source.ends_with('/')
+        || source.contains(['\\', '?', '#', '%'])
+    {
+        return false;
+    }
+    let Some(base) = relative_import_base(test, source) else {
+        return false;
+    };
+    if base == owner {
+        return true;
+    }
+    // #19511: the specifier names the owner without its source suffix, so a
+    // dotted module (`../src/price.rules` for `price.rules.ts`) keeps its
+    // last dot component; only the owner's own suffix is set aside.
+    if base != owner.with_extension("") {
+        return false;
+    }
+    // Treat a directory, symlink or unreadable sibling as ambiguous. Check
+    // the same committed overlay that supplied the owner and test sources.
+    let absent = |path: &Path| {
+        use crate::analysis::committed_source::{CommittedSourceRead, lookup};
+        match lookup(root, path) {
+            CommittedSourceRead::AbsentAtHead => true,
+            CommittedSourceRead::Committed(_) => false,
+            CommittedSourceRead::Worktree => {
+                let path = root.join(path);
+                crate::analysis::input_boundary::observe_module_read(root, &path, false);
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            }
+        }
+    };
+    absent(&base)
+        && super::related_tests::DIRECTORY_MODULE_EXTENSIONS
+            .iter()
+            .chain(["json"].iter())
+            .all(|ext| {
+                // Append to the whole stem: `with_extension` would turn
+                // `price.rules` into `price.js` and probe the wrong file.
+                let mut sibling = base.clone().into_os_string();
+                sibling.push(".");
+                sibling.push(ext);
+                let sibling = PathBuf::from(sibling);
+                sibling == owner || absent(&sibling)
+            })
+}
+
+/// Where the sources are read from and what the root alias map models.
+#[derive(Clone, Copy)]
+pub(super) struct Workspace<'a> {
+    pub root: Option<&'a Path>,
+    pub alias_map: Option<&'a TsAliasMap>,
 }
 
 pub(super) fn witness(
@@ -206,10 +261,11 @@ pub(super) fn witness(
     old: Option<&str>,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     activations: &[TypeScriptPredicateActivation],
-    root: Option<&Path>,
+    workspace: Workspace<'_>,
 ) -> Option<Witness> {
     let edit = ComparisonEdit::returned(old?, new)?;
-    let root = root?;
+    let root = workspace.root?;
+    let alias_map = workspace.alias_map;
     if owner.params.as_slice() != [edit.parameter.as_str()]
         || candidates.len() > MAX_RELATED_CANDIDATES
     {
@@ -242,7 +298,14 @@ pub(super) fn witness(
             }
             let (input, expected, line) = direct_argument(root, test, &owner.name, &import.source)?;
             let (old, new) = edit.results(input as f64);
-            (old != new).then(|| Witness {
+            // A bundler or runner alias can load another module for the
+            // written specifier (`resolve.alias` in vitest.config.ts), so
+            // the assertion may never receive the changed boolean. Checked
+            // last: it reads the workspace's config files.
+            if old == new || super::gap_reach::import_may_be_remapped(root, alias_map, &test.file) {
+                return None;
+            }
+            Some(Witness {
                 call: format!("{}({input})", owner.name),
                 assertion: format!(
                     "{}:{line}",
