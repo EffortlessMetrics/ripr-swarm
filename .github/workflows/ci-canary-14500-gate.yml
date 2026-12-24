@@ -1,0 +1,27 @@
+name: Isolated required workflow origin
+on:
+  merge_group:
+    branches-ignore: ['**']
+permissions:
+  contents: read
+jobs:
+  origin:
+    name: Isolated workflow source binding
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Compare candidate control files with the installed generation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.merge_group.base_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$BASE" = refs/heads/ci-canary-14500-main
+          [[ "$GITHUB_WORKFLOW_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_WORKFLOW_SHA" != "$GITHUB_SHA"
+          for path in .github/workflows/routed-rust.yml .github/actions/pr-candidate-admission/review_disposition.py; do
+            origin=$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_WORKFLOW_SHA" --jq .sha)
+            [[ "$origin" =~ ^[a-f0-9]{40}$ ]]
+            test "$origin" = "$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA" --jq .sha)"
+          done
