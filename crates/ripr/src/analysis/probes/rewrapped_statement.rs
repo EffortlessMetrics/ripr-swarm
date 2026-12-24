@@ -18,9 +18,10 @@
 //!   of them; otherwise the block is compared as one run of tokens;
 //! - only the tokens before the first and after the last difference count as
 //!   shared, so a line between two edits keeps its probe;
-//! - a changed line is left that the seeding loop reads. A deletion leaves
-//!   no changed token on the new side, so the line it was cut from stays. An
-//!   edit in an attribute or a `use`, or only on `} else {` or closers,
+//! - the edit does not leave fewer tokens than it replaced, and does not
+//!   add code while joining lines: no line of the new side then stands for
+//!   the change alone, so its statement keeps every line;
+//! - a changed line is left that the seeding loop reads. An edit in an attribute or a `use`, or only on `} else {` or closers,
 //!   seeds nothing itself, so its whole block is left as it was;
 //! - it is not the `=>` line of the match arm that holds the edit: that line
 //!   carries the arm's finding (RIPR-SPEC-0122);
@@ -142,35 +143,35 @@ fn edited_lines(
         .take_while(|(new, old)| same(new, old))
         .count();
     let mut new_edit = shared_start..new.len() - shared_end;
-    let mut old_edit = shared_start..old.len() - shared_end;
+    let old_edit = shared_start..old.len() - shared_end;
     let (kept_new, kept_old);
     let inert = |tokens: &[Token]| tokens.iter().any(|token| token.inert);
     if inert(&new[new_edit.clone()]) || inert(&old[old_edit.clone()]) {
         return None;
     }
-    match (new_edit.is_empty(), old_edit.is_empty()) {
-        // The same tokens: a pure rewrap (trailing commas included).
-        (true, true) => return Some(Default::default()),
-        (false, true) => {
-            new_edit = on_fewest_lines(new, new_edit);
-            kept_new = all_lines(&new[new_edit]);
-            kept_old = BTreeSet::new();
+    // The same tokens: a pure rewrap (trailing commas included).
+    if new_edit.is_empty() && old_edit.is_empty() {
+        return Some(Default::default());
+    }
+    let whole = || (all_lines(new), all_lines(old));
+    // No new line marks a removed call, and an edit beside it would be
+    // reported as the only change.
+    if new_edit.len() < old_edit.len() {
+        return Some(whole());
+    }
+    if old_edit.is_empty() {
+        // Joined onto fewer lines, the added code shares its line with code
+        // that did not change, and the finding there can name that code.
+        let (added, removed) = whole();
+        if added.len() < removed.len() {
+            return Some((added, removed));
         }
-        (true, false) => {
-            old_edit = on_fewest_lines(old, old_edit);
-            kept_old = all_lines(&old[old_edit.clone()]);
-            // Tokens before the deletion are shared from the start, so the
-            // deletion's start is also the new side's cut.
-            kept_new = new
-                .get(old_edit.start)
-                .or(new.last())
-                .map(|token| token.lines.clone().collect())
-                .unwrap_or_default();
-        }
-        (false, false) => {
-            kept_new = all_lines(&new[new_edit]);
-            kept_old = all_lines(&old[old_edit]);
-        }
+        new_edit = on_fewest_lines(new, new_edit);
+        kept_new = all_lines(&new[new_edit]);
+        kept_old = BTreeSet::new();
+    } else {
+        kept_new = all_lines(&new[new_edit]);
+        kept_old = all_lines(&old[old_edit]);
     }
     if !kept_new
         .iter()
@@ -203,7 +204,7 @@ fn all_lines(tokens: &[Token]) -> BTreeSet<usize> {
         .collect()
 }
 
-/// An insertion into (or deletion from) otherwise equal tokens can be read
+/// An insertion into otherwise equal tokens can be read
 /// at several places when the tokens around it repeat: `.b().c()` holds the
 /// added `.b()` or the added `b().`. Of those equal readings, the one that
 /// touches the fewest lines, and among them the first.
@@ -300,32 +301,34 @@ impl<'a> Side<'a> {
             .collect::<Vec<_>>();
         // Attributes and trailing comments belong to a statement node but
         // not to its code, so the edges compare code tokens.
-        let whole = !statements.is_empty()
-            && tokens.iter().all(|token| {
-                statements
-                    .iter()
-                    .any(|node| node.text_range().contains_range(token.text_range()))
-            })
+        // Statements and tokens are both in source order, so one pass assigns
+        // each token to its statement.
+        let mut owned = vec![Vec::new(); statements.len()];
+        let mut at = 0;
+        let mut whole = !statements.is_empty()
             && statements.iter().all(|node| {
                 let range = node.text_range();
                 code_start(node).is_some_and(|at| at >= start) && usize::from(range.end()) <= end
             });
+        for token in &tokens {
+            let range = token.text_range();
+            while statements
+                .get(at)
+                .is_some_and(|node| node.text_range().end() <= range.start())
+            {
+                at += 1;
+            }
+            match statements.get(at) {
+                Some(node) if node.text_range().contains_range(range) => {
+                    owned[at].push(token.clone());
+                }
+                _ => whole = false,
+            }
+        }
         if !whole {
             return Some(vec![self.read(&tokens)]);
         }
-        Some(
-            statements
-                .iter()
-                .map(|node| {
-                    let own = tokens
-                        .iter()
-                        .filter(|token| node.text_range().contains_range(token.text_range()))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    self.read(&own)
-                })
-                .collect(),
-        )
+        Some(owned.iter().map(|own| self.read(own)).collect())
     }
 
     /// Non-trivia tokens inside `range`; `None` when one crosses its edge

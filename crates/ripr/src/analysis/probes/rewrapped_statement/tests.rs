@@ -84,16 +84,21 @@ fn a_call_added_to_a_rewrapped_chain_keeps_only_its_line() {
     assert_eq!(kept(ONE_LINE, new), (vec![3, 4, 5], vec![2]));
 }
 
+/// Which of two equal neighbours went is open, and no new line holds the
+/// edit, so the statement stays whole; its neighbour that only moved does not.
 #[test]
-fn a_removed_call_keeps_the_line_it_was_cut_from() {
-    // Joined onto one line: the removed step's own line, and the line that
-    // lost it.
+fn a_removed_call_leaves_its_statement_whole() {
     let old = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .rev()\n        .filter(|x| ok(x))\n        .collect();\n    out\n}\n";
-    assert_eq!(kept(old, ONE_LINE), (vec![2], vec![4]));
-    // Split over lines: the step that now follows the cut.
-    let old = "fn f(a: &str) -> String {\n    let out: String = a.trim().chars().filter(|x| ok(x)).collect();\n    out\n}\n";
+    assert_eq!(kept(old, ONE_LINE), (vec![2], vec![2, 3, 4, 5, 6]));
+    let old = "fn f(a: &str) -> String {\n    let out: String = a.chars().filter(|x| ok(x)).map(|x| up(x)).collect();\n    out\n}\n";
     let new = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .filter(|x| ok(x))\n        .collect();\n    out\n}\n";
-    assert_eq!(kept(old, new), (vec![3], vec![2]));
+    assert_eq!(kept(old, new), (vec![2, 3, 4, 5], vec![2]));
+    // A second edit beside the removed call does not stand for both.
+    let edited = new.replace("ok(x)", "no(x)");
+    assert_eq!(kept(old, &edited), (vec![2, 3, 4, 5], vec![2]));
+    let old = "fn f() {\n    let n = g(a, b);\n    h(n.b().c())\n}\n";
+    let new = "fn f() {\n    let n = g(\n        a,\n        b,\n    );\n    h(\n        n.c(),\n    )\n}\n";
+    assert_eq!(kept(old, new), (vec![6, 7, 8], vec![3]));
 }
 
 /// The `=>` line carries the finding of its arm (RIPR-SPEC-0122), so it stays
@@ -139,6 +144,16 @@ fn an_edit_in_a_wrapped_match_arm_keeps_the_arm_head() {
         "        0 =>\n            a(),\n        1 =>\n            b()\n                .d()\n                .c(),\n",
     );
     assert_eq!(kept(&old, &new), (vec![5, 7], vec![]));
+}
+
+/// The added call shares its line with the calls that did not change.
+#[test]
+fn code_added_while_joining_lines_leaves_its_statement_whole() {
+    let old = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .collect();\n    out\n}\n";
+    assert_eq!(kept(old, ONE_LINE), (vec![2], vec![2, 3, 4]));
+    // An edited step names its own old line.
+    let old = "fn f(a: &str) -> String {\n    let out: String = a\n        .chars()\n        .filter(|x| no(x))\n        .collect();\n    out\n}\n";
+    assert_eq!(kept(old, ONE_LINE), (vec![2], vec![4]));
 }
 
 #[test]
@@ -219,10 +234,19 @@ fn a_line_two_statements_share_is_kept_when_either_changed() {
 fn a_long_run_of_equal_tokens_is_cut_once() {
     // Reading every line of every window would take minutes here.
     let half = "0, ".repeat(20_000);
-    let old = format!("fn f() {{\n    let v = [{half}{half}0];\n}}\n");
-    let new = format!("fn f() {{\n    let v = [{half}\n        0];\n}}\n");
+    let old = format!("fn f() {{\n    let v = [{half}0];\n}}\n");
+    let new = format!("fn f() {{\n    let v = [{half}\n        {half}0];\n}}\n");
     let (added, removed) = kept(&old, &new);
-    assert_eq!((added.len(), removed.len()), (1, 1));
+    assert_eq!((added.len(), removed.len()), (1, 0));
+}
+
+#[test]
+fn many_statements_on_one_line_are_read_in_one_pass() {
+    // Searching every statement for every token would take minutes here.
+    let half = "g(); ".repeat(10_000);
+    let old = format!("fn f() {{\n    {half}{half}\n}}\n");
+    let new = format!("fn f() {{\n    {half}\n    {half}\n    h();\n}}\n");
+    assert_eq!(kept(&old, &new), (vec![4], vec![]));
 }
 
 #[test]
