@@ -325,41 +325,39 @@ fn guarded_arm_gap(
     // provably excluded when ANY guard is provably false. A row with an
     // unevaluable guard is never excluded, so one unreadable input keeps
     // the verdict.
-    let every_row_excluded = rows.iter().all(|row| {
-        readable_guards.iter().any(|(condition_line, condition)| {
-            super::guard_atoms::guard_condition_holds(
-                owner,
-                condition,
-                *condition_line,
-                row,
-                &constants,
-                owner_source,
-            ) == Some(false)
-        }) || readable_exits.iter().any(|(condition_line, condition)| {
-            // A row that satisfies an earlier `if X: return ...` leaves the
-            // owner before the changed line, so the line never runs for it.
-            super::guard_atoms::guard_condition_holds(
-                owner,
-                condition,
-                *condition_line,
-                row,
-                &constants,
-                owner_source,
-            ) == Some(true)
-        }) || readable_chains.iter().any(|(condition_line, condition)| {
-            // A row that satisfies any condition of the `if`/`elif` chain
-            // owning an `else` arm takes an earlier arm, so the `else` arm
-            // holding the changed line never runs for it (#9184).
-            super::guard_atoms::guard_condition_holds(
-                owner,
-                condition,
-                *condition_line,
-                row,
-                &constants,
-                owner_source,
-            ) == Some(true)
-        })
-    });
+    let holds = |(condition_line, condition): &(usize, String), row: &CallRow| {
+        super::guard_atoms::guard_condition_holds(
+            owner,
+            condition,
+            *condition_line,
+            row,
+            &constants,
+            owner_source,
+        )
+    };
+    let fails_a_guard = |row: &CallRow| {
+        readable_guards
+            .iter()
+            .any(|guard| holds(guard, row) == Some(false))
+    };
+    // A row that satisfies an earlier `if X: return ...` leaves the owner
+    // before the changed line, so the line never runs for it.
+    let exits_early = |row: &CallRow| {
+        readable_exits
+            .iter()
+            .any(|exit| holds(exit, row) == Some(true))
+    };
+    // A row that satisfies any condition of the `if`/`elif` chain owning an
+    // `else` arm takes an earlier arm, so the `else` arm holding the changed
+    // line never runs for it (#9184).
+    let takes_chain_arm = |row: &CallRow| {
+        readable_chains
+            .iter()
+            .any(|chain| holds(chain, row) == Some(true))
+    };
+    let every_row_excluded = rows
+        .iter()
+        .all(|row| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row));
     if !every_row_excluded {
         return None;
     }
@@ -381,15 +379,18 @@ fn guarded_arm_gap(
         .collect();
     crate::analysis::classify::sort_value_facts(&mut observed_values);
 
-    let mut parts = Vec::new();
-    if !early_exits.is_empty() {
-        let names = early_exits
-            .iter()
+    // Each sentence below must be true of the rows (#17848): `grade(95)` exits
+    // at `score >= 90` but satisfies `score >= 70`, `grade(10)` the reverse.
+    let quoted = |list: &[(usize, String)]| {
+        list.iter()
             .map(|(_, condition)| format!("`{condition}`"))
             .collect::<Vec<_>>()
-            .join(", ");
-        let mut observed: Vec<String> = early_exits
+            .join(", ")
+    };
+    let observed_in = |lists: &[&[(usize, String)]]| {
+        let mut observed: Vec<String> = lists
             .iter()
+            .flat_map(|list| list.iter())
             .flat_map(|(_, condition)| {
                 condition_observed_values(condition, &rows)
                     .into_iter()
@@ -398,53 +399,99 @@ fn guarded_arm_gap(
             .collect();
         observed.sort();
         observed.dedup();
+        if observed.is_empty() {
+            String::new()
+        } else {
+            format!("; observed {}", observed.join(", "))
+        }
+    };
+    // An exit is named when some input takes it, and a guard when some input
+    // fails it. A condition no input evaluates supports neither sentence.
+    let settled = |listed: &[(usize, String)], readable: &[(usize, String)], result: bool| {
+        listed
+            .iter()
+            .filter(|(line, _)| {
+                readable
+                    .iter()
+                    .filter(|(readable_line, _)| readable_line == line)
+                    .any(|condition| rows.iter().any(|row| holds(condition, row) == Some(result)))
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let taken_exits = settled(&early_exits, &readable_exits, true);
+    let failed_guards = settled(&conditions, &readable_guards, false);
+    let exiting_rows = rows.iter().filter(|row| exits_early(row)).count();
+    let every_row_exits = exiting_rows == rows.len();
+    let mut parts = Vec::new();
+    let mut guards_named = false;
+    if every_row_exits {
         parts.push(format!(
-            "each strong related test input satisfies at least one preceding early-exit condition ({names}) and exits the owner before the changed line{}",
-            if observed.is_empty() {
-                String::new()
-            } else {
-                format!("; observed {}", observed.join(", "))
-            }
+            "each strong related test input satisfies at least one preceding early-exit condition ({}) and exits the owner before the changed line{}",
+            quoted(&taken_exits),
+            observed_in(&[&taken_exits])
+        ));
+    } else if exiting_rows > 0 && else_chains.is_empty() {
+        guards_named = true;
+        parts.push(format!(
+            "each strong related test input either satisfies a preceding early-exit condition ({}) and exits the owner before the changed line, or leaves an enclosing guard ({}) untaken{}",
+            quoted(&taken_exits),
+            quoted(&failed_guards),
+            observed_in(&[&taken_exits, &failed_guards])
+        ));
+    } else if exiting_rows > 0 {
+        parts.push(format!(
+            "some strong related test inputs satisfy a preceding early-exit condition ({}) and exit the owner before the changed line{}",
+            quoted(&taken_exits),
+            observed_in(&[&taken_exits])
         ));
     }
     if !else_chains.is_empty() {
-        let names = else_chains
-            .iter()
-            .map(|(_, condition)| format!("`{condition}`"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut observed: Vec<String> = else_chains
-            .iter()
-            .flat_map(|(_, condition)| {
-                condition_observed_values(condition, &rows)
-                    .into_iter()
-                    .map(|value| format!("{} = {value}", condition_lhs(condition)))
-            })
-            .collect();
-        observed.sort();
-        observed.dedup();
+        let kept_off = if every_row_exits {
+            ""
+        } else if exiting_rows > 0 {
+            ", and each other strong related test input is kept off it by this chain or an enclosing guard"
+        } else {
+            ", and each strong related test input is kept off it by this chain or an enclosing guard"
+        };
         parts.push(format!(
-            "the changed line sits in the `else` arm of an `if`/`elif` chain ({names}) that is entered only when none of them hold, and each strong related test input is kept off it by this chain or an enclosing guard{}",
-            if observed.is_empty() {
-                String::new()
-            } else {
-                format!("; observed {}", observed.join(", "))
-            }
+            "the changed line sits in the `else` arm of an `if`/`elif` chain ({}) that is entered only when none of them hold{kept_off}{}",
+            quoted(&else_chains),
+            observed_in(&[&else_chains])
         ));
     }
-    for (_, condition) in &conditions {
-        let observed = condition_observed_values(condition, &rows);
-        parts.push(format!(
-            "no strong related test input satisfies `{condition}`{}",
-            if observed.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "; observed {} values: {}",
-                    condition_lhs(condition),
-                    observed.join(", ")
-                )
+    if !guards_named {
+        for (line, condition) in &failed_guards {
+            let every_row_fails = rows.iter().all(|row| {
+                readable_guards
+                    .iter()
+                    .filter(|(readable_line, _)| readable_line == line)
+                    .any(|guard| holds(guard, row) == Some(false))
+            });
+            if !every_row_fails {
+                continue;
             }
+            let observed = condition_observed_values(condition, &rows);
+            parts.push(format!(
+                "no strong related test input satisfies `{condition}`{}",
+                if observed.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; observed {} values: {}",
+                        condition_lhs(condition),
+                        observed.join(", ")
+                    )
+                }
+            ));
+        }
+    }
+    if parts.is_empty() {
+        // Every input fails some guard, but no one guard fails for all of them.
+        parts.push(format!(
+            "each strong related test input leaves an enclosing guard ({}) untaken{}",
+            quoted(&failed_guards),
+            observed_in(&[&failed_guards])
         ));
     }
     let reason = format!(
@@ -1175,8 +1222,15 @@ fn callee_precedes(before: &str) -> bool {
 /// Whether a conjunct can rebind or mutate a parameter another conjunct
 /// reads. The `isinstance(` and `len(` atoms the guard reader evaluates
 /// itself are not such a call; anything called inside or after them is.
+/// Neither is a `NAME.startswith(..)` / `NAME.endswith(..)` atom over string
+/// literals.
 pub(super) fn conjunct_can_rebind(conjunct: &str) -> bool {
     let conjunct = conjunct.trim();
+    // `NAME.startswith("lit")` calls a builtin `str` method on literals, or
+    // is left unread (`str_affix_guard.rs`).
+    if super::str_affix_guard::is_affix_conjunct(conjunct) {
+        return false;
+    }
     let rest = conjunct
         .strip_prefix("isinstance(")
         .or_else(|| conjunct.strip_prefix("len("))
