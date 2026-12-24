@@ -19,11 +19,29 @@ use ra_ap_syntax::{
 /// are admitted unless they shadow primitive names; implementations and type
 /// aliases remain outside the shared consumers' intrinsic-operation boundary.
 pub(crate) fn owner_reference_count(source: &str, owner: &str) -> Option<usize> {
+    reference_count(source, owner, false)
+}
+
+/// [`owner_reference_count`] for a caller that admitted a `&vec![]` argument.
+/// The `vec` token in that assertion is otherwise a possible macro binding.
+/// The caller must first refuse [`may_rebind_empty_vec`] in every file.
+pub(crate) fn owner_reference_count_with_vec_argument(source: &str, owner: &str) -> Option<usize> {
+    reference_count(source, owner, true)
+}
+
+fn reference_count(source: &str, owner: &str, vec_checked: bool) -> Option<usize> {
     let parse = parse_clean_source_file(source)?;
     // `parse_clean_source_file` above already established a clean parse.
     if includes_external_docs_with(source, true)
         || invokes_opaque_macro(source)
-        || macro_binding_candidates(&parse.tree()).may_bind_any_trusted()
+        || {
+            let candidates = macro_binding_candidates(&parse.tree());
+            if vec_checked {
+                candidates.may_bind_any_trusted_but_vec()
+            } else {
+                candidates.may_bind_any_trusted()
+            }
+        }
         || parse.tree().syntax().descendants().any(|node| {
             // This family does not resolve user-defined operators or aliases
             // of primitive type names. Keep that uncertainty explicit across
@@ -190,9 +208,79 @@ fn is_owner_call(call: &ast::CallExpr, owner: &str) -> bool {
             && path.segment().and_then(|segment| segment.name_ref()).is_some_and(|name| name.text() == owner)))
 }
 
+/// The empty vector spellings a slice argument can borrow (#6501).
+#[derive(Clone, Copy)]
+pub(crate) enum EmptyVec {
+    New,
+    Macro,
+}
+
+/// `&Vec::new()` or `&vec![]`, exactly: no `&mut`, qualified or generic path,
+/// argument or macro content.
+pub(crate) fn empty_vec_reference(argument: &ast::Expr) -> Option<EmptyVec> {
+    let ast::Expr::RefExpr(reference) = argument else {
+        return None;
+    };
+    if reference.mut_token().is_some() || reference.raw_token().is_some() {
+        return None;
+    }
+    let compact = |node: &ra_ap_syntax::SyntaxNode| {
+        node.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .map(|token| token.text().to_string())
+            .collect::<String>()
+    };
+    match reference.expr()? {
+        ast::Expr::CallExpr(call) => (call.arg_list()?.args().next().is_none()
+            && compact(call.expr()?.syntax()) == "Vec::new")
+            .then_some(EmptyVec::New),
+        ast::Expr::MacroExpr(expr) => {
+            let call = expr.macro_call()?;
+            (compact(call.path()?.syntax()) == "vec"
+                && matches!(
+                    compact(call.token_tree()?.syntax()).as_str(),
+                    "[]" | "()" | "{}"
+                ))
+            .then_some(EmptyVec::Macro)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `source` declares a name that could make `spelling` mean something
+/// else: any item or binding called `Vec`, or a macro called `vec`. Imports,
+/// `#[macro_use]` and opaque macros are already refused by
+/// [`owner_reference_count`]. Unparseable source counts as rebinding.
+pub(crate) fn may_rebind_empty_vec(source: &str, spelling: EmptyVec) -> bool {
+    let Some(parse) = parse_clean_source_file(source) else {
+        return true;
+    };
+    let is = |name: Option<ast::Name>, expected: &str| {
+        name.is_some_and(|name| name.text().trim_start_matches("r#") == expected)
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .any(|node| match spelling {
+            EmptyVec::New => is(ast::Name::cast(node), "Vec"),
+            EmptyVec::Macro => {
+                is(
+                    ast::MacroRules::cast(node.clone()).and_then(|item| item.name()),
+                    "vec",
+                ) || is(
+                    ast::MacroDef::cast(node).and_then(|item| item.name()),
+                    "vec",
+                )
+            }
+        })
+}
+
 /// Straight-line direct calls: every use of the owner is an ordinary call inside
-/// an assertion macro, and its slice argument is spelled as a literal `&[..]`.
-/// Returns each call's argument text in source order and the assertion count.
+/// an assertion macro, and its slice argument is spelled as a literal `&[..]`,
+/// `&Vec::new()` or `&vec![]`. Returns each call's argument text in source order
+/// and the assertion count.
 pub(crate) fn direct_literal_call_column(
     fn_text: &str,
     owner: &str,
@@ -259,12 +347,21 @@ pub(crate) fn direct_literal_call_column(
         }) {
             return None;
         }
+        // The owner's own `&Vec::new()` / `&vec![]` argument is a value the
+        // caller checks, not another call or macro that could hide a row.
+        let mut empty_arguments: Vec<ra_ap_syntax::SyntaxNode> = Vec::new();
         for (operand, node) in operands.iter().take(compared).flat_map(|operand| {
             operand
                 .syntax()
                 .descendants()
                 .map(move |node| (operand.syntax().clone(), node))
         }) {
+            if empty_arguments
+                .iter()
+                .any(|argument| node.ancestors().any(|ancestor| &ancestor == argument))
+            {
+                continue;
+            }
             if let Some(call) = ast::CallExpr::cast(node.clone()) {
                 if !is_owner_call(&call, owner) {
                     return None;
@@ -284,6 +381,9 @@ pub(crate) fn direct_literal_call_column(
                 }
                 let argument = call.arg_list()?.args().nth(parameter)?;
                 column.push(argument.syntax().text().to_string());
+                if empty_vec_reference(&argument).is_some() {
+                    empty_arguments.push(argument.syntax().clone());
+                }
             } else if let Some(path) = ast::PathExpr::cast(node.clone()) {
                 // Only the callee names a path; a variable could hold a computed value.
                 if !path.syntax().parent().is_some_and(|parent| {

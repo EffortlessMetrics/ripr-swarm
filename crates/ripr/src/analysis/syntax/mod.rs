@@ -55,14 +55,15 @@ pub(crate) use owner_pin::table_input_column_around;
 pub(crate) use owner_pin::take_binding_free_index_count;
 pub(crate) use owner_pin::unraw as unraw_identifier;
 pub(crate) use owner_pin::{
-    AssertionContextRefusal, HelperLoan, MacroBindingCandidates, MacroBindingKind,
+    AssertionContextRefusal, EmptyVec, HelperLoan, MacroBindingCandidates, MacroBindingKind,
     MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,
     constant_table_call_column, constant_table_column, constant_table_column_around,
     direct_literal_call_column, eager_doctest_let_macros, empty_local_macro_invocation_ranges,
-    empty_macro_binding_ambiguities, err_return_guard_key, literal_root_macro_exports,
-    local_empty_macro_names, macro_binding_scan, macro_call_is_statement, node_has_macro_escape,
-    opaque_row_names, owner_pin_assertions, owner_pin_assertions_with_default_features,
-    owner_reference_count, qualified_matches_paths, returns_leave_the_function,
+    empty_macro_binding_ambiguities, empty_vec_reference, err_return_guard_key,
+    literal_root_macro_exports, local_empty_macro_names, macro_binding_scan,
+    macro_call_is_statement, may_rebind_empty_vec, node_has_macro_escape, opaque_row_names,
+    owner_pin_assertions, owner_pin_assertions_with_default_features, owner_reference_count,
+    owner_reference_count_with_vec_argument, qualified_matches_paths, returns_leave_the_function,
     skipping_table_column, source_binds_value_name, source_declares_value_name,
     source_imported_claims_macros, standard_derive_names, supported_entry_item_context,
     supported_targeted_item_context, trusted_macro_binding_site_sets, trusted_macro_binding_sites,

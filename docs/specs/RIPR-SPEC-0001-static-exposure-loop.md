@@ -946,7 +946,11 @@ branches, short-circuit operands, message arguments, bound or computed inputs,
 early returns and any extra owner reference leave the input set unresolved. The
 literal's length is its element count, the call's source and line are the
 witness, and the table gates above (unique free owner, eager path, admitted
-assertion context) still apply.
+assertion context) still apply. In this direct-call form the argument
+may also be exactly `&Vec::new()` or `&vec![]`, length zero (#6501). No indexed
+file may then declare a name `Vec`, or a macro named `vec`, respectively.
+Capacity, repeat or non-empty constructors, qualified or generic paths, `&mut`
+borrows and bound values are not read as empty.
 
 One bounded cardinality family reads a direct immutable slice parameter's
 `.len()` compared with a plain decimal integer. Every reach-bearing related

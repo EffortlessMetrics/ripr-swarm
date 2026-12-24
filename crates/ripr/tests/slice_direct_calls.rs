@@ -272,3 +272,75 @@ fn a_lone_empty_literal_call_credits_and_a_second_slice_does_not_pair() -> Resul
     assert_ne!(at_b.class, ExposureClass::Exposed);
     Ok(())
 }
+
+/// #6501: `&Vec::new()` and `&vec![]` are the empty slice.
+#[test]
+fn empty_vec_spellings_are_the_empty_boundary_input() -> Result<(), String> {
+    for empty in ["&Vec::new()", "&vec![]"] {
+        let body = format!(
+            "        assert_eq!(average({empty}), 0);\n        assert_eq!(average(&[2, 4]), 3);"
+        );
+        let actual = finding("", &body)?;
+        assert_eq!(actual.class, ExposureClass::Exposed, "{empty}: {actual:#?}");
+        assert!(mentions_empty_length(&actual), "{empty}: {actual:#?}");
+        assert!(
+            actual.activation.missing_discriminators.is_empty(),
+            "{empty}: {actual:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rebound_or_built_vector_is_not_read_as_empty() -> Result<(), String> {
+    let other = "        assert_eq!(average(&[2, 4]), 3);";
+    let refused = [
+        (
+            "mod Vec { pub fn new() -> [u32; 1] { [1] } }\n",
+            "&Vec::new()",
+        ),
+        (
+            "mod r#Vec { pub fn new() -> [u32; 1] { [1] } }\n",
+            "&Vec::new()",
+        ),
+        ("struct Vec;\n", "&Vec::new()"),
+        ("use other::Numbers as Vec;\n", "&Vec::new()"),
+        ("macro_rules! vec { () => { [1u32] }; }\n", "&vec![]"),
+        ("", "&Vec::<u32>::new()"),
+        ("", "&std::vec::Vec::new()"),
+        ("", "&Vec::with_capacity(4)"),
+        ("", "&vec![0; 0]"),
+        ("", "&vec![1]"),
+        ("", "&mut Vec::new()"),
+        ("use other::empty as vec;\n", "&vec![]"),
+        ("#[macro_use]\nmod macros;\n", "&vec![]"),
+    ];
+    for (extra, argument) in refused {
+        let body = format!("        assert_eq!(average({argument}), 0);\n{other}");
+        let actual = finding(extra, &body)?;
+        assert_ne!(
+            actual.class,
+            ExposureClass::Exposed,
+            "{extra}{argument}: {actual:#?}"
+        );
+        assert!(
+            !mentions_empty_length(&actual),
+            "{extra}{argument}: {actual:#?}"
+        );
+    }
+    // A binding can be mutated or rebound before the call reads it.
+    for binding in [
+        "let empty = Vec::new();",
+        "let mut empty = vec![]; empty.push(1);",
+    ] {
+        let body = format!("        {binding}\n        assert_eq!(average(&empty), 0);\n{other}");
+        let actual = finding("", &body)?;
+        assert_ne!(
+            actual.class,
+            ExposureClass::Exposed,
+            "{binding}: {actual:#?}"
+        );
+        assert!(!mentions_empty_length(&actual), "{binding}: {actual:#?}");
+    }
+    Ok(())
+}

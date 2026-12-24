@@ -18,7 +18,7 @@ use super::owner_pin::closure_adaptor::{
     AdaptorTail, admitted_owner_adaptor_tail, argument_sequences, owner_adaptor_tail,
 };
 use super::reveal::assertion_comparison_operands;
-use super::slice_boundary::literal_slice_length;
+use super::slice_boundary::{literal_slice_length, pairs_empty_vec_argument};
 use super::text::delimited_contents_at;
 use crate::analysis::syntax::HelperLoan;
 use crate::domain::*;
@@ -2751,6 +2751,7 @@ fn owner_call_arguments_admit_activation_fallback(
                     right.as_str(),
                 )
                 || (slice_len_operand && literal_slice_length(argument).is_some())
+                || pairs_empty_vec_argument(owner, &probe.expression, argument)
         })
     })
 }

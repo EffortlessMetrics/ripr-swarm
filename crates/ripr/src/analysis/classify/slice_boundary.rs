@@ -8,7 +8,8 @@ use super::reach::relation_establishes_reach;
 use super::reveal::contains_as_whole_word;
 use crate::analysis::rust_index::FunctionSummary;
 use crate::analysis::syntax::{
-    constant_table_call_column, direct_literal_call_column, owner_reference_count,
+    EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
+    may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
     parse_clean_source_file,
 };
 use crate::{
@@ -115,6 +116,7 @@ fn boundary_values(
     let mut lengths = Vec::new();
     let mut witness = None;
     let mut admitted_calls = 0usize;
+    let mut vec_macro_argument = false;
     for (test, reason) in &context.related_tests {
         if !relation_establishes_reach(*reason, true) {
             if contains_as_whole_word(&test.body, &owner.name) {
@@ -199,8 +201,15 @@ fn boundary_values(
             return Some(Err(unresolved()));
         }
         for (cell, line, source) in rows {
-            let Some(length) = literal_slice_length(&cell) else {
-                return Some(Err(unresolved()));
+            let length = match literal_slice_length(&cell) {
+                Some(length) => length,
+                None => {
+                    let Some(spelling) = empty_vec_argument(context, &cell) else {
+                        return Some(Err(unresolved()));
+                    };
+                    vec_macro_argument |= matches!(spelling, EmptyVec::Macro);
+                    0
+                }
             };
             if length == target && witness.is_none() {
                 witness = Some((test.file.clone(), line, source));
@@ -213,12 +222,17 @@ fn boundary_values(
     if lengths.is_empty() {
         return Some(Err(unresolved()));
     }
+    let count_references = if vec_macro_argument {
+        owner_reference_count_with_vec_argument
+    } else {
+        owner_reference_count
+    };
     let references = context
         .index
         .files()
         .values()
         .try_fold(0usize, |count, facts| {
-            count.checked_add(owner_reference_count(&facts.source, &owner.name)?)
+            count.checked_add(count_references(&facts.source, &owner.name)?)
         });
     // One declaration plus the exact ordinary calls admitted above. Never
     // interpret an additional identifier use as an already-read input.
@@ -380,6 +394,53 @@ pub(super) fn literal_slice_length(text: &str) -> Option<usize> {
             _ => false,
         }))
     .then_some(elements.len())
+}
+
+/// The `&Vec::new()` or `&vec![]` spelling of `text` when no indexed file
+/// declares a name that could make it mean something else (#6501).
+fn empty_vec_argument(context: &ProbeContext<'_>, text: &str) -> Option<EmptyVec> {
+    let spelling = empty_vec_spelling(text)?;
+    context
+        .index
+        .files()
+        .values()
+        .all(|facts| !may_rebind_empty_vec(&facts.source, spelling))
+        .then_some(spelling)
+}
+
+fn empty_vec_spelling(text: &str) -> Option<EmptyVec> {
+    if text.len() > 4096 {
+        return None;
+    }
+    let parse = parse_clean_source_file(&format!("fn input() {{ let value = {text}; }}"))?;
+    let binding = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?;
+    empty_vec_reference(&binding.initializer()?)
+}
+
+/// Whether `argument` is an empty-vector spelling in the one family whose
+/// activation [`refine_slice_boundary`] decides, shadowing included: an
+/// immutable slice parameter's `.len()` against a plain integer. Pairing only
+/// reads the spelling; it mints no activation of its own.
+pub(super) fn pairs_empty_vec_argument(
+    owner: &FunctionSummary,
+    expression: &str,
+    argument: &str,
+) -> bool {
+    empty_vec_spelling(argument).is_some()
+        && comparison_operands(expression).is_some_and(|(left, right)| {
+            [(&left, &right), (&right, &left)]
+                .into_iter()
+                .any(|(operand, boundary)| {
+                    boundary.parse::<usize>().is_ok()
+                        && operand
+                            .strip_suffix(".len()")
+                            .is_some_and(|name| slice_parameter(owner, name).is_some())
+                })
+        })
 }
 
 /// Byte length of a slice argument at an owner call: `&[1, 2]`, `&[b'f'; 16]`,
