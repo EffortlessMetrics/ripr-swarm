@@ -1011,9 +1011,15 @@ pub(crate) fn render_human_triage(
                 // resolver for this finding and it produced a stub; a refusal
                 // prints its reason, and no decision prints nothing.
                 match navigation.stub_route_for(&finding.id) {
-                    Some(StubRouteDecision::Stub { file, line, kind }) => {
+                    Some(StubRouteDecision::Stub {
+                        file,
+                        line,
+                        kind,
+                        preview,
+                    }) => {
                         let command = navigation.stub_command(file, *line, kind);
                         out.push_str("Write a test for it:\n");
+                        push_stub_preview(out, preview);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
@@ -1454,6 +1460,21 @@ fn unlisted_class_mix(omitted: &[&Finding]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The inputs the stub under "Write a test for it" already holds, read from
+/// the stub the printed command produces and labelled as that command labels
+/// them (#20283). It restates the stub and adds no claim about the test's
+/// result; the text is repository-derived, so it is spelled single-line and
+/// terminal-safe. Nothing is printed when the stub derived no input.
+fn push_stub_preview(out: &mut String, preview: &crate::app::test_stub::StubPreview) {
+    if preview.derived_inputs.is_empty() {
+        return;
+    }
+    out.push_str(&format!(
+        "  Inputs from the changed code: {}\n",
+        crate::terminal_text::single_line(&preview.derived_inputs.join(", "))
+    ));
 }
 
 /// Share display eligibility across the selected row and hidden routing.
@@ -3108,7 +3129,9 @@ pub(crate) fn finding_routes_json(
     );
     if offers_test_stub(finding) {
         match navigation.stub_route_for(&finding.id) {
-            Some(StubRouteDecision::Stub { file, line, kind }) => {
+            Some(StubRouteDecision::Stub {
+                file, line, kind, ..
+            }) => {
                 routes.insert(
                     "stub_command".to_string(),
                     navigation.stub_command(file, *line, kind).into(),
