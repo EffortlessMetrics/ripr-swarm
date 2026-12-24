@@ -2193,34 +2193,53 @@ impl ClassifiedProbeEvidence {
                 owner_parameters: &owner_parameters,
                 owner_value_helper_ignores_argument: &helper_ignores_argument,
                 asserted_operand_collapses_change: &|test, assertion| {
-                    context
-                        .owner_fn
-                        .zip(context.probe.before.as_deref())
-                        .is_some_and(|(owner, before)| {
-                            crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
-                                owner,
-                                before,
-                                &context.probe.expression,
-                                test,
-                                &assertion.text,
-                            )
-                        })
-                        || context
-                            .owner_fn
-                            .zip(context.helper_chain.as_ref())
-                            .is_some_and(|(owner, chain)| {
-                                wrapper_operand::wrapper_result_is_masked(
-                                    owner,
-                                    chain,
-                                    context
-                                        .probe
-                                        .before
-                                        .as_deref()
-                                        .map(|before| (before, context.probe.expression.as_str())),
-                                    (test, assertion),
-                                    &|name| helper_ignores_argument(test, name),
-                                )
+                    let Some(owner) = context.owner_fn else {
+                        return false;
+                    };
+                    let change = context
+                        .probe
+                        .before
+                        .as_deref()
+                        .map(|before| (before, context.probe.expression.as_str()));
+                    // The test's file, the owner's and each wrapper's hold the
+                    // text the reading evaluates.
+                    let rebind_a_read_name = || {
+                        context
+                            .helper_chain
+                            .iter()
+                            .flat_map(|chain| chain.hops.iter().map(|hop| &hop.caller.file))
+                            .chain([&test.file, &owner.file])
+                            .any(|file| {
+                                context.index.files().get(file).is_none_or(|facts| {
+                                    crate::analysis::test_grip_evidence::rebinds_a_read_name(
+                                        facts.data().source.as_ref(),
+                                    )
+                                })
                             })
+                    };
+                    change.is_some_and(|(before, after)| {
+                        crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
+                            owner,
+                            before,
+                            after,
+                            test,
+                            &assertion.text,
+                            &rebind_a_read_name,
+                        )
+                    }) || context.helper_chain.as_ref().is_some_and(|chain| {
+                        wrapper_operand::wrapper_result_is_masked(
+                            owner,
+                            chain,
+                            change,
+                            (test, assertion),
+                            crate::analysis::test_grip_evidence::OperandFiles {
+                                helper_ignores_argument: &|name| {
+                                    helper_ignores_argument(test, name)
+                                },
+                                rebind_a_read_name: &rebind_a_read_name,
+                            },
+                        )
+                    })
                 },
                 asserted_operand_separates_change: &|test, assertion| {
                     context

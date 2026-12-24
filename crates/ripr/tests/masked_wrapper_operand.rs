@@ -139,6 +139,45 @@ fn a_wrapper_result_that_keeps_the_versions_apart_stays_exposed() -> Result<(), 
 }
 
 #[test]
+fn a_masked_local_or_a_rebound_name_does_not_hide_a_call_that_shows_the_change()
+-> Result<(), String> {
+    for (body, expected) in [
+        (
+            "let low = CALL.min(1); assert_eq!(low, 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "let low = CALL.min(1); assert_eq!(low + CALL, 91);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "let low = CALL.min(1); assert_eq!((low, CALL), (1, 90));",
+            ExposureClass::Exposed,
+        ),
+        (
+            "let low = CALL.min(1); assert_eq!(CALL - low, 89);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert_eq!((CALL as u8).wrapping_add(166).max(10), 10);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "type u8 = u16; assert_eq!((CALL as u8).wrapping_add(166).max(10), 256);",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        for call in ["checkout(100)", "discount(100)"] {
+            // One statement a line, as rustfmt writes them: a wrapper call
+            // that shares its line with an earlier `let` reads weak on its own.
+            let body = body.replace("CALL", call).replace("; ", ";\n    ");
+            assert_eq!(class_through(WRAPPER, &body)?, expected, "{body}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_direct_call_reads_a_local_a_cast_and_a_rendered_value() -> Result<(), String> {
     for (body, expected) in [
         (

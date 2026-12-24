@@ -3,7 +3,10 @@
 //! The operand rows below differ only in what surrounds the call, so a rule
 //! that masks every method call, or credits every one, fails one of the lists.
 
-use super::{Operand, asserted_operand_hides_change, integer, method_value};
+use super::{
+    Operand, OperandFiles, asserted_operand_hides_change, integer, method_value,
+    rebinds_a_read_name,
+};
 use crate::analysis::facts::FunctionSummary;
 use std::path::PathBuf;
 
@@ -38,7 +41,10 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
         Some(("price > 100", "price >= 100")),
         test,
         &assertion.text,
-        &|name| name == "konst",
+        OperandFiles {
+            helper_ignores_argument: &|name| name == "konst",
+            rebind_a_read_name: &|| rebinds_a_read_name(&source),
+        },
     ))
 }
 
@@ -109,6 +115,27 @@ fn a_local_the_operand_names_is_read_where_it_is_bound() -> Result<(), String> {
             "let got = discount(100).min(95); assert_eq!(got, 90);",
             false,
         ),
+        // A masked local beside another call: that call decides.
+        (
+            "let low = discount(100).min(1); assert_eq!(low + low, 2);",
+            true,
+        ),
+        (
+            "let low = discount(100).min(1); assert_eq!(discount(100).min(low), 1);",
+            true,
+        ),
+        (
+            "let low = discount(100).min(1); assert_eq!(low + discount(100), 91);",
+            false,
+        ),
+        (
+            "let low = discount(100).min(1); assert_eq!((low, discount(100)), (1, 90));",
+            false,
+        ),
+        (
+            "let low = discount(100).min(1); let got = discount(100); assert_eq!(got - low, 89);",
+            false,
+        ),
         (
             "let got = discount(100); assert_eq!(got.min(95), 90);",
             false,
@@ -152,6 +179,9 @@ fn what_is_not_read_hides_nothing() -> Result<(), String> {
         "assert_eq!([discount(100), 1][at()], 1);",
         // A subtraction that panics on one version only.
         "assert_eq!((discount(100) - 95).min(1), 1);",
+        "assert_eq!({ let _ = 95 - discount(100); 7 }, 7);",
+        "assert_eq!(konst(95 - discount(100)), 7);",
+        "assert_eq!(match 95 - discount(100) { _ => 7 }, 7);",
         // Another function's path, a shadowed name and a rebound local.
         "assert_eq!(rival::discount(100).min(1), 1);",
         "fn discount(price: u32) -> u32 { price } assert_eq!(discount(100).min(1), 1);",
@@ -167,6 +197,29 @@ fn what_is_not_read_hides_nothing() -> Result<(), String> {
     // A wrapper with a statement is not evaluated.
     assert!(!hides(&["local"], "assert_eq!(local(100).min(1), 1);")?);
     Ok(())
+}
+
+#[test]
+fn a_file_that_gives_a_read_name_another_meaning_is_not_read() {
+    for item in [
+        "type u8 = u16;",
+        "mod std { pub mod cmp {} }",
+        "use crate::fake::core;",
+        "use crate::Wide as u32;",
+        "fn Some(n: u32) -> Option<u32> { None }",
+        "enum Maybe { Some(u32), No }",
+        "trait Show { fn to_string(self) -> String; }",
+        "fn broken(",
+    ] {
+        assert!(rebinds_a_read_name(item), "{item}");
+        assert!(
+            rebinds_a_read_name(&format!("#[test]\nfn t() {{ {item} }}\n")),
+            "{item}"
+        );
+    }
+    assert!(!rebinds_a_read_name(
+        "use std::cmp::min;\nuse core::fmt;\ntype Price = u32;\nstruct Spread { std: f64 }\nimpl Spread { fn std(&self) -> f64 { let std = self.std; std } }\nimpl Clone for Spread { fn clone(&self) -> Self { todo() } }\nfn low(v: Option<u32>) -> u32 { match v { Some(n) => n, None => 0u32 } }\n"
+    ));
 }
 
 #[test]

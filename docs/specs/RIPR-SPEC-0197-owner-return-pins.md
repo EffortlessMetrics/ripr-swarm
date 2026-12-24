@@ -6053,7 +6053,13 @@ integer keeps its own type, so a cast, `to_string().len()` and
 read through its `let` when the test binds that name once, immutably, before
 the assertion. If an expression around the call has one value on both versions
 while the call has two, nothing outside that expression can tell the versions
-apart, and the assertion is not an exact observation.
+apart, and the assertion is not an exact observation. A local that hides the
+change decides only when no other call stands beside it: `low + checkout(100)`
+still shows the change.
+
+Types and standard functions are read by their spelling, so no answer is given
+when the test's, the owner's or a wrapper's file declares or imports something
+under such a name (`type u8 = u16;`, `mod std { .. }`, `fn Some(..)`).
 
 A call whose own value is not evaluated counts as two different values, so an
 expression that drops it is still read: `Some(checkout(n)).is_some()`, another
@@ -6079,10 +6085,10 @@ result and keep its credit: an element of a `vec!`, the length of an array, a
 range's `contains`, a closure passed to `Some(..).map`, and a helper with
 several parameters.
 
-One reading is lost in the other direction. When the owner panics on the old
-version and the assertion drops the value (`(checkout(100), 7).1`), only the
-panic fails the test, and the assertion reads `weakly_exposed` as it does on
-the owner's own call.
+Every expression between the call and the one that drops it has to be read,
+since one that is not may panic on one version only:
+`{ let _ = 95 - checkout(100); 7 }` keeps its credit. So does a call the
+evaluation reads but finds no value for, such as an owner that underflows.
 
 The tests are `crates/ripr/tests/masked_wrapper_operand.rs`.
 

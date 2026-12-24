@@ -37,6 +37,18 @@ use std::collections::BTreeMap;
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
 
+/// What the caller knows about the files the evaluated text comes from.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct OperandFiles<'a> {
+    /// Whether the test's file declares this helper and its body never reads
+    /// the argument.
+    pub(in crate::analysis) helper_ignores_argument: &'a dyn Fn(&str) -> bool,
+    /// Whether one of the files gives another meaning to a name this module
+    /// reads by its spelling ([`rebinds_a_read_name`]). Asked only when the
+    /// operand would otherwise hide the change.
+    pub(in crate::analysis) rebind_a_read_name: &'a dyn Fn() -> bool,
+}
+
 /// Whether the one compared operand of `oracle_text` that calls `owner` or one
 /// of `forwarders` hides the change: some expression around that call has the
 /// same value on both versions, so the assertion passes on both or fails on
@@ -55,7 +67,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     change: Option<(&str, &str)>,
     test: &TestSummary,
     oracle_text: &str,
-    helper_ignores_argument: &dyn Fn(&str) -> bool,
+    files: OperandFiles<'_>,
 ) -> bool {
     let names: Vec<&str> = std::iter::once(owner)
         .chain(forwarders.iter().copied())
@@ -82,7 +94,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         test_body: test.body.as_str(),
         assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
         initializers: RefCell::default(),
-        helper_ignores_argument,
+        helper_ignores_argument: files.helper_ignores_argument,
     };
     // A bare local stays a name here, so its binding is read by the rule
     // every other local follows.
@@ -101,6 +113,54 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
             OwnerVersions::read(current, &current.replacen(after, before, 1))
         });
     parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true)
+        && !(files.rebind_a_read_name)()
+}
+
+/// Whether `source` declares or imports something under a name the evaluation
+/// reads by its spelling: a primitive type (`type u8 = u16;`), `Some`, `std`
+/// or `core` (`mod std { .. }`), or a trait's own `to_string` or `clone`. A
+/// file that does not parse cannot show that it does not.
+pub(in crate::analysis) fn rebinds_a_read_name(source: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return true;
+    };
+    let read = |name: &str| {
+        matches!(name, "bool" | "Some" | "std" | "core") || INTEGER_TYPES.contains(&name)
+    };
+    parse.tree().syntax().descendants().any(|node| {
+        if let Some(leaf) = ast::UseTree::cast(node.clone()) {
+            return leaf.use_tree_list().is_none()
+                && leaf.rename().is_none()
+                && leaf
+                    .path()
+                    .filter(|path| path.qualifier().is_some())
+                    .and_then(|path| path.segment()?.name_ref())
+                    .is_some_and(|name| read(name.text()));
+        }
+        let Some(name) = ast::Name::cast(node) else {
+            return false;
+        };
+        let Some(declared) = name.syntax().parent() else {
+            return false;
+        };
+        let name = name.text();
+        // A field, or a local such as `let std = deviation(..)`, is not what
+        // a type, a path or a call names.
+        if ast::IdentPat::can_cast(declared.kind()) || ast::RecordField::can_cast(declared.kind()) {
+            return false;
+        }
+        if ast::Variant::can_cast(declared.kind()) {
+            return name == "Some";
+        }
+        if ast::Fn::can_cast(declared.kind()) {
+            return name == "Some"
+                || matches!(name, "to_string" | "clone")
+                    && declared
+                        .ancestors()
+                        .any(|item| ast::Trait::can_cast(item.kind()));
+        }
+        read(name)
+    })
 }
 
 /// Which version of the owner an evaluation runs.
@@ -348,6 +408,7 @@ impl Reading<'_> {
             return None;
         }
         let mut sources = calls;
+        let mut holds_masked_local = false;
         for read in operand
             .syntax()
             .descendants()
@@ -361,19 +422,26 @@ impl Reading<'_> {
             if !self.may_hold_call(&initializer, depth + 1) {
                 continue;
             }
+            // A local that hides the change is one value on both versions, so
+            // it says nothing about another call beside it.
             if self.collapses(&parse_operand(&initializer)?, depth + 1)? {
-                return Some(true);
+                holds_masked_local = true;
+            } else {
+                sources.push(read);
             }
-            sources.push(read);
         }
-        let [source] = sources.as_slice() else {
-            return None;
+        let source = match sources.as_slice() {
+            [] if holds_masked_local => return Some(true),
+            [source] => source,
+            _ => return None,
         };
         let (changed, unchanged) = self.on_both(source)?;
         if changed == unchanged {
             return None;
         }
         let whole = operand.syntax().text_range();
+        // Every expression on the way out has to be read: one that is not may
+        // panic on one version only (`{ let _ = 95 - owner(100); 7 }`).
         Some(
             source
                 .syntax()
@@ -381,7 +449,7 @@ impl Reading<'_> {
                 .skip(1)
                 .take_while(|node| whole.contains_range(node.text_range()))
                 .filter_map(ast::Expr::cast)
-                .filter_map(|around| self.on_both(&around))
+                .map_while(|around| self.on_both(&around))
                 .any(|(changed, unchanged)| changed == unchanged),
         )
     }
@@ -512,9 +580,14 @@ impl Reading<'_> {
                 match scope {
                     Scope::Test => {
                         if let Some(position) = self.callee(call) {
-                            return arguments()
-                                .and_then(|given| self.call(position, given, version, depth))
-                                .or(Some(Operand::Unread(version)));
+                            return match arguments() {
+                                // A call that is read and has no value may
+                                // panic, which the assertion does notice.
+                                Some(given) if self.is_read(position) => {
+                                    self.call(position, given, version, depth)
+                                }
+                                _ => Some(Operand::Unread(version)),
+                            };
                         }
                         if let Some(name) = plain_name(&call.expr()?)
                             && (self.helper_ignores_argument)(&name)
@@ -534,6 +607,16 @@ impl Reading<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Whether the owner and every wrapper up to `position` are evaluated.
+    fn is_read(&self, position: usize) -> bool {
+        self.owner.is_some()
+            && self
+                .wrappers
+                .iter()
+                .take(position)
+                .all(|wrapper| wrapper.is_some())
     }
 
     /// The value the function at `position` in `names` returns.

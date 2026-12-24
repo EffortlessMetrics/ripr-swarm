@@ -16,7 +16,7 @@
 use crate::analysis::classify::{HelperChain, chain_forwards_owner_result};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, OracleFact, TestSummary};
-use crate::analysis::test_grip_evidence::asserted_operand_hides_change;
+use crate::analysis::test_grip_evidence::{OperandFiles, asserted_operand_hides_change};
 
 /// Whether `assertion` compares the result of a wrapper on `chain` only after
 /// dropping it or mapping both versions to one value. `change` is the
@@ -28,7 +28,7 @@ pub(super) fn wrapper_result_is_masked(
     chain: &HelperChain,
     change: Option<(&str, &str)>,
     (test, assertion): (&TestSummary, &OracleFact),
-    helper_ignores_argument: &dyn Fn(&str) -> bool,
+    files: OperandFiles<'_>,
 ) -> bool {
     if !chain_forwards_owner_result(&owner.name, chain)
         || super::mentions_identifier(&mask_comments_and_strings(&assertion.text), &owner.name)
@@ -36,12 +36,5 @@ pub(super) fn wrapper_result_is_masked(
         return false;
     }
     let wrappers: Vec<&FunctionSummary> = chain.hops.iter().map(|hop| &hop.caller).collect();
-    asserted_operand_hides_change(
-        owner,
-        &wrappers,
-        change,
-        test,
-        &assertion.text,
-        helper_ignores_argument,
-    )
+    asserted_operand_hides_change(owner, &wrappers, change, test, &assertion.text, files)
 }
