@@ -1,0 +1,12 @@
+# Registers the class field default credit gate (#20389) under the Python
+# oracle and reach rules spec.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_20389_python_field_default_credit.rs::a_read_of_another_field_does_not_observe_the_default",
+  "crates/ripr/tests/python_20389_python_field_default_credit.rs::a_read_of_a_value_the_test_passed_does_not_observe_the_default",
+  "crates/ripr/tests/python_20389_python_field_default_credit.rs::the_finding_names_the_field_and_what_the_assertion_read",
+  "crates/ripr/tests/python_20389_python_field_default_credit.rs::an_assertion_that_reads_the_default_keeps_exposed",
+  "crates/ripr/tests/python_20389_python_field_default_credit.rs::a_construction_the_gate_cannot_read_keeps_exposed",
+  "crates/ripr/tests/python_20389_python_field_default_credit.rs::a_class_that_can_carry_the_default_elsewhere_keeps_exposed",
+]
