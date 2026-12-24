@@ -573,7 +573,10 @@ esac
                 f"{key} = {{value = {json.dumps(str(tmp))}, relative = false, force = true}}\n"
                 for key in ("TMPDIR", "TMP", "TEMP")))
             for operation in (["list", "all", "run"] if partition == "1" else ["list", "run"]):
+                image = self.cwd / "target/debug/test"
+                before = image.stat()
                 self.invoke("read", partition, operation)
+                self.assertEqual(before.st_ino != image.stat().st_ino, operation == "run")
         calls = self.calls.read_text().splitlines()
         self.assertEqual(len(calls), 7)
         self.assertEqual(calls[0], "build --locked -p ripr --bin ripr --message-format=json-render-diagnostics")
