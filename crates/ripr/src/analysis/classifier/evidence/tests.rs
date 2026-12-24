@@ -1026,7 +1026,7 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
     .map_err(|error| error.to_string())?;
     let owner_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(1) }\n";
     let beta_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(2) }\n";
-    let tests_source = "#[test]\nfn owner_only() {\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n";
+    let tests_source = "#[test]\nfn owner_only() {\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn typed_last() {\n    alpha::expect_response(); let _ = beta::expect_response::<u32>();\n}\n\n#[test]\nfn typed_first() {\n    beta::expect_response::<u32>(); let _ = alpha::expect_response();\n}\n";
     let files = vec![
         write("crates/alpha/src/lib.rs", owner_source)?,
         write("crates/beta/src/lib.rs", beta_source)?,
@@ -1052,6 +1052,8 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
     };
     let owner_only = by_name("owner_only")?;
     let mixed = by_name("mixed")?;
+    let typed_last = by_name("typed_last")?;
+    let typed_first = by_name("typed_first")?;
     assert_eq!(
         owner_only
             .calls
@@ -1070,16 +1072,28 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
         2,
         "fixture must parse both mixed calls"
     );
+    for typed in [&typed_last, &typed_first] {
+        assert_eq!(
+            typed
+                .calls
+                .iter()
+                .filter(|call| call.name == "expect_response")
+                .count(),
+            1,
+            "the facts keep one call for a line that holds two: {}",
+            typed.name
+        );
+    }
 
     let alpha = "scip rust-analyzer cargo alpha 0.1.0 alpha/expect_response().";
     let beta = "scip rust-analyzer cargo beta 0.1.0 beta/expect_response().";
-    let call_at = |line: usize, symbol: &str| -> Result<Occurrence, String> {
+    let call_through = |line: usize, path: &str, symbol: &str| -> Result<Occurrence, String> {
         let text = tests_source
             .lines()
             .nth(line)
             .ok_or("missing fixture line")?;
-        let col = text.find("expect_response(").ok_or("missing call column")?;
-        let col = i32::try_from(col).map_err(|error| error.to_string())?;
+        let col = text.find(path).ok_or("missing call column")? + path.len();
+        let col = i32::try_from(col - "expect_response".len()).map_err(|e| e.to_string())?;
         Ok(Occurrence {
             symbol: symbol.into(),
             range: vec![
@@ -1090,6 +1104,7 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
             ..Occurrence::default()
         })
     };
+    let call_at = |line, symbol| call_through(line, "expect_response", symbol);
     let scip = Index {
         documents: vec![
             Document {
@@ -1106,7 +1121,15 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
             Document {
                 relative_path: "crates/beta/tests/protocol.rs".into(),
                 position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
-                occurrences: vec![call_at(2, alpha)?, call_at(7, alpha)?, call_at(8, beta)?],
+                occurrences: vec![
+                    call_at(2, alpha)?,
+                    call_at(7, alpha)?,
+                    call_at(8, beta)?,
+                    call_through(13, "alpha::expect_response", alpha)?,
+                    call_through(13, "beta::expect_response", beta)?,
+                    call_through(18, "beta::expect_response", beta)?,
+                    call_through(18, "alpha::expect_response", alpha)?,
+                ],
                 ..Document::default()
             },
         ],
@@ -1184,6 +1207,14 @@ fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> 
         StageState::Weak,
         "a test whose other same-named call binds its own package's function keeps the defeat"
     );
+    for typed in [&typed_last, &typed_first] {
+        assert_eq!(
+            discriminate(&[typed]),
+            StageState::Weak,
+            "a second call with type arguments on the owner call's line keeps the defeat: {}",
+            typed.name
+        );
+    }
     assert_eq!(
         discriminate(&[&owner_only]),
         StageState::Yes,

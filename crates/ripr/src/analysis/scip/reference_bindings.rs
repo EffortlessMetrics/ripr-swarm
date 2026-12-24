@@ -1,14 +1,14 @@
 //! Admitted SCIP reference-to-definition bindings for relation consumers (#8116).
 
 use super::admission::{AdmittedScipSnapshot, ScipAdmissionError, admit_scip_snapshot};
-use super::generated::scip::{Index, Occurrence, PositionEncoding, SymbolRole};
+use super::generated::scip::{Document, Index, Occurrence, PositionEncoding, SymbolRole};
 #[cfg(test)]
 use prost::Message;
 use ra_ap_syntax::{
     AstNode,
     ast::{self, HasName},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Read-only lookup built from one admitted SCIP index (#8116).
@@ -47,7 +47,7 @@ impl ScipReferenceBindings {
             snapshot.into_index_for_consumed_sources(consumed, retained_sources.iter().copied())?;
         let mut bindings = Self::from_index(&project_root_relative, &index);
         let sources = retained_sources.into_iter().collect::<BTreeMap<_, _>>();
-        for document in &index.documents {
+        for document in uniquely_keyed_documents(&index) {
             let relative = Path::new(&project_root_relative)
                 .join(&document.relative_path)
                 .components()
@@ -120,7 +120,7 @@ impl ScipReferenceBindings {
             BTreeMap::new();
         let mut reference_symbols: BTreeMap<(String, i32, i32, i32), Vec<String>> = BTreeMap::new();
         let mut position_encodings = BTreeMap::new();
-        for document in &index.documents {
+        for document in uniquely_keyed_documents(index) {
             let relative_path = normalize_relative_path(&document.relative_path);
             position_encodings.insert(relative_path.clone(), document.position_encoding);
             for occurrence in &document.occurrences {
@@ -154,7 +154,7 @@ impl ScipReferenceBindings {
     #[cfg(test)]
     fn from_index_for_call_span_tests(project_root_relative: &str, index: &Index) -> Self {
         let mut bindings = Self::from_index(project_root_relative, index);
-        for document in &index.documents {
+        for document in uniquely_keyed_documents(index) {
             for occurrence in document
                 .occurrences
                 .iter()
@@ -254,12 +254,27 @@ impl ScipReferenceBindings {
     fn relative_path(&self, workspace_root: &Path, file: &Path) -> Option<String> {
         let workspace = workspace_root.canonicalize().ok()?;
         let project_root = workspace.join(&self.project_root_relative);
-        let file = if file.is_absolute() {
-            file.to_path_buf()
+        let relative = if file.is_absolute() {
+            // The canonical root can be spelled differently from the root the
+            // caller joined this file to: Windows adds a `\\?\` prefix, and a
+            // symlinked root resolves elsewhere. Compare both root spellings
+            // and leave the file as it was captured.
+            file.strip_prefix(&project_root)
+                .map(Path::to_path_buf)
+                .or_else(|_| {
+                    let spelled = std::path::absolute(workspace_root)
+                        .unwrap_or_else(|_| workspace_root.to_path_buf())
+                        .join(&self.project_root_relative);
+                    file.strip_prefix(spelled).map(Path::to_path_buf)
+                })
+                .ok()?
         } else {
-            workspace.join(file)
+            workspace
+                .join(file)
+                .strip_prefix(&project_root)
+                .ok()?
+                .to_path_buf()
         };
-        let relative = file.strip_prefix(&project_root).ok()?;
         // Binding keys belong to the captured snapshot. Resolving this file
         // again could redirect an old owner to another admitted document.
         // SCIP paths are UTF8; lossy projection cannot identify a raw path.
@@ -336,7 +351,7 @@ fn unique_callee_span(source_line: &str, callee: &str) -> Option<(usize, usize)>
         let end = start + callee.len();
         let before = masked[..start].chars().next_back();
         if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
-            || !masked[end..].trim_start().starts_with('(')
+            || !is_call_suffix(masked[end..].trim_start())
         {
             return None;
         }
@@ -346,6 +361,16 @@ fn unique_callee_span(source_line: &str, callee: &str) -> Option<(usize, usize)>
         (Some(span), None) => Some(span),
         _ => None,
     }
+}
+
+/// Whether the text after a callee name starts a call: an argument list, or
+/// type arguments (`score::<u32>(3)`). A bare `score::<u32>` pointer counts
+/// too, which can only make a line ambiguous and so withhold the binding.
+fn is_call_suffix(suffix: &str) -> bool {
+    suffix.starts_with('(')
+        || suffix
+            .strip_prefix("::")
+            .is_some_and(|generics| generics.trim_start().starts_with('<'))
 }
 
 fn character_to_byte(line: &str, character: i32, encoding: i32) -> Option<usize> {
@@ -374,7 +399,29 @@ fn character_to_byte(line: &str, character: i32, encoding: i32) -> Option<usize>
 }
 
 fn normalize_relative_path(path: &str) -> String {
-    path.replace('\\', "/").trim_start_matches("./").to_string()
+    path.replace('\\', "/")
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The documents that own their binding key. Admission compares raw spellings,
+/// so `test.rs` and `./test.rs` can both be admitted. Their ranges may use
+/// different position encodings, and neither can be preferred, so documents
+/// that share a key supply no authority.
+fn uniquely_keyed_documents(index: &Index) -> impl Iterator<Item = &Document> {
+    let mut seen = BTreeSet::new();
+    let shared = index
+        .documents
+        .iter()
+        .map(|document| normalize_relative_path(&document.relative_path))
+        .filter(|key| !seen.insert(key.clone()))
+        .collect::<BTreeSet<_>>();
+    index
+        .documents
+        .iter()
+        .filter(move |document| !shared.contains(&normalize_relative_path(&document.relative_path)))
 }
 
 fn occurrence_start(occurrence: &Occurrence) -> Option<(i32, i32)> {

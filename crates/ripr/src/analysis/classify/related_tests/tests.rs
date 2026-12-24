@@ -4378,6 +4378,119 @@ fn scip_consumer_requires_every_same_name_call_to_resolve_to_owner() -> Result<(
     Ok(())
 }
 
+/// Call facts keep one `score` per line, so the line itself must show that a
+/// second call, written with type arguments, may bind another function.
+#[test]
+fn scip_consumer_refuses_a_line_that_also_calls_a_same_name_with_type_arguments()
+-> Result<(), String> {
+    use crate::analysis::scip::{
+        ScipReferenceBindings,
+        generated::scip::{Document, Index, Occurrence, PositionEncoding, SymbolRole},
+    };
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+    let alpha = "scip rust-analyzer cargo alpha 0.1.0 alpha/score().";
+    let beta = "scip rust-analyzer cargo beta 0.1.0 beta/score().";
+    let (adjacency, prefixes) = crate_a_dependency_context();
+    for (label, body, related) in [
+        ("single", "    assert_eq!(alpha::score(3), 4);", true),
+        (
+            "owner-first",
+            "    alpha::score(3); assert_eq!(beta::score::<u32>(3), 4);",
+            false,
+        ),
+        (
+            "owner-last",
+            "    beta::score::<u32>(3); assert_eq!(alpha::score(3), 4);",
+            false,
+        ),
+    ] {
+        let root = temp_dir(&format!("scip-type-arguments-{label}"))?;
+        write_manifest(&root)?;
+        let source = format!(
+            "pub fn score(value: u32) -> u32 {{ value + 1 }}\n#[test]\nfn observes() {{\n{body}\n}}\n"
+        );
+        let relative = write(&root, "src/lib.rs", &source)?;
+        let index = crate::analysis::facts::build_index(&root, &[relative])?;
+        let owner = index
+            .functions()
+            .iter()
+            .find(|owner| owner.name == "score")
+            .ok_or("missing indexed owner")?;
+        let test = index.tests().first().ok_or("missing indexed test")?;
+        assert_eq!(
+            test.calls
+                .iter()
+                .filter(|call| call.name == "score")
+                .count(),
+            1,
+            "{label}: the facts keep one call for the line"
+        );
+        let reference = |path: &str, symbol: &str| -> Option<Occurrence> {
+            let column = body.find(path)? + path.len() - "score".len();
+            let column = i32::try_from(column).ok()?;
+            Some(Occurrence {
+                symbol: symbol.into(),
+                range: vec![3, column, column + 5],
+                ..Occurrence::default()
+            })
+        };
+        let mut occurrences = vec![Occurrence {
+            symbol: alpha.into(),
+            range: vec![0, 7, 12],
+            symbol_roles: SymbolRole::Definition as i32,
+            ..Occurrence::default()
+        }];
+        occurrences.extend(reference("alpha::score", alpha));
+        occurrences.extend(reference("beta::score", beta));
+        assert_eq!(occurrences.len(), if related { 2 } else { 3 }, "{label}");
+        let bytes = Index {
+            documents: vec![Document {
+                relative_path: "src/lib.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences,
+                ..Document::default()
+            }],
+            ..Index::default()
+        }
+        .encode_to_vec();
+        let index_path = root.join("index.scip");
+        let manifest_path = root.join("manifest.json");
+        std::fs::write(&index_path, &bytes).map_err(|e| e.to_string())?;
+        let manifest = serde_json::json!({
+            "schema_version": "ripr-scip-admission-manifest-v1",
+            "index_sha256": format!("{:x}", Sha256::digest(&bytes)),
+            "producer": {"name":"synthetic-type-argument-regression", "version":"1"},
+            "project_root_relative":".",
+            "source_files":[{"relative_path":"src/lib.rs", "source_sha256":format!("{:x}",Sha256::digest(source.as_bytes()))}]
+        });
+        std::fs::write(&manifest_path, manifest.to_string()).map_err(|e| e.to_string())?;
+        let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+        consumed.record(std::path::Path::new("src/lib.rs"), Some(source.as_bytes()));
+        let bindings = ScipReferenceBindings::from_admitted_index(
+            &root,
+            &index_path,
+            &manifest_path,
+            &consumed,
+            index
+                .files()
+                .iter()
+                .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+        )
+        .map_err(|e| e.reason())?;
+        let mut context = edge_context(&adjacency, &prefixes, &index);
+        context.root = &root;
+        context.scip_bindings = Some(&bindings);
+        assert_eq!(
+            scip_reference_admits_owner_call(Some(&context), owner, test, "score"),
+            related,
+            "{label}"
+        );
+        std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[test]
 fn scip_consumer_uses_retained_source_columns_with_indentation_and_unicode() -> Result<(), String> {
     use crate::analysis::scip::{
