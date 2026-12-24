@@ -311,11 +311,17 @@ fn constant_scrutinee_does_not_borrow_unused_argument_values() -> Result<(), Str
 }
 
 /// A physical module file does not establish the macro namespace it inherits.
+/// Without a rebinding the arm stays unverified; with one, the replacement
+/// compares nothing and the arm loses the assertion (#18471).
 #[test]
 fn inherited_assertion_namespace_cannot_certify_the_tuple_arm() -> Result<(), String> {
-    for prefix in [
-        "",
-        "#[cfg(test)]\nmacro_rules! assert_eq { ($($ignored:tt)*) => {{}}; }\n",
+    for (prefix, expected, discriminate) in [
+        ("", ExposureClass::WeaklyExposed, "weak"),
+        (
+            "#[cfg(test)]\nmacro_rules! assert_eq { ($($ignored:tt)*) => {{}}; }\n",
+            ExposureClass::ReachableUnrevealed,
+            "no",
+        ),
     ] {
         let repo = TempRepo::create(ALIGNED_TEST)?;
         std::fs::remove_file(repo.root.join("tests/relation.rs"))
@@ -335,17 +341,15 @@ fn inherited_assertion_namespace_cannot_certify_the_tuple_arm() -> Result<(), St
         let output = repo.check()?;
         let finding = changed_request_only_arm(&output)?;
         assert_eq!(
-            finding.class,
-            ExposureClass::WeaklyExposed,
+            finding.class, expected,
             "a child-file parse cannot establish its inherited assertion namespace: {prefix:?}"
         );
-        assert!(
-            finding
-                .ripr
-                .reveal
-                .discriminate
-                .summary
-                .contains("observation_unverified")
+        let reading = &finding.ripr.reveal.discriminate;
+        assert_eq!(reading.state.as_str(), discriminate, "{prefix:?}");
+        assert_eq!(
+            reading.summary.contains("observation_unverified"),
+            prefix.is_empty(),
+            "{prefix:?}: {reading:?}"
         );
         assert!(finding.related_tests.iter().any(|test| {
             test.file.ends_with("src/tuple_tests.rs")

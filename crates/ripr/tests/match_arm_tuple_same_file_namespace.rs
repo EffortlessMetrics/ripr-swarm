@@ -1,10 +1,9 @@
 //! Same-file inherited-macro witness for RIPR #1714 tuple-arm observation.
 //!
 //! A physical child module can contain both the changed owner and its test
-//! while inheriting a parent `macro_rules! assert_eq`. Current source-role
-//! facts intentionally do not compose an out-of-line child declared beneath
-//! an inline module, so `owner.file == test.file` and empty provenance cannot
-//! establish the canonical assertion macro.
+//! while inheriting a parent `macro_rules! assert_eq`. The binding-site lookup
+//! finds that definition although `owner.file == test.file`, so the
+//! replacement supplies no discriminator for the changed arm (#18471).
 
 use ripr::{
     CheckInput, CheckOutput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace,
@@ -146,19 +145,12 @@ fn same_child_owner_and_test_cannot_certify_an_inherited_assertion_macro() -> Re
     }));
     assert_eq!(
         finding.class,
-        ExposureClass::WeaklyExposed,
-        "a same-file child parse cannot prove which inherited assert_eq! macro runs: probe={:#?}; stages={:#?}; related={:#?}",
+        ExposureClass::ReachableUnrevealed,
+        "an inherited replacement assert_eq! compares nothing: probe={:#?}; stages={:#?}; related={:#?}",
         finding.probe,
         finding.ripr,
         finding.related_tests
     );
-    assert!(
-        finding
-            .ripr
-            .reveal
-            .discriminate
-            .summary
-            .contains("observation_unverified")
-    );
+    assert_eq!(finding.ripr.reveal.discriminate.state.as_str(), "no");
     Ok(())
 }
