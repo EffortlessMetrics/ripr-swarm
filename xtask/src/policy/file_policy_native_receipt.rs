@@ -205,13 +205,19 @@ impl PendingReceipt {
         let observations = enumerate(&split.gate)?;
         self.rows
             .set(rows(Side::Gate, &split.gate, &observations)?)
-            .map_err(|_| "duplicate native gate invocation".to_string())?;
+            .map_err(|duplicate| {
+                format!(
+                    "duplicate native gate invocation ({} rows)",
+                    duplicate.len()
+                )
+            })?;
         Ok(observations)
     }
 }
 
 fn required(name: &str) -> Result<String, String> {
-    std::env::var(name).map_err(|_| format!("missing native qualification input {name}"))
+    std::env::var(name)
+        .map_err(|error| format!("missing native qualification input {name}: {error}"))
 }
 
 fn hex(value: &str, len: usize) -> bool {
@@ -349,8 +355,8 @@ pub(crate) fn run_native_policy(
             let pending = PendingReceipt::new(&split, deadline.clone())?;
             gate(CoverageEnumeration::HostedGate(pending.clone()))?;
             (
-                Arc::try_unwrap(pending.rows)
-                    .map_err(|_| "native gate still running")?
+                Arc::into_inner(pending.rows)
+                    .ok_or("native gate still running")?
                     .into_inner()
                     .ok_or("hosted policy omitted its native obligations")?,
                 Value::Null,
@@ -445,7 +451,7 @@ impl NativeDeadline {
             bounded_probe(program, args, timeout)
         })?;
         String::from_utf8(bytes)
-            .map_err(|_| format!("native receipt {program} probe output is not UTF-8"))
+            .map_err(|error| format!("native receipt {program} probe output is not UTF-8: {error}"))
     }
     #[cfg(test)]
     fn timeout(&self, nominal: Duration) -> Result<Duration, String> {

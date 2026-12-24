@@ -68,10 +68,7 @@ pub(super) fn is_probe(args: &[String]) -> bool {
                 if matches!(
                     words.next(),
                     Some("bin" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro")
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             "-Wwarnings" => (),
             _ => return false,
         }
@@ -336,11 +333,11 @@ impl Prepared {
         for selector in selectors {
             let target = ripr_target(&covered_by_listing_args(LEDGER, selector)?)
                 .ok_or("unsupported native selector")?;
-            if !products.contains_key(&target) {
+            if let std::collections::btree_map::Entry::Vacant(slot) = products.entry(target) {
                 let product =
-                    checked_product(&target, package, &units, workspace, &manifest, &bins)?;
+                    checked_product(slot.key(), package, &units, workspace, &manifest, &bins)?;
                 product.verify()?;
-                products.insert(target, product);
+                slot.insert(product);
             }
         }
         Ok(Self {
@@ -544,13 +541,21 @@ mod tests {
             "rust-build-meta":{"build-directory":"/ws/target","build-script-out-dirs":{"ripr":"debug/build/ripr/out"}}});
         checked_product(&target, "ripr", &units, "/ws", &manifest, &bins)?;
         let duplicates = compiler_units(&json!([selected, selected]))?;
-        assert!(checked_product(&target, "ripr", &duplicates, "/ws", &manifest, &bins).is_err());
-        assert!(checked_product(&target, "ripr", &units, "/other", &manifest, &bins).is_err());
+        checked_product(&target, "ripr", &duplicates, "/ws", &manifest, &bins)
+            .err()
+            .ok_or("duplicate compiler units accepted")?;
+        checked_product(&target, "ripr", &units, "/other", &manifest, &bins)
+            .err()
+            .ok_or("foreign workspace accepted")?;
         manifest["files"][path]["resolved"] = json!("/ws/another");
-        assert!(checked_product(&target, "ripr", &units, "/ws", &manifest, &bins).is_err());
+        checked_product(&target, "ripr", &units, "/ws", &manifest, &bins)
+            .err()
+            .ok_or("redirected executable accepted")?;
         manifest["files"][path]["resolved"] = json!(path);
         bins["rust-binaries"]["case"]["package-id"] = json!("other");
-        assert!(checked_product(&target, "ripr", &units, "/ws", &manifest, &bins).is_err());
+        checked_product(&target, "ripr", &units, "/ws", &manifest, &bins)
+            .err()
+            .ok_or("foreign package accepted")?;
         Ok(())
     }
 
@@ -610,7 +615,9 @@ mod tests {
         ] {
             let mut altered = manifest.clone();
             altered["ripr_library_cfgs"] = narrowed;
-            assert!(verify_manifest(&altered, &before, "/ws").is_err());
+            verify_manifest(&altered, &before, "/ws")
+                .err()
+                .ok_or("narrowed library preparation accepted")?;
         }
         Ok(())
     }
