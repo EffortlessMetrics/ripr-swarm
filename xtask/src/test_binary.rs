@@ -25,20 +25,60 @@ fn verify_packed_cli(path: &Path, digest: &str) -> Result<String, String> {
     if !path.is_absolute()
         || path.is_symlink()
         || !path.is_file()
-        || crate::reports::release_server::sha256_file(path)? != digest
+        || packed_cli_sha256(path)? != digest
     {
         return Err(format!("missing or changed packed CLI: {}", path.display()));
     }
     selected_path(path)
 }
 
+fn packed_cli_sha256(path: &Path) -> Result<String, String> {
+    // Keep the byte check on every invocation. Ubuntu's optimized SHA-256
+    // avoids repeatedly hashing a large executable in unoptimized test code.
+    #[cfg(target_os = "linux")]
+    if Path::new("/usr/bin/openssl").is_file() {
+        let bytes = crate::run::capture_process_output_isolated(
+            "/usr/bin/openssl",
+            &[
+                "dgst".into(),
+                "-sha256".into(),
+                "-binary".into(),
+                selected_path(path)?,
+            ],
+            &[],
+            &["OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES"],
+            &[],
+        )
+        .map_err(|error| error.message)?;
+        if bytes.len() != 32 {
+            return Err("unexpected packed CLI SHA-256 output".into());
+        }
+        return Ok(crate::reports::release_server::hex_lower(&bytes));
+    }
+    crate::reports::release_server::sha256_file(path)
+}
+
 #[test]
 fn packed_cli_refuses_missing_or_substituted_executables() -> Result<(), String> {
     let root = TempRoot::new("packed-cli")?;
-    let path = root.touch("ripr")?;
+    let path = root.root.join("ripr with spaces");
+    std::fs::write(&path, b"original CLI!").map_err(|e| e.to_string())?;
+    let modified = path
+        .metadata()
+        .and_then(|m| m.modified())
+        .map_err(|e| e.to_string())?;
     let hash = crate::reports::release_server::sha256_file(&path)?;
     assert_eq!(verify_packed_cli(&path, &hash)?, selected_path(&path)?);
+    assert_eq!(
+        verify_packed_cli(&path, "wrong pin"),
+        Err(format!("missing or changed packed CLI: {}", path.display()))
+    );
     std::fs::write(&path, b"different CLI").map_err(|e| e.to_string())?;
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(modified))
+        .map_err(|e| e.to_string())?;
     for invalid in [path, root.root.join("missing")] {
         assert_eq!(
             verify_packed_cli(&invalid, &hash),
