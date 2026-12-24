@@ -23,7 +23,7 @@ jobs:
       - name: Git same-size edit diagnostic
         shell: bash
         run: |
-          set -x
+          set -x; set +e
           git --version
           git config --show-origin --get-all core.trustctime || true
           git config --show-origin --get-all core.checkStat || true
@@ -54,5 +54,6 @@ jobs:
             cli::commands::review_comments::tests::review_comments_binds_the_receipt_to_head_only_when_the_worktree_is_that_commit \
             lsp::state::tests::unavailable_adapter_nested_python_disclosure_uses_session_root \
             output::nested_python_preview::tests \
+            worktree_commit_match_reads_through_autocrlf_conversion_warnings \
             --test-threads=1 2>&1 | tail -150
           echo "cargo test exit ${PIPESTATUS[0]}"
