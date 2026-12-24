@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,9 +108,9 @@ fn export_current_snapshot_through_command_preserves_source_and_bounds_history()
         ])?;
         let exported = crate::analysis::seam_cache::inspect_cache_root(&output);
         assert_eq!(
-            exported.entry_count, 3,
-            "one current classified entry, one current compact entry (#12506 dual \
-                 publication), and one current file fact, independent of history"
+            exported.entry_count, 2,
+            "one current classified entry and one current file fact, independent of \
+                 history (#19043: the classified walk no longer publishes a compact entry)"
         );
         let source_after = crate::analysis::seam_cache::inspect_cache_root(&source_cache);
         assert_eq!(source_before.entry_count, source_after.entry_count);
@@ -160,7 +161,7 @@ fn export_current_snapshot_through_command_preserves_source_and_bounds_history()
     assert_eq!(source_bytes, cache_contents(&source_cache)?);
     assert_eq!(
         crate::analysis::seam_cache::inspect_cache_root(&refused_output).entry_count,
-        3
+        2
     );
     let overlap = source_cache.join("nested-export");
     assert!(
@@ -217,7 +218,7 @@ fn export_preserves_relative_analysis_root_identity() -> Result<(), String> {
     ])?;
     assert_eq!(
         crate::analysis::seam_cache::inspect_cache_root(&output).entry_count,
-        3
+        2
     );
     fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     Ok(())
@@ -971,7 +972,7 @@ fn clear_removes_only_owned_layers_and_preserves_mixed_root() -> Result<(), Stri
 fn clear_derives_every_producer_layer_and_preserves_unrelated_data() -> Result<(), String> {
     let root = temp_dir("all-layers");
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    for &layer in CACHE_LAYER_NAMES {
+    for &layer in crate::analysis::seam_cache::cache_layer_names() {
         let path = root.join(layer);
         fs::create_dir_all(&path).map_err(|error| error.to_string())?;
         fs::write(path.join("entry.json"), b"{}").map_err(|error| error.to_string())?;
@@ -989,11 +990,11 @@ fn clear_derives_every_producer_layer_and_preserves_unrelated_data() -> Result<(
     )?;
     let intact = root.is_dir()
         && unrelated.is_file()
-        && CACHE_LAYER_NAMES
+        && crate::analysis::seam_cache::cache_layer_names()
             .iter()
             .all(|layer| !root.join(layer).exists());
     remove_base(&root)?;
-    if planned != CACHE_LAYER_NAMES.len() {
+    if planned != crate::analysis::seam_cache::cache_layer_names().len() {
         return Err(format!("cache plan omitted a producer layer: {planned}"));
     }
     if !intact {

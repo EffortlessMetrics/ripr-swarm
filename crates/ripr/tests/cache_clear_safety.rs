@@ -372,6 +372,43 @@ fn harness_exposure(root: &Path, cache: &Path) -> Result<(serde_json::Value, Str
     harness_report(root, cache, "repo-exposure-json")
 }
 
+#[test]
+fn repo_exposure_summary_json_cargo_config_change_matches_cold_and_preserves_revert_hit()
+-> Result<(), String> {
+    let root = harness_cache_fixture("summary-cargo-config-currentness")?;
+    let cache = root.join("target/cache-history");
+    let run = |cache: &Path| harness_report(&root, cache, "repo-exposure-summary-json");
+    let (original, _) = run(&cache)?;
+    assert_eq!(original["metrics"]["raw_seams"], 1);
+    assert_eq!(original["metrics"]["grip_class"]["strongly_gripped"], 1);
+    assert_eq!(original["top_files"][0]["file"], "src/lib.rs");
+    let (warm, trace) = run(&cache)?;
+    assert_eq!(warm, original);
+    assert!(
+        trace.contains("cache_hit"),
+        "classified facts must be reused: {trace}"
+    );
+    fs::write(root.join(".cargo/config.toml"), "[build\n").map_err(|error| error.to_string())?;
+    let (edited, _) = run(&cache)?;
+    let (cold, _) = run(&root.join("target/cache-cold-malformed"))?;
+    assert_eq!(cold["metrics"]["raw_seams"], 1);
+    assert_eq!(cold["metrics"]["grip_class"]["strongly_gripped"], 0);
+    assert_eq!(cold["metrics"]["grip_class"]["ungripped"], 1);
+    assert_eq!(
+        edited, cold,
+        "summary warm output must reflect the current Cargo premise"
+    );
+    fs::write(root.join(".cargo/config.toml"), "[build]\njobs = 1\n")
+        .map_err(|error| error.to_string())?;
+    let (restored, trace) = run(&cache)?;
+    assert_eq!(restored, original);
+    assert!(
+        trace.contains("cache_hit"),
+        "original entries must survive revert: {trace}"
+    );
+    remove_base(&root)
+}
+
 fn harness_report(
     root: &Path,
     cache: &Path,
@@ -389,43 +426,6 @@ fn harness_report(
     let value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("parse genuine exposure: {error}\n{stderr}"))?;
     Ok((value, stderr))
-}
-
-#[test]
-fn compact_classified_cache_cargo_config_change_matches_cold_and_preserves_revert_hit()
--> Result<(), String> {
-    let root = harness_cache_fixture("compact-cargo-config-currentness")?;
-    let cache = root.join("target/cache-history");
-    let run = |cache: &Path| harness_report(&root, cache, "repo-exposure-summary-json");
-    let (original, _) = run(&cache)?;
-    assert_eq!(original["metrics"]["raw_seams"], 1);
-    assert_eq!(original["metrics"]["grip_class"]["strongly_gripped"], 1);
-    assert_eq!(original["top_files"][0]["file"], "src/lib.rs");
-    let (warm, trace) = run(&cache)?;
-    assert_eq!(warm, original);
-    assert!(
-        trace.contains("cache_hit"),
-        "compact facts must be reused: {trace}"
-    );
-    fs::write(root.join(".cargo/config.toml"), "[build\n").map_err(|error| error.to_string())?;
-    let (edited, _) = run(&cache)?;
-    let (cold, _) = run(&root.join("target/cache-cold-malformed"))?;
-    assert_eq!(cold["metrics"]["raw_seams"], 1);
-    assert_eq!(cold["metrics"]["grip_class"]["strongly_gripped"], 0);
-    assert_eq!(cold["metrics"]["grip_class"]["ungripped"], 1);
-    assert_eq!(
-        edited, cold,
-        "compact warm output must reflect the current Cargo premise"
-    );
-    fs::write(root.join(".cargo/config.toml"), "[build]\njobs = 1\n")
-        .map_err(|error| error.to_string())?;
-    let (restored, trace) = run(&cache)?;
-    assert_eq!(restored, original);
-    assert!(
-        trace.contains("cache_hit"),
-        "compact original entry must survive revert: {trace}"
-    );
-    remove_base(&root)
 }
 
 fn shipping_seam(value: &serde_json::Value) -> Result<&serde_json::Value, String> {
@@ -993,7 +993,7 @@ fn rerun_receipt_names_store_failure_rows_in_ordinary_output() -> Result<(), Str
     // makes every store fail at create_dir.
     let broken = root.join("broken-cache");
     fs::create_dir_all(broken.join("repo-file-facts")).map_err(|error| error.to_string())?;
-    fs::write(broken.join("repo-file-facts/1.71"), b"blocker")
+    fs::write(broken.join("repo-file-facts/1.74"), b"blocker")
         .map_err(|error| error.to_string())?;
     let (report, _) = rerun(&broken)?;
     let cache = &report["cache"];
@@ -1011,7 +1011,7 @@ fn rerun_receipt_names_store_failure_rows_in_ordinary_output() -> Result<(), Str
     // ordinary stderr, without RIPR_REPO_EXPOSURE_LATENCY_TRACE.
     let check_cache = root.join("broken-check-cache");
     fs::create_dir_all(check_cache.join("repo-file-facts")).map_err(|error| error.to_string())?;
-    fs::write(check_cache.join("repo-file-facts/1.71"), b"blocker")
+    fs::write(check_cache.join("repo-file-facts/1.74"), b"blocker")
         .map_err(|error| error.to_string())?;
     let check = run_ripr_default_cache(
         &root,
