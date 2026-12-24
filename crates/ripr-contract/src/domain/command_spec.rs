@@ -89,7 +89,10 @@ fn unittest_module_for_path(path: &str) -> Option<String> {
 /// representation for an embedded quote, which stays a documented limit.
 /// Stored node ids and test-file paths stay the raw spelling; only the
 /// command text is quoted. This does not run the command.
-fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<String> {
+///
+/// The TypeScript verify route quotes its test-file argument here too
+/// (#20657), so both preview languages follow one rule per host.
+pub fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<String> {
     let in_safe_class = |c: char| {
         c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-') || (windows && c == ':')
     };

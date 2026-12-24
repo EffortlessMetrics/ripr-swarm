@@ -1483,7 +1483,17 @@ pub(crate) fn verify_command_for_discovery(
     discovery: &PackageDiscovery,
     test_file: &Path,
 ) -> Option<String> {
-    let file_str = package_relative_file_arg(discovery, test_file)?;
+    verify_command_for_discovery_on(discovery, test_file, cfg!(windows))
+}
+
+/// Pure host-parameterised core of [`verify_command_for_discovery`], so both
+/// hosts' file-argument quoting is testable on any machine.
+fn verify_command_for_discovery_on(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+    windows: bool,
+) -> Option<String> {
+    let file_str = package_relative_file_arg(discovery, test_file, windows)?;
 
     // Framework takes priority over runner.
     let cmd = match discovery.framework_hint {
@@ -1556,7 +1566,7 @@ pub(crate) fn verify_command_for_test_file(
         if node_test_cannot_load(test_file) {
             return None;
         }
-        let file_str = package_relative_file_arg(discovery, test_file)?;
+        let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;
         return Some(format!("node --test {file_str}"));
     }
     verify_command_for_discovery(discovery, test_file)
@@ -1598,10 +1608,21 @@ pub(crate) fn node_test_extension_blocks_verify(
     node_test_cannot_load(test_file) && discovery.framework_hint == Some(TsFramework::NodeTest)
 }
 
-/// The test file's shell-quoted path relative to the package root, so the
-/// command is runnable from there. `None` without a package root: there is no
-/// runnable CWD.
-fn package_relative_file_arg(discovery: &PackageDiscovery, test_file: &Path) -> Option<String> {
+/// The test file's path relative to the package root, quoted for the host
+/// shell, so the command is runnable from there. `None` without a package root
+/// (there is no runnable CWD), or when a Windows host cannot quote the path.
+///
+/// Quoting is [`crate::domain::shell_quote_file_arg_for_host`], the Python
+/// verify routes' owner: a hostile file name such as `x$(evil-cmd|sh).test.ts`
+/// must not become a copy-paste code-execution vector. A non-Windows host
+/// single-quotes it. A Windows host double-quotes it, because cmd.exe passes
+/// `'` through to the runner (#20657), and names no command for a path
+/// holding `$`, a backtick or `%`.
+fn package_relative_file_arg(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+    windows: bool,
+) -> Option<String> {
     let pkg_root = discovery.package_root.as_deref()?;
     // `test_file` may already be relative to the workspace root (which is
     // what the diff-mode pipeline uses), and `pkg_root` is also relative to
@@ -1612,7 +1633,7 @@ fn package_relative_file_arg(discovery: &PackageDiscovery, test_file: &Path) -> 
         .unwrap_or_else(|_| test_file.to_path_buf());
     // Normalize separators: CRITICAL for Windows-blessed goldens to pass
     // Linux CI.
-    Some(shell_quote_file_arg(&normalized_path(&rel_file)))
+    crate::domain::shell_quote_file_arg_for_host(&normalized_path(&rel_file), windows)
 }
 
 /// The package runner's launcher for a binary installed in the package's
@@ -1627,26 +1648,6 @@ fn local_binary_launcher(runner: Option<TsRunner>) -> &'static str {
         Some(TsRunner::Yarn) => "yarn",
         Some(TsRunner::Bun) => "bun run",
     }
-}
-
-/// Shell-quote a test-file argument for the suggested verify command.
-///
-/// The primary consumer of the suggested command is an agent that may run it
-/// verbatim in a POSIX-like shell, so a hostile file name such as
-/// `x$(evil-cmd|sh).test.ts` (legal on Linux) must not become a
-/// copy-paste code-execution vector. Plain alphanumeric/relative paths pass
-/// through unchanged so the common command stays readable; anything else is
-/// single-quoted with embedded single quotes escaped POSIX-style (`'\''`),
-/// which suppresses all shell expansion.
-fn shell_quote_file_arg(file_str: &str) -> String {
-    if !file_str.is_empty()
-        && file_str
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
-    {
-        return file_str.to_string();
-    }
-    format!("'{}'", file_str.replace('\'', "'\\''"))
 }
 
 /// Convert an absolute path back to a path relative to `base`.  If the
