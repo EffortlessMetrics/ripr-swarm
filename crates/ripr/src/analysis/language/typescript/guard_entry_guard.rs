@@ -1991,8 +1991,8 @@ impl CallInputs<'_> {
     }
 }
 
-/// #18637: whether every top-level comma `split_top_level` finds in an array
-/// literal's body separates two elements. The splitter tracks quotes and
+/// #18637: whether `split_top_level` can be trusted with the commas in an
+/// array literal's body. The splitter tracks quotes and
 /// `()[]{}` only, so a comma in a generic argument list (`new Map<K, V>()`),
 /// a regex literal (`/,/`), a comment, a nested template or after an escaped
 /// quote would be counted as an element boundary. Text holding `<` or `/`

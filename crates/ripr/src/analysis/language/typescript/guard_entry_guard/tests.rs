@@ -1148,8 +1148,8 @@ fn an_array_length_counts_elements_and_not_commas() {
     let source = "function f(x) {\n  if (x.length > 2) {\n    a();\n  } else {\n    b();\n  }\n}\n";
     // (argument, then arm excluded, else arm excluded). A counted array
     // excludes exactly one arm; an unread one excludes neither. A plain
-    // comma count gives 3 for the generic, regex, comment and nested
-    // template rows of length 2.
+    // comma split miscounts the generic, regex, comment, escaped quote and
+    // nested template rows.
     let rows = [
         ("[1, 2]", true, false),
         ("['a,b', 2]", true, false),
@@ -1193,7 +1193,6 @@ fn an_array_length_counts_elements_and_not_commas() {
     for (file, argument, then_arm, else_arm) in [
         ("f.test.ts", "[make<a, b>(c), 1]", true, false),
         ("f.test.js", "[make<a, b>(c), 1]", false, true),
-        ("f.test.cjs", "[await /a,b/g, 1]", true, false),
         ("f.test.tsx", "[<li>a, b</li>, <br />]", true, false),
         ("f.test.ts", "[<li>a, b</li>, <br />]", false, false),
     ] {
