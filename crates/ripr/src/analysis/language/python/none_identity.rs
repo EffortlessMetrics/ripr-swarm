@@ -161,7 +161,17 @@ pub(super) fn witnesses(
                 pins.unresolved = true;
                 continue;
             };
-            if call.args.len() != after.args.args.len() {
+            // The arguments bind by one parameter list; an edit that renames or
+            // reorders it gives the same call a different meaning per version.
+            let names = |function: &ast::StmtFunctionDef| {
+                function
+                    .args
+                    .args
+                    .iter()
+                    .map(|parameter| parameter.def.arg.to_string())
+                    .collect::<Vec<_>>()
+            };
+            if call.args.len() != after.args.args.len() || names(before) != names(after) {
                 pins.unresolved = true;
                 continue;
             }

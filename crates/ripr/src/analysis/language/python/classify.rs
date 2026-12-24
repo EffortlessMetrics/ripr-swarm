@@ -1663,6 +1663,18 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
         )
     });
+    // The credited assertion can read a stand-in its own test assigned over
+    // the owner (#17969).
+    let static_limit = static_limit.or_else(|| {
+        if strongest_strength < OracleStrength::Strong.rank() || !alignment.observes() {
+            return None;
+        }
+        super::owner_substitution::stand_in_limit(
+            alignment.credited.as_ref(),
+            &related_candidates,
+            owner,
+        )
+    });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as
     // before, so an oracle on an ordinary call cannot tell the two apart. A
@@ -1823,6 +1835,23 @@ fn classify_change_for_owner_inner<'a>(
                 )
             {
                 return Some(read);
+            }
+            if let (Some(old), Some(source)) = (old_line_text, owner_source)
+                && let Some(gap) = super::boundary::predicate_edit::same_result_gap(
+                    (line, line_text, old),
+                    owner,
+                    source,
+                    &related_candidates,
+                    &focus,
+                )
+                && super::constant_arithmetic::owner_paths_enumerated(
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    (owners, all_tests),
+                )
+            {
+                return Some(gap);
             }
             let read = |candidates: &[PythonRelatedCandidate<'_>]| {
                 python_boundary_evidence(

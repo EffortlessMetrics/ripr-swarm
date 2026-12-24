@@ -965,9 +965,9 @@ document.
 | `unanalyzed_source_languages[]` | Source in languages no adapter reads: `language` and `file_count`. A non-coverage disclosure, never a finding. Omitted when no such source exists. |
 | `preview_language_gaps[]` | Detected preview languages `ripr check` skips until they are enabled: `config_entry` (what `[languages] enabled` accepts) and `detected_language` (the source it analyzes). The two differ for a JavaScript-only workspace, which the `typescript` entry analyzes. Omitted when there is no such gap. |
 | `config_defaults` | The effective configuration: `source_path` (`null` when the built-in defaults apply), `analysis_mode`, `lsp_seam_diagnostics`, `suppressions_path`, `bun_ub_profile_configured`, `bun_ub_test_roots[]`, `bun_ub_bridge_hints` (the bridge-hints path, `null` when the profile is absent). The whole field is `null` when the configuration could not be loaded, so it never claims a default the run did not verify. |
-| `cache` | Always an object in a released document, never `null`: `cache_dir`, `relocated_by_env` (whether `RIPR_CACHE_DIR` relocated it), `size_bytes`, `size_display`, and `artifact_ignore` (whether git ignore rules cover ripr's own artifact root `target/ripr`: `no_artifacts`, `ignored`, `not_checked`, or `unignored` with the exact warning line the human screen prints), and `artifact_tracking` (whether git's index tracks files under `target/ripr`, independent of ignore rules: `untracked`, `not_checked`, or `tracked` with the exact warning line naming `git rm --cached -r -- target/ripr`). `size_bytes` is `0` when the directory does not exist or cannot be read, which is a legitimate state, not a failed measurement. A producer that stopped reporting the cache fails the published schema instead of validating. |
+| `cache` | Always an object in a released document, never `null`: `cache_dir`, `relocated_by_env` (whether `RIPR_CACHE_DIR` relocated it), `size_bytes`, `size_display`, and `artifact_ignore` (whether git ignore rules cover ripr's own artifact root `target/ripr`: `no_artifacts`, `ignored`, `not_checked`, or `unignored` with the exact warning line the human screen prints), and `artifact_tracking` (whether git's index tracks files under `target/ripr`, independent of ignore rules: `untracked`, `not_checked`, or `tracked` with the exact warning line naming `git rm --cached -r -- target/ripr`). `size_bytes` is `0` when the directory does not exist or cannot be read, which is a legitimate state, not a failed measurement. `size_partial: true` appears only when the size walk stopped at its entry budget, so `size_bytes` is a lower bound. A producer that stopped reporting the cache fails the published schema instead of validating. |
 | `test_surfaces[]` | One or more entries per detected language: `language`, `framework` (`null` when no framework marker was confirmed), and `evidence` (the exact `<language>: …` fragment the human screen prints). Perl carries its adapter, runner, and first-command status lines as additional entries. |
-| `perl_preview` | `null` when the marker scan found no Perl project. Otherwise `pm_files`, `pl_files`, `t_files`, `adapter_compiled`, `producer`, `ignored_configured_executable`, `canonical_exporter_on_path`, `exporter` (`state` of `compatible` / `incompatible` / `not_found`, plus `executable` and `version`), `expected_schema`, `test_roots[]`, `frameworks[]`, `runners[]`, and `next_command`. |
+| `perl_preview` | `null` when the marker scan found no Perl project. Otherwise `pm_files`, `pl_files`, `t_files`, `adapter_compiled`, `producer`, `ignored_configured_executable`, `canonical_exporter_on_path`, `exporter` (`state` of `compatible` / `incompatible` / `not_found`, plus `executable` and `version`), `expected_schema`, `test_roots[]`, `frameworks[]`, `runners[]`, and `next_command`. `counts_partial: true` appears only when the file-count walk stopped at its entry budget, so the counts are lower bounds. |
 
 `languages` keeps its own meaning and is **not** the same set as
 `detected_languages`: `languages` is what `ripr.toml` enables, while
@@ -3395,6 +3395,15 @@ The evidence-first fields are additive in schema `0.2`:
   The ledger's optional `project_verify` carries
   its cwd, executable and arguments. The legacy `verify_command` retains its original
   directory and confidence. Other runners and opaque commands keep that route.
+  A nested TypeScript or JavaScript package (a `package.json` below the root,
+  the existing `typescript_package_root`, #5439) carries the same shape
+  (#18019): `typescript_preview_card.verify.cwd`,
+  `typescript_repair_packet.verify_cwd` and the gap-ledger `verify_cwd` name
+  that directory while the command stays package-relative, and the human
+  `verify:` lines and Safe next action print `(cd -- <dir> && <command>)`.
+  A root-level package omits the field and its output is unchanged. On
+  Windows the route stays root-relative and no TypeScript `cwd` or
+  `verify_cwd` is emitted, as for Python.
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections
@@ -3508,6 +3517,9 @@ The evidence-first fields are additive in schema `0.2`:
     strongest related test, expressed relative to `package_root`. Emitted only
     when at least one of `framework_hint` or `runner_hint` is resolved. When
     emitted, `typescript_preview_card.verify.command` reflects the same value.
+    For a package below the root the optional `typescript_preview_card.verify.cwd`
+    and `typescript_repair_packet.verify_cwd` name that package directory
+    (#18019; not emitted on Windows).
     Command forms (RIPR-SPEC-0085 PR 3):
     `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
@@ -3799,7 +3811,8 @@ JSON fields:
   `changed_behavior`, optional `related_test`, `oracle_kind`,
   `oracle_strength`, optional `bun_cross_language_grip`, optional
   `missing_discriminator`, `suggested_assertion_shape`, `static_limits`,
-  nullable `verify.command`, `why_not_actionable`, `repair_route`,
+  nullable `verify.command` (with optional `verify.cwd` for a package below
+  the root, #18019), `why_not_actionable`, `repair_route`,
   `repair_packet_ready`, and `limits`. When `repair_packet_ready` is `true`
   the final `limits` entry reads that the card is an advisory summary and the
   complete repair packet is projected separately (#10709); only a card whose
@@ -4088,7 +4101,8 @@ JSON fields:
   `activation_boundary_input_unresolved`, or
   `rust_gated_doctest_unread`, or
   `rust_unowned_literal_reader_unresolved`, or
-  `test_activation_unresolved`.
+  `test_activation_unresolved`, or
+  `rust_computed_arm_input`.
 - `rust_field_match_selector_unresolved`: a plain owner-parameter field selects a changed statement-free tail match. A strong oracle in a directly calling test exists, but the field value at that invocation and whether an assertion observes that invocation's return are unresolved. The match header and unique direct-arm lines may carry this metadata; computed selectors, local bindings, nested matches, guarded arms and ambiguous same-line subjects are excluded. This does not establish an `Option` type, same-invocation proof, coverage, or absence of a test gap. Finding/probe IDs, classes, RIPR stages, missing discriminators and raw class counts are unchanged. The existing typed-limitation contract withholds canonical repair-gap projection and can change repair readiness and derived gate routing; this names uncertainty, not resolved test debt. Inspect the existing call/assertion before adding a test. The optional kind uses the existing wire shape/version; consumers still require their own producer compatibility qualification.
 - `static_limitation` is an additive optional per-finding object emitted only
   when a finding with `static_limit_kind` also carries a complete structured
@@ -4146,6 +4160,12 @@ Enabled example carries `"enabled": true`, `"analyzed": true`, and a
   an enabled adapter, a nonzero count and no non-success `language_runs` entry
 - `category` — always `"preview_language_advisory"` for machine filtering
 - `why` — advisory rationale string (case-specific)
+- `nested_packages` — optional; root-relative Python package directories at a
+  monorepo root when the not-enabled Python advisory names them (#13761)
+- `nested_packages_with_changes` — optional; subset of `nested_packages` that
+  contain a changed sample path
+- `suggested_check_root` — optional; absolute path for `ripr check --root` when
+  exactly one nested package contains the changed files
 
 An empty or absent `preview_languages` array can also mean every enabled
 preview path was withheld. Consult `analysis_scope` for selected partitions and
@@ -5006,6 +5026,7 @@ written by earlier versions, retain the summary-based classification.
 - `rust_gated_doctest_unread` -- (RIPR-SPEC-0240, additive, #14935) A Rust `reachable_unrevealed` finding with reach `weak` (no indexed test is seen calling the owner) whose owner's cfg gate requires a custom cfg name on (not a `feature`/target pair or a built-in name such as `unix`), where a runnable fenced doc example in the same doctested library was refused by a gate on that name (a doc-text `cfg_attr` inside the fence that runs the example only with the name on, or an item `cfg` that requires it on) and documents a public production function. The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `rust_unowned_literal_reader_unresolved` -- (RIPR-SPEC-0240, additive, #13843) A Rust `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` whose probe has no owner, whose line no indexed function spans, whose base and head text differ only inside string literals, and whose related tests are all proximity relations (`same_test_file`, a name token). The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `test_activation_unresolved` -- (additive, #19342) Every related Python test that could supply an oracle carries an activation or collection control (a skip or xfail mark, a `conftest.py` `collect_ignore` entry or collection hook, an `addopts` selection), so static evidence does not establish that the test runs. The finding is `static_unknown` with no repair card. These controls were reported as `decorator_indirection` before; owner decorators and route registration edits keep `decorator_indirection`.
+- `rust_computed_arm_input` -- (RIPR-SPEC-0229, additive, #15320) A Rust `weakly_exposed` finding on a changed, unguarded `match` arm whose scrutinee is computed inside the owner from at least one parameter, `self` or local derived from one (a call or method call such as `(a.parse::<u64>(), b.parse::<u64>())` or `(a.next(), b.next())`), whose value reaches the owner's returned result (the owner's tail expression, a `return` operand, a `let` binding later returned, or an arm body that is itself `return ..`), where a contributing related test calls the owner directly with a `strong` oracle whose `assert_eq!`/`assert_ne!` operand is the owner call itself, the arm produces a value (its body holds no `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `exit`/`abort` call, `continue` or `break`), the `match` is not inside a closure, and the diff changes no owner line from the owner's start through the `match` head. Class, stages and missing discriminators are unchanged; the canonical repair gap is withheld and `check` verification keeps refusing. Agent output prints one record and a `stop=` line instead of a gap row. This names the unknown arm selection, not a coverage claim.
 
 Reserved `flow_sink` values:
 
@@ -5624,8 +5645,9 @@ Configured severity maps into SARIF as:
 A finding result uses the same effective severity as human output: a
 configured `warning` on base-side evidence, or on a `weakly_exposed` or
 `reachable_unrevealed` finding whose reach is not established (reach not
-`yes`, or callee-only), emits `level: "note"` and `properties.severity:
-"note"` (#17756). Seam results are unchanged.
+`yes`, or callee-only), or on an `infection_unknown` finding whose reach is not
+`yes` (#18971), emits `level: "note"` and `properties.severity: "note"`
+(#17756). Seam results are unchanged.
 
 SARIF v1 does not emit `level: "error"`. CI blocking is a separate opt-in
 policy decision, not a property of the static SARIF renderer.

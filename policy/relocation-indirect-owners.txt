@@ -18,6 +18,7 @@ crates/ripr/src/analysis/facts/build/streamed_source_bytes_tests.rs
 crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
 crates/ripr/src/analysis/facts/index_build_probe_tests.rs
 crates/ripr/src/analysis/facts/index_tests.rs
+crates/ripr/src/analysis/facts/trybuild_pass/tests.rs
 crates/ripr/src/analysis/file_guidance_inventory_tests.rs
 crates/ripr/src/analysis/generator_header_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
@@ -26,6 +27,7 @@ crates/ripr/src/analysis/language/python/module_parse_tests.rs
 crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/python/transitive_reach/cross_module_dispatch_table.rs
+crates/ripr/src/analysis/language/python/unrelated_patch/tests.rs
 crates/ripr/src/analysis/language/rust/injected_classify_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
 crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
@@ -57,6 +59,7 @@ crates/ripr/src/analysis/seam_inventory/moved_tree_store_tests.rs
 crates/ripr/src/analysis/seam_inventory/second_stage_budget_tests.rs
 crates/ripr/src/analysis/seam_inventory/shared_origin_tests.rs
 crates/ripr/src/analysis/seam_inventory/source_lifetime_probe_tests.rs
+crates/ripr/src/analysis/syntax/trybuild/tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/context_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/extraction_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs
@@ -170,10 +173,10 @@ crates/ripr/src/cli/commands/pilot_timings_tests.rs
 crates/ripr/src/cli/commands/policy.rs
 crates/ripr/src/cli/commands/policy/parse.rs
 crates/ripr/src/cli/commands/policy/reports.rs
-crates/ripr/src/cli/commands/pr_comments_github.rs
-crates/ripr/src/cli/commands/pr_comments_github_tests.rs
+crates/ripr/src/cli/commands/pr/comments_github.rs
+crates/ripr/src/cli/commands/pr/comments_github_tests.rs
+crates/ripr/src/cli/commands/pr/summary.rs
 crates/ripr/src/cli/commands/pr_evidence.rs
-crates/ripr/src/cli/commands/pr_summary.rs
 crates/ripr/src/cli/commands/receipt.rs
 crates/ripr/src/cli/commands/receipt_tests.rs
 crates/ripr/src/cli/commands/reports.rs
@@ -222,6 +225,7 @@ crates/ripr/src/output/agent_seam_packets_tests.rs
 crates/ripr/src/output/gap_source_subject/shared.rs
 crates/ripr/src/output/human/agent_suppression_policy_tests.rs
 crates/ripr/src/output/pr_inline_comment_publish_plan/context_transition_regression_tests.rs
+crates/ripr/src/output/review_comments/digest/classification_tests.rs
 crates/ripr/src/output/review_comments_receipt/completion.rs
 crates/ripr/src/output/suppressions.rs
 crates/ripr/src/output/suppressions/typo_hint_tests.rs
@@ -230,6 +234,7 @@ crates/ripr/src/output/suppressions_confined.rs
 crates/ripr/src/output/suppressions_confined_tests.rs
 crates/ripr/src/output/suppressions_tests.rs
 crates/ripr/src/output/test_support_tests.rs
+crates/ripr/src/output/typescript_packet_projection/assertion_style_tests.rs
 crates/ripr/src/output/typescript_packet_projection/observed_value_tests.rs
 crates/ripr/src/terminal_text_kani.rs
 crates/ripr/src/testing/compiler_environment.rs

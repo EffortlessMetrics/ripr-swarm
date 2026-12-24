@@ -47,6 +47,12 @@ pub(in crate::analysis) struct RecordFieldLine<'a> {
     pub(in crate::analysis) pin_admitted: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
 }
 
+/// #20124: see [`ReturnOracleAdmission::arm_float_change`].
+pub(in crate::analysis) type ArmFloatAdmission<'a> = (
+    &'a super::ArmFloatChange,
+    &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+);
+
 /// Shared oracle provenance at the reveal admission boundary. The same
 /// execution/macro decision also gates predicate boundary pairing; it applies
 /// before token, strength, observation, or owner-pin confirmation.
@@ -129,6 +135,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// literal-only assertion (#14968).
     pub(in crate::analysis) closed_constant_call:
         &'a dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
+    /// #20124: the changed arm's old and new float results, when the arm
+    /// is the owner's only change and its match the owner's returned tail.
+    /// An exact pin of the owner call against a float equal to neither
+    /// cannot confirm the arm, whatever input selects it.
+    /// The closure says whether the test's `assert_eq!` is the standard one.
+    pub(in crate::analysis) arm_float_change: Option<ArmFloatAdmission<'a>>,
     /// Names the changed owner's signature binds. A test can never hold
     /// the owner's parameter, so for a value probe a shared parameter name
     /// confirms observation only in an assertion that calls the owner
@@ -299,6 +311,7 @@ fn reveal_evidence_closed_constant(
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -362,6 +375,7 @@ fn reveal_evidence_with_exit(
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -445,6 +459,7 @@ fn reveal_evidence_proximity_reach_pinning(
             assertion_pins_other_function,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -4924,6 +4939,8 @@ fn analyze_related_assertions(
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
             && matches!(probe.family, ProbeFamily::MatchArm),
+        arm_float_change: return_admission.arm_float_change,
+        arm_float_blind: false,
         arm_inputs_readable: false,
         arm_pattern_pinned: false,
         arm_lent_selected: false,
@@ -5502,6 +5519,15 @@ fn analyze_related_assertions(
                                 && (selector.assertion_selects(&assertion.text)
                                     || selector.pattern_pin_selects(test, assertion))
                         }),
+                arm_float_blind: match_context.arm_float_change.is_some_and(
+                    |(change, standard_equality)| {
+                        !match_context.owner_shadowed
+                            && !import_defeats_owner
+                            && !cross_package_defeats_owner
+                            && change.pin_cannot_notice(&assertion.text)
+                            && standard_equality(test, assertion)
+                    },
+                ),
                 ..match_context
             };
             let (matched, mut has_token_match) = assertion_matches_probe_detail_with_literals(
@@ -6694,6 +6720,17 @@ fn matching_close(text: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// Whether a probe token other than the changed error's enum qualifier
+/// appears in `text` as a whole word (#18691). The qualifier alone names the
+/// type, not the changed variant or value, and the token extractor keeps it
+/// only for names longer than two characters.
+fn token_match_beyond_qualifier(probe_tokens: &[String], text: &str, qualifier: &str) -> bool {
+    probe_tokens
+        .iter()
+        .filter(|token| token.as_str() != qualifier)
+        .any(|token| contains_as_whole_word(text, token))
+}
+
 /// RIPR-SPEC-0231 examples 19 and 20: `assert_ne!(owner(..), Err(E::Bad))`
 /// or `assert!(!matches!(owner(..), Err(E::Bad)))` against a changed
 /// `Err(E::Big)`. The assertion names the changed error's enum only through
@@ -6900,6 +6937,13 @@ struct RevealMatchContext<'a> {
     /// not returned bare) before it is the owner's return value, so no
     /// assertion about the owner's result confirms this arm (#12143).
     arm_result_remapped: bool,
+    /// #20124: see [`ReturnOracleAdmission::arm_float_change`].
+    arm_float_change: Option<ArmFloatAdmission<'a>>,
+    /// #20124: this assertion is an exact pin of the bare owner call, which
+    /// the test neither shadows nor imports from elsewhere, under the
+    /// standard assertion macros, against a float equal to neither arm
+    /// literal. Set per assertion.
+    arm_float_blind: bool,
     /// Probe tokens that name a binding only the owner holds (a parameter
     /// or `let` local) on a value probe. They confirm observation only in
     /// an assertion that calls the owner; anywhere else the shared name is
@@ -8157,6 +8201,8 @@ fn assertion_matches_probe_detail_with_literals(
         arm_pattern_pinned,
         arm_lent_selected,
         arm_result_remapped,
+        arm_float_change: _,
+        arm_float_blind,
         owner_scoped_tokens,
         operand_literal_tokens,
         owner_shadowed,
@@ -8302,7 +8348,12 @@ fn assertion_matches_probe_detail_with_literals(
     // (parameter names, the callee name, `Into::into`, a message string) is
     // token coincidence by construction, so observation stays unverified and
     // the seam cannot read `exposed` from lexical heuristics.
-    let has_token_match = if arm_result_remapped && matches!(family, ProbeFamily::MatchArm) {
+    let has_token_match = if matches!(family, ProbeFamily::MatchArm) && arm_float_blind {
+        // #20124: the pin fails on both versions when the call takes the
+        // changed arm and passes on both when it takes another, so neither
+        // a selection nor a token of this assertion observes the arm.
+        false
+    } else if arm_result_remapped && matches!(family, ProbeFamily::MatchArm) {
         // #12143: a consumer of the match value (`.map_err(..)`, a `let`
         // read later) can make the changed and original arm results equal, so
         // neither a selection nor a variant token observes this arm.
@@ -8393,7 +8444,14 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (false, false);
         }
-        return (token_match || effect_literal_match, false);
+        // #18691: the enum qualifier this assertion shares with the changed
+        // line is not an observation of it for any family. Counting it gave
+        // a long type name (`PayError`) a match that a short one (`E`, which
+        // the token extractor drops) never got, so the reading depended on
+        // the enum's name.
+        let beyond_qualifier =
+            token_match_beyond_qualifier(probe_tokens, &assertion.text, qualifier);
+        return (beyond_qualifier || effect_literal_match, false);
     }
     // Fail-closed: if error_construction_variant is None (no parseable variant
     // in the probe), fall through to the standard token_match + family_match
@@ -8418,8 +8476,20 @@ fn assertion_matches_probe_detail_with_literals(
         // probe only through the selection the `error_path` probe reads.
         let removed_exit_pin =
             removed_variant_selected && matches!(family, ProbeFamily::ReturnValue);
+        // #18691: an exact pin of a sibling variant shares only the enum
+        // qualifier with the changed line, which observes nothing whatever
+        // the enum is named (see the sibling branch above).
+        let observed_by_token = match error_construction_qualifier {
+            Some(qualifier)
+                if !variant_matches
+                    && names_only_sibling_variants(&assertion.text, qualifier, variant) =>
+            {
+                token_match_beyond_qualifier(probe_tokens, &assertion.text, qualifier)
+            }
+            _ => token_match,
+        };
         return (
-            token_match || effect_literal_match || removed_exit_pin,
+            observed_by_token || effect_literal_match || removed_exit_pin,
             variant_confirms,
         );
     }
@@ -8486,6 +8556,8 @@ fn assertion_matches_probe_detail(
             arm_pattern_pinned: false,
             arm_lent_selected: false,
             arm_result_remapped: false,
+            arm_float_change: None,
+            arm_float_blind: false,
             owner_scoped_tokens: &[],
             operand_literal_tokens: &[],
             owner_shadowed: false,
@@ -8884,6 +8956,10 @@ fn crate_identifier(name: &str) -> String {
 /// `RelatedTestCandidateIndex`). Re-masking every related test file for
 /// every probe was about a third of the sampled stacks of a warm
 /// `ripr check` on this repository. The memo must not outlive the index it was filled from.
+/// A file, a name, and the invocation start of a generated owner of that
+/// name, which does not count as a rival definer (#9478).
+type MacroDefinedKey = (std::path::PathBuf, String, Option<u32>);
+
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct FileUseStatements {
     by_file: crate::analysis::sync_memo::SyncMemo<
@@ -8891,9 +8967,8 @@ pub(in crate::analysis) struct FileUseStatements {
     >,
     /// #7985: per file and name, whether a macro invocation may define an
     /// item of that name.
-    macro_defined: crate::analysis::sync_memo::SyncMemo<
-        std::collections::BTreeMap<(std::path::PathBuf, String), bool>,
-    >,
+    macro_defined:
+        crate::analysis::sync_memo::SyncMemo<std::collections::BTreeMap<MacroDefinedKey, bool>>,
     /// Each file's macro sites, parsed once however many names ask.
     macro_sites: crate::analysis::sync_memo::SyncMemo<
         std::collections::BTreeMap<
@@ -8912,9 +8987,10 @@ impl FileUseStatements {
         file: &std::path::Path,
         source: &str,
         callee: &str,
+        own_invocation: Option<u32>,
     ) -> bool {
         let file = file.to_path_buf();
-        let key = (file.clone(), callee.to_string());
+        let key = (file.clone(), callee.to_string(), own_invocation);
         if let Some(known) = self.macro_defined.borrow().get(&key) {
             return *known;
         }
@@ -8923,7 +8999,7 @@ impl FileUseStatements {
         let sites = self
             .macro_sites
             .get_or_build(&file, || super::macro_item_names::MacroSites::scan(source));
-        let defined = sites.may_define(callee);
+        let defined = sites.may_define_beside(callee, own_invocation);
         self.macro_defined.borrow_mut().insert(key, defined);
         defined
     }

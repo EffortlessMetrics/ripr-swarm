@@ -26,7 +26,8 @@ Start here:
   Suggested test file: tests/test_levels.py
   Suggested test: test_too_long
   Test node: tests/test_levels.py::test_too_long
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_too_long) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_too_long)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `parse`

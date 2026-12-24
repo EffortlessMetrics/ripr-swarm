@@ -553,6 +553,7 @@ fn collect_with_item_assertions(
 ) {
     for item in items {
         if let Some(mut assertion) = assertion_from_expr(&item.context_expr, source, None) {
+            assertion.exception_with_items = Some(items.len());
             // An exception assertion compares no operand: what it observes is
             // the call its `with` body makes (RIPR-SPEC-0238 rule 4), so the
             // gates read the item together with that body.
@@ -895,6 +896,7 @@ fn assertion_from_assert(
             assert_gate_expr(assert_stmt.test.as_ref(), source)
         ),
         exception_body_end: None,
+        exception_with_items: None,
         source_range: Some(assert_stmt.range),
         observed_operands: assert_gate_values(assert_stmt.test.as_ref(), source)
             .into_iter()
@@ -1228,6 +1230,7 @@ fn assertion_from_expr(
         return Some(PythonAssertion {
             gate_text: format!("{text}\n{callable_call}"),
             exception_body_end: None,
+            exception_with_items: None,
             callable_call: Some(callable_call),
             helper_origin: super::PythonHelperOrigin::Inline,
             text,
@@ -1257,6 +1260,7 @@ fn assertion_from_expr(
         text,
         gate_text,
         exception_body_end: None,
+        exception_with_items: None,
         callable_call: None,
         helper_origin: super::PythonHelperOrigin::Inline,
         source_range: Some(call.range),
