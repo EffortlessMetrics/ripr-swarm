@@ -62,7 +62,8 @@ pub(crate) fn prototype_written_dynamically(source: &str) -> bool {
 }
 
 /// One whole-`source` question about a name ([`receiver_rebound`],
-/// [`declared_constructor_or_import`]), answered once per name for one scan.
+/// [`declared_constructor_or_import`]), answered once per name for one scan
+/// ([`prototype_writes`] or [`source_prototype_member_writes`]).
 ///
 /// A scan asks the question at every call or member write it visits, and
 /// each answer reads the whole source, so a bundled file with thousands of
@@ -130,8 +131,9 @@ pub(crate) fn prototype_writes(source: &str) -> PrototypeWrites {
         return writes;
     }
     let aliases = prototype_aliases(source);
+    let rebound = NameAnswers::new(source, receiver_rebound);
     // Both scans run so every named member is collected.
-    let called = prototype_passed_to_call(source, &aliases, &mut writes.named);
+    let called = prototype_passed_to_call(source, &rebound, &aliases, &mut writes.named);
     let indexed = prototype_index_written(source, &aliases, &mut writes.named);
     writes.dynamic = called
         || indexed
@@ -167,11 +169,14 @@ pub(crate) fn source_prototype_member_writes(source: &str) -> PrototypeWrites {
         return writes;
     }
     let aliases = prototype_aliases(source);
-    let called = prototype_passed_to_call(source, &aliases, &mut writes.named);
+    let rebound = NameAnswers::new(source, receiver_rebound);
+    let called = prototype_passed_to_call(source, &rebound, &aliases, &mut writes.named);
     let indexed = prototype_index_written(source, &aliases, &mut writes.named);
     prototype_members_written(source, &aliases, &mut writes.named);
-    writes.dynamic =
-        called || indexed || prototype_destructured(source) || prototype_escapes(source, &aliases);
+    writes.dynamic = called
+        || indexed
+        || prototype_destructured(source)
+        || prototype_escapes(source, &rebound, aliases.as_slice());
     writes
 }
 
@@ -298,8 +303,7 @@ const NON_CALL_KEYWORDS: [&str; 19] = [
 /// element (`[X.prototype].forEach(...)`). The receiving code may write any
 /// member through its own parameter name. Calls of [`READ_ONLY_CALLEES`],
 /// [`NON_WRITING_CALLEES`] and borrowed read-only methods are exempt.
-fn prototype_escapes(source: &str, aliases: &[String]) -> bool {
-    let rebound = NameAnswers::new(source, receiver_rebound);
+fn prototype_escapes(source: &str, rebound: &NameAnswers<'_>, aliases: &[String]) -> bool {
     for (idx, open) in source.match_indices(['(', '[']) {
         let before = source[..idx].trim_end();
         let path_len: usize = before
@@ -324,9 +328,9 @@ fn prototype_escapes(source: &str, aliases: &[String]) -> bool {
             if !after_value
                 || NON_CALL_KEYWORDS.contains(&path)
                 || declares_function(&before[..before.len() - path_len])
-                || (NON_WRITING_CALLEES.contains(&path) && !path_receiver_rebound(&rebound, path))
-                || read_only_intrinsic_call(&rebound, before)
-                || intrinsic_method_borrowed(&rebound, before)
+                || (NON_WRITING_CALLEES.contains(&path) && !path_receiver_rebound(rebound, path))
+                || read_only_intrinsic_call(rebound, before)
+                || intrinsic_method_borrowed(rebound, before)
             {
                 continue;
             }
@@ -624,9 +628,13 @@ fn prototype_assigned(source: &str, aliases: &[String]) -> bool {
 /// (`const spy = vi.spyOn; spy(P, 'm')`). A string-literal second argument
 /// names the member, which is pushed to `named`; any other second argument
 /// makes the call a dynamic write (the return value).
-fn prototype_passed_to_call(source: &str, aliases: &[String], named: &mut Vec<String>) -> bool {
+fn prototype_passed_to_call(
+    source: &str,
+    rebound: &NameAnswers<'_>,
+    aliases: &[String],
+    named: &mut Vec<String>,
+) -> bool {
     let mut dynamic = false;
-    let rebound = NameAnswers::new(source, receiver_rebound);
     for (idx, _) in source.match_indices('(') {
         let callee = source[..idx].trim_end();
         let Some(last) = callee.chars().next_back() else {
@@ -635,8 +643,7 @@ fn prototype_passed_to_call(source: &str, aliases: &[String], named: &mut Vec<St
         if !(is_javascript_identifier_char(last) || last == '>') {
             continue;
         }
-        if read_only_intrinsic_call(&rebound, callee) || intrinsic_method_borrowed(&rebound, callee)
-        {
+        if read_only_intrinsic_call(rebound, callee) || intrinsic_method_borrowed(rebound, callee) {
             continue;
         }
         let args = &source[idx + 1..];
