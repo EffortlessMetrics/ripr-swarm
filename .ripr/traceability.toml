@@ -13395,6 +13395,9 @@ tests = [
   "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_clean_source_refreshes_in_every_language",
   "crates/ripr/src/lsp/watched_source_drift/tests.rs::declared_handwritten_and_excluded_script_paths_follow_configuration",
   "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_declared_handwritten_source_refreshes",
+  "crates/ripr/src/lsp/watched_source_drift/tests.rs::deleted_open_documents_drift_and_present_ones_do_not",
+  "crates/ripr/src/lsp/state/tests.rs::a_document_is_paused_while_its_file_is_missing",
+  "crates/ripr/tests/lsp_lifecycle.rs::deleting_and_restoring_an_open_file_retracts_and_restores_its_findings",
 ]
 fixtures = []
 code = [
