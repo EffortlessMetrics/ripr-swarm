@@ -56,7 +56,7 @@ Next: drill into the top finding:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output (Python preview: 1).
-    - app/ledger.py:13 (weak); kind: predicate; reason: A strong Python oracle reaches `take`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an…
+    - app/ledger.py:13 (weak); kind: predicate; reason: A strong Python oracle reaches `take`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

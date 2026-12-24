@@ -1015,3 +1015,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_jest_vitest_assertion_facts (54)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless typescript_jest_vitest_assertion_facts --reason "..."`
+
+Updated:
+- `expected/human.txt`

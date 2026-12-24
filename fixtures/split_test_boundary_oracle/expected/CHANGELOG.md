@@ -520,3 +520,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — split_test_boundary_oracle (44)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless split_test_boundary_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

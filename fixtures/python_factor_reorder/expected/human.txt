@@ -58,9 +58,9 @@ Next: drill into the top finding:
 
 Hidden:
   3 lower-priority finding(s) omitted from default human output (Python preview: 3).
-    - src/shop.py:6 (weak); kind: return_value; reason: A strong Python oracle reaches `float_area`, but numeric table rows agree under factor reordering; static evidence cannot confirm the changed operand is discriminated. Add a table…
-    - src/shop.py:10 (weak); kind: return_value; reason: A strong Python oracle reaches `boxed_area`, but numeric table rows agree under factor reordering; static evidence cannot confirm the changed operand is discriminated. Add a table…
-    - src/shop.py:14 (weak); kind: return_value; reason: A strong Python oracle reaches `hashed_area`, but numeric table rows agree under factor reordering; static evidence cannot confirm the changed operand is discriminated. Add a…
+    - src/shop.py:6 (weak); kind: return_value; reason: A strong Python oracle reaches `float_area`, but numeric table rows agree under factor reordering; static evidence cannot confirm the changed operand is discriminated. Add a table row whose operands distinguish multiplication order.
+    - src/shop.py:10 (weak); kind: return_value; reason: A strong Python oracle reaches `boxed_area`, but numeric table rows agree under factor reordering; static evidence cannot confirm the changed operand is discriminated. Add a table row whose operands distinguish multiplication order.
+    - src/shop.py:14 (weak); kind: return_value; reason: A strong Python oracle reaches `hashed_area`, but numeric table rows agree under factor reordering; static evidence cannot confirm the changed operand is discriminated. Add a table row whose operands distinguish multiplication order.
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

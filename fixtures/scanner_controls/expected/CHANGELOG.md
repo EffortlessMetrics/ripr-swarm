@@ -548,3 +548,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — scanner_controls (46)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless scanner_controls --reason "..."`
+
+Updated:
+- `expected/human.txt`

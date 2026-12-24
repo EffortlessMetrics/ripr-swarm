@@ -268,3 +268,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — inherent_receiver_free_helper_identity (24)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_free_helper_identity --reason "..."`
+
+Updated:
+- `expected/human.txt`

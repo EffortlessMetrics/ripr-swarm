@@ -282,3 +282,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — struct_literal_untouched_field_builder (24)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless struct_literal_untouched_field_builder --reason "..."`
+
+Updated:
+- `expected/human.txt`

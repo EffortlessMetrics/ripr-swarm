@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_record_literal_argument_field_overwritten_by_owner (3)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless rust_record_literal_argument_field_overwritten_by_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`

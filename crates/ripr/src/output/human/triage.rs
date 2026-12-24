@@ -24,6 +24,7 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod hidden_row;
 mod removal_action;
 
 /// A changed Python predicate that holds several relational comparisons, as
@@ -208,6 +209,7 @@ pub(crate) fn uncredited_boundary_reason_and_step(test: &str) -> (String, &'stat
     )
 }
 
+use self::hidden_row::{HiddenTail, hidden_tail};
 use super::sections::{one_line, render_finding_digest_with_config};
 
 pub(crate) struct HumanTriage<'a> {
@@ -1102,7 +1104,10 @@ pub(crate) fn render_human_triage(
         } else {
             out.push_str(&selected_hidden_line(&triage.omitted));
         }
-        let listed = hidden_window(&triage.omitted);
+        // #20248: a gap row's test note leaves out what the selected finding
+        // already says.
+        let selected = triage.selected;
+        let listed = hidden_window(&triage.omitted, selected);
         // #7643: when the omitted set mixes currentness categories, the
         // count line's clauses cannot be connected to individual bullets;
         // append each finding's category so the reader can tell an
@@ -1120,11 +1125,11 @@ pub(crate) fn render_human_triage(
         // Identical consecutive rows (same location, class, kind and reason)
         // collapse to one row with a repeat count so a diff with many
         // equivalent base-side findings stays scannable.
-        let mut previous: Option<(String, usize, String)> = None;
+        let mut previous: Option<(String, usize, HiddenTail)> = None;
         // #14308 item 3: a long reason the row above already printed is
         // written once; later rows say `same as above`.
         let mut last_reason: Option<String> = None;
-        for row_members in hidden_rows(&triage.omitted) {
+        for row_members in hidden_rows(&triage.omitted, selected) {
             // #14299: one row stands for every omitted finding that shares
             // file, owner, class, currentness and reason. Members that also
             // share line and kind keep the legacy row and its repeat count.
@@ -1135,12 +1140,13 @@ pub(crate) fn render_human_triage(
             let Some(finding) = members.first().copied() else {
                 continue;
             };
-            let reason = hidden_finding_reason(finding);
-            if let Some(row) = grouped_hidden_row(&output.root, &members, label_currentness) {
-                if let Some((prev, count, prev_reason)) = previous.take() {
-                    push_hidden_row(out, &prev, count, &prev_reason, &mut last_reason);
+            let tail = hidden_tail(finding, selected);
+            if let Some(row) = grouped_hidden_row(&output.root, &members, label_currentness, &tail)
+            {
+                if let Some((prev, count, prev_tail)) = previous.take() {
+                    push_hidden_row(out, &prev, count, &prev_tail, &mut last_reason);
                 }
-                push_hidden_row(out, &row, 1, &reason, &mut last_reason);
+                push_hidden_row(out, &row, 1, &tail, &mut last_reason);
                 continue;
             }
             let repeat = members.len();
@@ -1151,7 +1157,7 @@ pub(crate) fn render_human_triage(
             };
             let mut row = String::new();
             row.push_str(&format!(
-                "    - {}{} ({}{}); kind: {}; reason: {}\n",
+                "    - {}{} ({}{}); kind: {}; {}\n",
                 crate::output::path::human_location_text(
                     &output.root,
                     &finding.probe.location.file
@@ -1160,7 +1166,7 @@ pub(crate) fn render_human_triage(
                 finding.class.plain_label_with_stage(),
                 currentness,
                 super::evidence_lines::plain_probe_family(&finding.probe.family),
-                reason
+                tail
             ));
             if offers_test_stub(finding)
                 && let Some(FindingDrillIn::Commands(navigation)) = drill_in
@@ -1188,15 +1194,15 @@ pub(crate) fn render_human_triage(
             match previous.as_mut() {
                 Some((prev, count, _)) if *prev == row => *count += repeat,
                 _ => {
-                    if let Some((prev, count, prev_reason)) = previous.take() {
-                        push_hidden_row(out, &prev, count, &prev_reason, &mut last_reason);
+                    if let Some((prev, count, prev_tail)) = previous.take() {
+                        push_hidden_row(out, &prev, count, &prev_tail, &mut last_reason);
                     }
-                    previous = Some((row, repeat, reason));
+                    previous = Some((row, repeat, tail));
                 }
             }
         }
-        if let Some((prev, count, prev_reason)) = previous.take() {
-            push_hidden_row(out, &prev, count, &prev_reason, &mut last_reason);
+        if let Some((prev, count, prev_tail)) = previous.take() {
+            push_hidden_row(out, &prev, count, &prev_tail, &mut last_reason);
         }
         if let Some(command) = stub_template {
             out.push_str("  Write a test for a listed row, replacing TEST_ID with its Test id:\n");
@@ -1229,7 +1235,7 @@ pub(crate) fn render_human_triage(
             // whether anything beyond the window is still a gap.
             out.push_str(&format!(
                 "    - … and {remaining} more omitted finding(s): {}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n",
-                unlisted_class_mix(&triage.omitted)
+                unlisted_class_mix(&triage.omitted, selected)
             ));
         }
     }
@@ -1245,16 +1251,19 @@ const HIDDEN_FINDINGS_LISTED: usize = 20;
 
 /// The omitted findings the `Hidden:` list's rows stand for, in report order.
 /// See [`hidden_rows`] for grouping and the row window (#14233, #14299).
-fn hidden_window<'a>(omitted: &[&'a Finding]) -> Vec<&'a Finding> {
-    hidden_window_indices(omitted)
+fn hidden_window<'a>(omitted: &[&'a Finding], selected: Option<&Finding>) -> Vec<&'a Finding> {
+    hidden_window_indices(omitted, selected)
         .into_iter()
         .filter_map(|index| omitted.get(index).copied())
         .collect()
 }
 
 /// Positions in `omitted` of the findings the listed rows stand for, ascending.
-fn hidden_window_indices(omitted: &[&Finding]) -> Vec<usize> {
-    let mut kept: Vec<usize> = hidden_rows(omitted).into_iter().flatten().collect();
+fn hidden_window_indices(omitted: &[&Finding], selected: Option<&Finding>) -> Vec<usize> {
+    let mut kept: Vec<usize> = hidden_rows(omitted, selected)
+        .into_iter()
+        .flatten()
+        .collect();
     kept.sort_unstable();
     kept
 }
@@ -1268,7 +1277,7 @@ fn hidden_window_indices(omitted: &[&Finding]) -> Vec<usize> {
 /// [`HIDDEN_FINDINGS_LISTED`] rows it keeps the rows whose best member ranks
 /// highest in the shared check-JSON priority order (#14235), printed in the
 /// order of each row's first member.
-fn hidden_rows(omitted: &[&Finding]) -> Vec<Vec<usize>> {
+fn hidden_rows(omitted: &[&Finding], selected: Option<&Finding>) -> Vec<Vec<usize>> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     let mut row_of_key: std::collections::BTreeMap<HiddenRowKey, usize> =
         std::collections::BTreeMap::new();
@@ -1282,7 +1291,7 @@ fn hidden_rows(omitted: &[&Finding]) -> Vec<Vec<usize>> {
             rows.push(vec![index]);
             continue;
         }
-        let key = hidden_row_key(finding);
+        let key = hidden_row_key(finding, selected);
         match row_of_key.get(&key) {
             Some(&row) => {
                 if let Some(members) = rows.get_mut(row) {
@@ -1327,22 +1336,22 @@ fn hidden_rows(omitted: &[&Finding]) -> Vec<Vec<usize>> {
 }
 
 /// What a grouped `Hidden:` row has in common: file, owner, class,
-/// currentness label and the reason text the row prints.
+/// currentness label and the text the row prints after `kind:`.
 type HiddenRowKey = (
     std::path::PathBuf,
     Option<String>,
     &'static str,
     &'static str,
-    String,
+    HiddenTail,
 );
 
-fn hidden_row_key(finding: &Finding) -> HiddenRowKey {
+fn hidden_row_key(finding: &Finding, selected: Option<&Finding>) -> HiddenRowKey {
     (
         finding.probe.location.file.clone(),
         finding.probe.owner.as_ref().map(|owner| owner.0.clone()),
         finding.class.as_str(),
         hidden_bullet_currentness(finding),
-        hidden_finding_reason(finding),
+        hidden_tail(finding, selected),
     )
 }
 
@@ -1354,6 +1363,7 @@ fn grouped_hidden_row(
     root: &std::path::Path,
     members: &[&Finding],
     label_currentness: bool,
+    tail: &HiddenTail,
 ) -> Option<String> {
     let first = members.first()?;
     let mut kinds: Vec<&'static str> = Vec::new();
@@ -1384,7 +1394,7 @@ fn grouped_hidden_row(
         .unwrap_or_default();
     let label = if kinds.len() == 1 { "kind" } else { "kinds" };
     Some(format!(
-        "    - {}:{} ({}{}); {} changed behaviors{}; {}: {}; reason: {}\n",
+        "    - {}:{} ({}{}); {} changed behaviors{}; {}: {}; {}\n",
         crate::output::path::human_location_text(root, &first.probe.location.file),
         lines,
         first.class.plain_label_with_stage(),
@@ -1393,7 +1403,7 @@ fn grouped_hidden_row(
         owner,
         label,
         kinds.join(", "),
-        hidden_finding_reason(first)
+        tail
     ))
 }
 
@@ -1435,9 +1445,9 @@ fn grouped_line_text(lines: impl Iterator<Item = usize>) -> String {
 /// Class counts of the omitted findings outside the listed window, in the
 /// plain vocabulary and class order of the rows above. Membership is by
 /// position in `omitted`, so findings that share an id are still counted.
-fn unlisted_class_mix(omitted: &[&Finding]) -> String {
+fn unlisted_class_mix(omitted: &[&Finding], selected: Option<&Finding>) -> String {
     let mut is_listed = vec![false; omitted.len()];
-    for index in hidden_window_indices(omitted) {
+    for index in hidden_window_indices(omitted, selected) {
         if let Some(slot) = is_listed.get_mut(index) {
             *slot = true;
         }
@@ -1798,9 +1808,11 @@ fn hidden_finding_reason(finding: &Finding) -> String {
             }
             ExposureClass::StaticUnknown => &finding.ripr.infect.summary,
         });
-    one_line(&super::evidence_lines::plain_default_missing_for(
-        finding, reason,
-    ))
+    // #20248: whole, on one line. A cut row lost the hedge at its end.
+    super::evidence_lines::plain_default_missing_for(finding, reason)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The currentness mix of the omitted set. `unresolved_subject` is the
@@ -3258,20 +3270,22 @@ const HIDDEN_REASON_REPEAT_MIN_BYTES: usize = 40;
 /// Append a hidden-finding block, annotating its first line with a repeat
 /// count when identical consecutive rows were collapsed. A reason longer than
 /// [`HIDDEN_REASON_REPEAT_MIN_BYTES`] that the row printed just above already
-/// stated prints as `same as above`.
+/// stated prints as `same as above`; the row keeps its own test note.
 fn push_hidden_row(
     out: &mut String,
     row: &str,
     count: usize,
-    reason: &str,
+    tail: &HiddenTail,
     last_reason: &mut Option<String>,
 ) {
-    let stated = format!("; reason: {reason}\n");
+    let reason = tail.reason.as_str();
+    let stated = format!("; {tail}\n");
     let shown = if reason.len() > HIDDEN_REASON_REPEAT_MIN_BYTES
         && last_reason.as_deref() == Some(reason)
         && row.contains(&stated)
     {
-        row.replacen(&stated, "; reason: same as above\n", 1)
+        let repeated = format!("; reason: same as above{}\n", tail.note);
+        row.replacen(&stated, &repeated, 1)
     } else {
         row.to_string()
     };

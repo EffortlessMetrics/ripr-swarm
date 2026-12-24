@@ -398,3 +398,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_infection_shapes (34)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless typescript_infection_shapes --reason "..."`
+
+Updated:
+- `expected/human.txt`

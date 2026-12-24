@@ -19,7 +19,7 @@ Start here:
 
 Hidden:
   All 2 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence (Python preview: 2).
-    - src/answer.py (old line 3) (weak); kind: predicate; reason: A strong Python oracle reaches `kind`, but static evidence does not place a related test input at the changed predicate boundary `val == 'yes'`. No strong related test row pins…
+    - src/answer.py (old line 3) (weak); kind: predicate; reason: A strong Python oracle reaches `kind`, but static evidence does not place a related test input at the changed predicate boundary `val == 'yes'`. No strong related test row pins different results with and without this whole arm of `match val`. Check which arm takes the input on each side.
     - src/answer.py (old line 4) (weak); kind: return_value; reason: same as above
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check

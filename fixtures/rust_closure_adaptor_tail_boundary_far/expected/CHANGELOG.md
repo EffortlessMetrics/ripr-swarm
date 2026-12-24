@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_closure_adaptor_tail_boundary_far (3)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless rust_closure_adaptor_tail_boundary_far --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -142,3 +142,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — fixture_receiver_coincident_data (13)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless fixture_receiver_coincident_data --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -103,3 +103,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (10)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`

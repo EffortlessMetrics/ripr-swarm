@@ -46,7 +46,7 @@ Write a test for it:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:3 (unknown: infection unclear); kind: return_value; reason: Changed boundary input is unresolved: a related test passes `qty` an argument (`*qty`) whose value ripr does not read, so it cannot tell which side of the boundary that call…
+    - ./src/lib.rs:3 (unknown: infection unclear); kind: return_value; reason: Changed boundary input is unresolved: a related test passes `qty` an argument (`*qty`) whose value ripr does not read, so it cannot tell which side of the boundary that call reaches; activation/infection is unknown
   Hidden classes:
     unknown: infection unclear = ripr could not tell what input makes the change take effect
   Full evidence: rerun with --format human-full

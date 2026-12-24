@@ -801,3 +801,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_pkg_discovery_no_package (47)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless ts_pkg_discovery_no_package --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -341,3 +341,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — macro_site_scoped_rest_limit (27)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless macro_site_scoped_rest_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
