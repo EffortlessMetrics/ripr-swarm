@@ -44,7 +44,6 @@ use super::add_porcelain_bytes;
 use super::dispatch;
 use super::is_network_policy_candidate;
 use super::lane1_runtime_status_full;
-use super::next_pending_heading;
 use super::policy::droid_review::{
     active_yaml_lines, check_droid_action_refs, check_droid_common,
     check_droid_security_scan_config, forbids_active_line, has_active_line, strip_yaml_comment,
@@ -11817,7 +11816,45 @@ fn critic_flags_golden_changes_without_blessing_reason() {
     let missing = golden_changes_without_blessing(&changes);
 
     assert_eq!(missing.len(), 1);
-    assert!(missing[0].contains("fixtures/boundary_gap/expected/CHANGELOG.md"));
+    assert!(missing[0].contains("fixtures/boundary_gap/expected/bless-log/"));
+}
+
+// #20594: either record of the reason satisfies the check, and only for the
+// fixture whose golden changed.
+#[test]
+fn critic_accepts_a_bless_log_entry_or_the_legacy_log_as_the_reason() {
+    let golden = |fixture: &str| ChangedPath {
+        path: format!("fixtures/{fixture}/expected/check.json"),
+        statuses: BTreeSet::from(["M".to_string()]),
+    };
+    let record = |path: &str| ChangedPath {
+        path: path.to_string(),
+        statuses: BTreeSet::from(["A".to_string()]),
+    };
+    for path in [
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+        "fixtures/boundary_gap/expected/CHANGELOG.md",
+    ] {
+        let changes = vec![golden("boundary_gap"), record(path)];
+        assert_eq!(
+            golden_changes_without_blessing(&changes),
+            Vec::<String>::new(),
+            "{path}"
+        );
+    }
+    // Another fixture's entry, and an entry alone, record nothing for it.
+    let changes = vec![
+        golden("boundary_gap"),
+        record("fixtures/weak_error_oracle/expected/bless-log/0123456789abcdef.md"),
+    ];
+    assert_eq!(golden_changes_without_blessing(&changes).len(), 1);
+    let changes = vec![record(
+        "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
+    )];
+    assert_eq!(
+        golden_changes_without_blessing(&changes),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -12422,44 +12459,6 @@ fn parse_reason_rejects_missing_or_malformed_spec_ids() {
             "reason without a well-formed spec id should fail: {reason}"
         );
     }
-}
-
-// XQFg: pending changelog headings must be unique so the accumulated blessing
-// log does not trip MD024 (no-duplicate-heading), including against legacy
-// plain `## Pending` headings left by earlier blesses.
-#[test]
-fn pending_changelog_headings_stay_unique_across_blesses() {
-    assert_eq!(
-        next_pending_heading("# Golden Output Changes\n", "my_fixture"),
-        "## Pending — my_fixture (1)"
-    );
-    let after_first = "# Golden Output Changes\n\n## Pending — my_fixture (1)\n\nReason:\nx\n";
-    assert_eq!(
-        next_pending_heading(after_first, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-    let legacy = "# Golden Output Changes\n\n## Pending\n\nReason:\ny\n";
-    assert_eq!(
-        next_pending_heading(legacy, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-}
-
-// XnB: a deleted or hand-edited entry must not cause a duplicate heading —
-// the first UNUSED number wins, not count+1.
-#[test]
-fn pending_changelog_headings_skip_used_numbers() {
-    let gapped = "# Golden Output Changes\n\n## Pending — a (1)\n\nx\n\n## Pending — b (3)\n\ny\n";
-    assert_eq!(
-        next_pending_heading(gapped, "my_fixture"),
-        "## Pending — my_fixture (2)"
-    );
-    let used_all =
-        "# Golden Output Changes\n\n## Pending — a (1)\n\nx\n\n## Pending — b (2)\n\ny\n";
-    assert_eq!(
-        next_pending_heading(used_all, "my_fixture"),
-        "## Pending — my_fixture (3)"
-    );
 }
 
 #[test]

@@ -92,8 +92,14 @@ surfaces are:
 - `expected/human.txt`, when present
 
 `cargo xtask goldens bless <name> --reason "..."` is the only command that
-updates expected output. It requires an explicit reason and appends
-`expected/CHANGELOG.md`. For wording changes to default human output, see the
+updates expected output. It requires an explicit reason and records it in a
+new file under `expected/bless-log/`, one file per bless. The file name is a
+digest of the reason and the blessed bytes, so two pull requests that re-bless
+the same fixture add two different files and do not conflict on the log. Do
+not edit `expected/CHANGELOG.md`: where a fixture has one, it is the frozen
+log of blesses made before this layout (#20594). When a merge of `main`
+conflicts in a legacy `expected/CHANGELOG.md`, take `main`'s side and re-run
+the bless. For wording changes to default human output, see the
 bless path in [`docs/USER_TEXT_GLOSSARY.md`](../docs/USER_TEXT_GLOSSARY.md).
 
 The current fixture baseline covers:
