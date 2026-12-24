@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a removed line of a function the diff removed (a deleted helper, or a nested function or local impl deleted with the body around it) is no longer related to a test whose assertion only spells one of its tokens. A whole-body replacement that deleted a local visitor's `string.parse()` read `exposed` through every test that calls `.parse()`; it now reads as unreached. Removed module-level rows, such as a struct field or a constant's row, keep their reading (#20220).

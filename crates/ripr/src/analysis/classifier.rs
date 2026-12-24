@@ -291,6 +291,13 @@ fn classify_with_owner(
         related: mut related_tests,
         chain: helper_chain,
     } = polled;
+    // #20220: a removed line of a function the diff removed has no owner in
+    // the current tree, but it was function-bodied. An assertion that names
+    // one of its tokens is how a module-level item is observed, not a path
+    // to that function, so the affinity relation is dropped.
+    if owner_fn.is_none() && self::owner::removed_function_body_line(probe, changed_file) {
+        related_tests.retain(|(_, reason)| *reason != RelationReason::AssertionTargetAffinity);
+    }
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
