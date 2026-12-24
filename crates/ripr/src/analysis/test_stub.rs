@@ -1647,8 +1647,21 @@ fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) 
     };
     let value = value.trim_start_matches('-');
     let literal = value.starts_with(|c: char| c.is_ascii_digit());
-    !match_inputs::unstable_before_offset(&owner, binding, at)
-        && (literal || !match_inputs::unstable_before_offset(&owner, value, at))
+    let stable = |name: &str| {
+        // A `mut` parameter or a body-level item of the name (offset 0
+        // skips the shared helper's own scan), then a rebinding, assignment
+        // or macro naming it that ends before the comparison. An assignment
+        // that holds the comparison (`hit[usize::from(rate >= 10_000)] =
+        // ..`) reads the parameter first, so it does not count.
+        !match_inputs::unstable_before_offset(&owner, name, ra_ap_syntax::TextSize::from(0))
+            && !owner.body().is_some_and(|body| {
+                body.syntax()
+                    .descendants()
+                    .filter(|node| node.text_range().end() <= at)
+                    .any(|node| match_inputs::binds_or_assigns(&node, name))
+            })
+    };
+    stable(binding) && (literal || stable(value))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
