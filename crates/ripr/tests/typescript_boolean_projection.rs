@@ -197,6 +197,7 @@ fn assert_rows(owner: (&str, &str, &str), rows: &[Row<'_>]) -> Result<(), String
 }
 
 const GET: (&str, &str, &str) = ("get", GET_OWNER, GET_OLD);
+const TEN: (&str, &str, &str) = ("ten", "export function ten() {\n  return 12;\n}\n", "  return 10;");
 
 #[test]
 fn a_truthiness_projection_compared_with_a_boolean_is_not_exact() -> Result<(), String> {
@@ -659,6 +660,187 @@ fn only_checks_that_pin_the_value_stay_exact() -> Result<(), String> {
                 "promise-exact",
                 Style::Vitest,
                 "return expect(Promise.resolve(get({ a: 1 }, 'a') === 2)).resolves.toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_wrapper_does_not_turn_an_excluded_value_into_a_pin() -> Result<(), String> {
+    assert_rows(
+        GET,
+        &[
+            (
+                "negated-exclusion",
+                Style::Vitest,
+                "expect(!(get({ a: 1 }, 'a') !== 4)).toBe(false);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "wrapped-exclusion",
+                Style::Vitest,
+                "expect(Boolean(get({ a: 1 }, 'a') !== 4)).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "chosen-exclusion",
+                Style::Vitest,
+                "expect(get({ a: 1 }, 'a') !== 4 ? false : true).toBe(false);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "set-extra-member",
+                Style::Vitest,
+                "expect(new Set([get({ a: 1 }, 'a'), 2]).has(2)).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "set-membership",
+                Style::Vitest,
+                "expect(new Set([1, 2, 3]).has(get({ a: 1 }, 'a'))).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "anchored-miss",
+                Style::Vitest,
+                "expect(/^99$/.test(String(get({ a: 1 }, 'a')))).toBe(false);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "some-other-element",
+                Style::Vitest,
+                "expect([get({ a: 1 }, 'a'), 2].some(v => v === 2)).toBe(true);",
+                "relational_check",
+                "weakly_exposed",
+            ),
+            (
+                "some-builtin",
+                Style::Vitest,
+                "expect([get({ a: 1 }, 'a')].some(Boolean)).toBe(true);",
+                "smoke_only",
+                "weakly_exposed",
+            ),
+            (
+                "negated-pin",
+                Style::Vitest,
+                "expect(!(get({ a: 1 }, 'a') !== 2)).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "every-pin",
+                Style::Vitest,
+                "expect([get({ a: 1 }, 'a')].every(v => v === 2)).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+        ],
+    )
+}
+
+/// The #19028 comment shape: `return 10;` to `return 12;`. An equality that
+/// answers alike for 10 and 12 observes nothing; one that does not still pins.
+#[test]
+fn an_equality_answering_alike_for_both_returns_is_no_witness() -> Result<(), String> {
+    assert_rows(
+        TEN,
+        &[
+            (
+                "same-equal",
+                Style::Vitest,
+                "expect(ten() === 5).toBe(false);",
+                "exact_value",
+                "infection_unknown",
+            ),
+            (
+                "same-unequal",
+                Style::Vitest,
+                "expect(ten() !== 5).toBe(true);",
+                "relational_check",
+                "infection_unknown",
+            ),
+            (
+                "same-reversed",
+                Style::Vitest,
+                "expect(5 === ten()).toBe(false);",
+                "exact_value",
+                "infection_unknown",
+            ),
+            (
+                "same-loose",
+                Style::Vitest,
+                "expect(ten() == 5).toBe(false);",
+                "exact_value",
+                "infection_unknown",
+            ),
+            (
+                "same-negated",
+                Style::Vitest,
+                "expect(!(ten() === 5)).toBe(true);",
+                "exact_value",
+                "infection_unknown",
+            ),
+            (
+                "same-wrapped",
+                Style::Vitest,
+                "expect(Boolean(ten() === 5)).toBe(false);",
+                "exact_value",
+                "infection_unknown",
+            ),
+            (
+                "same-twice",
+                Style::Vitest,
+                "expect((ten() === 5) === false).toBe(true);",
+                "exact_value",
+                "infection_unknown",
+            ),
+            (
+                "same-array",
+                Style::Vitest,
+                "expect([ten() === 5]).toEqual([false]);",
+                "exact_value",
+                "infection_unknown",
+            ),
+            (
+                "old-equal-false",
+                Style::Vitest,
+                "expect(ten() === 10).toBe(false);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "new-equal-true",
+                Style::Vitest,
+                "expect(ten() === 12).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "old-unequal-false",
+                Style::Vitest,
+                "expect(ten() !== 10).toBe(false);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "old-negated",
+                Style::Vitest,
+                "expect(!(ten() === 10)).toBe(true);",
+                "exact_value",
+                "exposed",
+            ),
+            (
+                "old-array",
+                Style::Vitest,
+                "expect([ten() === 10]).toEqual([false]);",
                 "exact_value",
                 "exposed",
             ),
