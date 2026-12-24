@@ -2121,63 +2121,70 @@ export class RiprClientController {
     await this.copyFirstPrText(firstPrRegenerationGuidance(packet), 'regeneration guidance');
   }
 
-  async openRelatedTest(target?: RiprRelatedTestTarget): Promise<void> {
+  /**
+   * Opens the related test and reports whether it is now showing. A refusal
+   * shows its own message and returns `false`, so a caller never claims the
+   * test was opened when it was not (#18817).
+   */
+  async openRelatedTest(target?: RiprRelatedTestTarget): Promise<boolean> {
     if (!target) {
       this.runtime.showInformationMessage(DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE);
-      return;
+      return false;
     }
     const uri = uriFromTarget(target);
     if (!uri) {
       this.runtime.showInformationMessage('No ripr related test location is available for this diagnostic.');
-      return;
+      return false;
     }
     if (uri.scheme !== 'file') {
       this.runtime.showInformationMessage('ripr related test navigation requires a file URI.');
-      return;
+      return false;
     }
     const rootBlocker = this.sessionRootBlocker();
     if (rootBlocker) {
       this.runtime.showInformationMessage(rootBlocker);
-      return;
+      return false;
     }
     const workspaceFolder = this.workspaceFolderForUri(uri);
     if (!workspaceFolder) {
       this.runtime.showInformationMessage('ripr related test must be inside the current workspace.');
-      return;
+      return false;
     }
     if (this.workspaceRoot && !sameWorkspaceRoot(workspaceFolder.uri.fsPath, this.workspaceRoot)) {
       this.runtime.showInformationMessage('ripr related test belongs to a different workspace root than the active ripr session.');
-      return;
+      return false;
     }
     const language = riprRelatedTestLanguage(uri.fsPath);
     if (!language) {
       this.runtime.showInformationMessage('ripr related test must be a Rust, TypeScript/JavaScript, or Python file.');
-      return;
+      return false;
     }
     if (this.status.kind === 'stale') {
       this.runtime.showInformationMessage('ripr related test navigation requires current saved-workspace analysis; save or refresh first.');
-      return;
+      return false;
     }
     if (this.status.enabledLanguages && !this.status.enabledLanguages.includes(language)) {
       this.runtime.showInformationMessage(`ripr related test language is disabled by current analysis status: ${language}.`);
-      return;
+      return false;
     }
     try {
       const generation = this.startGeneration;
       const document = await (this.runtime.openTextDocument?.(uri) ?? vscode.workspace.openTextDocument(uri));
       if (generation !== this.startGeneration || this.sessionRootBlocker()) {
         this.runtime.showInformationMessage('ripr related test navigation requires a running server with the current workspace root.');
-        return;
+        return false;
       }
       const editor = await vscode.window.showTextDocument(document);
       const line = lineFromTarget(target) ?? 1;
       const position = new vscode.Position(Math.max(0, line - 1), 0);
       editor.selection = new vscode.Selection(position, position);
       editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
+      return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.output.appendLine(`ripr open related test failed: ${message}`);
       this.warnWithOutput('ripr could not open the related test.');
+      return false;
     }
   }
 
@@ -4440,7 +4447,7 @@ function presentRunStatus(
       kind: 'analysisFiltered',
       summary: `ripr analysis completed; ${input.withheldCount} finding(s) are hidden by the actionable diagnostic profile.`,
       detail: input.detail,
-      nextStep: 'Set ripr.diagnosticProfile to "full" to publish them. [lsp] diagnostic_profile = "full" in ripr.toml applies only when the ripr.diagnosticProfile editor setting is not set.'
+      nextStep: 'Set ripr.diagnosticProfile to "full" to publish them. [lsp] diagnostic_profile = "full" in ripr.toml applies only when the ripr.diagnosticProfile editor setting is inherit or not set.'
     };
   }
   return {

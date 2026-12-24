@@ -54,7 +54,8 @@ Repair placement
   suggested file: tests/test_box.py
   suggested test: test_render_runs
   pytest node: tests/test_box.py::test_render_runs
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_owner_name_in_string_key/input && python -m pytest tests/test_box.py::test_render_runs) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_owner_name_in_string_key/input && python -m pytest tests/test_box.py::test_render_runs)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_owner_name_in_string_key/input --diff <cwd>/fixtures/python_owner_name_in_string_key/diff.patch --mode fast probe:src_box.py:python_preview:738b01b6

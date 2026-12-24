@@ -188,7 +188,7 @@ fn plain_class_import<'a>(
 
 /// How many times `name` is spelled as a whole identifier in `text`, strings
 /// and comments included.
-fn identifier_count(text: &str, name: &str) -> usize {
+pub(super) fn identifier_count(text: &str, name: &str) -> usize {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
         .filter(|word| *word == name)
         .count()
@@ -1545,7 +1545,7 @@ fn disjoint(old: &str, old_kind: ClassKind<'_>, new: &str, new_kind: ClassKind<'
 /// exactly that class. `OSError` and its subclasses are left out (an `errno`
 /// argument selects a different subclass), as are the `Unicode*Error` classes
 /// (fixed constructor arity), `StopIteration` and `SyntaxError`.
-fn builtin_exception_ancestors(name: &str) -> Option<&'static [&'static str]> {
+pub(super) fn builtin_exception_ancestors(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "ArithmeticError" | "AssertionError" | "AttributeError" | "BufferError" | "EOFError"
         | "ImportError" | "LookupError" | "NameError" | "RuntimeError" | "TypeError"

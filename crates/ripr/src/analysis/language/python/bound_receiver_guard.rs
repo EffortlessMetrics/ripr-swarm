@@ -1143,6 +1143,19 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     if decorated {
         return true;
     }
+    // #19495: a same-module helper or same-class method the test calls can
+    // replace the method on a receiver it is handed (`stub(counter)` with
+    // `def stub(obj): obj.add = ...`). Each one is read by the same rules as
+    // the test body.
+    if test.replacing_helpers.iter().any(|helper| {
+        let mut stand_in = test.clone();
+        stand_in.body_text.clone_from(helper);
+        stand_in.decorators.clear();
+        stand_in.replacing_helpers.clear();
+        test_replaces_method(&stand_in, method)
+    }) {
+        return true;
+    }
     let Some((_, body)) = super::sink_alignment::parse_test_function_scope(&test.body_text) else {
         return true;
     };
@@ -1193,6 +1206,158 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
         }
     });
     replaced
+}
+
+// Test-with-function comparisons made while attaching helpers, so a test can
+// pin that they do not grow with the square of the test count (#17318).
+#[cfg(test)]
+thread_local! {
+    static HELPER_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The most helpers followed from one test (#19495). Past it the test is
+/// still read, with the helpers found so far.
+const MAX_REPLACING_HELPERS: usize = 16;
+
+/// Attach to each test the source text of the module-level functions it
+/// calls by bare name and the methods of its own class it calls through
+/// `self.`, followed through those helpers' own such calls up to
+/// [`MAX_REPLACING_HELPERS`] (#19495). [`test_replaces_method`] reads each
+/// one like the test body, so a helper that replaces the owner method on a
+/// receiver it is handed withholds the bound-receiver credit. Every
+/// definition of a name is kept, so a name defined twice is read both ways.
+/// A helper imported from another module is not followed (named limit in
+/// RIPR-SPEC-0238).
+pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mut [PythonTest]) {
+    let text_of = |range: rustpython_parser::text_size::TextRange| {
+        source
+            .get(range.start().to_usize()..range.end().to_usize())
+            .map(str::to_string)
+    };
+    let definition = |stmt: &Stmt| match stmt {
+        Stmt::FunctionDef(function) => Some((function.name.to_string(), function.range())),
+        Stmt::AsyncFunctionDef(function) => Some((function.name.to_string(), function.range())),
+        _ => None,
+    };
+    // (class or "", name, text)
+    let mut functions: Vec<(String, String, String)> = Vec::new();
+    for stmt in module {
+        if let Some((name, range)) = definition(stmt) {
+            functions.extend(text_of(range).map(|text| (String::new(), name, text)));
+        } else if let Stmt::ClassDef(class) = stmt {
+            for member in &class.body {
+                if let Some((name, range)) = definition(member) {
+                    functions
+                        .extend(text_of(range).map(|text| (class.name.to_string(), name, text)));
+                }
+            }
+        }
+    }
+    if functions.is_empty() {
+        return;
+    }
+    let index = HelperIndex::new(&functions);
+    for test in tests.iter_mut() {
+        let own_class = test
+            .qualified_name
+            .rsplit_once('.')
+            .map_or("", |(class, _)| class);
+        let mut taken: Vec<usize> = Vec::new();
+        let mut pending: Vec<String> = vec![test.body_text.clone()];
+        while let Some(text) = pending.pop() {
+            if taken.len() >= MAX_REPLACING_HELPERS {
+                break;
+            }
+            for at in index.candidates(&text) {
+                if taken.len() >= MAX_REPLACING_HELPERS {
+                    break;
+                }
+                if taken.contains(&at) {
+                    continue;
+                }
+                let Some((class, name, body)) = functions.get(at) else {
+                    continue;
+                };
+                let qualified = if class.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{class}.{name}")
+                };
+                if qualified == test.qualified_name {
+                    continue;
+                }
+                #[cfg(test)]
+                HELPER_COMPARISONS.with(|count| count.set(count.get() + 1));
+                let called = if class.is_empty() {
+                    super::related_tests::contains_call_name(&text, name)
+                } else {
+                    class == own_class && calls_through_self(&text, name)
+                };
+                if called {
+                    taken.push(at);
+                    pending.push(body.clone());
+                }
+            }
+        }
+        test.replacing_helpers = taken
+            .into_iter()
+            .filter_map(|at| functions.get(at).map(|(_, _, body)| body.clone()))
+            .collect();
+    }
+}
+
+/// The module's functions and methods by name, so a test body is read once for
+/// the names it calls instead of once per function in the module. Asking every
+/// function of every test made a test module's cost grow with the square of its
+/// test count (#17318).
+struct HelperIndex<'a> {
+    by_name: std::collections::HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> HelperIndex<'a> {
+    fn new(functions: &'a [(String, String, String)]) -> Self {
+        let mut by_name: std::collections::HashMap<&str, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (at, (_, name, _)) in functions.iter().enumerate() {
+            by_name.entry(name.as_str()).or_default().push(at);
+        }
+        Self { by_name }
+    }
+
+    /// Positions, in module order, of the functions `text` may call: those
+    /// whose whole name stands directly before a `(`. Both call readings below
+    /// require exactly that, so no function they accept is left out; they
+    /// still decide which candidate is called.
+    fn candidates(&self, text: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        for (open, _) in text.match_indices('(') {
+            let head = &text[..open];
+            let start = head
+                .char_indices()
+                .rev()
+                .take_while(|&(_, ch)| is_python_identifier_char(ch))
+                .last()
+                .map_or(open, |(at, _)| at);
+            if let Some(named) = self.by_name.get(&head[start..]) {
+                found.extend(named);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+}
+
+/// Whether `text` calls `self.<name>(`, with no identifier character before
+/// `self`.
+fn calls_through_self(text: &str, name: &str) -> bool {
+    let needle = format!("self.{name}(");
+    text.match_indices(&needle).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_python_identifier_char(ch) || ch == '.')
+    })
 }
 
 /// Whether `callee(args)` is a `setattr`-style call (`setattr`,

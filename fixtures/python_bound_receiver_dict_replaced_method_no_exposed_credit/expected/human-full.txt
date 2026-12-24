@@ -53,33 +53,7 @@ Weakness
   - missing discriminator return value == <expected value>: changed Python returned-value at line 3 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
-
-Python repair card (preview/advisory)
-  card version: python_repair_card.v1
-  canonical gap: gap:python:app/counter.py:Counter.bump:return_value:return_value:by+2
-  authority: preview_advisory_only (python/preview)
-  repair action: strengthen_existing_test
-  changed owner: Counter.bump
-  changed behavior: return_value changed at app/counter.py:3: `return by + 2`
-  current test evidence: tests/test_counter.py:4 test_bump currently has oracle_strength=strong, oracle_kind=exact_value: assert counter.bump(3) == 5
-  missing discriminator: return value == <expected value>
-  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
-  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
-  suggested file: tests/test_counter.py
-  suggested test: test_bump
-  pytest node: tests/test_counter.py::test_bump
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit/input && python -m pytest tests/test_counter.py::test_bump) (high)
-  receipt: unavailable_until_python_gap_ledger
-  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
-  stop conditions:
-    - Stop if imports, fixtures, or test setup cannot call the changed owner.
-    - Stop if the expected value for the missing discriminator is ambiguous.
-    - Stop if adding the test appears to require a production-code edit.
-  limits:
-    - Syntax-first Python preview evidence only.
-    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
-    - Verify success alone is not a gap-closure receipt.
+  Python preview: ripr cannot tie the related test's call to the changed class; add a test that calls `Counter.bump` on its own class with an exact return-value assertion for the missing check `return value == <expected value>`
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_dict_replaced_method_no_exposed_credit/diff.patch --mode fast probe:app_counter.py:python_preview:b1a2e2d0

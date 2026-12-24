@@ -183,6 +183,7 @@ pub(super) fn write_canonical_snapshot(root: &Path, out: &Path) -> Result<(), St
         timeout_explicit: true,
         quiet: true,
         format: PilotStdoutFormat::Human,
+        unbounded_seam_limits: true,
     };
     run_pilot(options, PilotOutput::Snapshot)
 }
@@ -209,9 +210,24 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // Refuse an invalid RIPR_PILOT_SEAM_BUDGET (#4529) before the analysis
     // it would bound, not after it.
     // The same guard bounds the built-in inventory cap by that budget (#10726).
-    let _pilot_inventory_default = analysis::PilotInventoryDefault::enter()?;
+    // Canonical snapshot materialization opts out of interactive caps (#18668).
+    let _interactive_pilot_inventory = match options.unbounded_seam_limits {
+        false => Some(analysis::PilotInventoryDefault::enter()?),
+        true => None,
+    };
+    let _canonical_snapshot_limits = match options.unbounded_seam_limits {
+        true => Some(analysis::PilotCanonicalSnapshotSeamLimits::enter()?),
+        false => None,
+    };
     // Refuse an invalid RIPR_PILOT_REPO_EXPOSURE_BYTES (#12108) the same way.
-    let repo_exposure_byte_budget = output::repo_exposure::pilot_repo_exposure_byte_budget()?;
+    // Canonical snapshot materialization opts out of the interactive byte cap
+    // as well as seam caps (#18668).
+    let repo_exposure_byte_budget = if options.unbounded_seam_limits {
+        let _ = output::repo_exposure::pilot_repo_exposure_byte_budget()?;
+        None
+    } else {
+        output::repo_exposure::pilot_repo_exposure_byte_budget()?
+    };
     // RIPR_GIT_TIMEOUT bounds pilot's current-change git calls as it bounds
     // check's (#2613): seconds, `0` disables the deadline, and an invalid
     // value fails closed here rather than running with the default.
@@ -277,6 +293,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 let input = input.clone();
                 let cfg = config.clone();
                 let sink = progress.as_ref().map(Arc::clone);
+                let canonical_snapshot = output == PilotOutput::Snapshot;
                 move || {
                     // The loaded change selects both the generated-source view
                     // and later change-first ranking, inside the same deadline.
@@ -294,6 +311,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                             &cfg,
                             &change.changed_files(),
                             sink.as_ref(),
+                            canonical_snapshot,
                         )
                     };
                     let (report, phases) = if crate::is_verbose() {
@@ -529,9 +547,13 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     );
     let current_change = current_change.with_check_reads_open(check_reads_open);
     let budget_started = Instant::now();
-    let mut pilot_budget_info = analysis::apply_pilot_seam_budget(&mut classified, |entry| {
-        current_change.keeps_past_budget(entry)
-    })?;
+    let mut pilot_budget_info = if options.unbounded_seam_limits {
+        None
+    } else {
+        analysis::apply_pilot_seam_budget(&mut classified, |entry| {
+            current_change.keeps_past_budget(entry)
+        })?
+    };
     // The pilot-scoped default inventory cap (#10726) is the pilot budget cut
     // earlier. Disclose it as the budget, naming `RIPR_PILOT_SEAM_BUDGET`, and
     // not as an inventory cut whose repair route would not lift the budget.
@@ -540,8 +562,9 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // capped inventory plus the folded seams). The population is also not what
     // `ripr check` analyzes, so the snapshot carries no comparable identity,
     // exactly as for a budget cut.
-    if let Some(default_cut) =
-        analysis::PilotInventoryDefault::as_budget_cut(inventory_limit_info.as_ref())
+    if !options.unbounded_seam_limits
+        && let Some(default_cut) =
+            analysis::PilotInventoryDefault::as_budget_cut(inventory_limit_info.as_ref())
     {
         pilot_budget_info = Some(match pilot_budget_info {
             Some(budget) => analysis::SeamLimitInfo {
@@ -550,6 +573,9 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             },
             None => default_cut,
         });
+        inventory_limit_info = None;
+    }
+    if options.unbounded_seam_limits {
         inventory_limit_info = None;
     }
     timings.record("seam_budget", budget_started, Some(classified.len()));
@@ -607,52 +633,23 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         eprintln!("{}", terminal_safe(format!("ripr pilot: {warning}")));
     }
 
-    let scan_started = Instant::now();
-    let python_first_use =
-        collect_pilot_python_first_use(&input, &config, current_change.is_working_tree());
-    // #3906 / #7665: pilot ranks Rust seams only. Name the languages it did
-    // not rank so an empty ranking is never read as a clean result for them;
-    // when an enabled supported language is present, the headline names its
-    // `ripr check` route instead of "none".
-    let language_routes = output::pilot::PilotLanguageRoutes::from_discovered(
-        &input.root,
-        !classified.is_empty(),
-        config.languages().enabled(),
-        config.source_text().is_none(),
-        &analysis::workspace_preview_language_files(&input.root),
-    )
-    .with_unanalyzed(
-        analysis::workspace_unanalyzed_source_languages(&input.root),
-        !rust_files.is_empty(),
-    )
-    .with_rust_exclusion(rust_excluded)
-    .with_declined_rust_files(declined_rust_files.clone());
-    let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
-    timings.record("language_scan", scan_started, None);
-    let context = output::pilot::PilotSummaryContext {
-        root: &input.root,
-        config: Some(&config),
-        mode: &input.mode,
-        config_path: config.source_path(),
-        max_seams: options.max_seams,
-        timeout_ms: complete_timeout_ms,
-        timeout_extension_ms: complete_timeout_extension_ms,
-        artifacts: &artifacts,
-        python_first_use: python_first_use.as_ref(),
-        language_routes: Some(&language_routes),
-        current_change: Some(&current_change),
-        seam_limit: summary_limit.as_ref(),
-        repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
-        inventory_evidence_limitations: &inventory_evidence_limitations,
-        requested_base: options.base.as_deref(),
-    };
-
-    let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, &classified);
-    let python_guidance =
-        output::render::detect_python_repo_exposure_guidance_pub(&input.root, &classified);
     // The existing context is available only for the check-comparable full
     // population. Keep base None, matching pilot's printed after command.
-    let snapshot_context = if pilot_budget_truncated
+    let snapshot_context = if output == PilotOutput::Snapshot && options.unbounded_seam_limits {
+        Some(
+            crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
+                input.root.clone(),
+                input.mode.as_str().to_string(),
+                None,
+                &config,
+            )?
+            .with_rust_inventory(
+                corpus_key.as_ref(),
+                portable_workspace_identity.as_deref(),
+                &analyzed_production_files,
+            ),
+        )
+    } else if pilot_budget_truncated
         || change_seams_added
         || diff_bound_corpus
         || repo_exposure_byte_bound.is_some()
@@ -688,6 +685,61 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     if output == PilotOutput::Snapshot {
         return Ok(());
     }
+    let scan_started = Instant::now();
+    let python_first_use =
+        collect_pilot_python_first_use(&input, &config, current_change.is_working_tree());
+    // #3906 / #7665: pilot ranks Rust seams only. Name the languages it did
+    // not rank so an empty ranking is never read as a clean result for them;
+    // when an enabled supported language is present, the headline names its
+    // `ripr check` route instead of "none".
+    let python_changed_for_route = crate::output::nested_python_preview::pilot_route_python_paths(
+        &input.root,
+        &current_change.changed_files(),
+    );
+    let mut language_routes = output::pilot::PilotLanguageRoutes::from_discovered(
+        &input.root,
+        !classified.is_empty(),
+        config.languages().enabled(),
+        config.source_text().is_none(),
+        &analysis::workspace_preview_language_files(&input.root),
+    );
+    if !config
+        .languages()
+        .enabled()
+        .contains(&crate::domain::LanguageId::Python)
+    {
+        language_routes = language_routes
+            .with_python_check_routes_from_change(&input.root, &python_changed_for_route);
+    }
+    let language_routes = language_routes
+        .with_unanalyzed(
+            analysis::workspace_unanalyzed_source_languages(&input.root),
+            !rust_files.is_empty(),
+        )
+        .with_rust_exclusion(rust_excluded)
+        .with_declined_rust_files(declined_rust_files.clone());
+    let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
+    timings.record("language_scan", scan_started, None);
+    let context = output::pilot::PilotSummaryContext {
+        root: &input.root,
+        config: Some(&config),
+        mode: &input.mode,
+        config_path: config.source_path(),
+        max_seams: options.max_seams,
+        timeout_ms: complete_timeout_ms,
+        timeout_extension_ms: complete_timeout_extension_ms,
+        artifacts: &artifacts,
+        python_first_use: python_first_use.as_ref(),
+        language_routes: Some(&language_routes),
+        current_change: Some(&current_change),
+        seam_limit: summary_limit.as_ref(),
+        repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
+        inventory_evidence_limitations: &inventory_evidence_limitations,
+        requested_base: options.base.as_deref(),
+    };
+    let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, &classified);
+    let python_guidance =
+        output::render::detect_python_repo_exposure_guidance_pub(&input.root, &classified);
     write_pilot_file(
         &artifacts.repo_exposure_md,
         output::repo_exposure::render_repo_exposure_md_with_limit(
@@ -1041,10 +1093,17 @@ fn run_pilot_inventory(
     config: &RiprConfig,
     changed_paths: &[PathBuf],
     sink: Option<&Arc<CliProgressSink>>,
+    canonical_snapshot: bool,
 ) -> Result<analysis::ClassifiedSeamsReport, String> {
     app::repo_inventory_with_progress(
         sink.map(|sink| &**sink as &dyn crate::app::AnalysisProgressSink),
-        || analysis::inventory_pilot_seams_report_at_with_config(root, config, changed_paths),
+        || {
+            if canonical_snapshot {
+                analysis::inventory_classified_seams_report_at_with_config(root, config)
+            } else {
+                analysis::inventory_pilot_seams_report_at_with_config(root, config, changed_paths)
+            }
+        },
         Ok,
     )
 }
@@ -1282,6 +1341,7 @@ fn parse_pilot_options(args: &[String]) -> Result<PilotOptions, String> {
         timeout_explicit: false,
         quiet: false,
         format: PilotStdoutFormat::Human,
+        unbounded_seam_limits: false,
     };
     let mut out_explicit = false;
     let mut i = 0usize;

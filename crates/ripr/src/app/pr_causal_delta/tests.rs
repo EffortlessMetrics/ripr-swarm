@@ -237,8 +237,40 @@ fn seam_json_owned(gap_id: &str, owner: &str, strength: &str) -> Value {
     })
 }
 
+fn observed_seam_json() -> Value {
+    json!({
+        "seam_id": "seam-observed",
+        "file": "src/lib.rs",
+        "line": 5,
+        "kind": "predicate_boundary",
+        "evidence_record": {
+            "owner": "owner",
+            "seam_kind": "predicate",
+            "canonical_item": {
+                "canonical_gap_id": null,
+                "canonical_item_kind": "observed",
+                "evidence_class": "coverage",
+                "gap_state": "already_observed"
+            }
+        }
+    })
+}
+
 fn snapshot_text(seams: &[Value]) -> String {
     json!({"run_status": "complete", "seams": seams}).to_string()
+}
+
+#[test]
+fn observed_rows_without_gap_id_do_not_count_as_unknown() -> Result<(), String> {
+    let text = snapshot_text(&[seam_json("gap:a", "strong"), observed_seam_json()]);
+    let parsed = parse_snapshot(&text, "head")?;
+    if parsed.items.len() != 1 || parsed.unknown_items != 0 {
+        return Err(format!(
+            "observed seam should be skipped without unknown inflation: {:?}",
+            parsed
+        ));
+    }
+    Ok(())
 }
 
 fn compare_text(base: &str, head: &str) -> Result<Value, String> {

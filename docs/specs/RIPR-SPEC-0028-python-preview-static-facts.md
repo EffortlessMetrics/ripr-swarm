@@ -185,6 +185,51 @@ Test discovery:
   An uninherited mixin is not collected, nor a `Test*` class that pytest
   skips because it or a same-file ancestor defines `__init__` or `__new__`
   or is a dataclass
+- the `test`-prefixed methods of a mixin written in a sibling test module
+  that a top-level `unittest.TestCase` subclass inherits (#17852, #6650):
+  `class LRUCacheTest(unittest.TestCase, CacheTestMixin)` with
+  `from . import CacheTestMixin` (the package's `tests/__init__.py`) or
+  `from .mixins import CacheTestMixin` (`tests/mixins.py`). The mixin's
+  module reads each uncollected top-level class's members as tests of that
+  class, with its own imports and module facts; the consumer's module
+  records its class's first base it cannot see into, the members its class
+  and earlier local bases already define, and its class and module controls.
+  The workspace pass joins them under `LRUCacheTest.test_x`. The joined test
+  keeps the file and lines its body is written in; its runnable selector
+  and pytest's `python_files` rule read the consumer's module. It is read
+  only when the base name and the mixin class are each their module's only
+  binding of the name, the import names exactly one module file in the
+  consumer's own directory (a second candidate on disk counts even when ripr
+  did not read it), and no other opaque base precedes the mixin.
+  A member the consumer or an earlier local base binds (a method, a nested
+  class, or an assignment target, tuple, list and starred unpacking
+  included) is not inherited; a class body with any statement whose
+  bindings this read does not model (a loop, `with`, `if`, `try`, import,
+  `del`, `match`, an assignment expression) inherits nothing from another
+  module. The inherited test earns no credit unless a runner selects the
+  consumer's module by name: unittest's `test*.py`, pytest's `test_*.py` or
+  `*_test.py`, or a `python_files` option that every pytest section above the
+  module sets and that matches it. A consumer in `tests/size_cases.py` under
+  default discovery reads the `test_activation_unestablished` limit.
+  The same limit applies when a class on either side may change the run: it
+  replaces a `TestCase` member, its `setUp`, `setUpClass` or `setUpModule`
+  does more than store values or call the parent hook (for a mixin, only when
+  it is listed before `TestCase`, whose own members otherwise win), a decorator wraps one of those hooks,
+  `setUpModule` is imported or assigned, it has a metaclass or
+  a decorator that is not a recognized mark, another base is outside its
+  module, a module-level statement or function names it (`CacheTest.test_x =
+  None`), or the test reads through `self` a member that either class computes
+  at run time (`want = size(1)`). A skip or xfail mark on the mixin or one of
+  its bases controls the inherited test, and a local in the mixin's method that
+  holds the changed code's own result (`want = size(1)`) is not an
+  independent expectation.
+  A substitution in the consumer's module (a patch started in its setup
+  hooks, `setUpModule` or top-level code, or `tests.size = ...`) is read as if
+  the test were written there.
+  Such a test never supplies a repair placement: it is edited in one module
+  and run through another, and a placement names one file for both. When it
+  is the first runnable related test, the placement is withheld rather than
+  passed to a later relation
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
 - pytest fixture and parameter names captured from test function signatures
@@ -1085,7 +1130,20 @@ comments, strings, and docstrings:
   statement's first target is read this way; the right-hand side
   (`a.bump = b.bump`) and a later tuple or chain target still count,
   as does a store or delete through the attribute's value
-  (`del a.bump.cache`) (#19506);
+  (`del a.bump.cache`) (#19506). A
+  `.name(` call does not relate the test when every such call in it runs on
+  an instance of a plain class the test module defines with its own `name`
+  (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
+  `client.get(...)`; #17644). A plain class is defined once at module level
+  with no decorators, keywords or base other than `object`, and the module
+  does not also import, assign or redefine its name. A class that may
+  delegate to the owner is not such an instance's class: any method body that
+  makes a call other than an inert builtin or the construction of a module
+  class that defines no method (`self._call(path)`,
+  `StatusView(False).get(None)`), or names an import, a module-level function
+  or a module-level assigned name, keeps the call; a star import keeps every
+  call. Any other receiver,
+  including an unresolved fixture or parameter, keeps the call;
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is
@@ -1432,6 +1490,15 @@ input unresolved. A plain write to the constant from another file that runs
 before the test (a sibling test module assigning `module.THRESHOLD` at
 import) is not seen; no extra fact is read for it.
 
+An argument the test computes from its own integer locals resolves to its
+value (#17881): `x = 3` then `clamp(x + 2)` is read as `clamp(5)`. Every name
+must be one the rule above binds to an integer literal; with the names
+respelled as their values, the argument is read as the closed integer
+expression RIPR-SPEC-0260 describes (`+`, `-`, `*`, `**`, a sign and
+parentheses). A float, a division, a bitwise operator, a bool, a call such as
+`abs(x)` and a name that rule refuses stay unread, so such a call binds no
+input, as before.
+
 A changed line whose old and new text differ only in a trailing `#` comment or
 in whitespace between tokens emits no probe (#10706). Both lines are lexed and
 compared by the source spelling of each token, so the statement is the same
@@ -1692,14 +1759,55 @@ values defined in RIPR-SPEC-0026:
   repair shape; `functools.lru_cache` (bare or called with arguments), and
   bare `functools.cache` / `functools.cached_property`, including the same
   names qualified as `functools.*`, are not this limit when they bind from
-  `functools`). A deleted decorator line of a function or method that lives
+  `functools`; Django template-library registrations `register.filter`,
+  `register.simple_tag`, `register.simple_block_tag` and `register.tag`, bare
+  or called, and `register.inclusion_tag(...)` in its call form only (bare
+  `@register.inclusion_tag` takes the function as the template name and binds
+  Django's inner decorator), are not this limit on a module-level function
+  bound once whose own `def` carries the registration with only literal call
+  arguments (a function argument such as `@register.filter(replace)` returns
+  that function, which wraps the owner), when `register` is bound once to `template.Library()` from
+  `from django import template` or to `Library()` from
+  `from django.template import Library`, because they return the function
+  unchanged (#18099). A pydantic validator (`field_validator`,
+  `model_validator`, `validator`, `root_validator` on a method of a top-level
+  class, the decorator bound once by an unaliased `from pydantic import` /
+  `from pydantic.v1 import` or spelled `pydantic.<name>` after `import
+  pydantic`, and the class deriving from pydantic's `BaseModel` directly or
+  through at most four same-module classes) keeps the limit, is reached by a
+  test that builds that exact model (`Model(...)` or a validating class method
+  such as `Model.model_validate(...)`) as `constructor_call` reach evidence,
+  and names the model-construction next step; a lookalike decorator or a
+  model of unestablished ancestry gets neither, and construction of a subclass
+  that inherits the validator is not yet read as reach; a view or permission decorator (`login_required`, `*_required`,
+  `require_*`, `csrf_protect`, `authorize`, `admins_only` and similar) keeps
+  the limit and names a request-client next step with an allowed and a
+  rejected caller, and an exemption decorator (`csrf_exempt`,
+  `login_not_required`, `*_exempt`, `*_not_required`) keeps the limit and
+  names a request that the relaxed check would otherwise reject, instead of
+  calling the undecorated function). A deleted decorator line of a function or method that lives
   on is a base-side (`base_deleted`) record on that owner and always takes
   this limit, whatever decorators the owner keeps and whatever its tests
   assert; it earns no exposure credit. Its multi-line continuation lines are
   not records of their own, and a decorator deleted together with its `def`
   belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
-  observed at the related-test call site)
+  observed at the related-test call site). A related test whose every mock
+  site is a single-line literal dotted target sharing no segment with the
+  owner's file's identifiers, callees, imports, re-exporting modules or
+  module stem is not this limit for that owner (#9098), when the owner is an
+  undecorated top-level function that runs only code of its own file: every
+  call in it, and in the functions of that file it names, is of such a
+  function or of a value builtin, and it reads no attribute or imported name.
+  The values it works on are literals too: the test calls the owner by name
+  with literal arguments, defaults are literals, and a module variable it reads
+  is bound once, at the top level, to an immutable literal. Any other value can
+  bring another file's code along, as in `map(fs, [x])` or `t[x]`.
+  The substitution then cannot stand in for the owner. An owner that leaves
+  its file keeps this limit, because code there may reach the patched name.
+  Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,
+  `monkeypatch.setitem`/`delattr`, a patch decorator and an unread owner
+  stay this limit
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed
   owner only through an `assert_*(...)` helper body the adapter does not
   inspect; a same-file helper that is only `assert` statements, called with
@@ -1811,7 +1919,18 @@ name at `C + 1`; otherwise the finding is `weakly_exposed`, and names
 `v == C + 1` only when all relevant calls can be placed (#10842). `v >= C` and `v < C`
 shift onto the equality point and need no further row. A behavior change
 keeps the equality rule, because the equality row notices the edit itself
-(RIPR-SPEC-0238 example 39). When every relevant strong call can be placed and
+(RIPR-SPEC-0238 example 39). A moved numeric constant is the exception
+(#18250): when the old and the new line are each one comparison of the same
+operand against a plain decimal literal and the literals differ (`score >= 70`
+-> `score >= 71`, with or without an operator edit), the two versions differ
+only on the inputs between the constants, so `exposed` needs a strong call
+whose value for that operand the old and the new comparison treat
+differently (`score == 70`; `score == 71` gives the same result under both).
+Otherwise the finding is `weakly_exposed` and names a separating value: the
+old or the new constant when one separates, else the midpoint (`score > 70`
+-> `score >= 71` differs only strictly between them). Literals of more than
+15 digits, and operands that are not plain decimal literals, keep the
+equality rule. When every relevant strong call can be placed and
 none witnesses the boundary, the boundary is named as the missing discriminator
 (`amount == threshold`, with the observed
 operand values in its reason). A resolved boundary witness remains valid even
@@ -2013,6 +2132,19 @@ iteration alone does not establish observation of the changed final element.
 Step-two, conditional, early-exit, pre-loop rebinding, other statements and
 unreadable calls retain the existing unresolved boundary limitation. This is
 not general loop evaluation.
+
+For a Python `if` that gains an equality or inequality after `and`, the
+boundary reader compares the whole old and new conditions on each known
+strong call. It reads a single original equality with scalar operands that
+retain their call values. The same check applies when `==` changes to `<=`
+or `>=` on a parameter assigned in a leading `if` arm that every known
+strong call skips. This path reads up to 8 KiB of the function through the
+changed header and requires that every preceding statement is a skipped
+`if` without an `else`. When both versions take the same branch for every
+row, the finding is `weakly_exposed` and the missing discriminator asks for
+inputs that give the predicates different results. A distinguishing call, an
+unresolved call path or a rebinding that could execute leaves the existing
+verdict in place (#18203).
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
@@ -3514,7 +3646,11 @@ same way: it takes the first finite element under either operator. So is
 top-level `import math` and nothing else in it binds `math`, writes through it
 or passes the module on. Another import of the module (`import math as m`),
 a private attribute such as `math.__dict__`, a `"math"` string (a by-name lookup
-such as `sys.modules["math"]`) or a star import also refuses the seed. The
+such as `sys.modules["math"]`) or a star import also refuses the seed. So is
+`best = -inf` (`inf` for a minimum) when the module has exactly one top-level
+plain `from math import inf` and nothing else in it stores, deletes, binds or
+defines the name `inf` (#12954 residual). A trailing `#` comment on any of
+these recognised seed lines does not change the seed. The
 result-alias form reads the test's own assignment; an earlier test's call
 assigned to a local of the same name does not stand in for it. An assertion
 that the owner call on an empty literal list or tuple `is None` (or `== None`)

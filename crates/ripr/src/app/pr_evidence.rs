@@ -134,6 +134,48 @@ This packet is diff-scoped and advisory. It does not post review
 comments, edit source, or change gate semantics.
 ";
 
+/// A complete snapshot with no classified seams, for example when a workspace
+/// subtree did not exist at the base revision (#18668).
+fn empty_complete_snapshot(label: &str) -> Result<super::pr_causal_delta::Snapshot, String> {
+    super::pr_causal_delta::parse_snapshot(r#"{"run_status":"complete","seams":[]}"#, label)
+}
+
+/// Whether `subtree` is absent at an existing `revision` commit.
+/// Empty stdout from `git ls-tree` is absence; git failures stay errors.
+fn revision_subtree_absent_at_revision(
+    git_root: &Path,
+    revision: &str,
+    subtree: &str,
+) -> Result<bool, String> {
+    if subtree.is_empty() {
+        return Ok(false);
+    }
+    let output = crate::git::run_git_output_with_deadline(
+        git_root,
+        &["--literal-pathspecs", "ls-tree", revision, "--", subtree],
+        Some(PR_EVIDENCE_GIT_DEADLINE),
+    )
+    .map_err(|err| {
+        format!(
+            "pr-evidence could not run git to inspect {revision}:{subtree}: {}; check that git is installed and on PATH, then rerun",
+            crate::git::without_saved_diff_route(&err.to_string())
+        )
+    })?;
+    if output.status.success() {
+        return Ok(output.stdout.is_empty());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| format!(" (git: {line})"))
+        .unwrap_or_default();
+    Err(format!(
+        "pr-evidence could not read {revision}:{subtree}{detail}; fix the git failure, then rerun `ripr pr-evidence --canonical-delta`"
+    ))
+}
+
 /// Pin both revisions before enumerating changed paths or snapshotting either side.
 fn write_workspace_delta(
     repo: &Path,
@@ -159,9 +201,20 @@ fn write_workspace_delta(
         .into_iter()
         .filter_map(|path| path.strip_prefix(prefix).map(str::to_owned))
         .collect();
+    let subtree = prefix.trim_end_matches('/');
     let snapshot = |revision: &str, label: &str| {
-        let tree = format!("{revision}:{}", prefix.trim_end_matches('/'));
-        let oid = run_git_output_bytes(&git_root, &["rev-parse", "--verify", &tree])?;
+        if revision_subtree_absent_at_revision(&git_root, revision, subtree)? {
+            return empty_complete_snapshot(label);
+        }
+        let tree = if subtree.is_empty() {
+            format!("{revision}^{{tree}}")
+        } else {
+            format!("{revision}:{subtree}")
+        };
+        let oid = run_git_output_bytes(
+            &git_root,
+            &["rev-parse", "--verify", "--end-of-options", &tree],
+        )?;
         let tree_oid = std::str::from_utf8(&oid)
             .map_err(|err| format!("decode tree ID: {err}"))?
             .trim();
@@ -175,7 +228,8 @@ fn write_workspace_delta(
         .map_err(|err| format!("materialize {label} revision {revision}: {err}"))?;
         let output = tree.with_file_name("pilot-output");
         pilot(&tree, &output).map_err(|err| format!("{label} snapshot failed: {err}; address the reported error and rerun `ripr pr-evidence --canonical-delta`"))?;
-        let text = fs::read_to_string(output.join("repo-exposure.json"))
+        let exposure_path = output.join("repo-exposure.json");
+        let text = fs::read_to_string(&exposure_path)
             .map_err(|err| format!("read {label} snapshot: {err}"))?;
         parse_snapshot(&text, label)
     };

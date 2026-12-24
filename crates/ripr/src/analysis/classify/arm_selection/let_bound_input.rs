@@ -17,6 +17,7 @@
 //! arm, joins the lent selections, so it is credited under the same owner
 //! defeats as a constant-row table cell (RIPR-SPEC-0229 decision 7).
 
+use super::reference_scrutinee::ReferenceForm;
 use super::{ArmSelection, ArmSelector, ScrutineeBinding, owner_calls_in, tuple_scrutinee};
 use crate::analysis::rust_index::TestSummary;
 
@@ -30,7 +31,10 @@ impl ArmSelector {
         let ScrutineeBinding::Tuple(positions) = &self.binding else {
             return self;
         };
-        if positions.iter().all(|(_, projection)| projection.is_none()) {
+        if positions
+            .iter()
+            .all(|(_, projection, _)| projection.is_none())
+        {
             return self;
         }
         let positions = positions.clone();
@@ -55,7 +59,7 @@ impl ArmSelector {
         test: &TestSummary,
         assertion_text: &str,
         assertion_line: usize,
-        positions: &[(usize, Option<usize>)],
+        positions: &[(usize, Option<usize>, Option<ReferenceForm>)],
     ) -> bool {
         let Some(before) = line_start_in_body(test, assertion_line) else {
             return false;
@@ -75,7 +79,7 @@ impl ArmSelector {
                         .map(|argument| argument.trim().to_string())
                         .collect::<Vec<_>>();
                     let mut resolved = false;
-                    for (position, projection) in positions {
+                    for (position, projection, _) in positions {
                         if projection.is_none() {
                             continue;
                         }
