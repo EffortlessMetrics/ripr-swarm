@@ -448,6 +448,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    (`assert str(err.value) == "..."`) is not a statement of the body, so it
    does not withhold this credit or count as a call in the body (#19746
    item 5).
+   The `with` header must list the exception assertion alone: another item
+   (`with pytest.raises(E), contextlib.nullcontext(check_retries(-1)):`)
+   runs before the body and can raise the expected error itself, so it
+   withholds the credit, whatever its order or `as` binding. A cached fact
+   that predates the recorded item count withholds too (#20167).
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -1248,7 +1253,16 @@ This order is the existing behavior and is normative:
   it, and the module has no dynamic writer (`setattr`, `globals()`,
   `patch`). A writer name that only appears in an `import` statement
   (`from unittest.mock import patch`) is not a write; an aliased import, a
-  call or a decorator using it still is (#11102). A writer inside a `test*` body or an
+  call or a decorator using it still is (#11102). `patch` counts as a writer only when it can be mock's: an import binds the name, a star import may, or the module names `mock`, `mocker` or a dynamic importer; a `patch` that is only a parameter, `def`, attribute or dict key (`version.patch`) writes nothing, so it no longer makes the module opaque (#18112). An import after a suite colon on the same line (`if True: from helpers import patch`) binds the name too (#18337). So does a `patch`
+  read off a name an import binds, or off a name bound from such a name:
+  `helpers.patch(...)` after `import helpers`, `h.patch(...)` after
+  `import helpers as h` or `h = helpers`, and `getattr(helpers, "patch")(...)`
+  all keep `patch` a writer, because `helpers` may re-export mock's. An operand
+  such as `version.patch == 0` neither calls nor stores it and does not count.
+  Off any receiver, a call on a dotted target (`m.patch("demo.LIMIT", 5)`) and
+  `m.patch.object(...)`, `.dict(...)` or `.multiple(...)` also keep it a writer.
+  A module that arrives as a value is not followed, so `m.patch(TARGET, 5)`, with
+  `m` passed in and the target held in a name, is still missed (#18337). A writer inside a `test*` body or an
   undecorated module-level helper does not count, because such a body runs only
   when something calls it, after the decorators were applied; a module that
   names that function outside a `test*` or helper body (a call at import, an

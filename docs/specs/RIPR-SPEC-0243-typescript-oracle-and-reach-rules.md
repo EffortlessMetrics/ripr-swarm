@@ -1171,11 +1171,18 @@ plain local is also read behind trailing `.then(onFulfilled)` calls
 (exactly one argument, not a spread), which settle with the local's
 rejection (`pending.then(v => v)`, amended 2026-12-18, #19528);
 `.catch(..)`, a two-argument or spread `.then` and `.finally(..)` (whose
-callback can throw or reject in its place) are not read. An unread
-argument, a multi-line binding and a rebound local read `broad_error` /
+callback can throw or reject in its place) are not read. A binding that
+continues below its declaration line names the owner when that line already
+does (`const bad = () => parse('', {`). An unread
+argument, a binding whose declaration line does not name the owner, and a
+local the test writes again read `broad_error` /
 weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this
-guard does not follow calls.
+guard does not follow calls. The next step says that the callback does not
+call the owner only when the callback was read in full and every name it
+uses is an import or a built-in global: a helper declared in the test or its
+file (`const run = () => parse('')`) may still run the owner (amended
+2026-12-22, #19535).
 
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
@@ -2133,6 +2140,21 @@ anchor only when the owner is that module's default export. Otherwise the
 default binding is an unrelated import that shadows the owner name, for the
 direct-call arm and for the shadowing check alike. A namespace binding is
 never an anchor for a bare call.
+
+A call to a static method uses the class's export binding (#18991).
+For `export default class Cart`, both `import Cart` and `import Basket`
+from that module can reach the method through their respective local
+names. An import of `{ Cart }` reaches that class only if the module also
+exports the same declaration by name (`export { Cart }`). An alias of the
+declaration (`export { Cart as Trolley }`) reaches it under the alias, direct
+or through a barrel; `export { Other as Cart }` does not. A shadowed local, a
+replaced method or a property such as `other.Basket` does not establish the
+imported receiver. A spread operand (`...Basket.items()`) is a use of
+`Basket`, so a declaration in the test body shadows it as in any other call. An
+object or array pattern in the test body that binds the local shadows it too,
+wherever the value comes from. A pattern that only mentions the name, as a
+property key (`{ Basket: copy }`) or a default value (`{ other = Basket }`),
+does not.
 
 Amended 2026-11-11 (#14241): a class declared first and exported as the default
 by a later statement (`class Cart {}` then `export default Cart;` or
@@ -5415,6 +5437,21 @@ keys); do not take the next number.
   production-path positive and negatives, with the fixture pair
   `typescript_for_of_empty_array_argument` /
   `typescript_for_of_filled_array_argument`.
+- #20152: two extensions of the same reader. An owner-call argument held in
+  a test-body `const` reads as the literal it binds when the binding is one
+  `const` declarator (an optional type annotation is allowed) whose
+  initializer is an array or primitive literal, and the name is mentioned
+  exactly once more in the test body (the call); a rebound, mutated or
+  further-mentioned binding reads no value. And a braced `for...of` that is
+  the one statement of a braceless first-level `if` needs both the `if`
+  condition and the loop's `p.length > 0` test, read at the same first-level
+  statement; any other statement after the `if` head reads no condition.
+  `a_braced_loop_under_a_braceless_if_reads_both_conditions` pins the
+  reader, with the fixture pairs
+  `typescript_for_of_empty_const_argument` /
+  `typescript_for_of_filled_const_argument` and
+  `typescript_braceless_if_for_of_empty_argument` /
+  `typescript_braceless_if_for_of_filled_argument`.
 - #17978: the rule requires that the owner's module names the owner once and
   that every mention of it in a test is a call. An owner that shares its name
   with a property (`price(item)` typed `item: { price: number }` that returns
