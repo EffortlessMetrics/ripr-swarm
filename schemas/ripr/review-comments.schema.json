@@ -1652,6 +1652,53 @@
           }
         },
         {
+          "description": "Diff check finding with no review guidance (#20315): `ripr check --check-output` reports it as not exposed and no other row speaks for its changed line.",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "file",
+            "line",
+            "class",
+            "on_changed_line"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "canonical_gap_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "owner": {
+              "type": "string"
+            },
+            "on_changed_line": {
+              "type": "boolean"
+            },
+            "class": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
           "description": "Gap-ledger record suppression.",
           "additionalProperties": false,
           "required": [

@@ -476,9 +476,15 @@ fn load_review_comments_analysis_outcome(
 }
 
 /// Findings a validated `ripr check --json` document marks suppressed (#13895).
-fn load_check_output_suppressed_findings(
+fn load_check_output_findings(
     path: &Path,
-) -> Result<Vec<output::review_comments::CheckOutputSuppressedFinding>, String> {
+) -> Result<
+    (
+        Vec<output::review_comments::CheckOutputSuppressedFinding>,
+        Vec<output::review_comments::CheckOutputOpenFinding>,
+    ),
+    String,
+> {
     let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|error| {
         format!(
             "review-comments --check-output {} {}",
@@ -495,8 +501,9 @@ fn load_check_output_suppressed_findings(
             path.display()
         )
     })?;
-    Ok(output::review_comments::check_output_suppressed_findings(
-        &document,
+    Ok((
+        output::review_comments::check_output_suppressed_findings(&document),
+        output::review_comments::check_output_open_findings(&document),
     ))
 }
 
@@ -1194,11 +1201,11 @@ fn review_comments_with_admission(
     // The `--check-output` document was validated above as a consumable
     // producer envelope; honor the suppressions its run recorded. With an
     // explicit policy as well, the union applies.
-    let check_output_suppressed = match options.check_output.as_deref() {
-        Some(path) => load_check_output_suppressed_findings(path).map_err(|error| {
+    let (check_output_suppressed, check_findings) = match options.check_output.as_deref() {
+        Some(path) => load_check_output_findings(path).map_err(|error| {
             record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
         })?,
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     // Uniqueness of a finding id is judged over every seam the streamed
     // inventory observed, never over the capped selection (#13895).
@@ -1226,6 +1233,7 @@ fn review_comments_with_admission(
         mode: &input.mode,
         config: &config,
         suppression: suppression.as_ref(),
+        check_findings: &check_findings,
     };
     let rendered_json = output::review_comments::render_review_comments_json_with_scope(
         &render_context,

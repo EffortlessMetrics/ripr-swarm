@@ -579,6 +579,10 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A PR-guidance `static_limitation` row (a withheld changed seam, or a
+  `ripr check` finding with no guidance entry) is a `suppressed` decision and
+  never blocks. Rows carrying a check finding `id` also add a warning naming
+  their count (#20315).
 - Ambiguous mutation calibration does not raise confidence enough to block.
 - Missing optional mutation calibration does not invent runtime confidence.
 - A severe RIPR gap with a safe Rust predicate/operator fact emits a bounded

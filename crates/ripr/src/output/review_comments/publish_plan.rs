@@ -12,7 +12,10 @@ use crate::output::evidence_record::{
 use crate::output::gap_decision_ledger::GapRecord;
 use crate::output::markdown::code_span;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::Path;
 
+use super::digest::outside_changed_lines;
 use super::placement::{is_test_like_path, normalize_path_text};
 use super::render::gap_record_id;
 
@@ -86,6 +89,113 @@ pub(super) fn withheld_changed_gap_json(gap: &AgentBriefWithheldChangedGap) -> V
         "reason": WITHHELD_CHANGED_GAP_REASON,
         "message": gap.message,
     })
+}
+
+/// A Rust `ripr check` finding of this diff that is not `exposed` and that
+/// the check run did not suppress (#20315).
+pub(crate) struct CheckOutputOpenFinding {
+    id: String,
+    canonical_gap_id: Option<String>,
+    file: String,
+    line: u64,
+    class: String,
+    owner: Option<String>,
+}
+
+/// Open Rust findings of a `ripr check --json` document (already validated as
+/// a consumable producer envelope by the caller). Preview-language findings
+/// have their own disclosure (`PREVIEW_NOT_PROJECTED`).
+pub(crate) fn check_output_open_findings(document: &Value) -> Vec<CheckOutputOpenFinding> {
+    document
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|finding| {
+            finding["language"]
+                .as_str()
+                .is_none_or(|name| name == "rust")
+        })
+        .filter(|finding| finding["suppressed"] != true && finding["severity"] != "off")
+        .filter_map(|finding| {
+            let class = finding["classification"].as_str()?;
+            if class == "exposed" {
+                return None;
+            }
+            Some(CheckOutputOpenFinding {
+                id: finding["id"].as_str()?.to_string(),
+                canonical_gap_id: finding["canonical_gap_id"].as_str().map(str::to_string),
+                file: normalize_path_text(Path::new(finding["probe"]["file"].as_str()?)),
+                line: finding["probe"]["line"].as_u64().filter(|line| *line > 0)?,
+                class: class.to_string(),
+                owner: finding["canonical_gap"]["owner"]
+                    .as_str()
+                    .map(str::to_string),
+            })
+        })
+        .collect()
+}
+
+/// `suppressed` rows for the check findings whose changed line no row of this
+/// report speaks for, so a finding the seam route did not project cannot
+/// vanish (#20315). They grant no repair route and never block.
+pub(super) fn unprojected_check_findings_json(
+    findings: &[CheckOutputOpenFinding],
+    comments: &[Value],
+    summary_only: &[Value],
+    suppressed: &[Value],
+) -> Vec<Value> {
+    let at = |row: &Value| {
+        let (file, line) = if row["seam"].is_object() {
+            (&row["seam"]["file"], &row["seam"]["line"])
+        } else {
+            (&row["file"], &row["line"])
+        };
+        Some((
+            normalize_path_text(Path::new(file.as_str()?)),
+            line.as_u64()?,
+        ))
+    };
+    // A row about unchanged code near the change does not speak for a changed
+    // line.
+    let covered = comments
+        .iter()
+        .chain(summary_only)
+        .filter(|row| !outside_changed_lines(row))
+        .chain(
+            suppressed
+                .iter()
+                .filter(|row| row["on_changed_line"] != false),
+        )
+        .filter_map(at)
+        .collect::<BTreeSet<_>>();
+    findings
+        .iter()
+        .filter(|finding| !covered.contains(&(finding.file.clone(), finding.line)))
+        .map(|finding| {
+            let mut row = json!({
+                "id": finding.id,
+                "file": finding.file,
+                "line": finding.line,
+                "on_changed_line": true,
+                "class": finding.class,
+                "reason": WITHHELD_CHANGED_GAP_REASON,
+                "message": format!(
+                    "`ripr check` reports this changed line as {}, and review guidance has no \
+                     entry for it, so no test is suggested here. This is not evidence that the \
+                     change is tested; inspect it in the `ripr check` output.",
+                    finding.class
+                ),
+            });
+            if let Some(owner) = &finding.owner {
+                row["owner"] = json!(owner);
+            }
+            if let Some(id) = &finding.canonical_gap_id {
+                row["canonical_gap_id"] = json!(id);
+            }
+            row
+        })
+        .collect()
 }
 
 pub(super) fn changed_test_paths(working_set: &AgentBriefResolvedWorkingSet) -> Vec<String> {

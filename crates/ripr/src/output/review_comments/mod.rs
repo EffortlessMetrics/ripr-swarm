@@ -38,9 +38,11 @@ pub(crate) use placement::{
 pub(crate) use render::display_paths;
 
 use markdown::render_review_comments_markdown_value;
+pub(crate) use publish_plan::{CheckOutputOpenFinding, check_output_open_findings};
 use publish_plan::{
     card_is_actionable, changed_reaching_tests, changed_test_paths, gap_record_cap_suppressed_json,
-    review_warnings_json, suppressed_json, withheld_changed_gap_json,
+    review_warnings_json, suppressed_json, unprojected_check_findings_json,
+    withheld_changed_gap_json,
 };
 use render::{
     analysis_scope_json, gap_record_comment_json, gap_record_dedupe_key,
@@ -73,6 +75,8 @@ pub(crate) struct ReviewCommentsRenderContext<'a> {
     /// Explicit `--suppression-policy` and/or `--check-output` suppressions
     /// (#13895). `None` applies nothing.
     pub(crate) suppression: Option<&'a ReviewCommentsSuppression>,
+    /// Open Rust findings of the `--check-output` run (#20315).
+    pub(crate) check_findings: &'a [CheckOutputOpenFinding],
 }
 
 #[cfg(test)]
@@ -94,6 +98,7 @@ pub(crate) fn render_review_comments_json(
         mode,
         config,
         suppression: None,
+        check_findings: &[],
     };
     render_review_comments_json_with_scope(&context, working_set, selection, &analysis_scope, None)
 }
@@ -258,6 +263,15 @@ pub(crate) fn render_review_comments_json_with_scope(
             .iter()
             .map(withheld_changed_gap_json),
     );
+    // The seam route and `ripr check` can disagree about a changed line. A
+    // finding check reports that no row above speaks for is listed too.
+    let unprojected = unprojected_check_findings_json(
+        context.check_findings,
+        &comments,
+        &summary_only,
+        &suppressed,
+    );
+    suppressed.extend(unprojected);
 
     let mut scope_json = analysis_scope_json(analysis_scope);
     // Seams dropped by the brief cap are absent from this document without

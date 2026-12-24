@@ -322,8 +322,9 @@ impl AgentBriefSelection<'_> {
 /// Reason PR guidance names for an [`AgentBriefWithheldChangedGap`].
 pub(crate) const WITHHELD_CHANGED_GAP_REASON: &str = "static_limitation";
 
-/// A gap-class seam on a changed line or in a changed owner that selection
-/// withheld as a static limitation (#13892).
+/// A gap-class or static-limitation-class seam on a changed line or in a
+/// changed owner that selection withheld as a static limitation (#13892,
+/// #20315).
 ///
 /// `ripr check` can still list the changed behavior (for example an owner no
 /// test calls whose boundary operand is computed), so PR guidance must not
@@ -361,6 +362,10 @@ impl AgentBriefWithheldChangedGap {
             AgentBriefOmission::EvidenceLimited(class)
             | AgentBriefOmission::PanicOutcomeUnresolved(class)
             | AgentBriefOmission::FrameworkOracleUnresolved(class) => class,
+            // `*_unknown` and `opaque` classes are static limitations by
+            // name: ripr could not judge the seam, so its absence must be
+            // disclosed like any other withheld changed gap (#20315).
+            AgentBriefOmission::NotActionable(class) if class.is_static_limitation() => class,
             AgentBriefOmission::ConfiguredOff(_) | AgentBriefOmission::NotActionable(_) => {
                 return None;
             }

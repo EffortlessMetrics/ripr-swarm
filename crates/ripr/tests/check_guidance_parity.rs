@@ -1214,3 +1214,235 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     assert!(!excluded_warning(&empty), "{empty:#}");
     Ok(())
 }
+
+/// #20315: one boundary pinned on both sides, so the base is well tested.
+const RATIO_SOURCE: &str = r#"pub fn ratio(a: &str, b: &str) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    0.5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_pair() {
+        assert_eq!(ratio("", ""), 1.0);
+    }
+
+    #[test]
+    fn filled_pair() {
+        assert_eq!(ratio("a", "b"), 0.5);
+    }
+}
+"#;
+
+const CHECK_JSON: &str = "target/ripr/pr/check.json";
+const CLEAN_HEADLINE: &str = "No changed-behavior spot with weak test evidence";
+const CLEAN_COMMENT: &str = "RIPR found no weak-evidence spots";
+
+/// The generated workflow's route: diff check, then guidance built over it.
+fn review_comments_with_check(root: &Path) -> Result<(Value, Value), String> {
+    let check = check_output(root, "json")?;
+    std::fs::create_dir_all(root.join("target/ripr/pr")).map_err(|e| e.to_string())?;
+    std::fs::write(root.join(CHECK_JSON), &check).map_err(|e| e.to_string())?;
+    let args = [
+        "review-comments",
+        "--root",
+        ".",
+        "--base",
+        "HEAD~1",
+        "--head",
+        "HEAD",
+        "--check-output",
+        CHECK_JSON,
+        "--out",
+        COMMENTS_JSON,
+    ];
+    let output = run_ripr(root, &args)?;
+    if !output.status.success() {
+        return Err(diagnose("review-comments --check-output", &output));
+    }
+    let check = serde_json::from_str(&check).map_err(|e| format!("parse check json: {e}"))?;
+    Ok((check, read_json(&root.join(COMMENTS_JSON))?))
+}
+
+fn job_summary(root: &Path) -> Result<String, String> {
+    let output = run_ripr(root, &["reports", "ci-summary", "--root", "."])?;
+    if !output.status.success() {
+        return Err(diagnose("reports ci-summary", &output));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// The PR comment body that patches an earlier RIPR summary comment.
+fn patched_comment(root: &Path) -> Result<String, String> {
+    let pages = r#"[[{"id":55,"body":"<!-- ripr:summary -->\nearlier","user":{"login":"github-actions[bot]","type":"Bot"}}]]"#;
+    std::fs::write(root.join("target/ripr/pages.json"), pages).map_err(|e| e.to_string())?;
+    let guidance = read_json(&root.join(COMMENTS_JSON))?;
+    let head = guidance["run_receipt"]["head_sha"]
+        .as_str()
+        .ok_or_else(|| format!("guidance records no head sha: {guidance:#}"))?
+        .to_string();
+    let args = [
+        "pr-comments",
+        "summary",
+        "--root",
+        ".",
+        "--raw",
+        "target/ripr/pages.json",
+        "--pull-request",
+        "7",
+        "--head-sha",
+        &head,
+    ];
+    let output = run_ripr(root, &args)?;
+    if !output.status.success() {
+        return Err(diagnose("pr-comments summary", &output));
+    }
+    let request = read_json(&root.join("target/ripr/review/summary/summary-request.json"))?;
+    request["body"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("summary request has no body: {request}"))
+}
+
+fn changed_limitation_rows(comments: &Value) -> Vec<Value> {
+    comments["suppressed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["reason"] == "static_limitation" && row["on_changed_line"] == true)
+        .cloned()
+        .collect()
+}
+
+/// Every PR surface names `count` changed-line findings to review by hand,
+/// none reads clean, and the gate lists them without blocking.
+fn assert_surfaces_disclose(root: &Path, count: usize, class: &str) -> Result<(), String> {
+    let wanted = format!("Changed-line findings requiring manual review: {count}");
+    let summary = job_summary(root)?;
+    if !summary.contains(&wanted) || summary.contains(CLEAN_HEADLINE) {
+        return Err(format!("job summary must disclose {count}:\n{summary}"));
+    }
+    let comment = patched_comment(root)?;
+    if !comment.contains(&wanted) || comment.contains(CLEAN_COMMENT) {
+        return Err(format!("PR comment must disclose {count}:\n{comment}"));
+    }
+    let (output, gate) = evaluate_gate(root)?;
+    let listed = gate["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["decision"] == "suppressed" && row["static_class"] == class)
+        .count();
+    if listed != count || gate["status"] != "advisory" || output.status.code() != Some(0) {
+        return Err(format!(
+            "gate must list {count} {class} finding(s) as suppressed and pass as advisory: {gate:#}\n{}",
+            diagnose("gate evaluate", &output)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_line_unknown_seam_is_disclosed_on_every_pr_surface() -> Result<(), String> {
+    // The new owner is only called with a computed value, so its boundary
+    // seam is `activation_unknown`, a class guidance never offers to repair.
+    let added = r#"pub fn label(score: f64) -> &'static str {
+    if score >= 0.9 { "near" } else { "far" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_a_computed_score() {
+        let score = ratio("", "") * 1.0;
+        assert_eq!(label(score), "near");
+    }
+"#;
+    let fixture = build_repo_from_source(
+        "unknown-seam",
+        RATIO_SOURCE,
+        "#[cfg(test)]\nmod tests {\n    use super::*;\n",
+        added,
+    )?;
+    let (_, comments) = review_comments_with_check(&fixture.0)?;
+    let rows = changed_limitation_rows(&comments);
+    if !rows.iter().any(|row| {
+        row["class"] == "activation_unknown" && row["seam_id"].is_string() && row["line"] == 9
+    }) {
+        return Err(format!(
+            "the changed activation_unknown seam must be itemized: {comments:#}"
+        ));
+    }
+    let summary = job_summary(&fixture.0)?;
+    if summary.contains(CLEAN_HEADLINE) || patched_comment(&fixture.0)?.contains(CLEAN_COMMENT) {
+        return Err(format!("no surface may read clean:\n{summary}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_check_finding_the_seam_route_does_not_project_is_disclosed() -> Result<(), String> {
+    // The seam route reads the `&&` to `||` predicate as pinned; `check`
+    // reports the same line as infection_unknown.
+    let fixture = build_repo_from_source("check-only", RATIO_SOURCE, "&&", "||")?;
+    let (check, comments) = review_comments_with_check(&fixture.0)?;
+    let findings = check["findings"].as_array().ok_or("missing findings")?;
+    if findings.len() != 1 || findings[0]["classification"] != "infection_unknown" {
+        return Err(format!(
+            "fixture must have one non-exposed finding: {check:#}"
+        ));
+    }
+    let rows = changed_limitation_rows(&comments);
+    if rows.len() != 1
+        || rows[0]["id"] != findings[0]["id"]
+        || rows[0]["line"] != 2
+        || comments["comments"] != serde_json::json!([])
+    {
+        return Err(format!(
+            "the check finding must be disclosed without becoming guidance: {comments:#}"
+        ));
+    }
+    assert_surfaces_disclose(&fixture.0, 1, "infection_unknown")?;
+    let (_, gate) = evaluate_gate(&fixture.0)?;
+    if !gate["warnings"].to_string().contains("no review guidance") {
+        return Err(format!("gate must warn about the finding: {gate:#}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn exposed_and_docs_only_changes_still_read_clean() -> Result<(), String> {
+    // `uncalled_rounding` is unchanged, so its limitation is not a finding of
+    // either change.
+    let exposed = build_repo("clean-exposed", "amount >= 100", "amount > 99")?;
+    let docs = build_repo("clean-docs", "amount >= 100", "amount > 99")?;
+    std::fs::write(docs.0.join("README.md"), "Words.\n").map_err(|e| e.to_string())?;
+    fixture_git_ok(&docs.0, &["add", "README.md"])?;
+    commit(&docs.0, "docs")?;
+    for fixture in [&exposed, &docs] {
+        let (check, comments) = review_comments_with_check(&fixture.0)?;
+        let open = check["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|finding| finding["classification"] != "exposed")
+            .count();
+        if open != 0 || !changed_limitation_rows(&comments).is_empty() {
+            return Err(format!(
+                "clean change listed a limitation: {check:#}\n{comments:#}"
+            ));
+        }
+        let summary = job_summary(&fixture.0)?;
+        if !summary.contains(CLEAN_HEADLINE) {
+            return Err(format!("clean change must read clean:\n{summary}"));
+        }
+    }
+    Ok(())
+}

@@ -636,6 +636,7 @@ fn render_value_with_outcome(
         mode: &Mode::Draft,
         config: &config,
         suppression: None,
+        check_findings: &[],
     };
     let rendered = render_review_comments_json_with_scope(
         &context,
@@ -1797,6 +1798,7 @@ fn review_comments_projects_typed_outcome_without_strengthening_incomplete_input
             mode: &Mode::Draft,
             config: &config,
             suppression: None,
+            check_findings: &[],
         };
         let markdown = render_review_comments_markdown_with_scope(
             &context,

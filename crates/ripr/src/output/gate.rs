@@ -387,6 +387,9 @@ pub(crate) fn build_gate_decision_report(
         }
         warnings.extend(absent);
         warnings.extend(static_limited_scope_warning(scope));
+        // #20315: changed-line `ripr check` findings the seam route did not
+        // project are suppressed candidates; name them so the run says why.
+        warnings.extend(unprojected_check_findings_warning(&pr_guidance));
         // #12940: a review stopped by its budget listed only changed-line and
         // changed-owner seams; warning-only like the static limitation, since
         // the changed lines themselves were judged. With a gap ledger the
@@ -1696,6 +1699,24 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
                  the absence of a gate candidate is not evidence that the changes are \
                  tested; regenerate the gate input, then rerun"
             .to_string(),
+    })
+}
+
+/// The gate warning for `suppressed` rows that carry a check finding id and
+/// no seam: `ripr check` reported them and review guidance has no entry for
+/// them (#20315). Seam rows are counted by [`static_limited_scope_warning`].
+fn unprojected_check_findings_warning(pr_guidance: &Value) -> Option<String> {
+    let count = pr_guidance["suppressed"]
+        .as_array()?
+        .iter()
+        .filter(|row| row["reason"] == "static_limitation" && row["id"].is_string())
+        .count();
+    (count > 0).then(|| {
+        format!(
+            "{count} changed-line finding(s) from `ripr check` have no review guidance; they are \
+             listed as suppressed decisions, are not blocking candidates, and are not evidence \
+             that the changes are tested; inspect them in the `ripr check` output"
+        )
     })
 }
 
