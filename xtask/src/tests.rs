@@ -6797,20 +6797,30 @@ fn effect_runtime_instrument_retention_is_exact_and_declared() -> Result<(), Str
             "{path}: {reason}"
         );
     }
+    // Any `.mjs` under `fixtures/` is retained as an analyzed fixture input
+    // by the general fixture rule. A neighbor of the four instrument modules
+    // may only get that reason, never the instrument's.
     for path in [
         "fixtures/effect-corpus/runtime/replay-extra.mjs",
         "fixtures/effect-corpus/runtime/replay.mjs.extra.mjs",
         "fixtures/effect-corpus/runtime/nested/replay.mjs",
         "fixtures/effect-corpus/other/replay.mjs",
         "fixtures/other-corpus/runtime/replay.mjs",
-        "tools/effect-corpus/replay.mjs",
     ] {
         assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("fixture input needs the general retention: {path}"))?;
         assert!(
-            non_rust_programming_retention_reason(path).is_none(),
-            "{path}"
+            reason.contains("analyzed inputs") && !reason.contains("Effect"),
+            "{path}: {reason}"
         );
     }
+    let outside = "tools/effect-corpus/replay.mjs";
+    assert!(is_non_rust_programming_candidate(outside), "{outside}");
+    assert!(
+        non_rust_programming_retention_reason(outside).is_none(),
+        "{outside}"
+    );
     Ok(())
 }
 
