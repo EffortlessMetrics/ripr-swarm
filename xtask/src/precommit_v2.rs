@@ -488,6 +488,9 @@ fn run_composition_in(
             &[],
         )?;
     }
+    if !ci_policy {
+        run_ripr_contract_tests(&root, &mut report, status, scope.is_some())?;
+    }
 
     if let Some(error) = deferred_instrument {
         report.status = PrecommitFailureKind::Infrastructure.status().to_string();
@@ -526,23 +529,40 @@ fn fail_with_diagnostic_report(
     report.status = kind.status().to_string();
     report.failure_kind = Some(kind);
     report.limitations.push(detail.clone());
-    if !command.contains("clippy") && report.impact_plan.workspace_clippy {
+    // The ripr contract tests run after every Clippy step, so their own
+    // failure leaves no Clippy unrun.
+    let after_clippy = is_ripr_contract_tests(&command);
+    let before_clippy = !after_clippy && !command.contains("clippy");
+    if before_clippy && report.impact_plan.workspace_clippy {
         report
             .skipped
             .push("workspace Clippy was not run".to_string());
-    } else if !command.contains("clippy") {
+    } else if before_clippy {
         for package in &report.impact_plan.impacted_packages {
             report
                 .skipped
                 .push(format!("Clippy for {package} was not run"));
         }
     }
-    // #19956: the Rust-only ripr library Clippy runs last, so any earlier
-    // failure, including a default-feature Clippy failure, leaves it unrun.
-    if plan_lints_rust_only_ripr(&report.impact_plan) && !is_rust_only_ripr_clippy(&command) {
+    // #19956: the Rust-only ripr library Clippy runs after the selected
+    // Clippy, so any earlier failure, including a default-feature Clippy
+    // failure, leaves it unrun.
+    if !after_clippy
+        && plan_lints_rust_only_ripr(&report.impact_plan)
+        && !is_rust_only_ripr_clippy(&command)
+    {
         report
             .skipped
             .push(RUST_ONLY_RIPR_CLIPPY_SKIPPED.to_string());
+    }
+    // #19956: the ripr contract tests run last. A ci-policy run never selects
+    // them, so it does not list them as unrun either.
+    if !after_clippy
+        && report.composition == "local_precommit"
+        && report.qualification_scope.is_none()
+        && ripr_contract_tests_trigger(&report.change_set.paths()).is_some()
+    {
+        report.skipped.push(RIPR_CONTRACT_TESTS_NOT_RUN.to_string());
     }
     record_failure(report, &command, &detail);
     if let Some(entry) = report.commands.last_mut() {
@@ -1379,6 +1399,131 @@ pub(crate) fn rust_only_ripr_lib_clippy_args(root: &Path) -> Vec<String> {
         "-D".to_string(),
         "warnings".to_string(),
     ]
+}
+
+/// Paths that can change the result of the two cheap `ripr` contract tests
+/// the merge queue runs (#19956):
+///
+/// - `refusal_next_step` scans the facade source tree and its lowered
+///   `ripr-contract` owner against `policy/refusal-next-step.d/`, and runs the
+///   built binary's refusals;
+/// - `cli_reference_doc` compares `docs/CLI_REFERENCE.md` with the built
+///   binary's help text.
+///
+/// Both read the built binary, so any production source of `ripr` or of the
+/// `ripr-contract` crate it re-exports selects both.
+const RIPR_CONTRACT_TEST_PREFIXES: &[&str] = &[
+    "crates/ripr/src/",
+    "crates/ripr-contract/src/",
+    "policy/refusal-next-step.d/",
+];
+const RIPR_CONTRACT_TEST_FILES: &[&str] = &[
+    "crates/ripr/Cargo.toml",
+    "crates/ripr/tests/cli_reference_doc.rs",
+    "crates/ripr/tests/refusal_next_step.rs",
+    "docs/CLI_REFERENCE.md",
+];
+
+/// The first changed path that selects the ripr contract tests, if any.
+pub(crate) fn ripr_contract_tests_trigger(paths: &[String]) -> Option<&str> {
+    paths.iter().map(String::as_str).find(|path| {
+        RIPR_CONTRACT_TEST_FILES.contains(path)
+            || RIPR_CONTRACT_TEST_PREFIXES
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
+    })
+}
+
+/// Skipped-row text when the change set selects no ripr contract test.
+const RIPR_CONTRACT_TESTS_UNSELECTED: &str = "ripr contract tests (refusal_next_step, cli_reference_doc) skipped: the change set has no path under crates/ripr/src/, crates/ripr-contract/src/ or policy/refusal-next-step.d/, and none of crates/ripr/Cargo.toml, docs/CLI_REFERENCE.md or the two test files";
+
+/// Skipped-row text for the hosted docs cohort, whose workflow runs its own
+/// markdown contract test step after `precommit`.
+const RIPR_CONTRACT_TESTS_DOCS_COHORT: &str = "ripr contract tests (refusal_next_step, cli_reference_doc) skipped: the frozen docs qualification route runs its own markdown contract test step";
+
+/// Skipped-row text when an earlier failure stopped the run before the ripr
+/// contract tests.
+const RIPR_CONTRACT_TESTS_NOT_RUN: &str =
+    "ripr contract tests (refusal_next_step, cli_reference_doc) were not run";
+
+/// What to do about a failure, appended to the failing command's detail.
+const RIPR_CONTRACT_TESTS_REMEDY: &str = "Rerun: cargo test -p ripr --locked --no-fail-fast --test refusal_next_step --test cli_reference_doc. \
+     refusal_next_step: give each new error message a next step (a command, a flag or an imperative clause such as \"pass ...\"), \
+     or delete baseline lines that no longer offend with RIPR_PRUNE_REFUSAL_BASELINE=1 cargo test -p ripr --test refusal_next_step. \
+     cli_reference_doc: regenerate docs/CLI_REFERENCE.md with RIPR_BLESS_CLI_REFERENCE=1 cargo test -p ripr --test cli_reference_doc";
+
+fn is_ripr_contract_tests(command: &str) -> bool {
+    command.contains("--test refusal_next_step")
+}
+
+/// One Cargo invocation for both tests, so the `ripr` build is shared.
+pub(crate) fn ripr_contract_tests_args(root: &Path) -> Vec<String> {
+    vec![
+        "test".to_string(),
+        "--manifest-path".to_string(),
+        root.join("Cargo.toml").display().to_string(),
+        "-p".to_string(),
+        "ripr".to_string(),
+        "--locked".to_string(),
+        // Report both tests in one run when both fail.
+        "--no-fail-fast".to_string(),
+        "--test".to_string(),
+        "refusal_next_step".to_string(),
+        "--test".to_string(),
+        "cli_reference_doc".to_string(),
+    ]
+}
+
+/// #19956: run the queue's cheap `ripr` contract tests when the local change
+/// set can change their result; otherwise record why they were skipped.
+fn run_ripr_contract_tests(
+    root: &Path,
+    report: &mut PrecommitReport,
+    status: &mut StatusRunner<'_>,
+    docs_cohort: bool,
+) -> Result<(), String> {
+    if docs_cohort {
+        report
+            .skipped
+            .push(RIPR_CONTRACT_TESTS_DOCS_COHORT.to_string());
+        return Ok(());
+    }
+    let Some(trigger) = ripr_contract_tests_trigger(&report.change_set.paths()).map(str::to_owned)
+    else {
+        report
+            .skipped
+            .push(RIPR_CONTRACT_TESTS_UNSELECTED.to_string());
+        return Ok(());
+    };
+    let args = ripr_contract_tests_args(root);
+    let command = format_command(
+        "cargo",
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        root,
+    );
+    println!("ripr contract tests: running because `{trigger}` is in the selected change set");
+    match status("cargo", &args) {
+        Ok(diagnostic) => {
+            record_diagnostic_pass(report, &command, diagnostic, root);
+            Ok(())
+        }
+        Err(error) => {
+            let message = match error.kind {
+                PrecommitFailureKind::SourceOrPolicy => {
+                    format!("{}. {RIPR_CONTRACT_TESTS_REMEDY}", error.message)
+                }
+                _ => error.message,
+            };
+            fail_with_diagnostic_report(
+                root,
+                report,
+                error.kind,
+                command,
+                message,
+                error.diagnostic,
+            )
+        }
+    }
 }
 
 pub(crate) fn workspace_clippy_args(root: &Path) -> Vec<String> {
@@ -2687,6 +2832,10 @@ mod tests {
                     // Stand in for Clippy without compiling the fixture.
                     return run_status("git", &["--version".to_string()]);
                 }
+                if program == "cargo" && args.first().map(String::as_str) == Some("test") {
+                    // The ripr contract tests have their own composition test.
+                    return run_status("git", &["--version".to_string()]);
+                }
                 run_status(program, args)
             })?;
             require(
@@ -2771,6 +2920,268 @@ mod tests {
             require(
                 report.contains(RUST_ONLY_RIPR_CLIPPY_SKIPPED) == expect_skipped,
                 format!("{case}: report {report}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A two-package fixture (`a` and `ripr`) with a docs file, a generated
+    /// CLI reference and a refusal baseline fragment committed as the base.
+    fn ripr_contract_fixture() -> Result<TestRepo, String> {
+        let fixture = TestRepo::new()?;
+        fixture.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/a\", \"crates/ripr\"]\nresolver = \"2\"\n",
+        )?;
+        for name in ["a", "ripr"] {
+            fixture.write(
+                &format!("crates/{name}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            )?;
+            fixture.write(&format!("crates/{name}/src/lib.rs"), "pub fn f() {}\n")?;
+        }
+        fixture.write("docs/guide.md", "base\n")?;
+        fixture.write("docs/CLI_REFERENCE.md", "base\n")?;
+        fixture.write("policy/refusal-next-step.d/lib.rs.txt", "base\n")?;
+        fixture.git(&["add", "."])?;
+        fixture.git(&["commit", "-q", "-m", "base"])?;
+        Ok(fixture)
+    }
+
+    fn is_cargo(program: &str, args: &[String], subcommand: &str) -> bool {
+        program == "cargo" && args.first().map(String::as_str) == Some(subcommand)
+    }
+
+    /// #19956: the selector follows what the two tests read. Other `ripr`
+    /// integration tests, other packages and other docs do not select them.
+    #[test]
+    fn ripr_contract_tests_are_selected_by_the_paths_the_tests_read() -> Result<(), String> {
+        for (path, expected) in [
+            ("crates/ripr/src/cli/help.rs", true),
+            ("crates/ripr/src/analysis/diff.rs", true),
+            ("crates/ripr-contract/src/cache_integrity.rs", true),
+            ("policy/refusal-next-step.d/cli.rs.txt", true),
+            ("docs/CLI_REFERENCE.md", true),
+            ("crates/ripr/Cargo.toml", true),
+            ("crates/ripr/tests/refusal_next_step.rs", true),
+            ("crates/ripr/tests/cli_reference_doc.rs", true),
+            ("crates/ripr/tests/user_journeys.rs", false),
+            ("crates/ripr/srcs/lib.rs", false),
+            ("docs/CLI_REFERENCE.md.bak", false),
+            ("docs/guide.md", false),
+            ("xtask/src/precommit_v2.rs", false),
+            ("policy/refusal-next-step.txt", false),
+        ] {
+            let paths = vec!["a/first.md".to_string(), path.to_string()];
+            let trigger = ripr_contract_tests_trigger(&paths);
+            require(
+                trigger == expected.then_some(path),
+                format!("{path}: trigger {trigger:?}, expected selected={expected}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// #19956: a change set the two ripr contract tests can read runs them in
+    /// one Cargo invocation after Clippy and records the pass; any other
+    /// change set records why they were skipped and does not pay for them.
+    #[test]
+    fn composition_runs_the_ripr_contract_tests_only_for_a_change_set_they_read()
+    -> Result<(), String> {
+        for (changed, expect_run) in [
+            ("crates/ripr/src/lib.rs", true),
+            ("docs/CLI_REFERENCE.md", true),
+            ("policy/refusal-next-step.d/lib.rs.txt", true),
+            ("crates/a/src/lib.rs", false),
+            ("docs/guide.md", false),
+        ] {
+            let fixture = ripr_contract_fixture()?;
+            fixture.write(changed, "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let contract = ripr_contract_tests_args(&root);
+            let mut cargo_calls = Vec::new();
+            run_composition_in(
+                root.clone(),
+                false,
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if is_cargo(program, args, "clippy") || is_cargo(program, args, "test") {
+                        cargo_calls.push(args.to_vec());
+                        // Stand in for Cargo without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            )?;
+            let test_calls = cargo_calls
+                .iter()
+                .filter(|args| args.first().map(String::as_str) == Some("test"))
+                .collect::<Vec<_>>();
+            require(
+                test_calls
+                    == if expect_run {
+                        vec![&contract]
+                    } else {
+                        Vec::new()
+                    },
+                format!("{changed}: cargo test calls {test_calls:?}"),
+            )?;
+            require(
+                !expect_run || cargo_calls.last() == Some(&contract),
+                format!("{changed}: the contract tests did not run last: {cargo_calls:?}"),
+            )?;
+            let report: serde_json::Value = serde_json::from_slice(
+                &fs::read(root.join(REPORT_JSON)).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            let recorded_pass = report
+                .get("commands")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("commands missing")?
+                .iter()
+                .any(|entry| {
+                    entry
+                        .get("command")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(is_ripr_contract_tests)
+                        && entry.get("outcome").and_then(serde_json::Value::as_str) == Some("pass")
+                });
+            let skipped = report
+                .get("skipped")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("skipped obligations missing")?
+                .iter()
+                .any(|item| item.as_str() == Some(RIPR_CONTRACT_TESTS_UNSELECTED));
+            require(
+                recorded_pass == expect_run && skipped != expect_run,
+                format!("{changed}: pass row {recorded_pass}, skipped row {skipped}: {report}"),
+            )?;
+            require(
+                report.get("status").and_then(serde_json::Value::as_str) == Some("pass"),
+                format!("{changed}: report status: {report}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// #19956: a failing ripr contract test fails precommit with the rerun and
+    /// regeneration commands and lists no Clippy as unrun; an earlier Clippy or
+    /// policy failure records the contract tests as not run; ci-policy never
+    /// runs or lists them.
+    #[test]
+    fn ripr_contract_test_failure_fails_precommit_and_an_earlier_failure_discloses_them()
+    -> Result<(), String> {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Fail {
+            Nothing,
+            Policy,
+            Clippy,
+            ContractTests,
+        }
+        for (ci_policy, fail, expect_call, expect_not_run_row) in [
+            (false, Fail::ContractTests, true, false),
+            (false, Fail::Clippy, false, true),
+            (false, Fail::Policy, false, true),
+            (false, Fail::Nothing, true, false),
+            (true, Fail::Policy, false, false),
+            (true, Fail::Nothing, false, false),
+        ] {
+            let fixture = ripr_contract_fixture()?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let contract = ripr_contract_tests_args(&root);
+            let mut cargo_calls = Vec::new();
+            let result = run_composition_in(
+                root.clone(),
+                ci_policy,
+                &mut |_, _| match fail {
+                    Fail::Policy => Err("fixture policy failure".to_string()),
+                    _ => Ok(()),
+                },
+                &mut |program, args| {
+                    let clippy = is_cargo(program, args, "clippy");
+                    let test = is_cargo(program, args, "test");
+                    if !clippy && !test {
+                        return run_status(program, args);
+                    }
+                    cargo_calls.push(args.to_vec());
+                    if (clippy && fail == Fail::Clippy) || (test && fail == Fail::ContractTests) {
+                        return run_status("git", &["no-such-subcommand".to_string()]);
+                    }
+                    // Stand in for Cargo without compiling the fixture.
+                    run_status("git", &["--version".to_string()])
+                },
+            );
+            let case = format!("ci_policy={ci_policy} fail={fail:?}");
+            require(
+                result.is_err() == (fail != Fail::Nothing),
+                format!("{case}: result {result:?}"),
+            )?;
+            require(
+                cargo_calls.contains(&contract) == expect_call,
+                format!("{case}: cargo calls {cargo_calls:?}"),
+            )?;
+            if ci_policy {
+                // ci-policy runs no Cargo step here; its failure report is
+                // its own file and never lists the contract tests.
+                require(
+                    cargo_calls.is_empty(),
+                    format!("{case}: ci-policy ran {cargo_calls:?}"),
+                )?;
+                if fail == Fail::Policy {
+                    let report =
+                        fs::read_to_string(root.join("target/ripr/reports/ci-policy.json"))
+                            .map_err(|error| format!("{case}: read report: {error}"))?;
+                    require(
+                        !report.contains(RIPR_CONTRACT_TESTS_NOT_RUN),
+                        format!("{case}: report {report}"),
+                    )?;
+                }
+                continue;
+            }
+            let report = fs::read_to_string(root.join(REPORT_JSON))
+                .map_err(|error| format!("{case}: read report: {error}"))?;
+            require(
+                report.contains(RIPR_CONTRACT_TESTS_NOT_RUN) == expect_not_run_row,
+                format!("{case}: report {report}"),
+            )?;
+            if fail != Fail::ContractTests {
+                continue;
+            }
+            let message = result.err().unwrap_or_default();
+            for needle in [
+                "cargo test -p ripr --locked --no-fail-fast --test refusal_next_step --test cli_reference_doc",
+                "RIPR_BLESS_CLI_REFERENCE=1 cargo test -p ripr --test cli_reference_doc",
+                "RIPR_PRUNE_REFUSAL_BASELINE=1 cargo test -p ripr --test refusal_next_step",
+            ] {
+                require(
+                    message.contains(needle),
+                    format!("{case}: failure does not name `{needle}`: {message}"),
+                )?;
+            }
+            let parsed: serde_json::Value =
+                serde_json::from_str(&report).map_err(|error| error.to_string())?;
+            require(
+                parsed.get("status").and_then(serde_json::Value::as_str)
+                    == Some("source_or_policy_failure"),
+                format!("{case}: report status: {report}"),
+            )?;
+            let last = parsed
+                .get("commands")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|commands| commands.last())
+                .ok_or("commands missing")?;
+            require(
+                last.get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(is_ripr_contract_tests)
+                    && last.get("outcome").and_then(serde_json::Value::as_str) == Some("failed"),
+                format!("{case}: last command row {last}"),
+            )?;
+            // Every Clippy step ran before the failing tests.
+            require(
+                !report.contains("was not run"),
+                format!("{case}: a step that ran is listed as unrun: {report}"),
             )?;
         }
         Ok(())

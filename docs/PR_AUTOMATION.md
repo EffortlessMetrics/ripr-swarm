@@ -497,6 +497,27 @@ The default-feature `--all-targets` pass cannot see items that are dead only in
 the Rust-only build, and until #19956 the queue's test shard was the first
 place that lint ran.
 
+Local `precommit` then runs two cheap `ripr` contract tests that otherwise
+first fail in the merge queue (#19956), in one Cargo invocation:
+`cargo test -p ripr --locked --no-fail-fast --test refusal_next_step --test cli_reference_doc`.
+They are selected when the change set touches `crates/ripr/src/`,
+`crates/ripr-contract/src/`, `policy/refusal-next-step.d/`,
+`crates/ripr/Cargo.toml`, `docs/CLI_REFERENCE.md` or either test file; any
+other change set records a skipped row with that reason and builds nothing.
+`refusal_next_step` fails when a new error message names no next step, or when
+a baseline line under `policy/refusal-next-step.d/` no longer offends
+(`RIPR_PRUNE_REFUSAL_BASELINE=1 cargo test -p ripr --test refusal_next_step`
+drops such lines and never adds one). `cli_reference_doc` fails when
+`docs/CLI_REFERENCE.md` differs from the binary's help text; regenerate it with
+`RIPR_BLESS_CLI_REFERENCE=1 cargo test -p ripr --test cli_reference_doc`. A
+failure fails `precommit` and names these commands. When an earlier step fails,
+the report lists the contract tests as not run. Hosted `ci-policy` and the
+frozen docs qualification route do not run this step: the queue's test shards
+and the docs route's own markdown contract test step keep those obligations.
+The relocation indirect-owner list check
+(`mechanical_relocation.py indirect-owners --check`) is not part of local
+`precommit`: it needs `python3`, which `xtask` production code does not spawn.
+
 `precommit` is the cheap non-mutating guardrail. It checks formatting, spec
 format and numbering, and the policy surfaces that should fail quickly before
 review.
