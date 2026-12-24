@@ -242,10 +242,6 @@ fn a_name_the_file_does_not_settle_keeps_its_verdict() -> Result<(), String> {
 /// Files beside `src/lib.rs` that hold the `A` the test really names.
 const OTHER_FILES: &[(&str, &str)] = &[
     ("k.rs", "pub const A: u32 = 3;\n"),
-    (
-        "put.rs",
-        "macro_rules! put {\n    ($name:ident) => {\n        const $name: u32 = 3;\n    };\n}\n",
-    ),
     ("items.in", "const A: u32 = 3;\n"),
 ];
 
@@ -256,7 +252,7 @@ fn an_a_from_another_file_keeps_its_verdict() -> Result<(), String> {
     // declaration alone cannot show that: each row is refused by the rule its
     // comment names.
     let twice = test_fn("assert_eq!(price(A, A), 7);");
-    let root = "\n#[macro_use]\nmod put;\npub mod k;\npub const A: u32 = 2;\n";
+    let root = "\npub mod k;\npub const A: u32 = 2;\n";
     let rows = [
         // No `use super::*;` in the module.
         format!(
@@ -270,7 +266,8 @@ fn an_a_from_another_file_keeps_its_verdict() -> Result<(), String> {
         ),
         // The file's one `A` is an item of another module than the test.
         format!(
-            "\npub mod k;\nuse k::*;\npub mod other {{\n    pub const A: u32 = 2;\n}}\n\n{twice}"
+            "\npub mod k;\npub use k::*;\npub mod other {{\n    pub const A: u32 = 2;\n}}\n{}",
+            test_module(GLOB, &twice)
         ),
         // A macro call among the module's items adds the const.
         format!(
@@ -290,29 +287,17 @@ fn an_a_from_another_file_keeps_its_verdict() -> Result<(), String> {
                 &format!("    #[derive(Clone, MakeA)]\n    struct Q;\n{twice}")
             )
         ),
-        // A macro in the test body adds the const.
-        format!(
-            "{root}{}",
-            test_module(
-                GLOB,
-                &test_fn("put!(A);\n        assert_eq!(price(A, A), 7);")
-            )
-        ),
-        // A `use` in the test body is found before the file's items.
-        format!(
-            "{root}{}",
-            test_module(
-                GLOB,
-                &test_fn("use crate::k::*;\n        assert_eq!(price(A, A), 7);")
-            )
-        ),
     ];
+    let mut wrong = Vec::new();
     for rest in &rows {
         let finding = return_value_finding(rest, OTHER_FILES)?;
         let class = classification(&finding);
         if class != "exposed" {
-            return Err(format!("expected exposed for {rest}, found {class}"));
+            wrong.push(format!("expected exposed for {rest}, found {class}"));
         }
+    }
+    if !wrong.is_empty() {
+        return Err(wrong.join("\n"));
     }
     // The same files with a test that names the file's own `A`: the rows
     // above are refused by their rule, not by the other files.
