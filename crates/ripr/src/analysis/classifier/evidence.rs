@@ -886,11 +886,15 @@ impl ClassifiedProbeEvidence {
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
             (Some(owner), Some(baseline))
-                if matches!(infect.state, StageState::Yes)
+                if (matches!(infect.state, StageState::Yes)
                     && (!assertion_rebinding.after_module_resolution
                         || matches!(
                             baseline,
                             crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
+                        )))
+                    || (!assertion_rebinding.after_module_resolution
+                        && crate::analysis::classify::is_operator_edit_agreeing_at_equality(
+                            &infect,
                         )) =>
             {
                 // An identical range is independent of how a related test
@@ -1308,6 +1312,9 @@ impl ClassifiedProbeEvidence {
         // Every diff-classifier consumer of a covered equality uses this same
         // decision. Keep the original TestSummary and assertion cardinality;
         // filtering a clone would manufacture singleton matching fallbacks.
+        let standard_equality = |test: &TestSummary, assertion: &OracleFact| {
+            pin_syntax.admits_equality_macros(test, assertion, context.index)
+        };
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
@@ -1330,7 +1337,13 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
-                )?;
+                )?
+                .with_float_tail_sole_change(
+                    context
+                        .owner_sole_change
+                        .as_deref()
+                        .filter(|_| context.owner_file_attributes_inert),
+                );
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
@@ -1964,6 +1977,14 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #20124: read only where the probe's line is the owner's sole change.
+        let arm_float_change = context
+            .owner_fn
+            .zip(context.owner_sole_change.as_deref())
+            .filter(|_| context.owner_file_attributes_inert)
+            .and_then(|(owner, old_line)| {
+                crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
+            });
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2130,6 +2151,9 @@ impl ClassifiedProbeEvidence {
                             .assertion_calls_closed_constant(owner, test, assertion, path)
                     })
                 },
+                arm_float_change: arm_float_change
+                    .as_ref()
+                    .map(|change| (change, &standard_equality as _)),
                 owner_parameters: &owner_parameters,
                 owner_value_helper_ignores_argument: &|test, name| {
                     context.index.files().get(&test.file).is_some_and(|facts| {
@@ -2174,9 +2198,10 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    effect_carrier
-                        .as_ref()
-                        .is_none_or(|carrier| carrier.admits(test, assertion))
+                    effect_carrier.as_ref().map_or(
+                        crate::analysis::classify::EffectObservation::Possible,
+                        |carrier| carrier.observation(test, assertion, context.index, pin_syntax),
+                    )
                 },
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
@@ -2306,11 +2331,18 @@ impl ClassifiedProbeEvidence {
                     getter_plainly_reads(context.index, impl_type, getter, field)
                 },
                 callee_bodies: &|name| {
-                    // `Type::name` selects that type's associated function.
-                    let (impl_type, name) = match name.rsplit_once("::") {
-                        Some((ty, name)) => (Some(ty), name),
-                        None => (None, name),
+                    // `Type::name` selects that type's associated function;
+                    // `other::name` selects a module item (#19657).
+                    let (impl_type, module, name) = match name.rsplit_once("::") {
+                        Some((prefix, name))
+                            if prefix.chars().next().is_some_and(char::is_uppercase) =>
+                        {
+                            (Some(prefix), None, name)
+                        }
+                        Some((prefix, name)) => (None, Some(prefix), name),
+                        None => (None, None, name),
                     };
+                    let module_suffix = module.map(|path| format!("::{path}::{name}"));
                     context
                         .index
                         .functions()
@@ -2322,6 +2354,11 @@ impl ClassifiedProbeEvidence {
                                     .as_deref()
                                     == Some(ty)
                             })
+                        })
+                        .filter(|function| {
+                            module_suffix
+                                .as_ref()
+                                .is_none_or(|suffix| function.id.0.ends_with(suffix))
                         })
                         .map(|function| function.body.as_str().to_string())
                         .collect()
@@ -2588,10 +2625,13 @@ impl ClassifiedProbeEvidence {
                     .and_then(|owner| adaptor_tail_return_pairing_probe(context.probe, owner))
             })
             .flatten();
+        // #19139: a moved threshold pairs at its separating input, not at
+        // the new threshold; the two pairing views above are `return_value`
+        // probes, which have no moved-threshold stand-in.
         let pairing_probe = returned_comparison_pairing
             .as_ref()
             .or(adaptor_return_pairing.as_ref())
-            .unwrap_or(context.probe);
+            .unwrap_or(context.boundary_probe());
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
@@ -4247,6 +4287,7 @@ fn forwarding_wrapper_invisibility(
         &after,
         test_summaries,
         !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
+        Some(index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(
@@ -4258,6 +4299,13 @@ fn forwarding_wrapper_invisibility(
                 ),
             ))
         }
+        crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput {
+            every_input_zero,
+        } => Some(
+            crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(
+                every_input_zero,
+            ),
+        ),
         crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
             Some(StageEvidence::new(
                 StageState::Weak,

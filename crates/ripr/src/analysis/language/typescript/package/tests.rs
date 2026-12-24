@@ -1396,6 +1396,112 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
 }
 
 #[test]
+fn node_test_registration_reads_a_multiline_import() {
+    // #19946: the import clause may span lines; the binding is still `test`.
+    let bindings = node_test_registration_bindings(
+        "import {\n  test,\n} from 'node:test';\ntest('pads', () => {});\n",
+    );
+    assert!(node_test_registration_line(
+        "test('pads', () => {",
+        &bindings
+    ));
+    let aliased = node_test_registration_bindings(
+        "import {\n  test as check,\n  describe,\n} from 'node:test';\n",
+    );
+    assert!(node_test_registration_line(
+        "check('pads', () => {",
+        &aliased
+    ));
+    assert!(node_test_registration_line(
+        "describe('pads', () => {",
+        &aliased
+    ));
+    assert!(!node_test_registration_line(
+        "test('pads', () => {",
+        &aliased
+    ));
+}
+
+#[test]
+fn unbound_registration_call_withholds_the_direct_command() {
+    // #19946: an imported `test` plus a bare harness-global `describe.skip`
+    // is not runnable under a bare `node --test`.
+    let mixed = "import { test } from 'node:test';\ntest('pads', () => {});\ndescribe.skip('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(mixed);
+    assert!(has_unbound_registration_call(mixed, &bindings));
+    let bound = "import { test, describe } from 'node:test';\ntest('pads', () => {});\ndescribe.skip('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(bound);
+    assert!(!has_unbound_registration_call(bound, &bindings));
+    let elsewhere = "import { test } from 'node:test';\nimport { describe } from 'vitest';\ntest('pads', () => {});\ndescribe('suite', () => {});\n";
+    let bindings = node_test_registration_bindings(elsewhere);
+    assert!(!has_unbound_registration_call(elsewhere, &bindings));
+}
+
+#[test]
+fn node_test_registration_reads_semicolonless_imports() {
+    // The retained `javascript_awaited_registration` consumer: no semicolons,
+    // and the binding belongs to the import that names `node:test`.
+    let awaited = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { nanoid } from '../non-secure/index.js'\n\nawait test('default id length', () => {\n  assert.strictEqual(nanoid().length, 21)\n})\n";
+    let bindings = node_test_registration_bindings(awaited);
+    assert_eq!(bindings, vec!["test".to_string()]);
+    assert!(node_test_registration_line(
+        "await test('default id length', () => {",
+        &bindings
+    ));
+    assert!(!has_unbound_registration_call(awaited, &bindings));
+
+    // The same consumer with a multi-line clause, and with a comment in it.
+    let multiline = "import assert from 'node:assert/strict'\nimport {\n  test, // the runner (Node)\n  it as check\n} from 'node:test'\nimport { nanoid } from '../non-secure/index.js'\n";
+    assert_eq!(
+        node_test_registration_bindings(multiline),
+        vec!["test".to_string(), "check".to_string()]
+    );
+
+    // A semicolonless harness global beside the import is still refused.
+    let mixed = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\n\nawait test('pads', () => {})\ndescribe.skip('suite', () => {})\n";
+    let bindings = node_test_registration_bindings(mixed);
+    assert_eq!(bindings, vec!["test".to_string()]);
+    assert!(has_unbound_registration_call(mixed, &bindings));
+
+    // CommonJS, inside a function body and beside another require.
+    let required = "const assert = require('node:assert')\nfunction load() {\n  const { it } = require('node:test')\n  return it\n}\nconst {\n  test,\n  describe: group\n} = require('node:test')\n";
+    assert_eq!(
+        node_test_registration_bindings(required),
+        vec!["it".to_string(), "test".to_string(), "group".to_string()]
+    );
+}
+
+#[test]
+fn only_a_binding_supplies_a_registration_name() {
+    // A name on the value side, or renamed away, leaves the call unbound.
+    for (text, unbound) in [
+        ("const group = describe('suite', () => {})\n", true),
+        (
+            "import { describe as group } from 'vitest'\ndescribe('suite', () => {})\n",
+            true,
+        ),
+        (
+            "import { describe } from 'vitest'\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "const { describe } = require('mocha')\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "export function describe(name, run) {\n  run()\n}\ndescribe('suite', () => {})\n",
+            false,
+        ),
+        (
+            "function register(describe) {\n  describe('suite', () => {})\n}\n",
+            false,
+        ),
+    ] {
+        assert_eq!(has_unbound_registration_call(text, &[]), unbound, "{text}");
+    }
+}
+
+#[test]
 fn a_missing_test_script_cannot_take_a_file() {
     assert!(manifest_test_script_cannot_forward_file(r#"{"name":"x"}"#));
     assert!(manifest_test_script_cannot_forward_file(
