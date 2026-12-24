@@ -1477,6 +1477,15 @@ input unresolved. A plain write to the constant from another file that runs
 before the test (a sibling test module assigning `module.THRESHOLD` at
 import) is not seen; no extra fact is read for it.
 
+An argument the test computes from its own integer locals resolves to its
+value (#17881): `x = 3` then `clamp(x + 2)` is read as `clamp(5)`. Every name
+must be one the rule above binds to an integer literal; with the names
+respelled as their values, the argument is read as the closed integer
+expression RIPR-SPEC-0260 describes (`+`, `-`, `*`, `**`, a sign and
+parentheses). A float, a division, a bitwise operator, a bool, a call such as
+`abs(x)` and a name that rule refuses stay unread, so such a call binds no
+input, as before.
+
 A changed line whose old and new text differ only in a trailing `#` comment or
 in whitespace between tokens emits no probe (#10706). Both lines are lexed and
 compared by the source spelling of each token, so the statement is the same

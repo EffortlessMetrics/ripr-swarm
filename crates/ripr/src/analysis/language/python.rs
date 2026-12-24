@@ -316,6 +316,7 @@ mod class_attr_pin;
 mod class_attr_reader;
 mod classify;
 mod coarse_projection;
+mod computed_argument;
 mod conditional_defs;
 mod conditional_expression;
 mod constructor_store;
@@ -3227,6 +3228,8 @@ mod receiver_attribute_call_tests;
 #[cfg(test)]
 mod same_class_caller_reach_tests;
 
+#[cfg(test)]
+mod computed_argument_tests;
 #[cfg(test)]
 mod constructor_store_tests;
 #[cfg(test)]
