@@ -579,6 +579,11 @@ pub(super) fn node_test_registration_lines(
             })
         })
         .collect::<Vec<_>>();
+    // #19946: a bare unbound harness-global registration call means a direct
+    // `node --test <file>` would fail at startup, so withhold every line.
+    if has_unbound_registration_call(source, &bindings) {
+        return Default::default();
+    }
     let lines = source.lines().collect::<Vec<_>>();
     tests
         .iter()
@@ -620,9 +625,14 @@ pub(crate) fn file_has_node_test_registration(workspace_root: &Path, path: &Path
 /// Whether the call that opens `line` names one of `bindings`
 /// (`test('x', ...)`, `it.only('x', ...)`, `nt.test('x', ...)`).
 fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
-    let Some(open) = line.find('(') else {
-        return false;
-    };
+    registration_callee(line)
+        .is_some_and(|callee| bindings.iter().any(|binding| binding == &callee))
+}
+
+/// The callee that opens `line`, with a `.only`/`.skip`/`.todo` modifier
+/// stripped (`describe.skip('x', ...)` reads as `describe`).
+fn registration_callee(line: &str) -> Option<String> {
+    let open = line.find('(')?;
     let head = line[..open].trim_end();
     // Step past the delimiter by its own width: it can be a multi-byte
     // character such as U+00A0 used as indentation.
@@ -635,26 +645,192 @@ fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
     for modifier in [".only", ".skip", ".todo"] {
         callee = callee.strip_suffix(modifier).unwrap_or(callee);
     }
-    !callee.is_empty() && bindings.iter().any(|binding| binding == callee)
+    if callee.is_empty() {
+        None
+    } else {
+        Some(callee.to_string())
+    }
+}
+
+/// Keywords that open a statement which can bind a name. None of them can
+/// begin a line inside an import clause or a destructuring pattern, so a line
+/// that starts with one always ends the statement before it.
+const BINDING_STATEMENT_KEYWORDS: [&str; 7] = [
+    "import ",
+    "export ",
+    "const ",
+    "let ",
+    "var ",
+    "function ",
+    "async function ",
+];
+
+/// Statements of `text` joined across lines, so a clause that spans lines
+/// (`import {\n test,\n} from 'node:test';`) reads as one statement. A
+/// statement ends at its `;`, before a line that opens another binding
+/// statement, or, without a semicolon, where it reads complete: an import at
+/// its quoted module name, anything else once its brackets close. Adjacent
+/// semicolonless imports therefore stay apart.
+fn logical_statements(text: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0isize;
+    for raw in text.lines() {
+        for piece in without_line_comment(raw).split_inclusive(';') {
+            let piece = piece.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            if BINDING_STATEMENT_KEYWORDS
+                .iter()
+                .any(|keyword| piece.starts_with(keyword))
+            {
+                if !current.is_empty() {
+                    statements.push(std::mem::take(&mut current));
+                }
+                depth = 0;
+            }
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(piece);
+            for ch in piece.chars() {
+                match ch {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            let complete = piece.ends_with(';')
+                || if current.starts_with("import ") {
+                    piece.ends_with(['\'', '"'])
+                } else {
+                    depth <= 0 && !piece.ends_with(['=', ','])
+                };
+            if complete {
+                statements.push(std::mem::take(&mut current));
+                depth = 0;
+            }
+        }
+    }
+    if !current.is_empty() {
+        statements.push(current);
+    }
+    statements
+}
+
+/// `line` without a trailing `//` comment. Only a `//` that opens the line or
+/// follows whitespace counts, so a URL in a string is kept.
+fn without_line_comment(line: &str) -> &str {
+    line.match_indices("//")
+        .find(|(at, _)| {
+            line[..*at]
+                .chars()
+                .next_back()
+                .is_none_or(char::is_whitespace)
+        })
+        .map_or(line, |(at, _)| &line[..at])
+}
+
+fn contains_word(text: &str, word: &str) -> bool {
+    text.split(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+        .any(|token| token == word)
+}
+
+/// Does the import clause or binding pattern `clause` bind the local `name`?
+/// `{ describe as group }` and `{ describe: group }` bind `group` only.
+fn clause_binds(clause: &str, name: &str) -> bool {
+    clause.split([',', '{', '}', '[', ']']).any(|part| {
+        let part = part.trim();
+        let local = part
+            .rsplit_once(" as ")
+            .or_else(|| part.rsplit_once(':'))
+            .map_or(part, |(_, local)| local.trim());
+        local == name
+    })
+}
+
+/// Is `name` bound by an import, `require`, or declaration outside
+/// `node:test` (for example `import { describe } from 'vitest'` or a local
+/// `function describe`)? Such a name is not a harness global. Only the
+/// binding side counts: `const suite = describe('x', ...)` binds no
+/// `describe`.
+fn registration_name_bound_elsewhere(text: &str, name: &str) -> bool {
+    logical_statements(text).iter().any(|statement| {
+        if names_node_test(statement) {
+            return false;
+        }
+        let statement = statement.strip_prefix("export ").unwrap_or(statement);
+        let statement = statement.strip_prefix("default ").unwrap_or(statement);
+        if let Some(rest) = statement.strip_prefix("import ") {
+            return rest
+                .find(" from ")
+                .is_some_and(|at| clause_binds(&rest[..at], name));
+        }
+        let function = statement.strip_prefix("async ").unwrap_or(statement);
+        if let Some(rest) = function.strip_prefix("function ") {
+            // The function's own name or one of its parameters.
+            return contains_word(rest.split(')').next().unwrap_or(rest), name);
+        }
+        let declared = ["const ", "let ", "var "]
+            .iter()
+            .find_map(|keyword| statement.strip_prefix(keyword));
+        if declared.is_none() && !statement.contains("require(") {
+            return false;
+        }
+        let binding = declared.unwrap_or(statement);
+        let binding = binding.trim_end_matches(';');
+        clause_binds(binding.split('=').next().unwrap_or(binding), name)
+    })
+}
+
+fn names_node_test(text: &str) -> bool {
+    text.contains("'node:test'") || text.contains("\"node:test\"")
+}
+
+/// Does the file call a bare registration name (`test`, `it`, `describe`,
+/// `suite`, with an optional modifier) that no `node:test` binding and no
+/// other local binding supplies? #19946: under `node --test <file>` that
+/// bare call is not defined, so a file that mixes an imported registration
+/// with a harness global offers no direct command.
+fn has_unbound_registration_call(text: &str, bindings: &[String]) -> bool {
+    text.lines().any(|raw| {
+        let line = raw.trim();
+        if line.starts_with("//") {
+            return false;
+        }
+        let Some(callee) = registration_callee(line) else {
+            return false;
+        };
+        NODE_TEST_REGISTRATIONS.contains(&callee.as_str())
+            && !bindings.iter().any(|binding| binding == &callee)
+            && !registration_name_bound_elsewhere(text, &callee)
+    })
 }
 
 const NODE_TEST_REGISTRATIONS: [&str; 4] = ["test", "it", "describe", "suite"];
 
 /// The local names a JavaScript file binds to `node:test`'s registration
-/// functions, read from single-line `import` and `require` statements.
+/// functions, read from `import` and `require` statements, including an
+/// import clause that spans several lines (#19946).
 fn node_test_registration_bindings(text: &str) -> Vec<String> {
     let mut bindings = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with("//")
-            || !(line.contains("'node:test'") || line.contains("\"node:test\""))
-        {
+    for statement in logical_statements(text) {
+        let line = statement.trim();
+        if !names_node_test(line) {
             continue;
         }
         let clause = if let Some(rest) = line.strip_prefix("import ") {
-            match rest.find(" from ") {
-                Some(at) => rest[..at].trim(),
-                None => continue,
+            match rest.split_once(" from ") {
+                // The binding comes from the import that names `node:test`.
+                Some((clause, module))
+                    if ["'node:test'", "\"node:test\""]
+                        .iter()
+                        .any(|name| module.trim_start().starts_with(name)) =>
+                {
+                    clause.trim()
+                }
+                _ => continue,
             }
         } else if line.contains("require(") {
             let Some(eq) = line.find('=') else {

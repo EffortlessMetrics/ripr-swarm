@@ -3,6 +3,13 @@ mod conditional_default;
 #[cfg(test)]
 mod property_tests;
 
+#[derive(Clone, Debug)]
+struct PredicateBoundaryGap {
+    activation: BoundaryActivation,
+    discriminator: Option<String>,
+    reason: String,
+}
+
 use super::approx_band::{
     PythonBandReading, PythonBandSource, PythonBandVerdict, python_band_reading,
 };
@@ -26,6 +33,7 @@ use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::handler_entry;
 use super::imported_call_operator::imported_call_credits;
+use super::loop_entry;
 use super::message_pin;
 use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
 use super::no_behavior::{
@@ -57,9 +65,9 @@ use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
-    module_object_rebind_limit, opaque_decorated_caller_limit, removed_decorator_limit,
-    static_limit_for_focused_change, unpinned_equality_dunder_limit,
-    unresolved_pytest_fixture_names,
+    module_helper_dunder_caller_dispatch_limit, module_object_rebind_limit,
+    opaque_decorated_caller_limit, removed_decorator_limit, static_limit_for_focused_change,
+    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -1004,6 +1012,7 @@ fn classify_change_for_owner_inner<'a>(
                 .iter()
                 .filter(|candidate| candidate.relation.uses_oracle())
                 .find(|candidate| verify_command_for_test(candidate.test).is_some())
+                .filter(|candidate| candidate.test.collected_from.is_none())
                 .and_then(|candidate| {
                     module_constant
                         .weak_reads
@@ -1439,6 +1448,14 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
         .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, &related_candidates))
+        .or_else(|| {
+            module_helper_dunder_caller_dispatch_limit(
+                owner,
+                owners,
+                all_tests,
+                &related_candidates,
+            )
+        })
         .or_else(|| super::static_limits::generated_state_machine_limit(owner, &related_candidates))
         .or_else(|| heuristic_only_relation_limit(owner, &related_candidates))
         .or_else(|| {
@@ -1895,7 +1912,30 @@ fn classify_change_for_owner_inner<'a>(
             None
         };
     let missing_alternative = match_gap.is_some();
-    let boundary = match_gap.or(boundary);
+    let compound_atom_boundary = (static_limit.is_none()
+        && matches!(family, ProbeFamily::Predicate))
+    .then(|| {
+        super::compound_atom_boundary::python_compound_atom_boundary_evidence(
+            line_text,
+            old_line_text,
+            owner,
+            &related_candidates,
+            &focus,
+        )
+    })
+    .flatten();
+    let compound_atom_downgrade = compound_atom_boundary.as_ref().and_then(|evidence| {
+        if matches!(evidence.activation, BoundaryActivation::Observed) {
+            None
+        } else {
+            Some((
+                evidence.activation,
+                evidence.discriminator.clone(),
+                evidence.reason.clone(),
+            ))
+        }
+    });
+    let line_boundary = match_gap.or(boundary);
     // Fail closed (#15287): a boundary no strong related call is established to
     // reach is a gap whether the calls were readable and off the boundary
     // (`Missing`) or passed test-side inputs the reader cannot see
@@ -1903,13 +1943,28 @@ fn classify_change_for_owner_inner<'a>(
     // value). `Unresolved` (no recognized owner call, or an operand the owner
     // rebinds while every call was read) keeps the oracle verdict with its
     // named limitation.
-    let boundary_gap = boundary.as_ref().filter(|evidence| {
+    let boundary_gap: Option<PredicateBoundaryGap> = line_boundary.as_ref().and_then(|evidence| {
         matches!(
             evidence.activation,
             BoundaryActivation::Missing
                 | BoundaryActivation::UnreadInput
                 | BoundaryActivation::UnplacedOperand
         )
+        .then(|| PredicateBoundaryGap {
+            activation: evidence.activation,
+            discriminator: evidence.discriminator.clone(),
+            reason: evidence.reason.clone(),
+        })
+    });
+    let boundary = line_boundary.or(compound_atom_boundary);
+    let boundary_gap_for_missing = boundary_gap.clone().or_else(|| {
+        compound_atom_downgrade
+            .as_ref()
+            .map(|(activation, discriminator, reason)| PredicateBoundaryGap {
+                activation: *activation,
+                discriminator: discriminator.clone(),
+                reason: reason.clone(),
+            })
     });
     let mut boundary_downgraded = false;
     let mut connective_downgraded = false;
@@ -2055,6 +2110,17 @@ fn classify_change_for_owner_inner<'a>(
                         &focus,
                     )
                 })
+                .or_else(|| {
+                    // #17965: the fall-through `return` of a search loop
+                    // that provably every observed input returns inside.
+                    loop_entry::python_unentered_loop_fallthrough_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
             })
             })
             .flatten();
@@ -2158,7 +2224,7 @@ fn classify_change_for_owner_inner<'a>(
         && matches!(family, ProbeFamily::ErrorPath | ProbeFamily::Predicate)
         && !no_behavior.multi_line_def_header_line)
         .then(|| {
-            message_pin::python_message_pin_gap(
+            let message = message_pin::python_message_pin_gap(
                 line_text,
                 old_line_text,
                 owner,
@@ -2166,8 +2232,8 @@ fn classify_change_for_owner_inner<'a>(
                 line,
                 &related_candidates,
                 &focus,
-            )
-            .or_else(|| {
+            );
+            let argument_raise = || {
                 // #18850: the expected message is none the owner raises, and
                 // an argument call evaluated first can raise it instead. A
                 // changed raise line (#19721) also counts its old message.
@@ -2187,7 +2253,14 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
-            })
+            };
+            // Where every pattern matches neither message, advice to write a
+            // better pattern still could not reach a raise that the argument
+            // call pre-empts, so that cause is named instead (#19721).
+            match message {
+                Some(gap) if !gap.matches_neither_only => Some(gap),
+                message => argument_raise().or(message),
+            }
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
                 // The credited exception-variant read (below) already granted
@@ -2584,6 +2657,7 @@ fn classify_change_for_owner_inner<'a>(
         && connective_gap.is_none()
         && call_variant_gap.is_none()
         && boundary_gap.is_none()
+        && compound_atom_downgrade.is_none()
         && inactive_term.is_none()
         && guarded_arm_gap.is_none()
         && message_pin_gap.is_none()
@@ -2745,7 +2819,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
-        && let Some(gap) = boundary_gap.filter(|gap| {
+        && let Some(gap) = boundary_gap.as_ref().filter(|gap| {
             // An unread boundary input names no discriminator; a message-pin
             // gap on the same edit (#18850: an argument call that raises
             // first) says more about why the oracle cannot observe it, so it
@@ -2777,6 +2851,34 @@ fn classify_change_for_owner_inner<'a>(
                         .map(|value| format!(" `{value}`"))
                         .unwrap_or_default(),
                     gap.reason,
+                )
+            }],
+        )
+    } else if strongest_strength >= OracleStrength::Strong.rank()
+        && alignment.observes()
+        && boundary_gap.is_none()
+        && let Some((activation, discriminator, reason)) = compound_atom_downgrade
+    {
+        // A changed atom inside a multi-atom condition on receiver state (#18217):
+        // owner-result credit alone must not pretend activation when only the
+        // call argument boundary was observed.
+        boundary_downgraded = true;
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            StageState::Yes,
+            StageState::Weak,
+            vec![if activation == BoundaryActivation::UnplacedOperand {
+                reason
+            } else {
+                format!(
+                    "A strong Python oracle reaches `{}`, but static evidence does not place a related test input at the changed predicate boundary{}. {}.",
+                    owner.name,
+                    discriminator
+                        .as_deref()
+                        .map(|value| format!(" `{value}`"))
+                        .unwrap_or_default(),
+                    reason,
                 )
             }],
         )
@@ -3190,7 +3292,10 @@ fn classify_change_for_owner_inner<'a>(
         } else if matches!(class, ExposureClass::InfectionUnknown) {
             "Static evidence cannot determine whether the loop comparison reached its changed equality boundary.".to_string()
         } else if boundary_downgraded {
-            if boundary_gap.is_some_and(|gap| gap.discriminator.is_none()) {
+            if boundary_gap
+                .as_ref()
+                .is_some_and(|gap| gap.discriminator.is_none())
+            {
                 "Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.".to_string()
             } else {
                 "Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.".to_string()
@@ -3328,7 +3433,7 @@ fn classify_change_for_owner_inner<'a>(
             // strong related calls actually bind. For a changed `case a | b`
             // alternative the reason names the match subject, the discriminator
             // is the missing value, and the observed list is empty.
-            boundary_gap
+            boundary_gap_for_missing
                 .and_then(|gap| {
                     gap.discriminator
                         .as_ref()
@@ -3623,7 +3728,9 @@ fn classify_change_for_owner_inner<'a>(
     };
     // Only explain the producer decision that actually capped this finding.
     let unplaced_operand = boundary_downgraded
-        && boundary_gap.is_some_and(|gap| gap.activation == BoundaryActivation::UnplacedOperand);
+        && boundary_gap
+            .as_ref()
+            .is_some_and(|gap| gap.activation == BoundaryActivation::UnplacedOperand);
     let recommended = if let Some(branch) = &missing_branch {
         let assertion = if family == ProbeFamily::ErrorPath {
             missing_discriminators.get(1).map_or_else(

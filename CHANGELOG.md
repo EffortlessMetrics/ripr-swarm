@@ -16253,6 +16253,69 @@ entries below are the complete record.
 - TypeScript: a class method with overload signatures, called on a receiver an exported factory returns (`const r = okAsync(1); r.andThen(...)`), now relates to its tests instead of reading `no_static_path`. Bodiless overload signatures, `abstract` methods and `declare class` members are no longer owners of their own; they define nothing at runtime (#18442).
 - TypeScript: a change inside a closure the changed function only hands to another call (`each(xs, add)`, `matchPattern(p, v, selector)`) no longer reads `exposed` from a test that asserts the function's result. ripr does not establish that the callee invokes the closure, so the assertion can pass without the changed line running, and the finding now reads `weakly_exposed` and names the callee. Closures the function calls itself, returns, or passes to array iteration methods, `Array.from`, promise reactions or `new Promise` keep their reading (#18457).
 - Rust: a test file whose only `mod` declaration sits in a file no Cargo target builds (an undeclared `tests/common/mod.rs`, a stray `notes/x.rs`) is no longer related evidence (#19651).
+- A comparison inside a closure of an iterator-adaptor tail no longer reads
+  `exposed` from an exact return pin when no pinned element sits on the
+  boundary; the tail finding now pairs with the boundary like its predicate
+  twin (#17961).
+- TypeScript edits to a ternary condition (or its dead arm) that an earlier
+  early-exit guard in the same function already decides now read
+  `infection_unknown` under the `guard_decided_condition` shape instead of
+  `exposed`, since no input that reaches the line can tell the edit apart
+  (#18937).
+- Rust: a changed early-return float literal behind `if a == b` in an owner whose two `&str` parameters are first rebuilt by the exact `let p: String = p.chars().filter(|&x| !char::is_whitespace(x)).collect();` shape (strsim's `sorensen_dice`) now reads `exposed` when a pinned call's string literals provably rebuild to equal values and the pin — an exact `assert_eq!` or a verified same-file tolerance macro — tells the two versions' literals apart. Distinct or non-literal arguments, any other rebuild or statement shape, and a file binding `String` or `char` keep their earlier reading (#19534).
+- TypeScript: extracting tests from a large test file no longer grows quadratically with the number of top-level statements. The conditional-credit walk probed every later statement for assertions once per statement, and now does so only after an early-return or environment guard. A check on a test file with 20,000 tests dropped from 54 s to 13 s in a debug build (#19963).
+- fix(rust): an exiting helper handed to a wrapper that calls its fn-pointer or generic `Fn` argument on every path now ends the test run for assertion admission, so assertions after `run(halt)` no longer read `exposed` (#19988).
+- Rust boundary-literal credit: a test that calls a helper whose every path exits or calls itself again (`fn halt(n: u32) { if n == 0 { std::process::exit(0) } else { halt(n - 1) } }`) no longer credits the assertions after that call. A recursive helper with a path that returns stays credited (#19988).
+- The fresh-literal whole-object comparison refusal now also reads an
+  assertion inside a same-file test helper, resolving the helper's
+  parameters at their call sites (#20024).
+- Rust: a block-level `#[path] mod` inside an `include!`d fragment that is not a `.rs` file (`include!("frag.inc")`) now withholds credit from the tests of the file it loads, as the same block written in the including file already did. That covers a block inside an inline module of the fragment of a shadowed integration-test root too. `cargo test` never runs those tests (#20044).
+- A Rust test-side constant spelled as a raw identifier
+  (`const r#Beta: Kind = Kind::Alpha;`) now shadows the glob-imported
+  variant `Beta` in match-arm selection, so `pick(Beta)` no longer credits
+  the arm `Kind::Beta` would take and stays below `exposed` (#20056).
+- A bare match-arm input in a test file named by the same inline module
+  layout under both the `lib.rs` and `main.rs` roots no longer reads
+  `exposed` when the two roots' parent modules bind the name differently:
+  ambiguous duplicate layouts do not credit the input as the scrutinee's
+  variant, while duplicate layouts whose parent scope chains agree keep
+  that parent's reading (#20074).
+- Rust match-arm selection parses each file that declares test modules once
+  per changed arm instead of once per mounted test file, so a crate with
+  hundreds of `use super::*` test files no longer pays for the parent-module
+  check on each of them. Readings are unchanged (#20074).
+- Rust: a `format!` or `to_string()` inside a `stringify!(..)` argument no longer counts as a test formatting a value through `Display`/`Debug`. `stringify!` never evaluates its argument, so the test does not run `fmt` (#20090).
+- A TypeScript function declared as `export function` and reached
+  through an `Object.assign` default export (the sindresorhus/is shape,
+  `const is = Object.assign(detect, { ... }); export default is`) now
+  reads reached instead of `no_static_path` when a test calls the member
+  on the default import; a specifier-exported assign target still withholds
+  the relation (#17493).
+- Rust: an exact pin such as `assert_eq!(weight(4), 12)` no longer reads
+  `weakly_exposed` only because the test body also holds an unrelated nested
+  `fn` that takes no parameters, binds nothing, runs no macro and is never
+  named again. Any other nested `fn` keeps the conservative reading (#19467).
+- A plain tuple scrutinee (`match (k, n)`) now reads each component
+  against its parameter's declared type, so a qualified or glob-imported
+  variant input keeps its credit while a test-side constant named like
+  the variant no longer credits the changed tuple arm (#19663).
+- Rust: an assertion that subtracts the owner's value from itself
+  (`a - a`, `a.wrapping_sub(a)`, `a.saturating_sub(a)`, or two names
+  bound to the same owner call) no longer reads `exposed`, since the difference is zero on both
+  versions and observes no boundary (#19988).
+- Rust: a production file loaded only by a block-level `#[path] mod` inside an inline module of an `include!`d fragment that is not a `.rs` file (`src/lib.rs`: `include!("frag.inc")`) now keeps its finding and reads as it does when the same block is written directly in the including file, instead of reporting no finding with a limitation claiming no target compiles it. The test that discriminates the change through the fragment's caller is seen reaching it; a fragment that loads the file but never calls the changed function still reads without a path (#20044).
+- Rust: the `f32`-width check on guarded early-return float pins folds the sign of zero, so a literal too small for `f32` (which rounds to `-0.0` there) and `0.0` count as one value and the change keeps its earlier reading instead of `exposed` (#20058).
+- Rust match-arm selection: the inline-parent layout search for a bare input under `use super::*` now reads `#[path]` and the module name from the parsed declaration, so a doc comment mentioning `#[path]`, a `#[path = "tz.rs"] mod tests;` remap, and `mod r#tests;` no longer hide a parent that binds the input as a constant and read the changed arm as `exposed` (#20074).
+- Rust: a changed float literal is no longer read as `exposed` through the
+  token match because a test pins a different float that shares a run of digits with it
+  (`100.0` changed to `100.5`, pinned `100.25`). A digit run found inside a
+  float literal of the assertion confirms only when that literal equals a
+  number the changed or removed expression spells, compared by value, so `100.5f64`
+  and `100.50` still pin `100.5` (#20083).
+- A change in a `Display` or `Debug` `fmt` branch that runs only when a
+  formatter option is set, such as the `else` of `if f.width().is_none()`, is
+  no longer reached by a test that formats with plain `{}` placeholders
+  (#20090).
 
 ### Docs
 
@@ -19360,6 +19423,8 @@ entries below are the complete record.
   out with `--ignore=<path>` from the scratch copy ripr checks and records
   them as `mutation_tool.scratch_removed_tests`, so survivors are no longer
   scored against tests the run never executed. (#18926)
+- Added durable verdict-corpus missed-credit rates and scoreboard slice comparisons by origin and RIPR-SPEC-0411 stop-reason cluster, with fixed cohorts kept separate from added and removed cases (#9619).
+- `cargo xtask help` for `release-negative-corpus`, `source-promotion`, `package-qualification-gate`, `termination-qualification` and `termination-removal-builds` now lists every accepted flag and option, so release operators see the qualification inputs (`--controller-root`, `--candidate-source-root`, `--candidate-artifact`, `--candidate-manifest-sha256`), remote overrides, `--expected-*` checks, `--removal-manifest` and `--profile` before running a cut step (#1609).
 
 ### Removed
 

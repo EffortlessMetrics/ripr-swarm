@@ -41,6 +41,12 @@ use crate::output::python_repair_card::{
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Suppressed-finding preview lines when an explicit `--suppression-policy`
+/// ran (#13185). Further entries keep an exact omitted count.
+pub(super) const MAX_SUPPRESSED_PREVIEW_LINES: usize = 5;
+/// Policy-warning preview lines for the same explicit policy run (#13185).
+pub(super) const MAX_POLICY_WARNING_LINES: usize = 3;
+
 /// Gap lines printed when there are few gaps, before the explicit `+N more` line.
 pub(super) const MIN_GAP_LINES: usize = 5;
 /// Hard ceiling on printed gap lines, however large the diff (#13081). Sized so
@@ -166,7 +172,9 @@ fn render_report(
             repairable: startable,
         },
     );
+    push_suppression_policy_disclosure(&mut out, output);
     out.push_str(&incomplete_lines);
+    out.push_str(&preview_python_nested_agent_lines(output));
     out.push_str(&requested_scope_note_line(output));
     // #19556: changed files outside a nested --root, on stdout too.
     if let Some(changes) = output.outside_root_changes.as_ref() {
@@ -301,6 +309,19 @@ fn render_report(
 /// `--path`, `--exclude` or a configured pattern. The requested scope was
 /// analyzed in full, so this is a note, not a limitation, and a run with no
 /// such files prints nothing.
+/// #13761: nested Python package facts for a not-enabled Python advisory.
+fn preview_python_nested_agent_lines(output: &CheckOutput) -> String {
+    output
+        .preview_language_advisories
+        .iter()
+        .find(|advisory| advisory.language == "python" && !advisory.enabled)
+        .and_then(|advisory| {
+            crate::output::nested_python_preview::disclosure_from_advisory(advisory, &output.root)
+        })
+        .map(|disclosure| disclosure.agent_lines())
+        .unwrap_or_default()
+}
+
 fn requested_scope_note_line(output: &CheckOutput) -> String {
     let Some(outcome) = output.analysis_outcome.as_ref() else {
         return String::new();
@@ -1137,6 +1158,69 @@ struct HeaderCounts {
     unconfirmed: usize,
     /// A guided repair start the agent can run now (`repairable=1`).
     repairable: bool,
+}
+
+/// Bounded explicit-policy disclosure (#13185): the path that ran,
+/// reconciled counts, a few suppressed selectors, and expired/unmatched
+/// warnings. Emits nothing without `CheckOutput.suppression`, so default
+/// bytes stay unchanged.
+fn push_suppression_policy_disclosure(out: &mut String, output: &CheckOutput) {
+    let Some(suppression) = &output.suppression else {
+        return;
+    };
+    let original = output.findings.len();
+    let suppressed = suppression.suppressed.len();
+    let withheld = output.withheld_finding_ids();
+    let considered = output
+        .findings
+        .iter()
+        .filter(|finding| !withheld.contains(finding.id.as_str()))
+        .count();
+    let mut line = format!(
+        "policy={}|original={original}|considered={considered}|suppressed={suppressed}",
+        field(&suppression.policy_path),
+    );
+    let opt_out_only = output
+        .owner_opt_outs
+        .iter()
+        .filter(|opt_out| {
+            !suppression
+                .suppressed
+                .iter()
+                .any(|entry| entry.finding_id == opt_out.finding_id)
+        })
+        .count();
+    if opt_out_only > 0 {
+        line.push_str(&format!("|opt_out={opt_out_only}"));
+    }
+    out.push_str(&line);
+    out.push('\n');
+    for entry in suppression
+        .suppressed
+        .iter()
+        .take(MAX_SUPPRESSED_PREVIEW_LINES)
+    {
+        out.push_str(&format!(
+            "suppressed={}|selector={}\n",
+            field(&entry.finding_id),
+            field(&entry.selector),
+        ));
+    }
+    if suppression.suppressed.len() > MAX_SUPPRESSED_PREVIEW_LINES {
+        out.push_str(&format!(
+            "+{} more suppressed findings; `--format json` lists all\n",
+            suppression.suppressed.len() - MAX_SUPPRESSED_PREVIEW_LINES
+        ));
+    }
+    for warning in suppression.warnings.iter().take(MAX_POLICY_WARNING_LINES) {
+        out.push_str(&format!("policy_warning={}\n", field(warning)));
+    }
+    if suppression.warnings.len() > MAX_POLICY_WARNING_LINES {
+        out.push_str(&format!(
+            "+{} more policy warnings; `--format json` lists all\n",
+            suppression.warnings.len() - MAX_POLICY_WARNING_LINES
+        ));
+    }
 }
 
 fn header_line(output: &CheckOutput, considered: &[&Finding], counts: HeaderCounts) -> String {
