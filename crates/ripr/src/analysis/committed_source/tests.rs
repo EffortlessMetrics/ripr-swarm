@@ -1274,7 +1274,11 @@ fn head_presence_of_unchanged_paths_reads_the_committed_listing() -> Result<(), 
             ][..],
         ),
     ] {
-        write(&selected, "node_modules/dep/index.js", "module.exports = 1;\n")?;
+        write(
+            &selected,
+            "node_modules/dep/index.js",
+            "module.exports = 1;\n",
+        )?;
         let overlay = probe(&selected, DEADLINE)
             .map_err(|error| error.to_string())?
             .ok_or("an ignored directory must install the overlay")?;
