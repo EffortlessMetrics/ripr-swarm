@@ -1,0 +1,9 @@
+# Registers the #20275 computed-operand limit for list arguments under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_readable_list_beside_a_computed_operand_is_not_a_judged_input",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+]

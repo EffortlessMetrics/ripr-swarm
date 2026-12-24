@@ -625,6 +625,23 @@ fn boundary_evidence_from_test_calls(
             })
         }));
     }
+    // A changed condition the reader cannot take apart into two simple operands.
+    let unplaced_operand = |observed_values: Vec<ValueFact>| PythonBoundaryEvidence {
+        activation: BoundaryActivation::UnplacedOperand,
+        observed_calls: Default::default(),
+        discriminator: None,
+        observed_values,
+        reason: if operators.len() > 1 {
+            format!(
+                "The changed predicate `{condition}` holds {} relational comparisons; static evidence cannot establish which boundary a related test call pins",
+                operators.len()
+            )
+        } else {
+            format!(
+                "The changed predicate `{condition}` compares a computed operand; static evidence cannot establish that a related test call pins its boundary"
+            )
+        },
+    };
     // A changed `!=` comparison is judged on every recognized call, including
     // one that passes nothing and takes the parameter's literal default.
     if observed_values.is_empty() && (!negated || rows.is_empty()) {
@@ -639,9 +656,14 @@ fn boundary_evidence_from_test_calls(
         // call with a readable list display, which the loop-selector and
         // identity rules judge. No recognized call at all (an implicit dunder,
         // a construct-call) keeps it too.
+        // A computed operand (`len(items) > 5`, `sum(items) > 5`) is neither: no
+        // rule judges it, and a readable list does not say what the operand is
+        // once the owner has shortened or filtered it (#20275).
+        let computed_from_a_list =
+            operands.is_none() && rows.iter().any(|row| !row.elements.is_empty());
         let read_some_input = rows.iter().any(|row| {
             let Some((left, right)) = &operands else {
-                return !row.elements.is_empty();
+                return false;
             };
             let resolves = |operand: &str| resolve_gate_operand(operand, row, &constants).is_some();
             // A list display counts only when no compared owner parameter (or
@@ -661,6 +683,9 @@ fn boundary_evidence_from_test_calls(
                         .into_iter()
                         .all(|operand| resolves(operand) || !names_parameter(operand)))
         });
+        if !unread_inputs && computed_from_a_list {
+            return Some(unplaced_operand(observed_values));
+        }
         // The quoted call is the first by file and line, so the reason (and
         // every artifact that carries it) is the same on every run.
         if !unread_inputs
@@ -719,23 +744,7 @@ fn boundary_evidence_from_test_calls(
     }
 
     let Some((left, right)) = operands else {
-        let reason = if operators.len() > 1 {
-            format!(
-                "The changed predicate `{condition}` holds {} relational comparisons; static evidence cannot establish which boundary a related test call pins",
-                operators.len()
-            )
-        } else {
-            format!(
-                "The changed predicate `{condition}` compares a computed operand; static evidence cannot establish that a related test call pins its boundary"
-            )
-        };
-        return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::UnplacedOperand,
-            observed_calls: Default::default(),
-            discriminator,
-            observed_values,
-            reason,
-        });
+        return Some(unplaced_operand(observed_values));
     };
 
     let mut observed_calls = ObservedCalls::default();
