@@ -19,10 +19,11 @@ use crate::analysis::classify::{
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
-    owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
-    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, removed_exit_guard, returned_array_construction_plain,
-    returned_comparison_view, reveal_outcome, same_test_pairing_missing_summary,
+    owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
+    parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
+    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
+    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
+    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
     setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -1809,6 +1810,9 @@ impl ClassifiedProbeEvidence {
             .as_deref()
             .filter(|_| matches!(context.probe.family, ProbeFamily::Predicate))
             .and_then(|line| predicate_initialized_field(line, &context.probe.expression));
+        let pairing_returned_tuple = matches!(context.probe.family, ProbeFamily::Predicate)
+            .then(|| returned_tuple_holding_predicate(context.probe, context.owner_fn))
+            .flatten();
         // #13037: an exact pin of a bare owner call whose literal arguments
         // statically run the owner into the branch returning the changed
         // expression observes that expression's value. Same execution,
@@ -1849,7 +1853,11 @@ impl ClassifiedProbeEvidence {
             })
         };
         let reached_tail_pin = |test: &TestSummary, assertion: &OracleFact| {
-            matches!(context.probe.family, ProbeFamily::ReturnValue)
+            let tuple_text = pairing_returned_tuple
+                .as_ref()
+                .filter(|returned| returned.may_be_bypassed)
+                .map(|returned| returned.text.as_str());
+            (matches!(context.probe.family, ProbeFamily::ReturnValue) || tuple_text.is_some())
                 && owner_name_unique
                 && owner_types_are_primitive()
                 && bool_field_pin_admitted(test, assertion)
@@ -1865,30 +1873,49 @@ impl ClassifiedProbeEvidence {
                             test,
                             owner,
                         );
-                    crate::analysis::test_grip_evidence::return_seam_tail_reached_by_call(
-                        owner,
-                        &context.probe.expression,
-                        context.probe.location.line,
-                        &assertion.text,
-                        qualified_owner_path.as_deref(),
-                        test,
-                        &|name| {
-                            // Only a top-level owner reads the file's
-                            // top-level constants by bare name; a nested
-                            // module resolves the name through its own
-                            // imports (#14950 review).
-                            owner_constants
-                                .as_deref()
-                                .filter(|source| {
-                                    owner
-                                        .start_line
-                                        .checked_sub(1)
-                                        .and_then(|index| source.lines().nth(index))
-                                        .is_some_and(|line| !line.starts_with(char::is_whitespace))
-                                })
-                                .and_then(|source| top_level_constant(source, name))
-                        },
-                    )
+                    let constant = |name: &str| {
+                        // Only a top-level owner reads the file's
+                        // top-level constants by bare name; a nested
+                        // module resolves the name through its own
+                        // imports (#14950 review).
+                        owner_constants
+                            .as_deref()
+                            .filter(|source| {
+                                owner
+                                    .start_line
+                                    .checked_sub(1)
+                                    .and_then(|index| source.lines().nth(index))
+                                    .is_some_and(|line| !line.starts_with(char::is_whitespace))
+                            })
+                            .and_then(|source| top_level_constant(source, name))
+                    };
+                    // #16006: a returned tuple a call may bypass is read by
+                    // the tuple reader; every other seam is one branch of an
+                    // `if` tail.
+                    match tuple_text {
+                        Some(text) => {
+                            crate::analysis::test_grip_evidence::returned_tuple_tail_reached_by_call(
+                                owner,
+                                text,
+                                context.probe.location.line,
+                                &assertion.text,
+                                qualified_owner_path.as_deref(),
+                                test,
+                                &constant,
+                            )
+                        }
+                        None => {
+                            crate::analysis::test_grip_evidence::return_seam_tail_reached_by_call(
+                                owner,
+                                &context.probe.expression,
+                                context.probe.location.line,
+                                &assertion.text,
+                                qualified_owner_path.as_deref(),
+                                test,
+                                &constant,
+                            )
+                        }
+                    }
                 })
         };
         // #16968: an integration test pins the owner through the package's
@@ -2751,6 +2778,32 @@ impl ClassifiedProbeEvidence {
                                 )
                             },
                         )
+                        && !pairing_returned_tuple
+                            .as_ref()
+                            .zip(context.owner_fn)
+                            .is_some_and(|(returned, owner)| {
+                                owner_tuple_component_read_masked_anywhere(
+                                    test,
+                                    &assertion.text,
+                                    &owner.name,
+                                    returned.component_index,
+                                    &|helper| {
+                                        context.index.files().get(&test.file).is_some_and(
+                                            |facts| {
+                                                let source = facts.data().source.as_ref();
+                                                crate::analysis::classify::helper_ignores_its_argument(
+                                                    source, helper,
+                                                ) || crate::analysis::classify::helper_tuple_projection_masks_kept_component(
+                                                    source,
+                                                    helper,
+                                                    returned.component_index,
+                                                )
+                                            },
+                                        )
+                                    },
+                                ) || (returned.may_be_bypassed
+                                    && !reached_tail_pin(test, assertion))
+                            })
                 },
                 // The same owner-pin decision and binding defeats reveal
                 // applied, so pairing cannot credit a pin reveal refused.
