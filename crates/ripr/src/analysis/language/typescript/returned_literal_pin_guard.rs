@@ -478,7 +478,7 @@ fn loads_an_undiscovered_path(text: &str) -> bool {
             return true;
         };
         let before = before.trim_end();
-        ["from", "import", "import(", "require(", "Actual("]
+        ["from", "import", "import(", "require(", "Actual(", "*/"]
             .iter()
             .any(|opener| before.ends_with(opener))
             && after.split_once(quote).is_some_and(|(path, _)| {
@@ -533,7 +533,7 @@ const UNREAD_CHECK_WORDS: [&str; 9] = [
 /// Substrings of code that can count, replace or intercept what the replaced
 /// expression did (a mock, spy or stub, a patched prototype, a proxy, a
 /// coercion hook), or load the owner's module again.
-const REPLACING_WORDS: [&str; 13] = [
+const REPLACING_WORDS: [&str; 14] = [
     "mock",
     "spy",
     "stub",
@@ -541,6 +541,7 @@ const REPLACING_WORDS: [&str; 13] = [
     "jest.fn",
     "prototype",
     "defineproperty",
+    "__define",
     "proxy",
     "valueof",
     "toprimitive",
@@ -575,7 +576,8 @@ fn owner_named_only_in_checks(
         return false;
     }
     let lowered = masked.to_ascii_lowercase();
-    if REPLACING_WORDS.iter().any(|word| lowered.contains(word)) || defines_a_read(&masked) {
+    if REPLACING_WORDS.iter().any(|word| lowered.contains(word)) || defines_a_read(&source, &masked)
+    {
         return false;
     }
     let mut names = file.names.clone();
@@ -653,19 +655,21 @@ fn owner_named_only_in_checks(
 /// `true` when `code` may define what the replaced expression ran: a getter,
 /// or its own version of one of the listed methods (`{ has() { .. } }`). Such
 /// a definition can record that it was read.
-fn defines_a_read(code: &str) -> bool {
+fn defines_a_read(source: &str, code: &str) -> bool {
     text_after_mentions(code, "get").any(|rest| rest.starts_with(char::is_whitespace))
         || READING_METHODS.iter().chain(&["toString"]).any(|method| {
-            super::classifier::word_occurrences(code, method)
-                > code
-                    .match_indices(&format!(".{method}"))
-                    .filter(|(at, called)| {
-                        !code
-                            .get(at + called.len()..)
-                            .and_then(|rest| rest.chars().next())
-                            .is_some_and(is_word)
-                    })
-                    .count()
+            // Every mention must be a member read: `value.has(..)`, and
+            // neither `{ has() {} }`, `{ 'has'() {} }` nor `value.has = ..`.
+            let member_reads = code
+                .match_indices(&format!(".{method}"))
+                .filter_map(|(at, called)| code.get(at + called.len()..))
+                .filter(|rest| {
+                    let next = rest.trim_start();
+                    !rest.starts_with(is_word) && (!next.starts_with('=') || next.starts_with("=="))
+                })
+                .count();
+            quotes_the_name(source, method)
+                || super::classifier::word_occurrences(code, method) > member_reads
         })
 }
 

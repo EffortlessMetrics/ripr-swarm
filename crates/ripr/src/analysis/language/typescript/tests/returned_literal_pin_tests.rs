@@ -708,6 +708,18 @@ fn a_related_file_that_can_see_past_the_checks_keeps_the_verdict() -> Result<(),
             ),
         ),
         (
+            "pin-own-quoted-method",
+            beside(
+                "let reads = 0;\n    const seen = { 'includes'() { reads += 1; return true; } };\n    if (reads !== 1) throw new Error('unread');",
+            ),
+        ),
+        (
+            "pin-own-assigned-method",
+            beside(
+                "let reads = 0;\n    const seen = {};\n    seen.includes = () => { reads += 1; return true; };\n    if (reads !== 1) throw new Error('unread');",
+            ),
+        ),
+        (
             "pin-actual-module",
             vitest(&format!(
                 "{pinned}    const m = await vi.importActual('../src/script');\n    if (m['isScript']('https:') !== false) throw new Error('unread');\n"
