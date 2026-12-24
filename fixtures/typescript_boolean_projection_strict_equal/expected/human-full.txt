@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `expect(read({ a: 1 }, "a")).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `assert.strictEqual(read({ a: 1 }, "a"), expected)`
   raw evidence: src/read.ts:3 (typescript_preview_probe) source=probe:src_read.ts:typescript_preview:46c1b090 owner=read
 
 Static exposure
@@ -56,7 +56,7 @@ Evidence
   - related test tests/read.test.ts:5 read returns a positive value uses weak relational check oracle: assert.strictEqual(...); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
-  - Related test reaches `read` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)
+  - Related test reaches `read` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value equality assertion from the test's own assertion library, or an error assertion with an exact payload (string, object, or class reference)
   - missing discriminator return value == info.value + 1: changed TypeScript returned-value at line 3 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
@@ -72,7 +72,7 @@ TypeScript preview card (advisory)
   verify: node --test tests/read.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `expect(read({ a: 1 }, "a")).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `assert.strictEqual(read({ a: 1 }, "a"), expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,10 +82,10 @@ TypeScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:46c1b090
   source: read at src/read.ts:3
   related test: tests/read.test.ts::read returns a positive value
-  oracle: expect(read({ a: 1 }, "a")).toBe(expected)
+  oracle: assert.strictEqual(read({ a: 1 }, "a"), expected)
   edit surface: tests/read.test.ts
   verify: node --test tests/read.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:46c1b090 --verify-command 'node --test tests/read.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-46c1b090.json
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:46c1b090 --verify-command 'node --test tests/read.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A46c1b090.json'
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.

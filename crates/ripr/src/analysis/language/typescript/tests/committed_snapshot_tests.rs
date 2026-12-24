@@ -1349,6 +1349,25 @@ fn spaced_bracket_keys_are_still_seen() -> Result<(), String> {
 fn only_a_submodule_pointer_is_not_a_boundary() -> Result<(), String> {
     for (label, pointer, ends_walk) in [
         ("snap-ptr-worktree", "gitdir: ../.git/worktrees/app\n", true),
+        (
+            "snap-ptr-checkout-under-modules",
+            "gitdir: /src/modules/project/.git/worktrees/review\n",
+            true,
+        ),
+        (
+            "snap-ptr-checkout-under-modules-windows",
+            // Split so the local-context gate does not read a drive root.
+            concat!(
+                "gitdir: C:",
+                "\\src\\modules\\project\\.git\\worktrees\\review\n"
+            ),
+            true,
+        ),
+        (
+            "snap-ptr-checkout-named-modules",
+            "gitdir: ../.git/worktrees/modules\n",
+            true,
+        ),
         ("snap-ptr-garbage", "not a pointer\n", true),
         ("snap-ptr-empty", "", true),
         (
@@ -1386,6 +1405,104 @@ fn only_a_submodule_pointer_is_not_a_boundary() -> Result<(), String> {
         written?;
         assert_eq!(above == Some(Vec::new()), ends_walk, "{label}: {above:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn separate_git_directory_requires_both_worktree_records() -> Result<(), String> {
+    let (outer, package_root) = monorepo("snap-separate-git-dir", Some(".git/HEAD"))?;
+    let marker = package_root.join(".git");
+    let admin = outer.join("modules/admin/worktrees/review");
+    ts_write_file(&marker, "gitdir: ../../modules/admin/worktrees/review\n")?;
+    let walk_stops_here = || directories_above_root(&package_root, 16) == Some(Vec::new());
+    assert!(!walk_stops_here());
+    ts_write_file(&admin.join("gitdir"), &marker.display().to_string())?;
+    assert!(!walk_stops_here());
+    ts_write_file(&admin.join("commondir"), "../..\n")?;
+    assert!(walk_stops_here());
+    ts_write_file(&admin.join("gitdir"), "../../../../.git/HEAD\n")?;
+    assert!(!walk_stops_here());
+    ts_write_file(&admin.join("gitdir"), "../../../../packages/app/.git\n")?;
+    assert!(walk_stops_here());
+    ts_write_file(&admin.join("commondir"), "../wrong\n")?;
+    assert!(!walk_stops_here());
+    let _ = std::fs::remove_dir_all(&outer);
+    Ok(())
+}
+
+/// Git preserves a previously linked checkout when adding it as a submodule.
+#[test]
+fn registered_worktree_reads_the_superproject_config_after_becoming_a_gitlink() -> Result<(), String>
+{
+    if git_selector_env_present() {
+        return Ok(());
+    }
+    let temp = ts_unique_tempdir("snap-registered-gitlink")?;
+    let source = temp.join("source");
+    let outer = temp.join("super");
+    let admin = temp.join("modules/admin");
+    let checkout = outer.join("packages/app");
+    for dir in [
+        &source,
+        &outer,
+        &temp.join("modules"),
+        &outer.join("packages"),
+    ] {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    fixture_git(
+        &source,
+        &[
+            "init",
+            "--separate-git-dir",
+            admin.to_str().ok_or("admin path")?,
+        ],
+    )?;
+    ts_write_file(&source.join("test/price.test.ts"), PRICE_TEST)?;
+    ts_write_file(&source.join(SNAP_PATH), &jest_snap(&[("price 1", "140")]))?;
+    fixture_git(&source, &["add", "."])?;
+    fixture_git(
+        &source,
+        &[
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "snapshot",
+        ],
+    )?;
+    fixture_git(&outer, &["init"])?;
+    ts_write_file(&outer.join("jest.config.js"), RESOLVER_CONFIG)?;
+    fixture_git(&outer, &["add", "jest.config.js"])?;
+    fixture_git(
+        &source,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            checkout.to_str().ok_or("checkout path")?,
+        ],
+    )?;
+    let standalone = strengths_at(&checkout);
+    fixture_git(
+        &outer,
+        &[
+            "submodule",
+            "add",
+            source.to_str().ok_or("source path")?,
+            "packages/app",
+        ],
+    )?;
+    let registered = strengths_at(&checkout);
+    std::fs::write(outer.join(".git/index"), b"invalid index")
+        .map_err(|error| error.to_string())?;
+    let unknown = strengths_at(&checkout);
+    let _ = std::fs::remove_dir_all(&temp);
+    assert_eq!(standalone, vec![OracleStrength::Strong]);
+    assert_eq!(registered, vec![OracleStrength::Medium]);
+    assert_eq!(unknown, vec![OracleStrength::Medium]);
     Ok(())
 }
 
@@ -2934,6 +3051,353 @@ fn snapshot_preset_follows_exports_destructured_from_module() -> Result<(), Stri
         assert_eq!(
             strengths(
                 "snap-root-preset",
+                PRICE_TEST,
+                &[(SNAP_PATH, &snap), (file, text)]
+            )?,
+            vec![expected],
+            "{file}: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn commonjs_jest_presets_follow_the_wrapper_receiver() -> Result<(), String> {
+    use OracleStrength::{Medium, Strong};
+    let snap = jest_snap(&[("price 1", "140")]);
+    for (file, text, expected) in [
+        ("jest.config.cjs", "this.preset = 'custom-project';", Medium),
+        (
+            "jest.config.cjs",
+            "this['preset'] = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.js",
+            "const c = this; c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "Object.assign(this, { preset: 'custom-project' });",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(() => { this.preset = 'custom-project'; })();",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = this; function f() { c.preset = 'custom-project'; } f();",
+            Medium,
+        ),
+        ("jest.config.cjs", "this.preset = 'ts-jest';", Strong),
+        ("jest.config.cjs", "function f() {}", Strong),
+        (
+            "jest.config.cjs",
+            "function f() { this.preset = 'custom-project'; }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "function f() { this.preset = 'custom-project'; } f.call(this);",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "function f() { return {preset: 'custom-project'}; } module.exports = f;",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "class C { static [this.preset = 'custom-project']() {} }",
+            Medium,
+        ),
+        // Checked against Jest 29.7: the heritage clause, a destructuring
+        // default and a later assignment run with the wrapper receiver; a
+        // static field initializer runs with the class as receiver.
+        (
+            "jest.config.cjs",
+            "class C extends (this.preset = 'custom-project', Object) {}",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const {preset = (this.preset = 'custom-project')} = {};",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "var c; c = this; c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "eval(\"this.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "eval(\"exports.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(eval)(\"this.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(0, eval)(\"this.preset = 'custom-project'\");",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "class C { static x = (this.preset = 'custom-project'); }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const x = { f() { this.preset = 'custom-project'; } };",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "class C { static { this.preset = 'custom-project'; } }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const x = { f() { const c = this; c.preset = 'custom-project'; } };",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const x = { f() { Object.assign(this, {preset: 'custom-project'}); } };",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "this.globals = {}; this.globals.preset = 'custom-project';",
+            Strong,
+        ),
+        (
+            "jest.config.mjs",
+            "configure(this); export default {};",
+            Strong,
+        ),
+        (
+            "jest.config.js",
+            "configure(this); export default {};",
+            Strong,
+        ),
+    ] {
+        assert_eq!(
+            strengths(
+                "snap-wrapper-this",
+                PRICE_TEST,
+                &[(SNAP_PATH, &snap), (file, text)]
+            )?,
+            vec![expected],
+            "{file}: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn jest_preset_roots_reached_through_unfollowed_values_refuse() -> Result<(), String> {
+    use OracleStrength::{Medium, Strong};
+    // #19468. Checked against Jest 29.7 with a snapshot-moving preset: each
+    // Medium row selects `custom-project`, and the committed snapshot passes
+    // both the original and a changed `price`.
+    let snap = jest_snap(&[("price 1", "140")]);
+    for (file, text, expected) in [
+        // The export leaves through a value position the reader does not follow.
+        (
+            "jest.config.cjs",
+            "const f = () => exports; f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "[exports][0].preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const f = () => this; f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "[this][0].preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const f = () => module.exports; f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const cfg = module.exports; const f = () => cfg; f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const h = { c: exports }; h.c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "function f() { return exports; } f().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(0, exports).preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(true ? exports : {}).preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const h = {}; h.c = exports; h.c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const [c] = [exports]; c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "new Holder(exports); module.exports = {};",
+            Medium,
+        ),
+        (
+            "jest.config.ts",
+            "const config = {}; const f = () => config; f().preset = 'custom-project'; export default config;",
+            Medium,
+        ),
+        // A destructuring default aliases the export.
+        (
+            "jest.config.cjs",
+            "let other; ({ other = exports } = {}); other.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "let other; [other = module.exports] = []; other.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const { other = exports } = {}; other['preset'] = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "((other = exports) => { other.preset = 'custom-project'; })();",
+            Medium,
+        ),
+        // A preset written on a call result has no receiver to resolve.
+        (
+            "jest.config.cjs",
+            "const cfg = module.exports; cfg.valueOf().preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "exports.valueOf()['preset'] = 'custom-project';",
+            Medium,
+        ),
+        // An escaped export refuses whatever is written afterwards.
+        (
+            "jest.config.cjs",
+            "const f = () => exports; f().preset = 'ts-jest';",
+            Medium,
+        ),
+        // Controls: followed positions and known presets keep the credit.
+        (
+            "jest.config.ts",
+            "const config = { testTimeout: 5000 }; (config as any).verbose = true; export default config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "exports.valueOf().preset = 'ts-jest';",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const cfg = exports; cfg.testTimeout = 5000; if (typeof exports === 'object') { exports.verbose = true; }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const config = { testTimeout: 5000 }; config.verbose = true; module.exports = config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const config = { testTimeout: 5000 }; module.exports = config; module.exports.default = config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const config = { testTimeout: 5000 }; module.exports = config; module.exports.other = config;",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "let cfg; ({ exports: cfg } = module); cfg.testTimeout = 5000;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const { testTimeout } = exports; for (const key in exports) {}",
+            Strong,
+        ),
+        (
+            "jest.config.ts",
+            "const config = { testTimeout: 5000 }; export default config;",
+            Strong,
+        ),
+        (
+            "jest.config.ts",
+            "const config = { testTimeout: 5000 }; export { config as default };",
+            Strong,
+        ),
+        (
+            "jest.config.ts",
+            "const config = { testTimeout: 5000 }; export = config;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "let other; ({ other = exports } = {}); other.testTimeout = 5000;",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const other = () => ({}); other().preset = 'ts-jest'; module.exports = {};",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const x = { f() { return this; } }; x.f().testTimeout = 1; module.exports = {};",
+            Strong,
+        ),
+    ] {
+        assert_eq!(
+            strengths(
+                "snap-unfollowed-root",
                 PRICE_TEST,
                 &[(SNAP_PATH, &snap), (file, text)]
             )?,

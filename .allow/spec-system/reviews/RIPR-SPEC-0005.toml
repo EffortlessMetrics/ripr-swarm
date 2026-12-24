@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0005"
+spec_path = "docs/specs/RIPR-SPEC-0005-repo-seam-inventory.md"
+content_digest = "sha256:559c3d0ac8d694e193ae1ec61d6ee3563f8344380fdf1eef23b5cd8c47fa0a4f"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The inventory tests preserve seam identity across traversal order and CRLF changes. The grip control separates unknown activation from weak grip. The broader cross-language inventory and proposed metric coverage still need a review against the full acceptance examples."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:678488b90cb14fc5e097a2d6fc30849f511847a05ede8726764f128b8369b217"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

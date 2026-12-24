@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::infection"))]
 use super::{RangeConsumer, range_bound_change, range_endpoints_moved, several_range_change};
 
 #[test]
@@ -449,7 +450,11 @@ fn an_rstest_fixture_input_reads_unknown_through_the_owner_reading() {
                 slice_counter_boundary: None,
                 unary_tail: None,
                 literal_condition: None,
+                fold_helpers: None,
+                owner_file_source: None,
                 receiver_discriminants: None,
+                receiver_constructors: None,
+                index: &crate::analysis::RustIndex::default(),
             },
             false,
             InputAssertionRebinding::default(),
@@ -759,7 +764,11 @@ fn local_predicate_evidence(
             slice_counter_boundary: None,
             unary_tail: None,
             literal_condition: None,
+            fold_helpers: None,
+            owner_file_source: None,
             receiver_discriminants: None,
+            receiver_constructors: None,
+            index: &crate::analysis::RustIndex::default(),
         },
         true,
         InputAssertionRebinding::default(),
@@ -809,7 +818,11 @@ fn added_string_arm_evidence_with(
             slice_counter_boundary: None,
             unary_tail: None,
             literal_condition: None,
+            fold_helpers: None,
+            owner_file_source: None,
             receiver_discriminants: None,
+            receiver_constructors: None,
+            index: &crate::analysis::RustIndex::default(),
         },
         other_callers,
         InputAssertionRebinding {

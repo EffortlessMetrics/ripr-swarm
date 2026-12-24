@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "provider_contract"))]
 use serde_json::json;
 
 use crate::domain::ExposureClass;
@@ -945,6 +946,10 @@ fn guarded_result_report_oracle_validates_only_at_its_canonical_spelling() {
             oracle_kind: OracleKind::GuardedResultMatch.as_str().into(),
             oracle_strength: "strong".into(),
             relation_reason: "direct_owner_call".into(),
+            relation_confidence: String::new(),
+            assertion_shape: String::new(),
+            exact_assertion_text: None,
+            test_target_identity: None,
             has_test_target: false,
         }],
         &[],
