@@ -161,7 +161,10 @@ pub(super) enum BoundaryActivation {
     /// the boundary (#15287). Unlike `Unresolved`, the activating input is
     /// test-side text the analysis failed to read, not owner-internal state,
     /// so the finding fails closed; no repair target is named because the
-    /// unread input may already sit on the boundary.
+    /// unread input may already sit on the boundary. A call value that a
+    /// leading constant shift moves off the changed comparison fails closed
+    /// the same way (#20310): the call value is not the compared value, so
+    /// no repair target is named either.
     UnreadInput,
     /// A starred pytest table cannot settle the selected return.
     UnplacedSplat,
