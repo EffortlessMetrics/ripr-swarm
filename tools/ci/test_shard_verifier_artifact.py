@@ -467,6 +467,11 @@ class PackedNextest(unittest.TestCase):
                                    "non-test-binaries":{"pkg":[{"kind":"bin-exe", "path":f"debug/{bin}"}
                                                                for bin in ("ripr", "xtask")]}}}
         (root / "graph").write_text(json.dumps(graph))
+        # Same direct CLI features, different dependency resolution and CLI bytes.
+        dep = dict(units[1], package_id="dep", executable=None, profile=dict(test=False), features=[])
+        package = [units[0], dep, units[-1], dict(reason="build-finished", success=True)]
+        (root / "package").write_text("".join(json.dumps(u) + "\n" for u in package))
+        units.append(dict(dep, features=["sibling"]))
         (root / "units").write_text("".join(json.dumps(u) + "\n" for u in units))
         (root / "inventory").write_text(json.dumps(bins))
         self.calls = root / "calls"
@@ -477,7 +482,8 @@ class PackedNextest(unittest.TestCase):
 case "$*" in
   --version) echo cargo-fixture ;;
   metadata) cat "$HOME/graph" ;;
-  *) echo "$*" >> "$HOME/calls"; cat "$HOME/units" ;;
+  build*) echo "$*" >> "$HOME/calls"; printf package > target/debug/ripr; cat "$HOME/package" ;;
+  *) echo "$*" >> "$HOME/calls"; printf workspace > target/debug/ripr; cat "$HOME/units" ;;
 esac
 ''')
         (self.tools / "cargo-nextest").write_text('''#!/bin/sh
@@ -488,7 +494,7 @@ case "$*" in
     "$CARGO" metadata >/dev/null
     "$CARGO" --color=auto test --no-run --message-format json-render-diagnostics --workspace --locked >/dev/null
     cat "$HOME/inventory" ;;
-  *) echo "$*" >> "$HOME/calls"; test -x "$RIPR_TEST_BINARY" ;;
+  *) echo "$*" >> "$HOME/calls"; test -x "$RIPR_TEST_BINARY"; test "$(cat "$RIPR_TEST_BINARY")" = package ;;
 esac
 ''')
         for tool in self.tools.iterdir():
@@ -507,7 +513,12 @@ esac
         self.invoke("produce", ok=False)
         self.assertFalse((self.prepared / "producer.json").exists())
 
-    def test_one_build_then_only_pinned_reads(self):
+    def test_package_build_failure_cannot_fall_back_to_workspace_cli(self):
+        (self.calls.parent / "package").write_text('{"reason":"build-finished","success":false}\n')
+        self.invoke("produce", ok=False)
+        self.assertFalse((self.prepared / "producer.json").exists())
+
+    def test_one_build_per_domain_then_only_pinned_reads(self):
         self.invoke("produce")
         self.env["PACKED_PRODUCER"] = Path(self.env["GITHUB_OUTPUT"]).read_text().strip().removeprefix("producer=")
         self.invoke("verify-product")
@@ -528,9 +539,12 @@ esac
             for operation in (["list", "all", "run"] if partition == "1" else ["list", "run"]):
                 self.invoke("read", partition, operation)
         calls = self.calls.read_text().splitlines()
-        self.assertEqual(len(calls), 6)
-        self.assertIn("test --no-run", calls[0])
-        self.assertTrue(all("--cargo-metadata " in c and "--binaries-metadata " in c for c in calls[1:]))
+        self.assertEqual(len(calls), 7)
+        self.assertEqual(calls[0], "build --locked -p ripr --bin ripr --message-format=json-render-diagnostics")
+        self.assertIn("test --no-run", calls[1])
+        self.assertTrue(all("--cargo-metadata " in c and "--binaries-metadata " in c for c in calls[2:]))
+        self.assertEqual(json.loads((self.prepared / "producer.json").read_bytes())["package_cli"]["units"][0]["features"], [])
+        self.assertEqual((self.cwd / "target/debug/ripr").read_bytes(), b"workspace")
         for key, value in [("GITHUB_RUN_ATTEMPT", "3"), ("PACKED_PRODUCER", "f"*64),
                            ("RIPR_PLAN_DIGEST", "b"*64), ("CARGO_PROFILE_DEV_DEBUG", "2"),
                            ("RIPR_LIB_TEST_AREAS", "none"), ("RUSTFLAGS", "--cfg ripr_lib_tests")]:
@@ -552,6 +566,12 @@ esac
 
 
 class PackedPartitionReceipts(unittest.TestCase):
+    def test_parallel_reader_limit_is_bound_before_environment_handoff(self):
+        launch = (ROOT / "tools/ci/run-packed-partitions.sh").read_text()
+        self.assertEqual([line.strip() for line in launch.splitlines() if "NEXTEST_TEST_THREADS" in line],
+                         ["export NEXTEST_TEST_THREADS=3"])
+        self.assertLess(launch.index("export NEXTEST_TEST_THREADS"), launch.index("env -0 >"))
+
     def test_script_stages_each_native_status_and_continues_after_failure(self):
         for case, first_status, expected in [
             ("success", 0, 0), ("signal", 143, 1), ("missing-junit", 0, 1),

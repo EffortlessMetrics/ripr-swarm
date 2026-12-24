@@ -888,14 +888,16 @@ and single-platform CI was the root cause enabling both.
   runs two concurrent `--profile ci --partition hash:N/2` readers on one
   worker. Each uses a private copy-on-write checkout at the original absolute
   path, including `target` and Git state. Separate temporary directories and
-  two Nextest test threads per reader bound contention. A mount failure fails
+  three Nextest test threads per reader bound contention. A mount failure fails
   the job. A failed merge-group reader stops its sibling, while PR and manual
   runs retain both readers for diagnostics. The Perl library tests and the
   Rust-only Clippy check remain separate obligations.
 
   Preparation serializes the memory-heavy crates (#12719). Cargo first
-  prepares the workspace excluding xtask. Nextest then captures the locked
-  workspace graph and binaries including xtask. The job sets
+  prepares the workspace excluding xtask. A separate locked package build
+  freezes the CLI used by the SARIF, mixed-language, scoreboard and pilot
+  tests. Nextest then captures the workspace graph and binaries including
+  xtask. The job sets
   `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. A cached
   dependency never substitutes for executing tests. Only an already selected
   manual main qualification can save `ripr-swarm-rust-shards`. The 45-minute

@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 ROOT = Path("target/nextest/ci/prepared")
 GRAPH = ROOT / "cargo.json"
@@ -93,6 +94,7 @@ def products(bins):
 def dynamic_libraries(bins):
     build = bins["rust-build-meta"]
     executables = {Path(row["binary-path"]) for row in bins["rust-binaries"].values()}
+    executables.add(ROOT / "ripr")
     for group in build["non-test-binaries"].values():
         executables.update(Path(build["target-directory"]) / row["path"] for row in group if row["kind"] == "bin-exe")
     paths = set()
@@ -181,6 +183,42 @@ def prepared_cli(units, manifest):
     return paths[0]
 
 
+# Workspace feature unification changes dependency features even if the CLI
+# target, profile, path and direct features all agree. Run the package selector
+# itself once and freeze its bytes before Nextest restores the workspace CLI.
+PACKAGE_ARGS = ["build", "--locked", "-p", "ripr", "--bin", "ripr", "--message-format=json-render-diagnostics"]
+
+
+def package_cli(cargo):
+    start = time.monotonic()
+    build = subprocess.run([cargo, *PACKAGE_ARGS], stdout=subprocess.PIPE)
+    if build.returncode:
+        raise SystemExit(build.returncode)
+    messages = [json.loads(line) for line in build.stdout.splitlines()]
+    require(messages and messages[-1] == {"reason": "build-finished", "success": True}
+            and sum(r["reason"] == "build-finished" for r in messages) == 1, "incomplete package build")
+    units = [r for r in messages if r["reason"] == "compiler-artifact"]
+    binary = Path.cwd() / "target/debug/ripr"
+    require([u["executable"] for u in units if u["executable"]] == [str(binary)]
+            and not binary.is_symlink() and binary.is_file(), "missing package-only ripr")
+    frozen = ROOT / "ripr"
+    shutil.copyfile(binary, frozen)
+    frozen.chmod(0o500)
+    elapsed = round((time.monotonic() - start) * 1000)
+    print(f"package-only ripr: elapsed_ms={elapsed} units={len(units)} rebuilt={sum(not u['fresh'] for u in units)}",
+          file=sys.stderr)
+    return dict(cargo_argv=PACKAGE_ARGS, cargo_exit=0, units=units, elapsed_ms=elapsed, sha256=digest(frozen))
+
+
+def check_package_cli(package, manifest):
+    frozen = ROOT / "ripr"
+    require(package["cargo_argv"] == PACKAGE_ARGS and package["cargo_exit"] == 0
+            and all(not u["profile"]["test"] and type(u["fresh"]) is bool for u in package["units"])
+            and prepared_cli(package["units"], manifest) == str(Path.cwd() / "target/debug/ripr")
+            and not frozen.is_symlink() and frozen.is_file() and stat.S_IMODE(frozen.stat().st_mode) == 0o500
+            and digest(frozen) == package["sha256"], "foreign or changed package-only CLI")
+
+
 def full_library(cfgs):
     require(isinstance(cfgs, list) and all(isinstance(cfg, str) and not cfg.startswith("ripr_lib_test")
                                            for cfg in cfgs), "narrowed ripr library build")
@@ -193,6 +231,7 @@ def produce():
     ROOT.mkdir(parents=True, exist_ok=False)
     cargo = shutil.which("cargo")
     require(cargo, "missing Cargo")
+    package_product = package_cli(cargo)
     # Capture exactly the graph Nextest received, including its feature and
     # platform choices. Preserve Cargo's exit status and native JSON stream.
     with tempfile.TemporaryDirectory() as directory:
@@ -258,10 +297,8 @@ esac
     manifest = snapshot(libraries)
     manifest["ripr_library_cfgs"] = library_builds[0]
     manifest["cli"] = prepared_cli(units, manifest)
-    # A package-specific fixture can replace target/debug/ripr in its private
-    # overlay. Keep an independent copy of Cargo's selected product for readers.
-    shutil.copyfile(manifest["cli"], ROOT / "ripr")
-    (ROOT / "ripr").chmod(0o500)
+    check_package_cli(package_product, manifest)
+    manifest["package_cli"] = package_product
     manifest["workspace_preparation"] = workspace_preparation(argv, units, json.loads(BINS.read_bytes()),
                                                              cargo_exit, nextest.returncode)
     manifest["native_libraries"] = libraries
@@ -278,6 +315,7 @@ def validate_product():
     original = manifest.copy()
     full_library(original.pop("ripr_library_cfgs"))
     cli = original.pop("cli")
+    package = original.pop("package_cli")
     compiler_digest = original.pop("compiler_artifacts_sha256")
     require(compiler_digest == digest(ROOT/"compiler-artifacts.json"), "compiler evidence changed")
     # The producer sealed the unit roster and inventory together. snapshot below
@@ -292,16 +330,14 @@ def validate_product():
     require(snapshot(libraries) == original, "prepared product, metadata, tool or source changed")
     require(prepared_cli(json.loads((ROOT / "compiler-artifacts.json").read_bytes()), original) == cli,
             "foreign prepared CLI")
-    frozen = ROOT / "ripr"
-    require(not frozen.is_symlink() and digest(frozen) == original["files"][cli]["sha256"],
-            "prepared CLI changed")
+    check_package_cli(package, original)
     return manifest
 
 
 def read(partition, operation):
     product = validate_product()
     os.environ["RIPR_TEST_BINARY"] = str((ROOT / "ripr").resolve(strict=True))
-    os.environ["RIPR_PACKED_CLI_SHA256"] = product["files"][product["cli"]]["sha256"]
+    os.environ["RIPR_PACKED_CLI_SHA256"] = product["package_cli"]["sha256"]
     config = Path(f"target/nextest/ci/packed-partition-{partition}.toml")
     tmp = Path(os.environ["RIPR_PACKED_PARTITION_TMP"])
     require(tmp.is_dir() and tmp.resolve(strict=True) == tmp

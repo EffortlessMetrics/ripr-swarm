@@ -52,7 +52,7 @@ if [[ "${1:-}" == parallel || "${1:-}" == probe ]]; then
     groups=--clear-groups
   fi
   unset GH_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
-  export NEXTEST_TEST_THREADS=2
+  export NEXTEST_TEST_THREADS=3
   export RIPR_READER_SCRATCH="$scratch"
   (umask 077; env -0 > "$scratch/environment")
   for partition in 1 2; do

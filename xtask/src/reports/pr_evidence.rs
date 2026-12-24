@@ -3260,7 +3260,8 @@ mod tests {
         // Use the binary the fixture owner built, which is the private
         // default-feature build when RIPR_FIXTURE_BINARY_ISOLATE is set; the
         // producer anchors its default path to the workspace root.
-        let binary = crate::reports::fixtures::ripr_fixture_binary()?;
+        let binary = crate::test_binary::packed_ripr_binary()?
+            .map_or_else(crate::reports::fixtures::ripr_fixture_binary, Ok)?;
         let repo = temp_repo("ripr-pr-repository-language-policy")?;
         let result = (|| {
             run_git(&repo, &["init", "-q"])?;
