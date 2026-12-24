@@ -1035,9 +1035,10 @@ imports the entry (`use ledger::heavy; heavy(5)`). When the chain crosses into
 another package (`ledger::heavy` calling `tally::weight`), the only result read
 across that step is a comparison's boundary input through an exact cross-crate
 hop (RIPR-SPEC-0407), and only a changed comparison relates that way. Any other
-change, a condition that compares nothing (`if open`) included, keeps `rust_integration_public_api_path_unresolved` rather than
-reporting the test's exact assertion as missing. This holds for an entry in the
-root package and in a member (#20001, #20139).
+change, a condition that compares nothing (`if open`) included, keeps
+`rust_integration_public_api_path_unresolved` rather than reporting the test's
+exact assertion as missing. This holds for an entry in the root package and in
+a member (#20001, #20139).
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop
