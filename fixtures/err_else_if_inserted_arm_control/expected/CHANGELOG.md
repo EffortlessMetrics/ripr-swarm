@@ -10,7 +10,6 @@ Command:
 
 Updated:
 - `expected/check.json`
-- `expected/human.txt`
 - `expected/human-full.txt`
 
 ## Pending — err_else_if_inserted_arm_control (2)
@@ -23,5 +22,4 @@ Command:
 
 Updated:
 - `expected/check.json`
-- `expected/human.txt`
 - `expected/human-full.txt`
