@@ -1,5 +1,5 @@
 name: Focused Tests
-run-name: ${{ format('Focused tests {0} [{1}] {2} ({3})', github.ref_name, inputs.packages, inputs.filter, inputs.legs) }}
+run-name: ${{ format('Focused tests {0} [{1}] {2} ({3}, {4})', github.ref_name, inputs.packages, inputs.filter, inputs.legs, inputs.runner) }}
 
 # Pre-enqueue focused test run on a GitHub-hosted runner (#17438).
 #
@@ -24,6 +24,16 @@ run-name: ${{ format('Focused tests {0} [{1}] {2} ({3})', github.ref_name, input
 # that `cargo metadata` shows has no library target (`xtask`), since Cargo
 # refuses `--lib` for it (#19774); with `legs=lib` and no library package
 # left, the leg fails. A name the metadata cannot settle is passed to Cargo.
+#
+# `runner` selects the host (#5427). The default is the Linux runner the queue
+# uses. `windows-latest` and `macos-latest` run the same selection natively, so
+# a change to path handling, line endings, process control or a `cfg`-gated
+# branch can be compiled and tested on that host in one small run instead of
+# waiting for the nightly advisory lanes to find it. Those two hosts install
+# the pinned toolchain into the runner's own rustup home and skip the
+# Linux-only disk and swap steps; they find no shard cache, so their build is
+# cold. Keep the selection narrow there: name one package, one leg and a
+# filter.
 #
 # It is manual development evidence only. It is not qualification, it is not a
 # required check, it never saves a cache, and nothing reads its result as merge
@@ -50,18 +60,31 @@ on:
           - both
           - lib
           - other
+      runner:
+        description: Hosted runner image. Keep `ubuntu-latest` unless the change needs a native Windows or macOS run.
+        required: true
+        default: ubuntu-latest
+        type: choice
+        options:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.filter }}-${{ inputs.legs }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.packages }}-${{ inputs.filter }}-${{ inputs.legs }}-${{ inputs.runner }}
   cancel-in-progress: true
 
 jobs:
   focused-tests:
     name: Focused tests (${{ matrix.leg }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
+    # Windows runners default to PowerShell; every step here is bash.
+    defaults:
+      run:
+        shell: bash
     strategy:
       # One side failing must not hide the other side's result.
       fail-fast: false
@@ -81,7 +104,10 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       # The cache action also hashes the rustup home path; use the shards' path.
+      # Linux only: the verify action below requires this job-local home, and
+      # the other hosts read no shard cache that the path would have to match.
       - name: Isolate hosted Rust toolchain
+        if: runner.os == 'Linux'
         run: |
           rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
           mkdir -- "$rustup_home"
@@ -105,9 +131,20 @@ jobs:
 
       # Exact-version check, and pins RUSTUP_TOOLCHAIN for every later step.
       - name: Verify hosted Rust toolchain
+        if: runner.os == 'Linux'
         uses: ./.github/actions/verify-hosted-rustup
         with:
           toolchain: ${{ steps.rust_toolchain.outputs.name }}
+
+      # Windows and macOS: select the toolchain installed above for every later
+      # step, as the verify action does on Linux. Without it rustup reads
+      # `rust-toolchain.toml`, whose extra components are not installed here,
+      # and `RUSTUP_AUTO_INSTALL=0` below refuses to fetch them.
+      - name: Pin the installed toolchain
+        if: runner.os != 'Linux'
+        env:
+          TOOLCHAIN: ${{ steps.rust_toolchain.outputs.name }}
+        run: printf 'RUSTUP_TOOLCHAIN=%s\n' "${TOOLCHAIN:?}" >> "$GITHUB_ENV"
 
       - name: Install CI tools
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
@@ -137,6 +174,7 @@ jobs:
       # log). Remove the same unused preinstalled SDKs as the test shards
       # (#19809). It only adds disk; a failed removal only warns.
       - name: Free runner disk for the test build
+        if: runner.os == 'Linux'
         run: |
           df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#20129)"
@@ -145,6 +183,7 @@ jobs:
       # The same bounded swap recipe as rust-test-shards.yml (#12719): the `ripr`
       # lib test build peaks near the runner's 16 GB.
       - name: Add swap headroom for the test build
+        if: runner.os == 'Linux'
         run: |
           swapfile=/mnt/ci-swapfile-8g
           if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
