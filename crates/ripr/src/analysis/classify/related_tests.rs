@@ -8311,6 +8311,9 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
         // #17874: an annotation's bare type name is the owner's only when
         // the test file neither aliases nor renames that spelling. With no
         // index there is no file to read, and the annotation stands.
+        if ty == BODY_PARENT_GLOB_REQUEST {
+            return index.is_some_and(|index| body_parent_glob_adds_nothing(index, test, name));
+        }
         if ty == root_rebinding::ANNOTATION_REQUEST {
             return index.is_none_or(|index| {
                 !root_rebinding::file_respells_type(index, &test.file, name, test)
@@ -9063,6 +9066,9 @@ fn deref_wrapper_call_resolves(
         return false;
     };
     let constructor = |ty: &str, name: &str| {
+        if ty == BODY_PARENT_GLOB_REQUEST {
+            return body_parent_glob_adds_nothing(index, test, name);
+        }
         if ty == root_rebinding::ANNOTATION_REQUEST {
             return !root_rebinding::file_respells_type(index, &test.file, name, test);
         }
@@ -9352,7 +9358,8 @@ fn scoped_receiver_names_type(
             factory(ty, name)
                 && (ty.is_empty() || !enclosing_fn_rebinds_type_name(call, impl_type))
                 && (!ty.is_empty()
-                    || (!enclosing_fn_binds(call, name) && !enclosing_module_binds(call, name)))
+                    || (!enclosing_fn_binds(call, name, factory)
+                        && !enclosing_module_binds(call, name)))
         })
 }
 
@@ -10769,6 +10776,101 @@ fn use_item_binds(item: &ast::Use, name: &str) -> bool {
     })
 }
 
+/// Asks the shared `factory` probe, the way [`root_rebinding::ANNOTATION_REQUEST`]
+/// does, whether a `use super::*;` in the test body can leave the name given
+/// as the probe's name argument meaning what it means without it
+/// ([`body_parent_glob_adds_nothing`]). A real type spelling never starts
+/// with `(`.
+const BODY_PARENT_GLOB_REQUEST: &str = "(body-parent-glob";
+
+/// Whether `item` is exactly `use super::*;`, with no attribute (a `cfg` on
+/// it would make what it binds depend on the build) and no other leaf.
+fn is_plain_parent_glob(item: &ast::Use) -> bool {
+    let compact: String = item
+        .syntax()
+        .text()
+        .to_string()
+        .split_whitespace()
+        .collect();
+    compact == "usesuper::*;"
+}
+
+/// Whether a `use super::*;` inside `test`'s body reads like the same import
+/// written in the test's module, as far as `name` goes. A block's glob
+/// shadows the module's own items and imports, so it does only when neither
+/// the module nor any other `use` in the body binds `name` as something else
+/// than the parent's (`use super::Name;`), and the parent is in view: the test
+/// sits in an inline module whose parent declares `name` itself, or imports
+/// neither `name` nor any glob. Another glob in either module, a test module
+/// that is its own file, or an unplaced test function keeps the answer no.
+fn body_parent_glob_adds_nothing(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+    let Ok(Some(function)) = parent_tuple_import::test_function_node(index, test) else {
+        return false;
+    };
+    let Some(home) = enclosing_item_container(function.syntax()) else {
+        return false;
+    };
+    if !ast::ItemList::can_cast(home.kind()) {
+        return false;
+    }
+    let Some(parent) = parent_item_container(&home) else {
+        return false;
+    };
+    let name = name.trim_start_matches("r#");
+    let declares = |child: &SyntaxNode| {
+        child
+            .children()
+            .find_map(ast::Name::cast)
+            .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+    };
+    let binds_otherwise = |item: &ast::Use| {
+        super::reveal::flattened_use_paths(&item.syntax().text().to_string())
+            .iter()
+            .any(|import| {
+                let mut segments: Vec<&str> = import
+                    .path
+                    .split("::")
+                    .map(|segment| segment.trim().trim_start_matches("r#"))
+                    .collect();
+                if segments.last() == Some(&"self") {
+                    segments.pop();
+                }
+                let Some(last) = segments.last().copied() else {
+                    return true;
+                };
+                if last == "*" {
+                    return true;
+                }
+                let alias = import
+                    .alias
+                    .as_deref()
+                    .map(|alias| alias.trim_start_matches("r#"));
+                alias.unwrap_or(last) == name && (alias.is_some() || segments != ["super", name])
+            })
+    };
+    let module_is_quiet = home.children().all(|child| {
+        if let Some(item) = ast::Use::cast(child.clone()) {
+            is_plain_parent_glob(&item) || !binds_otherwise(&item)
+        } else {
+            !declares(&child)
+        }
+    });
+    // A declaration wins over the parent's globs; without one, a glob or an
+    // import there may supply another item of the name.
+    let parent_is_quiet = parent.children().any(|child| declares(&child))
+        || parent
+            .children()
+            .filter_map(ast::Use::cast)
+            .all(|item| !binds_otherwise(&item));
+    module_is_quiet
+        && parent_is_quiet
+        && function
+            .syntax()
+            .descendants()
+            .filter_map(ast::Use::cast)
+            .all(|item| is_plain_parent_glob(&item) || !binds_otherwise(&item))
+}
+
 /// Like [`use_item_binds`], but ignores `use self::*` / `use super::*` that
 /// only reach the immediate parent module (#8917 free-fixture rebind), and a
 /// `use super::Name;` that names the file root's tuple struct (#18914).
@@ -10788,7 +10890,7 @@ fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
 
 /// Whether the function enclosing `call` binds `name` by pattern or `use`, so
 /// a free-function spelling there may be a local closure or import instead.
-fn enclosing_fn_binds(call: &SyntaxNode, name: &str) -> bool {
+fn enclosing_fn_binds(call: &SyntaxNode, name: &str, factory: &dyn Fn(&str, &str) -> bool) -> bool {
     call.ancestors()
         .find_map(ast::Fn::cast)
         .is_none_or(|function| {
@@ -10801,10 +10903,10 @@ fn enclosing_fn_binds(call: &SyntaxNode, name: &str) -> bool {
                         bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")
                     })
                 })
-                || syntax
-                    .descendants()
-                    .filter_map(ast::Use::cast)
-                    .any(|item| use_item_binds(&item, name))
+                || syntax.descendants().filter_map(ast::Use::cast).any(|item| {
+                    !(is_plain_parent_glob(&item) && factory(BODY_PARENT_GLOB_REQUEST, name))
+                        && use_item_binds(&item, name)
+                })
         })
 }
 
@@ -10947,6 +11049,24 @@ fn visible_receiver_binding_names_type(
             return false;
         }
         if let Some(list) = ast::StmtList::cast(ancestor.clone()) {
+            // A `let` of this block is the receiver whatever the parent glob
+            // supplies; the glob can still respell the owner's type name, so
+            // it is passed over only when it cannot (`use super::*;` in a
+            // test body, the shape `ripr agent stub` writes).
+            let let_bound_here = list
+                .syntax()
+                .children()
+                .filter_map(ast::LetStmt::cast)
+                .filter(|binding| binding.syntax().text_range().end() <= call.text_range().start())
+                .filter_map(|binding| binding.pat())
+                .any(|pattern| {
+                    pattern
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::IdentPat::cast)
+                        .filter_map(|pattern| pattern.name())
+                        .any(|bound| bound.text().trim_start_matches("r#") == name)
+                });
             // Scope-wide items can shadow an outer value even when their
             // declaration follows the call. Imports/globs remain unresolved.
             if list.syntax().children().any(|node| {
@@ -10954,7 +11074,12 @@ fn visible_receiver_binding_names_type(
                     && ast::AnyHasName::cast(node.clone())
                         .and_then(|item| item.name())
                         .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
-                    || ast::Use::cast(node).is_some_and(|item| use_item_binds(&item, name))
+                    || ast::Use::cast(node).is_some_and(|item| {
+                        !(let_bound_here
+                            && is_plain_parent_glob(&item)
+                            && factory(BODY_PARENT_GLOB_REQUEST, impl_type))
+                            && use_item_binds(&item, name)
+                    })
             }) {
                 return false;
             }
@@ -11021,7 +11146,7 @@ fn visible_receiver_binding_names_type(
                                 && (ty.is_empty()
                                     || !enclosing_fn_rebinds_type_name(call, impl_type))
                                 && (!ty.is_empty()
-                                    || (!enclosing_fn_binds(call, name)
+                                    || (!enclosing_fn_binds(call, name, factory)
                                         && !enclosing_module_binds(call, name)))
                         })
                             // A bare type name is a value only for a verified
@@ -11070,7 +11195,7 @@ fn tuple_binding_names_type(
     else {
         return false;
     };
-    !enclosing_fn_binds(call, &head)
+    !enclosing_fn_binds(call, &head, factory)
         && !enclosing_module_binds(call, &head)
         && factory(
             &tuple_receiver::tuple_element_request(position, arity),
