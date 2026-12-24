@@ -43,7 +43,15 @@ fn job_block<'a>(text: &'a str, job: &str) -> Result<&'a str, String> {
 
 #[test]
 fn checks_job_runs_every_clippy_command_of_the_required_gate() -> Result<(), String> {
-    let gate = clippy_commands(&workflow("rust-gates.yml")?);
+    let gate_text = workflow("rust-gates.yml")?;
+    let gate = clippy_commands(&gate_text);
+    // A Clippy command written any other way (a `run: |` block, a wrapper)
+    // would escape the comparison below.
+    assert_eq!(
+        gate_text.matches("cargo clippy ").count(),
+        gate.len(),
+        "rust-gates.yml names a Clippy command outside a one-line `run:`"
+    );
     assert_eq!(
         gate.len(),
         3,
@@ -106,5 +114,48 @@ fn result_job_requires_the_checks_job_and_touched_is_the_default() -> Result<(),
             .count(),
         2
     );
+    Ok(())
+}
+
+#[test]
+fn touched_legs_read_only_their_own_selection_and_fail_on_an_empty_run() -> Result<(), String> {
+    let focused = workflow("focused-tests.yml")?;
+    let legs = job_block(&focused, "focused-tests")?;
+    // An empty `lib` list must not fall through to the `other` list.
+    assert!(legs.contains(
+        "          RUNS: ${{ matrix.leg == 'lib' && steps.touched.outputs.lib || matrix.leg == 'other' && steps.touched.outputs.other || '' }}\n"
+    ));
+    assert!(legs.contains("          NEXTEST_NO_TESTS: fail\n"));
+    assert!(legs.contains(
+        "            cargo nextest run --locked --profile ci --no-fail-fast \"${args[@]}\" || failed=1\n"
+    ));
+    assert!(legs.contains("          exit \"$failed\"\n"));
+    // The selection and its run are the `touched` route; the filterset step is
+    // every other route. Exactly one of the two run steps applies.
+    assert_eq!(
+        legs.matches("        if: inputs.filter == 'touched'\n")
+            .count(),
+        2
+    );
+    assert_eq!(
+        legs.matches("        if: inputs.filter != 'touched'\n")
+            .count(),
+        1
+    );
+    // Renames report both sides and non-ASCII names stay unquoted.
+    assert_eq!(
+        focused
+            .matches("git -c core.quotePath=false diff --no-renames --name-only \"$base\" HEAD | cargo run")
+            .count(),
+        2
+    );
+    let checks = job_block(&focused, "focused-checks")?;
+    assert!(
+        checks.contains(
+            "        if: ${{ !cancelled() && steps.touched.outputs.goldens == 'yes' }}\n"
+        )
+    );
+    let result = job_block(&focused, "focused-tests-result")?;
+    assert!(result.contains("[ -n \"$SELECTED\" ] || [ \"$FILTER\" = touched ] || {"));
     Ok(())
 }

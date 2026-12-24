@@ -45,7 +45,8 @@ fn is_workspace_input(path: &str) -> bool {
 }
 
 /// Map changed repository paths to test invocations. `integration_target`
-/// answers whether `crates/ripr/tests/<stem>.rs` exists in the checkout.
+/// answers whether `<stem>` names a `ripr` integration test target in the
+/// checkout (`crates/ripr/tests/<stem>.rs` or `crates/ripr/tests/<stem>/main.rs`).
 pub fn select(paths: &[String], integration_target: &dyn Fn(&str) -> bool) -> Selection {
     let mut ripr_lib = false;
     let mut contract = false;
@@ -85,14 +86,23 @@ pub fn select(paths: &[String], integration_target: &dyn Fn(&str) -> bool) -> Se
             goldens = true;
         } else if path.starts_with("xtask/") {
             xtask = true;
+            // repo-policy compiles the shared matchers under this directory.
+            repo_policy |= path.starts_with("xtask/src/policy/");
         } else if path.starts_with("tools/repo-policy/") {
             repo_policy = true;
         } else if path.starts_with(".github/") || path.starts_with("policy/") {
-            // Workflow and policy files are pinned by tests in both packages.
+            // Workflow and policy files are pinned by tests in both packages;
+            // the library tests embed the published composite action.
             xtask = true;
             repo_policy = true;
+            ripr_lib |= path.starts_with(".github/actions/");
         } else if path.starts_with("fixtures/") {
+            // Library tests read fixtures as well as the golden runner.
+            ripr_lib = true;
             goldens = true;
+        } else if path.starts_with("schemas/") || path == "ripr.toml.example" {
+            // Embedded by the library's schema parity tests.
+            ripr_lib = true;
         }
     }
     let mut lib = Vec::new();
@@ -167,9 +177,19 @@ pub fn command(args: &[String]) -> Result<(), String> {
         .read_to_string(&mut input)
         .map_err(|error| format!("focused-selection: could not read changed paths from standard input: {error}; pipe `git diff --name-only <base> HEAD` into the command"))?;
     let paths: Vec<String> = input.lines().map(str::to_string).collect();
+    let tests = Path::new(RIPR_TESTS);
     let selection = select(&paths, &|stem| {
-        safe_target(stem) && Path::new(RIPR_TESTS).join(format!("{stem}.rs")).is_file()
+        safe_target(stem)
+            && (tests.join(format!("{stem}.rs")).is_file()
+                || tests.join(stem).join("main.rs").is_file())
     });
+    if !selection.unmapped.is_empty() {
+        // Standard error keeps the annotation out of the step-output file.
+        eprintln!(
+            "::warning title=Focused selection::no test selected for changed test support: {}; run the tests that use it with an explicit filterset",
+            selection.unmapped.join(" ").replace(['\r', '\n'], " ")
+        );
+    }
     print!("{}", render(&selection));
     Ok(())
 }

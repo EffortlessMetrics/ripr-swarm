@@ -271,23 +271,25 @@ merge base with `main` and selects from them (`cargo policy focused-selection`):
 
 | The branch changes | The run executes |
 | --- | --- |
-| `crates/ripr/**` outside `tests/`, or `crates/ripr-contract/**` | every `ripr` library unit test |
-| `crates/ripr/tests/<name>.rs` or `crates/ripr/tests/<name>/**` | that integration test binary only |
-| `xtask/**` | every `xtask` test |
+| `crates/ripr/**` outside `tests/`, `crates/ripr-contract/**`, `fixtures/**`, `schemas/**`, `ripr.toml.example` or `.github/actions/**` | every `ripr` library unit test |
+| `crates/ripr/tests/<name>.rs` or `crates/ripr/tests/<name>/**`, where `<name>.rs` or `<name>/main.rs` is a test target | that integration test binary only |
+| `xtask/**` | every `xtask` test (and every `repo-policy` test for `xtask/src/policy/**`, which that package also compiles) |
 | `tools/repo-policy/**` | every `repo-policy` test |
 | `.github/**` or `policy/**` | every `xtask` and `repo-policy` test |
 | root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | all of the above |
 
 With `touched`, the `Focused checks` job also runs `cargo fmt --check`, the
 queue's three Clippy commands and, when `crates/ripr/**`, `crates/ripr-contract/**`
-or `fixtures/**` changed, `cargo xtask goldens check-with-fixtures`. Each of
+`fixtures/**` or a workspace manifest changed, `cargo xtask goldens check-with-fixtures`. Each of
 those steps runs even when an earlier one failed, so one dispatch reports every
 class. A typical product change costs about 40 runner minutes and finishes in
-about 20. What `touched` does not run: an existing integration test that a
-library change breaks, a change under shared test support
-(`crates/ripr/tests/common`, `support`, `fixtures`, `data`; the selection step
-prints those paths as `unmapped`), the editor suite, and anything that depends
-on entries queued ahead. It checks the branch head as pushed, so merge `main`
+about 20. What `touched` does not run: an existing integration test or `xtask`
+test that a library change breaks, tests that embed a changed `docs/**` file,
+a change under shared test support (`crates/ripr/tests/common`, `support`,
+`fixtures`, `data`, or a directory another test file mounts; the selection step
+warns and prints those paths as `unmapped`), doctests, the repository policy
+gates of `precommit`, the verdict and honesty corpora, the editor suite, and
+anything that depends on entries queued ahead. It checks the branch head as pushed, so merge `main`
 first when the branch is behind. Widen with an explicit filterset when the
 change calls for it:
 

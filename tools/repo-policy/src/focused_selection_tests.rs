@@ -83,6 +83,56 @@ fn automation_and_workflow_changes_select_the_packages_that_pin_them() {
         );
         assert!(both.lib.is_empty() && !both.goldens, "{path}");
     }
+    // repo-policy compiles the shared matchers that live under xtask.
+    let shared = select(&paths(&["xtask/src/policy/user_text.rs"]), &known);
+    assert_eq!(
+        shared.other,
+        vec![
+            "--package xtask".to_string(),
+            "--package repo-policy".to_string()
+        ]
+    );
+}
+
+#[test]
+fn files_the_library_tests_embed_select_the_library_tests() {
+    for path in [
+        ".github/actions/ripr-check/action.yml",
+        "schemas/config/ripr-toml.schema.json",
+        "ripr.toml.example",
+        "fixtures/boundary_gap/input/src/lib.rs",
+    ] {
+        let selection = select(&paths(&[path]), &known);
+        assert_eq!(
+            selection.lib,
+            vec!["--package ripr --lib".to_string()],
+            "{path}"
+        );
+    }
+    assert!(select(&paths(&["schemas/x.json"]), &known).other.is_empty());
+}
+
+#[test]
+fn the_checkout_predicate_knows_file_and_directory_targets() -> Result<(), String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tests = root.join(super::RIPR_TESTS);
+    let exists = |stem: &str| {
+        tests.join(format!("{stem}.rs")).is_file() || tests.join(stem).join("main.rs").is_file()
+    };
+    // One target of each layout, and the shared directories that are neither.
+    for target in ["cli_smoke", "pypi_consumer"] {
+        if !exists(target) {
+            return Err(format!("expected ripr integration target {target}"));
+        }
+    }
+    for shared in ["common", "support", "fixtures", "data"] {
+        if exists(shared) {
+            return Err(format!(
+                "{shared} became a test target; revisit the selection"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -108,7 +158,7 @@ fn contract_crate_and_workspace_inputs_widen_the_selection() {
 }
 
 #[test]
-fn prose_and_fixture_changes_select_no_test() {
+fn prose_changes_select_no_test_and_fixture_changes_select_goldens() {
     let docs = select(
         &paths(&["docs/CI.md", "changelog.d/19956.md", "README.md", ""]),
         &known,
@@ -118,7 +168,7 @@ fn prose_and_fixture_changes_select_no_test() {
         &paths(&["fixtures/boundary_gap/expected/human.txt"]),
         &known,
     );
-    assert!(fixture.goldens && fixture.lib.is_empty() && fixture.other.is_empty());
+    assert!(fixture.goldens && fixture.other.is_empty());
 }
 
 #[test]

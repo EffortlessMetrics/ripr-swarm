@@ -188,7 +188,7 @@ jobs:
         run: |
           set -o pipefail
           base="$(git merge-base origin/main HEAD)"
-          git diff --name-only "$base" HEAD | cargo run --locked --quiet -p repo-policy -- focused-selection | tee -a "$GITHUB_OUTPUT"
+          git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD | cargo run --locked --quiet -p repo-policy -- focused-selection | tee -a "$GITHUB_OUTPUT"
 
       # One nextest invocation per selected package group. Every invocation
       # runs even when an earlier one failed, and one that finds no test fails.
@@ -200,7 +200,9 @@ jobs:
           RUSTUP_AUTO_INSTALL: "0"
           NEXTEST_NO_TESTS: fail
           LEG: ${{ matrix.leg }}
-          RUNS: ${{ matrix.leg == 'lib' && steps.touched.outputs.lib || steps.touched.outputs.other }}
+          # Each leg reads its own list only; an empty `lib` list must not fall
+          # through to the `other` list.
+          RUNS: ${{ matrix.leg == 'lib' && steps.touched.outputs.lib || matrix.leg == 'other' && steps.touched.outputs.other || '' }}
         run: |
           { echo "### Focused tests, $LEG targets the branch touches (not qualification)"; echo "commit: $(git rev-parse HEAD)"; echo "selection: \`${RUNS:-none}\`"; } >> "$GITHUB_STEP_SUMMARY"
           [ -n "$RUNS" ] || { echo "::notice::the branch changes nothing the $LEG leg tests"; exit 0; }
@@ -261,7 +263,13 @@ jobs:
     if: inputs.checks == 'yes' || (inputs.checks == 'auto' && inputs.filter == 'touched')
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    # The cache action hashes CARGO_* variables into its key: these are the
+    # hosted required gate's job values, so its dependency entry can match.
+    # Three build jobs is also that gate's memory bound for the lint units
+    # (#14589).
     env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Isolate hosted Rust toolchain
@@ -293,7 +301,9 @@ jobs:
         run: cargo fmt --check
 
       # Read-only use of the required gates' dependency cache; a miss builds cold.
+      # Restored after a formatting failure too, since the lint steps still run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !cancelled() }}
         with:
           shared-key: ripr-swarm-rust-small-${{ runner.os }}
           save-if: false
@@ -349,7 +359,7 @@ jobs:
         run: |
           set -o pipefail
           base="$(git merge-base origin/main HEAD)"
-          git diff --name-only "$base" HEAD | cargo run --locked --quiet -p repo-policy -- focused-selection | tee -a "$GITHUB_OUTPUT"
+          git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD | cargo run --locked --quiet -p repo-policy -- focused-selection | tee -a "$GITHUB_OUTPUT"
 
       # The queue's goldens command, on the branch head as pushed. A branch
       # behind `main` can still drift in the queue; merge `main` first.
