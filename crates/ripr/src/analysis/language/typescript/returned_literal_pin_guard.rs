@@ -137,6 +137,7 @@ pub(crate) fn ts_returned_literal_already_expected(
         || module.contains("export =")
         || module.contains(&format!("module.exports = {}", owner.name))
         || !owner_named_once_in_code(owner, &module)
+        || quotes_the_name(&module, &owner.name)
         || !change
             .old_regexes
             .iter()
@@ -468,22 +469,21 @@ fn no_other_source_names_owner(
     })
 }
 
-/// `true` when `text` loads a project path discovery never reads: one with a
-/// pruned directory (`./build/safe`, `@/build/safe`) or a generated name.
+/// `true` when `text` loads a path discovery never reads: one with a pruned
+/// directory or a generated name. An alias prefix is not resolved, so
+/// `@/build/safe`, `#build/safe` and `lib/build/safe` all count.
 fn loads_an_undiscovered_path(text: &str) -> bool {
     text.match_indices(['\'', '"', '`']).any(|(at, quote)| {
         let (Some(before), Some(after)) = (text.get(..at), text.get(at + quote.len()..)) else {
             return true;
         };
         let before = before.trim_end();
-        ["from", "import", "import(", "require("]
+        ["from", "import", "import(", "require(", "Actual("]
             .iter()
             .any(|opener| before.ends_with(opener))
-            && [".", "/", "@/", "~/", "#"]
-                .iter()
-                .any(|root| after.starts_with(root))
             && after.split_once(quote).is_some_and(|(path, _)| {
                 path.split('/').any(|part| {
+                    let part = part.trim_start_matches(['#', '@', '$', '~']);
                     part.contains(".generated")
                         || part.contains(".min")
                         || crate::config::is_typescript_dir_pruned_from_discovery(part)
@@ -575,7 +575,7 @@ fn owner_named_only_in_checks(
         return false;
     }
     let lowered = masked.to_ascii_lowercase();
-    if REPLACING_WORDS.iter().any(|word| lowered.contains(word)) {
+    if REPLACING_WORDS.iter().any(|word| lowered.contains(word)) || defines_a_read(&masked) {
         return false;
     }
     let mut names = file.names.clone();
@@ -648,6 +648,25 @@ fn owner_named_only_in_checks(
             .and_then(|from| mentions.get(from..*end))
             .is_some_and(|lines| lines.iter().sum::<usize>() == 1)
     }) && mentions.iter().sum::<usize>() == regions.len()
+}
+
+/// `true` when `code` may define what the replaced expression ran: a getter,
+/// or its own version of one of the listed methods (`{ has() { .. } }`). Such
+/// a definition can record that it was read.
+fn defines_a_read(code: &str) -> bool {
+    text_after_mentions(code, "get").any(|rest| rest.starts_with(char::is_whitespace))
+        || READING_METHODS.iter().chain(&["toString"]).any(|method| {
+            super::classifier::word_occurrences(code, method)
+                > code
+                    .match_indices(&format!(".{method}"))
+                    .filter(|(at, called)| {
+                        !code
+                            .get(at + called.len()..)
+                            .and_then(|rest| rest.chars().next())
+                            .is_some_and(is_word)
+                    })
+                    .count()
+        })
 }
 
 /// What follows each word-bounded mention of `name` in `text`.
@@ -742,6 +761,13 @@ fn same_literal(expected: &str, change: &ReturnedLiteralPin) -> bool {
         Some(value) => value == change.new_value,
         None => false,
     }
+}
+
+/// `true` when `source` spells `name` as a whole string (`self["f"](0)`).
+fn quotes_the_name(source: &str, name: &str) -> bool {
+    ['"', '\'', '`']
+        .iter()
+        .any(|quote| source.contains(&format!("{quote}{name}{quote}")))
 }
 
 /// `true` when the word-bounded owner name occurs exactly once in the code

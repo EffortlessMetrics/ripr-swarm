@@ -939,9 +939,12 @@ impl TypeScriptAdapter {
             read_failures.push(TypeScriptReadFailure { file, error });
         }
         // #18940: a member can be said to be spelled nowhere only when
-        // the walk reached every source and every source was read.
-        let workspace_read_complete =
-            workspace_walk_complete && read_limits.is_empty() && read_failures.is_empty();
+        // the walk reached every source and every source was read. A file
+        // the configuration excludes was not read.
+        let workspace_read_complete = workspace_walk_complete
+            && read_limits.is_empty()
+            && read_failures.is_empty()
+            && excluded_file_patterns.is_empty();
         // Build tsconfig.json alias map unless explicitly opted out (RIPR-SPEC-0099).
         // fail-closed: None when the flag is explicitly set false, when tsconfig is absent, when extends/
         // references are present, or when any other parse/resolution failure occurs.

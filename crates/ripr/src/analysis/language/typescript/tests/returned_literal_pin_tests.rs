@@ -179,7 +179,7 @@ fn rows(rows: &str) -> String {
 
 fn vitest(body: &str) -> String {
     format!(
-        "import {{ describe, it, expect }} from 'vitest';\nimport {{ isScript }} from '../src/script';\n\ndescribe('isScript', () => {{\n  it('reads the scheme', () => {{\n{body}  }});\n}});\n"
+        "import {{ describe, it, expect }} from 'vitest';\nimport {{ isScript }} from '../src/script';\n\ndescribe('isScript', () => {{\n  it('reads the scheme', async () => {{\n{body}  }});\n}});\n"
     )
 }
 
@@ -366,19 +366,26 @@ fn a_related_test_the_diff_changes_keeps_exposed() -> Result<(), String> {
 /// `isScript('ab')` was `!isScript('b')`, so an expected `true` can fail.
 #[test]
 fn an_owner_named_again_in_its_module_keeps_exposed() -> Result<(), String> {
-    let source = "const SCRIPT_RE = /^x/;\n\n\nexport function isScript(protocol: string): boolean {\n  return true;\n}\n\nexport const not = (p: string) => !isScript(p);\n";
-    let finding = finding_for(
-        "pin-reentrant",
-        source,
-        &vitest("    expect(isScript('blob:')).toBe(true);\n"),
-        vec![one_line(
-            5,
-            "  return SCRIPT_RE.test(protocol);",
-            NEW_RETURN,
-        )],
-    )?;
-    assert_eq!(finding.class, ExposureClass::Exposed);
-    assert!(!names_the_literal(&finding));
+    for (label, mention) in [
+        ("pin-reentrant", "!isScript(p)"),
+        ("pin-reentrant-key", "!self['isScript'](p)"),
+    ] {
+        let source = format!(
+            "const SCRIPT_RE = /^x/;\nimport * as self from './script';\n\nexport function isScript(protocol: string): boolean {{\n  return true;\n}}\n\nexport const not = (p: string) => {mention};\n"
+        );
+        let finding = finding_for(
+            label,
+            &source,
+            &vitest("    expect(isScript('blob:')).toBe(true);\n"),
+            vec![one_line(
+                5,
+                "  return SCRIPT_RE.test(protocol);",
+                NEW_RETURN,
+            )],
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+        assert!(!names_the_literal(&finding), "{label}");
+    }
     Ok(())
 }
 
@@ -602,6 +609,16 @@ fn another_source_that_names_the_owner_keeps_exposed() -> Result<(), String> {
             "import { expect, test } from 'vitest';\nimport { isSafe } from '@/build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
         ),
         (
+            "pin-hash-alias-wrapper",
+            "tests/safe.test.ts",
+            "import { expect, test } from 'vitest';\nimport { isSafe } from '#build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+        ),
+        (
+            "pin-base-url-wrapper",
+            "tests/safe.test.ts",
+            "import { expect, test } from 'vitest';\nimport { isSafe } from 'src/build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+        ),
+        (
             "pin-minified-wrapper",
             "tests/safe.test.ts",
             "import { expect, test } from 'vitest';\nimport { isSafe } from '../src/safe.min.js';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
@@ -676,6 +693,18 @@ fn a_related_file_that_can_see_past_the_checks_keeps_the_verdict() -> Result<(),
             "pin-namespace-suffix",
             beside(
                 "const keysS = { key: 'isScript' };\n    if (S[keysS.key]('https:') !== false) throw new Error('unread');",
+            ),
+        ),
+        (
+            "pin-getter",
+            beside(
+                "let reads = 0;\n    const seen = { get length() { reads += 1; return 1; } };\n    if (reads !== 1) throw new Error('unread');",
+            ),
+        ),
+        (
+            "pin-own-method",
+            beside(
+                "let reads = 0;\n    const seen = { includes() { reads += 1; return true; } };\n    if (reads !== 1) throw new Error('unread');",
             ),
         ),
         (
