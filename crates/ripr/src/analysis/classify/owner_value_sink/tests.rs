@@ -350,6 +350,9 @@ fn value_reaching_shapes_read_reaches() {
         "assert_eq!(if over(10) { 1 } else { 2 }, 1);",
         "assert_eq!(match over(10) { true => 'y', false => 'n' }, 'y');",
         "assert_eq!((over(10), 1).0, true);",
+        // #20189: the owner's own element, selected by its literal position.
+        "assert_eq!([over(10), true][0], true);",
+        "assert_eq!([true, over(10)][1], true);",
         "assert_eq!(Some(over(10)).unwrap(), true);",
         "assert_eq!(vec![over(10), over(9)], vec![true, false]);",
         "assert_eq!(format!(\"{}, {}\", 1, over(10)), \"1, true\");",
@@ -392,6 +395,9 @@ fn discarded_or_masked_owner_values_read_masked() {
         "assert_eq!(Some(over(10)).is_some(), true);",
         "assert_eq!(vec![over(10)].len(), 1);",
         "assert_eq!((over(10), 1).1, 1);",
+        // #20189: an array element the owner call did not fill.
+        "assert_eq!([over(10), true][1], true);",
+        "assert_eq!(([true, over(10)])[0], true);",
         "assert_eq!({ over(10); true }, true);",
         "assert_eq!(first(true, over(10)), true);",
         "assert_eq!(Some(true).unwrap_or(over(10)), true);",
@@ -676,4 +682,44 @@ fn a_body_binding_shadows_the_helper_only_where_its_scope_may_hold_the_call() {
     ] {
         assert!(!body_may_bind(&body(statements), "ignore"), "{statements}");
     }
+}
+
+/// #20189: an element of an immutable array the test binds once, selected by
+/// its literal position, is read like the tuple element `(over(10), 1).1`.
+#[test]
+fn a_literal_index_of_a_bound_array_selects_its_element() {
+    assert_eq!(
+        flow(
+            "let p = [over(10), true];\nassert_eq!(p[1], true);",
+            "assert_eq!(p[1], true);"
+        ),
+        OwnerValueFlow::Masked
+    );
+    assert_eq!(
+        flow(
+            "let p = [over(10), true];\nassert_eq!(p[0], true);",
+            "assert_eq!(p[0], true);"
+        ),
+        OwnerValueFlow::Reaches
+    );
+    // A `mut` array may be written later, a repeat array has one element
+    // written many times, and a computed index may select any element: these
+    // keep the general index reading.
+    for (body, assertion) in [
+        (
+            "let mut p = [over(10), true];\np[1] = over(9);\nassert_eq!(p[1], true);",
+            "assert_eq!(p[1], true);",
+        ),
+        (
+            "let i = 1;\nlet p = [over(10), true];\nassert_eq!(p[i], true);",
+            "assert_eq!(p[i], true);",
+        ),
+    ] {
+        assert_ne!(flow(body, assertion), OwnerValueFlow::Masked, "{body}");
+    }
+    assert_eq!(
+        one("assert_eq!([over(10); 2][1], true);"),
+        OwnerValueFlow::Masked,
+        "a repeat array keeps the general reading of an unfollowed element"
+    );
 }
