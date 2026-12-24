@@ -8,9 +8,11 @@
 //! - the name is bound once, by a paired top-level `def` without decorators
 //!   or a plain `NAME = value`, and nothing else in the file binds it;
 //! - the old name is gone from the new file, the new name was not in the old
-//!   one, comments and strings included. No other Python file, no stub
-//!   beside this one and no packaging file above it (`[project.scripts]`)
-//!   spells the old name;
+//!   one, comments and strings included. No other Python file spells either
+//!   name (`mod._new = stub` would start to work). No stub beside this one
+//!   and no packaging file above it (`[project.scripts]`) spells the old one;
+//! - the file itself uses the name. An unused private name is reached some
+//!   other way, such as a registry that collects a `_check_` prefix;
 //! - the name is never an attribute, a parameter, a keyword argument, part
 //!   of an import or inside a string's text (`f"{_x=}"` prints it), where the
 //!   spelling itself is read at run time. A renamed function is only ever
@@ -104,7 +106,9 @@ pub(super) fn private_rename_lines(
                 && workspace
                     .sources
                     .iter()
-                    .all(|(path, source)| *path == changed.path || !spells(source, from))
+                    .all(|(path, source)| {
+                        *path == changed.path || !(spells(source, from) || spells(source, to))
+                    })
                 && !named_beside_the_code(root, &changed.path, from)
         },
     )
@@ -228,7 +232,12 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
     }
     let mut depth = 0usize;
     let mut bindings = 0usize;
+    let mut used = interpolated > 0;
     let mut statement_start = 0usize;
+    // `if FAST: from m import _x` is one logical line, so an import can start
+    // after other tokens, and `from _x import y` spells the name before it.
+    let mut importing = false;
+    let mut spelled_in_statement = false;
     let mut spelled_in_f_strings = 0usize;
     // Bracket depth of the open `def` header and of each open lambda header:
     // a name that follows `(`, `,`, `*` or `lambda` there is a parameter.
@@ -246,9 +255,18 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
             Tok::Colon if lambda_headers.last() == Some(&depth) => {
                 lambda_headers.pop();
             }
-            Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent => statement_start = at + 1,
+            Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent => {
+                statement_start = at + 1;
+                importing = false;
+                spelled_in_statement = false;
+            }
             // `from m import *` may bind the new name too.
-            Tok::Import if matches!(tokens.get(at + 1), Some(Tok::Star)) => return false,
+            Tok::Import
+                if spelled_in_statement || matches!(tokens.get(at + 1), Some(Tok::Star)) =>
+            {
+                return false;
+            }
+            Tok::Import => importing = true,
             Tok::String { value, kind, .. } if kind.is_any_fstring() => {
                 let mut readers = NAME_READERS.iter().chain(&ATTRIBUTE_READERS);
                 if readers.any(|reader| spells(value, reader)) || spells(value, "__name__") {
@@ -272,9 +290,8 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                 if found != name {
                     continue;
                 }
+                spelled_in_statement = true;
                 let first = at == statement_start;
-                let in_import =
-                    matches!(tokens.get(statement_start), Some(Tok::From | Tok::Import));
                 let in_parameters =
                     def_header == Some(depth) || lambda_headers.last() == Some(&depth);
                 let parameter = in_parameters
@@ -283,7 +300,7 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                         Some(Tok::Lpar | Tok::Comma | Tok::Lambda | Tok::Star | Tok::DoubleStar)
                     );
                 if member
-                    || in_import
+                    || importing
                     || parameter
                     || matches!(
                         previous,
@@ -311,12 +328,14 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                     bindings += 1;
                 } else if binding == Binding::Function && !matches!(next, Some(Tok::Lpar)) {
                     return false;
+                } else {
+                    used = true;
                 }
             }
             _ => {}
         }
     }
-    bindings == 1 && spelled_in_f_strings == interpolated
+    bindings == 1 && used && spelled_in_f_strings == interpolated
 }
 
 /// Whether the call whose arguments start `tokens` passes a plain string as

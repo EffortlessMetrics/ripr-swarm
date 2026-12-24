@@ -178,7 +178,9 @@ established rename and every other byte is identical;
 each adapter proves the rename from its own parser. In both languages the
 declaration's line changes only the name, the file declares the name once at
 top level, the old name is gone from the new file, and the new name was not in
-the old one, comments and strings included.
+the old one, comments and strings included. The file also uses the name outside
+its declaration: an unused private name is reached some other way, such as a
+registry that collects a prefix or a configured `jsxFactory`.
 
 - Python (`language/python/private_rename.rs`): a top-level undecorated `def`
   or `NAME = value` (annotated or not) whose old and new names both start with
@@ -186,9 +188,10 @@ the old one, comments and strings included.
   - The name is never an attribute, a parameter, a keyword argument, part of
     an import, or in a string's text (`f"{_x=}"`; an ordinary `f"{_x}"` is a
     read).
-  - No other Python file ripr reads, no `.pyi` beside the file, and no
-    `pyproject.toml` or `setup.cfg` above it spells the old name. A file ripr
-    tried and failed to read keeps the lines.
+  - No other Python file ripr reads spells either name: one that spells the
+    new name may patch it (`mod._new = stub`). No `.pyi` beside the file and
+    no `pyproject.toml` or `setup.cfg` above it spells the old name. A file
+    ripr tried and failed to read keeps the lines.
   - The file has no star import, and nothing that reads names at run time:
     `globals`, `locals`, `vars`, `dir`, `eval`, `exec`, `inspect`,
     `__dict__`, `sys.modules`, frame access, `.__name__`, or a `getattr`
@@ -209,8 +212,9 @@ A file whose diff renames more than 32 such names keeps all their lines. Not
 covered, and so not reported: a stack trace or log format that prints the
 function's name; and a user of the private name that ripr does not read, such
 as a notebook, a script in a skipped directory (`build/`, `env/`), a test that
-looks a TypeScript name up by its text (`rewire`), or a file that builds a
-Python name from parts.
+looks a TypeScript name up by its text (`rewire`), another file that builds a
+Python name from parts or collects names by prefix, or a configured
+`jsxFactory` that the file also calls itself.
 
 ### Rule 5: `Self` written for the implementing type's own name is neutral
 
@@ -382,7 +386,7 @@ all match is a pure re-wrap.
 - `crates/ripr/src/analysis/language/private_rename/tests.rs`,
   `crates/ripr/src/analysis/language/python/private_rename/tests.rs` and
   `crates/ripr/src/analysis/language/typescript/private_rename/tests.rs`
-  (Rule 4, one refused case for each condition).
+  (Rule 4, the proven and the refused renames).
 - `crates/ripr/tests/self_type_respelling.rs` (Rule 5,
   real Git fixtures):
   `self_for_the_implementing_type_seeds_no_probe_in_either_direction` and

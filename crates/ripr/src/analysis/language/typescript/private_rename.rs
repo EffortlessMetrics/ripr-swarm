@@ -18,7 +18,9 @@
 //!   class is never read as renamed;
 //! - no function or class is assigned to the variable later (`x = () => 1`
 //!   names the function `x`);
-//! - neither name is one a compiled JSX element refers to (`React`, `h`);
+//! - neither name is one a compiled JSX element refers to (`React`, `h`),
+//!   and the file itself uses the name: one it does not may be the project's
+//!   own `jsxFactory`;
 //! - the file does not call `eval`.
 //!
 //! Not covered: a test that reads the private name by its text from another
@@ -116,6 +118,7 @@ fn renamed_binding(file: &Path, source: &str, name: &str, line: usize) -> Option
         uses.visit_program(&ret.program);
         (!uses.observed
             && uses.bindings == 1
+            && uses.references > 0
             && (binding == Binding::Value || uses.references == uses.calls))
             .then_some(binding)
     })

@@ -19,6 +19,16 @@ fn lines(
     others: &[(&str, &str)],
     limits: Vec<(std::path::PathBuf, CappedReadError)>,
 ) -> BTreeSet<usize> {
+    lines_under(Path::new("no-such-root"), before, after, others, limits)
+}
+
+fn lines_under(
+    root: &Path,
+    before: &str,
+    after: &str,
+    others: &[(&str, &str)],
+    limits: Vec<(std::path::PathBuf, CappedReadError)>,
+) -> BTreeSet<usize> {
     let changed = line_by_line_diff("pkg/mod.py", before, after);
     let mut sources = others
         .iter()
@@ -33,7 +43,7 @@ fn lines(
     let old = reconstruct_old_source(after, &changed);
     assert!(old.is_some(), "{before}");
     private_rename_lines(
-        Path::new("no-such-root"),
+        root,
         &changed,
         &changed.aligned_counterparts(),
         &workspace,
@@ -117,10 +127,12 @@ fn a_name_in_packaging_or_a_stub_stays_probed() -> Result<(), String> {
         std::fs::write(root.join(path), text).map_err(|error| error.to_string())?;
         read.push(named_beside_the_code(&root, file, "_old"));
         read.push(named_beside_the_code(&root, file, "_other"));
+        let after = CALLED.replace("_old", "_new");
+        read.push(!lines_under(&root, CALLED, &after, &[], Vec::new()).is_empty());
         std::fs::remove_file(root.join(path)).map_err(|error| error.to_string())?;
     }
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
-    assert_eq!(read, [false, true, false, true, false]);
+    assert_eq!(read, [false, true, false, false, true, false, false]);
     Ok(())
 }
 
@@ -227,6 +239,29 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
         ),
         ("an imported name", "from m import _old\nx = _old\n"),
         (
+            "an import on an `if` line",
+            "_old = 1\nif fast: from m import _old\nx = _old\n",
+        ),
+        (
+            "an import on a `try` line",
+            "_old = 1\ntry: from m import a, _old\nexcept E: pass\nx = _old\n",
+        ),
+        (
+            "an imported module on an `if` line",
+            "_old = 1\nif fast: from _old import a\nx = _old\n",
+        ),
+        (
+            "a function its own file never uses",
+            "def _old():\n    return 1\n",
+        ),
+        ("a value its own file never uses", "_old = 1\n"),
+        (
+            "a global statement",
+            "_old = 1\n\n\ndef use():\n    global _old\n    return _old\n",
+        ),
+        ("a deleted name", "_old = 1\nx = _old\ndel _old\n"),
+        ("a walrus", "_old = 1\nx = [_old := 2, _old]\n"),
+        (
             "a method",
             "class C:\n    def _old(self):\n        return 1\n",
         ),
@@ -266,10 +301,15 @@ fn a_name_that_existed_or_still_exists_stays_probed() {
 }
 
 /// Another file that spells the old name may import it or patch it by name,
-/// and a file that was not read may do the same.
+/// one that spells the new name may patch what did not exist before, and a
+/// file that was not read may do either.
 #[test]
 fn a_name_another_file_may_use_stays_probed() {
-    for other in ["from pkg.mod import _old\n", "patch('pkg.mod._old')\n"] {
+    for other in [
+        "from pkg.mod import _old\n",
+        "patch('pkg.mod._old')\n",
+        "import pkg.mod\npkg.mod._new = stub\n",
+    ] {
         let others = [("tests/test_mod.py", other)];
         assert!(
             renamed(CALLED, "_old", "_new", &others).is_empty(),

@@ -134,6 +134,18 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
             "a function as a pattern default",
             "let OLD: any = null;\n[OLD = () => 1] = y;\nexport const x = OLD;\n",
         ),
+        (
+            "a destructuring assignment",
+            "let OLD: any = 1;\n({ OLD } = y);\nexport const x = OLD;\n",
+        ),
+        (
+            "a label",
+            "const OLD = 1;\nOLD: for (;;) { break OLD; }\nexport const x = OLD;\n",
+        ),
+        (
+            "a regular expression",
+            "const OLD = 1;\nexport const x = [OLD, /OLD/];\n",
+        ),
         ("a broken file", "const OLD = 1;\nexport const x = OLD +;\n"),
     ];
     let proven = cases
@@ -162,7 +174,8 @@ fn a_name_whose_spelling_may_be_read_stays_probed() {
 #[test]
 fn a_jsx_factory_stays_probed() {
     let before = "const OLD = create();\nexport const y = () => <div />;\n";
-    for (from, to) in [("React", "R"), ("hh", "h")] {
+    // `dom` may be the `jsxFactory` in tsconfig: nothing here uses it.
+    for (from, to) in [("React", "R"), ("hh", "h"), ("jsx", "j"), ("dom", "d")] {
         let (old, new) = (before.replace("OLD", from), before.replace("OLD", to));
         assert!(lines("a.tsx", &old, &new).is_empty(), "{from} -> {to}");
     }
