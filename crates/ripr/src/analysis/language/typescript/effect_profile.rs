@@ -39,6 +39,7 @@ const MIN_EFFECT_V4: (u64, u64, u64) = (4, 2, 1);
 /// prereleases, old libraries and cross-major ranges are unknown. This describes
 /// the declared API, not an assertion about installed bytes.
 pub(crate) fn resolve(file: &Path, root: &Path) -> EffectProfile {
+    let workspace_root = root;
     let Ok(root) = std::fs::canonicalize(root) else {
         return unknown(None, "effect_workspace_unreadable");
     };
@@ -58,7 +59,7 @@ pub(crate) fn resolve(file: &Path, root: &Path) -> EffectProfile {
                 if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
                     return unknown(Some(manifest), "effect_manifest_read_limit");
                 }
-                return read_manifest(manifest);
+                return read_manifest(workspace_root, &root, manifest);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return unknown(Some(manifest), "effect_manifest_unreadable"),
@@ -80,8 +81,15 @@ fn unknown(manifest: Option<PathBuf>, reason: &'static str) -> EffectProfile {
     }
 }
 
-fn read_manifest(path: PathBuf) -> EffectProfile {
-    let Ok(text) = super::bounded_read::read_config_capped(&path) else {
+/// `path` lies under the canonical root. The bounded reader is keyed by the
+/// workspace root as the caller spelled it, so the same file is named there.
+fn read_manifest(workspace_root: &Path, canonical_root: &Path, path: PathBuf) -> EffectProfile {
+    let Ok(relative) = path.strip_prefix(canonical_root) else {
+        return unknown(Some(path), "effect_manifest_unreadable");
+    };
+    let Ok(text) =
+        super::bounded_read::read_config_capped(workspace_root, &workspace_root.join(relative))
+    else {
         return unknown(Some(path), "effect_manifest_unreadable");
     };
     if text.len() as u64 > MAX_MANIFEST_BYTES {

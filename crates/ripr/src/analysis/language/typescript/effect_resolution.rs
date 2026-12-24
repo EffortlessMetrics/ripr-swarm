@@ -76,7 +76,12 @@ fn check_resolution(
     alias_map: Option<&TsAliasMap>,
     root: &Path,
 ) -> Result<(), EffectResolutionGap> {
+    let workspace_root = root;
     let (root, directories) = checked_directories(file, root)?;
+    let roots = ConfigRoots {
+        workspace: workspace_root,
+        canonical: &root,
+    };
     let mut read_count = 0;
     let mut nearest_paths = None;
     // A nearer config owns its own paths; a root mapping must not stand in for
@@ -85,7 +90,7 @@ fn check_resolution(
         let mut declaring = Vec::new();
         for name in ["tsconfig.json", "jsconfig.json"] {
             let path = directory.join(name);
-            let Some(source) = read_optional_config(&path, &mut read_count)? else {
+            let Some(source) = read_optional_config(roots, &path, &mut read_count)? else {
                 continue;
             };
             let value = super::tsconfig::strip_jsonc(&source)
@@ -169,7 +174,7 @@ fn check_resolution(
         for stem in CONFIG_STEMS {
             for extension in CONFIG_EXTENSIONS {
                 let path = directory.join(format!("{stem}.{extension}"));
-                let Some(source) = read_optional_config(&path, &mut read_count)? else {
+                let Some(source) = read_optional_config(roots, &path, &mut read_count)? else {
                     continue;
                 };
                 match runner_aliases(&path, &source) {
@@ -231,7 +236,16 @@ fn checked_directories(
     }
 }
 
+/// The workspace root as the caller spelled it, which keys the bounded
+/// reader, and its canonical form, under which every checked path lies.
+#[derive(Clone, Copy)]
+struct ConfigRoots<'a> {
+    workspace: &'a Path,
+    canonical: &'a Path,
+}
+
 fn read_optional_config(
+    roots: ConfigRoots<'_>,
     path: &Path,
     read_count: &mut usize,
 ) -> Result<Option<String>, EffectResolutionGap> {
@@ -248,7 +262,10 @@ fn read_optional_config(
     {
         return Err(EffectResolutionGap::unknown(Some(path.to_path_buf())));
     }
-    let source = read_config_capped(path)
+    let relative = path
+        .strip_prefix(roots.canonical)
+        .map_err(|_prefix_error| EffectResolutionGap::unknown(Some(path.to_path_buf())))?;
+    let source = read_config_capped(roots.workspace, &roots.workspace.join(relative))
         .map_err(|_read_error| EffectResolutionGap::unknown(Some(path.to_path_buf())))?;
     if source.len() as u64 > MAX_CONFIG_BYTES {
         return Err(EffectResolutionGap::unknown(Some(path.to_path_buf())));
