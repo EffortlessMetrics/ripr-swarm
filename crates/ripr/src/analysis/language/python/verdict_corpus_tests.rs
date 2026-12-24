@@ -4113,6 +4113,9 @@ fn a_rebound_post_init_gets_no_constructor_raise_credit() -> Result<(), String> 
         "\n    __post_init__ = property(lambda self: None)\n",
         // A sibling method's signature does run in the class body.
         "\n    def describe(self, hook=(__post_init__ := None)):\n        return hook\n",
+        // A decorator runs in the class body too, even on a method with no
+        // defaults or annotations (#20232 review).
+        "\n    @(__post_init__ := (lambda f: f))\n    def describe(self):\n        return 1\n",
     ] {
         withheld.push((format!("{header}{body}{tail}"), 10));
     }

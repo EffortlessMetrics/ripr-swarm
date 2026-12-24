@@ -1487,6 +1487,7 @@ fn method_header_range(
         .chain([returns])
         .flatten();
     let end = signature_exprs
+        .chain(decorators)
         .map(|expression| expression.range().end())
         .fold(start, std::cmp::max);
     rustpython_parser::text_size::TextRange::new(start, end)
