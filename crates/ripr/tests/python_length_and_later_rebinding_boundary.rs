@@ -1,9 +1,10 @@
 //! Public-API cases for boundary inputs the Python reader could not place
 //! (#20255): a condition on a sequence's length, and a parameter the owner
-//! rebinds only after the changed condition.
+//! rebinds only after the changed condition. Also a table of argument lists
+//! passed as `f(*args)` (#20516).
 //!
 //! Every refusal case also carries a test that passes its input through a
-//! `*args` row, which the reader cannot see, so a refused shape reads
+//! `*list(args)` row, which the reader cannot see, so a refused shape reads
 //! `weakly_exposed` and only a placed boundary reads `exposed`.
 //!
 //! Static evidence only: no case here claims a runtime mutation outcome.
@@ -47,7 +48,7 @@ impl Drop for Scratch {
 }
 
 /// A related test whose input the reader cannot see.
-const UNREAD: &str = "@pytest.mark.parametrize(\"args, expected\", [([[1]], \"small\")])\ndef test_rows(args, expected):\n    assert pick(*args) == expected\n";
+const UNREAD: &str = "@pytest.mark.parametrize(\"args, expected\", [([[1]], \"small\")])\ndef test_rows(args, expected):\n    assert pick(*list(args)) == expected\n";
 
 /// The one finding on `after`, for the edit that replaces the line `before`
 /// by `after` (or adds `after` when `before` is empty) in `owner`, whose text
@@ -536,6 +537,100 @@ fn a_condition_a_loop_reads_again_keeps_the_rebound_answer() -> Result<(), Strin
         missing(&found).contains("is rebound inside"),
         "{}",
         missing(&found)
+    );
+    Ok(())
+}
+
+/// One test that passes each row of a table as `pick(*args)`.
+fn table(rows: &str, setup: &str) -> String {
+    format!(
+        "@pytest.mark.parametrize(\"args, expected\", [{rows}])\ndef test_rows(args, expected):\n{setup}    assert pick(*args) == expected\n"
+    )
+}
+
+const NUMBER: &str =
+    "def pick(size, extra=0):\n    if size >= 5:\n        return \"big\"\n    return \"small\"\n";
+
+fn number(tests: &str) -> Result<Value, String> {
+    finding(NUMBER, "    if size > 5:", "    if size >= 5:", tests)
+}
+
+#[test]
+fn a_table_row_passed_as_the_whole_argument_list_places_its_items() -> Result<(), String> {
+    for rows in [
+        "([5], \"big\"), ([1], \"small\")",
+        "((5, 1), \"big\")",
+        "([1], \"small\"), ([int(\"9\")], \"big\"), ([5,], \"big\")",
+        "([LIMIT], \"big\")",
+    ] {
+        let tests = format!("LIMIT = 5\n\n\n{}", table(rows, ""));
+        assert_eq!(class(&number(&tests)?), "exposed", "{rows}");
+    }
+    let rows = format!("([{FIVE}], \"big\"), ([[1]], \"small\")");
+    assert_eq!(class(&edited(&[], OLD, NEW, &table(&rows, ""))?), "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_table_without_the_bound_names_the_missing_input() -> Result<(), String> {
+    let found = number(&table("([9], \"big\"), ([1, 5], \"small\")", ""))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(missing(&found).contains("size == 5"), "{}", missing(&found));
+    let rows = format!("([{SIX}], \"big\"), ([[1]], \"small\")");
+    let found = edited(&[], OLD, NEW, &table(&rows, ""))?;
+    assert_eq!(class(&found), "weakly_exposed");
+    assert!(
+        missing(&found).contains("len(xs) == 5"),
+        "{}",
+        missing(&found)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_row_the_test_may_change_or_that_is_not_spelled_out_is_not_placed() -> Result<(), String> {
+    for (name, rows, setup) in [
+        ("an item is replaced", "([5], \"big\")", "    args[0] = 9\n"),
+        (
+            "the list grows",
+            "([5], \"big\")",
+            "    args.insert(0, 9)\n",
+        ),
+        ("the name is rebound", "([5], \"big\")", "    args = [9]\n"),
+        ("a starred item", "([*[5]], \"big\")", ""),
+        ("a sum of lists", "([5] + [], \"big\")", ""),
+        (
+            "a skipped row",
+            "pytest.param([5], \"big\", marks=pytest.mark.skip), ([1], \"small\")",
+            "",
+        ),
+        // The row reads the module's `LIMIT`, not the test's.
+        (
+            "a test local of an item's name",
+            "([LIMIT], \"big\")",
+            "    LIMIT = 5\n",
+        ),
+    ] {
+        let tests = format!("LIMIT = 9\n\n\n{}", table(rows, setup));
+        assert_eq!(class(&number(&tests)?), "weakly_exposed", "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_table_that_never_enters_the_changed_arm_does_not_credit_it() -> Result<(), String> {
+    let arm = |rows: &str| {
+        finding(
+            "def pick(size):\n    if size > 5:\n        return \"large\"\n    return \"small\"\n",
+            "        return \"big\"",
+            "        return \"large\"",
+            &table(rows, ""),
+        )
+    };
+    assert_eq!(class(&arm("([1], \"small\")")?), "weakly_exposed");
+    assert_eq!(
+        class(&arm("([1], \"small\"), ([9], \"large\")")?),
+        "exposed"
     );
     Ok(())
 }

@@ -2033,10 +2033,15 @@ parsed test body: any assignment, tuple, loop, `with` or `except` target, an
 import or `del` of the argname drops it from the cases, and a nested `def` or
 `class`, a `match` or a star import drops all cases. Any `lambda` in the test,
 or a comprehension whose `for` target names the argname, also leaves the call
-unresolved. When no strong related call binds a literal
+unresolved. A call whose whole argument list is `*argname` (`f(*args)`) is one
+written-out call per case (#20516): the items of the case's list or tuple
+display bind in order as arguments. The items are module-scope text, so a test
+local gives them no value. The test body must name the argname only there; a
+case with a starred item or any other value leaves that call unread.
+When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in
-a form the reader cannot read (a `*args` unpack, or a bare name it cannot bind
+a form the reader cannot read (another `*args` unpack, or a bare name it cannot bind
 such as a reassigned test local, a fixture, or a parametrize argname whose
 table is named by a variable or whose rows name values), that call is
 not established to reach the changed boundary: the finding fails closed to
