@@ -23,6 +23,8 @@ Linked issues:
 - #20121 (a destructuring assignment, or `clone_from` on a `let mut` local,
   voids it too)
 - #20144 (a written binding stays in scope; a block ends at its brace)
+- #20227 (a pattern `let`, a `for` or `if let` pattern and a closure
+  parameter hide the boundary binding of the same name)
 - #7042 item 4 (newline-split reassignment still voids)
 - #7042 items 1–3 (assertion-position liveness, whole-body comment mask,
   nested-block scope for voiding)
@@ -251,6 +253,20 @@ assertion does not void it.
 Fixtures: `fixtures/rust_predicate_owner_value_masked_clone_from` and
 `fixtures/rust_predicate_owner_value_masked_tuple_assign`.
 
+Bindings the `let name = ..` reader does not see (#20227). A `let` with a
+pattern (`let (got, _n) = ..`), a `for` pattern, an `if let` or `while let`
+pattern and a closure parameter bind a name again without a plain `let`.
+While such a binding is in scope the boundary binding of the same name is
+hidden: an assertion there pairs with no boundary call through that name. A
+pattern `let` hides for the rest of its block, a `for`, `if let` or brace-bodied
+closure inside the next block opened, and a closure whose body is an
+expression until that expression ends (the first `,` or `;` outside its
+brackets, or the bracket closing around it). A later plain `let` of the name
+in that scope is the binding in force again. The reading only hides: every
+word of a pattern counts as a name it may bind, and nothing it reads can pair
+an assertion that did not pair before. A pattern or parameter list that
+spans lines is a known limit, as is a `match` arm pattern.
+
 Scope of a written binding (#20144). A write of any of these forms takes the
 boundary mark off the binding it lands on, the deepest same-named one in
 scope, and leaves that binding in scope: it keeps hiding an outer binding of
@@ -263,8 +279,9 @@ last expression without a `;` is read inside it (`if c { got = 0 }`). The
 assertion's own line is read up to the assertion: blocks closed before it are
 closed, blocks closed after it are not (`assert_eq!(got, true); }` observes
 inside the block), writes in the assertion's own operands on that line are
-still read at the assertion's depth (one on a later line of a wrapped
-assertion is not, a known limit), and code after the assertion on its line is
+still read at the assertion's depth, as are those on the later lines of a
+wrapped assertion (#20227; braces and bindings on those lines are not
+followed), and code after the assertion on its line is
 not read,
 whatever the assertion's form (#17059 read past it for a direct boolean read
 only). The assertion's place is settled when the first line of its text stands

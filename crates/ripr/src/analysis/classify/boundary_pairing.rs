@@ -28,6 +28,7 @@ use crate::value_origins::LocatedValueFact as ValueFact;
 use ra_ap_syntax::ast::{HasArgList, HasName};
 use ra_ap_syntax::{AstNode, ast};
 
+mod binder_scope;
 mod bound_result;
 mod folded_operand;
 mod literal_cast;
@@ -444,6 +445,10 @@ fn test_pairs_boundary_input_with_oracle(
                     line: assertion.line,
                     column: place.map(|(column, _)| column),
                     rest_end: place.map(|(_, end)| end),
+                    tail_lines: place.map_or(0, |_| {
+                        let span = assertion_physical_span(test, assertion);
+                        span.end().saturating_sub(*span.start())
+                    }),
                 },
             )
         });
@@ -1669,6 +1674,11 @@ struct ScanEnd {
     /// false)`). Text after it runs after the observation and is not read. A
     /// helper call stops at the call.
     rest_end: Option<usize>,
+    /// #20227: how many lines the observation's own text continues below
+    /// its first. Their writes are read like `rest_end`'s, at the depth of
+    /// the observation: `assert_eq!(` over several lines can still hold
+    /// `{ got = true; got }`.
+    tail_lines: usize,
 }
 
 /// #20144: the column at which the assertion starts on its line, so code
@@ -1771,12 +1781,43 @@ fn boundary_bound_locals(
     let mut last: Vec<(String, u32, bool)> = Vec::new();
     let mut depth = 0u32;
     let mut pending = String::new();
+    // #20227: names bound by a form the `let name = ..` reader does not see
+    // (a pattern `let`, a `for` or `if let` pattern, a closure parameter),
+    // with the depth they are in scope from. They only hide: a name hidden
+    // at the observation pairs with no boundary binding, and nothing else
+    // in the scan reads this table.
+    let mut hidden = binder_scope::Hidden::default();
+    // Parentheses the observation's own text has open at the end of a line:
+    // its later lines are read up to the one that closes it.
+    let mut tail_open = 0i32;
     for (offset, original_line) in test.body.lines().enumerate() {
         let line_number = test.start_line + offset;
-        if line_number > before.line {
+        if line_number > before.line + before.tail_lines {
             break;
         }
         let masked_line = masked_lines.get(offset).copied().unwrap_or(original_line);
+        if line_number > before.line {
+            // A later line of the observation's own text: its writes count,
+            // its braces and bindings do not.
+            for ch in masked_line.chars() {
+                if tail_open <= 0 {
+                    break;
+                }
+                match ch {
+                    '(' => tail_open += 1,
+                    ')' => tail_open -= 1,
+                    ';' => {
+                        void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+                        pending.clear();
+                        continue;
+                    }
+                    _ => {}
+                }
+                pending.push(ch);
+            }
+            pending.push('\n');
+            continue;
+        }
         // A helper may share its line with an earlier reassignment or a
         // later shadow. Stop at the actual call, keeping only its prefix.
         let (original_line, masked_line, rest) = match before.column {
@@ -1812,6 +1853,8 @@ fn boundary_bound_locals(
                             probe, owner, test, &call, activation, scope, &result,
                         )
                 });
+            // A plain `let` of the name is the binding in force again.
+            hidden.rebound(name, depth);
             if let Some(existing) = last
                 .iter_mut()
                 .find(|(tracked, bind_depth, _)| tracked == name && *bind_depth == depth)
@@ -1830,8 +1873,10 @@ fn boundary_bound_locals(
         // not followed: `assert_eq!(got, true); }` observes inside the block.
         let observing_line = line_number == before.line && before.column.is_none();
         let mut seen_code = false;
-        for ch in masked_line.chars() {
+        let binders = binder_scope::binders(masked_line, bound.is_some());
+        for (at, ch) in masked_line.char_indices() {
             let follow = !(observing_line && seen_code);
+            hidden.read(&binders, at, ch, depth);
             match ch {
                 '{' if follow => depth = depth.saturating_add(1),
                 '}' if follow => {
@@ -1841,6 +1886,7 @@ fn boundary_bound_locals(
                     pending.clear();
                     depth = depth.saturating_sub(1);
                     last.retain(|(_, bind_depth, _)| *bind_depth <= depth);
+                    hidden.leave(depth);
                 }
                 ';' => {
                     void_mutated_bound_names(&pending, depth, &mut last, &mutable);
@@ -1856,6 +1902,13 @@ fn boundary_bound_locals(
         }
         // The observation's own text on its line: its writes are read at
         // the observation's depth, and its braces are not followed.
+        if line_number == before.line {
+            tail_open = rest.chars().fold(0, |open, ch| match ch {
+                '(' => open + 1,
+                ')' => open - 1,
+                _ => open,
+            });
+        }
         let mut segments = rest.split(';').peekable();
         while let Some(segment) = segments.next() {
             pending.push_str(segment);
@@ -1869,7 +1922,9 @@ fn boundary_bound_locals(
     if !pending.trim().is_empty() {
         void_mutated_bound_names(&pending, depth, &mut last, &mutable);
     }
-    visible_boundary_bindings(&last, depth)
+    let mut visible = visible_boundary_bindings(&last, depth);
+    visible.retain(|name| !hidden.hides(name, depth));
+    visible
 }
 
 /// Names of boundary bindings visible at `depth` after the scan.
@@ -2433,6 +2488,7 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
                 line,
                 column: Some(column),
                 rest_end: None,
+                tail_lines: 0,
             },
         )
         .iter()
