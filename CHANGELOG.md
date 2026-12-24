@@ -12726,8 +12726,7 @@ entries below are the complete record.
   (#15104). Ungated owners, including one beside an unrelated `cfg(test)`
   module or a same-named function on another path, keep their credit.
   The gate fails closed: a workspace file whose `mod` declarations cannot
-  be parsed refuses the credit too. Other returned shapes (`format!`,
-  `concat!`, `Ok(..)` and early-return tails) are not covered yet (#15198).
+  be parsed refuses the credit too (#15198).
 - Rust: a `#[path]` module declaration (such as a
   `#[cfg(test)] #[path = "test_support.rs"] mod tests;`) now gates only the
   owners it may reach: the file it names, files under that file's directory
