@@ -1033,6 +1033,10 @@ pub struct PreviewLanguageAdvisory {
     pub file_count: usize,
     /// Up to three sample file paths (normalized, forward-slash).
     pub sample_paths: Vec<String>,
+    /// Every routed changed path for this advisory (normalized, forward-slash).
+    /// Nested-package disclosure uses the full list; `sample_paths` stays capped
+    /// at three for display (#13761).
+    pub changed_paths: Vec<String>,
     /// How many of the `file_count` files are JavaScript-family sources
     /// (`.js`, `.jsx`, `.mjs`, `.cjs`). The TypeScript adapter analyzes both
     /// halves of the family under the `typescript` wire name, so this lets
@@ -1082,6 +1086,15 @@ pub(crate) fn preview_family_names(
 }
 
 impl PreviewLanguageAdvisory {
+    /// Paths that name which preview files changed for nested-Python disclosure.
+    pub(crate) fn nested_python_disclosure_paths(&self) -> &[String] {
+        if self.changed_paths.is_empty() {
+            &self.sample_paths
+        } else {
+            &self.changed_paths
+        }
+    }
+
     /// `(adapter, files)` prose names; see [`preview_family_names`].
     pub(crate) fn prose_names(&self) -> (String, String) {
         preview_family_names(&self.language, self.file_count, self.javascript_file_count)

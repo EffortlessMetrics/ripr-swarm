@@ -2311,11 +2311,18 @@ impl ClassifiedProbeEvidence {
                     getter_plainly_reads(context.index, impl_type, getter, field)
                 },
                 callee_bodies: &|name| {
-                    // `Type::name` selects that type's associated function.
-                    let (impl_type, name) = match name.rsplit_once("::") {
-                        Some((ty, name)) => (Some(ty), name),
-                        None => (None, name),
+                    // `Type::name` selects that type's associated function;
+                    // `other::name` selects a module item (#19657).
+                    let (impl_type, module, name) = match name.rsplit_once("::") {
+                        Some((prefix, name))
+                            if prefix.chars().next().is_some_and(char::is_uppercase) =>
+                        {
+                            (Some(prefix), None, name)
+                        }
+                        Some((prefix, name)) => (None, Some(prefix), name),
+                        None => (None, None, name),
                     };
+                    let module_suffix = module.map(|path| format!("::{path}::{name}"));
                     context
                         .index
                         .functions()
@@ -2327,6 +2334,11 @@ impl ClassifiedProbeEvidence {
                                     .as_deref()
                                     == Some(ty)
                             })
+                        })
+                        .filter(|function| {
+                            module_suffix
+                                .as_ref()
+                                .is_none_or(|suffix| function.id.0.ends_with(suffix))
                         })
                         .map(|function| function.body.as_str().to_string())
                         .collect()

@@ -9369,6 +9369,68 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
         ("", "c.items.len()", "1", false),
         ("", "c.items.len()", "vec![21].len()", false),
         ("", "make_bag(20).items.len()", "c.items.len()", true),
+        // #19657: restored credit when the compared side does not follow the
+        // owner-running crate helper.
+        (
+            "    use crate::other::make_bag;\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        (
+            "    fn make_bag(x: u32) -> Bag { raw_bag(x) }\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        (
+            "    let make_bag = |x: u32| raw_bag(x);\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        ("", "c.items", "cond_bag(20).items", false),
+        (
+            "    let mut d = Bag::new();\n    d.add(20);\n    d.items[0] = 20 + 1;\n",
+            "c.items",
+            "d.items",
+            false,
+        ),
+        // #19097 / #19582 refusals must stay.
+        (
+            "    fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        ("", "c.items", "other::make_bag(20).items", true),
+        ("", "c.items", "cond_bag(200).items", true),
+        // #19657 review: shadow/import credit only for sole top-level bindings
+        // in scope before the compared call.
+        (
+            "    { use crate::other::make_bag; let _ = make_bag(1); }\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        (
+            "    use crate::mk2 as make_bag;\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        (
+            "    { let make_bag = |x: u32| raw_bag(x); let _ = make_bag(1); }\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        (
+            "    let mk = |x: u32| raw_bag(x);\n    let mk = |x: u32| make_bag(x);\n",
+            "c.items",
+            "mk(20).items",
+            true,
+        ),
     ] {
         for (first, second) in [(left, other), (other, left)] {
             let assertion = format!("assert_eq!({first}, {second});");
@@ -9413,6 +9475,42 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
             );
         }
     }
+    let bodies = |name: &str| {
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let assertion = "assert_eq!(c.items, make_bag(20).items);";
+    let body = format!(
+        "fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{assertion}\n    let make_bag = |x: u32| raw_bag(x);\n}}"
+    );
+    let test = TestSummary {
+        start_line: 1,
+        ..test_with_body_assertions(
+            "t",
+            &body,
+            vec![OracleFact {
+                line: 4,
+                ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+            }],
+        )
+    };
+    let reads = assertion_field_collection_reads(assertion, "items", true, true);
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    assert!(
+        field_collection_compared_side_owner_dependent(
+            "items",
+            &reads,
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        ),
+        "closure declared after the compared call must not shadow the crate helper"
+    );
     Ok(())
 }
 
@@ -9872,6 +9970,7 @@ fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&st
         fed.iter().map(|name| (*name, None)).collect();
     TwinIndependence {
         test: &test,
+        assertion_text: "assert_eq!(c.items, d.items);",
         owner: "add",
         path: "items",
         read_line: body.lines().count() - 1,
@@ -9887,6 +9986,19 @@ const TWIN_LIB: &[(&str, &str)] = &[
     (
         "make_bag",
         "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+    ),
+    (
+        "other::make_bag",
+        "fn make_bag(x: u32) -> Bag { Bag { items: vec![x] } }",
+    ),
+    (
+        "raw_bag",
+        "fn raw_bag(x: u32) -> Bag { Bag { items: vec![x] } }",
+    ),
+    ("mk2", "fn mk2(x: u32) -> Bag { make_bag(x) }"),
+    (
+        "cond_bag",
+        "fn cond_bag(x: i32) -> Bag { if x > 100 { let mut b = Bag::new(); b.add(x); b } else { raw_bag(x as u32) } }",
     ),
     (
         "with",
