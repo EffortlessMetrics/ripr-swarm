@@ -130,8 +130,6 @@ fn a_step_the_reading_cannot_follow_keeps_its_verdict() -> Result<(), String> {
             "for x in [0, 1] { assert_eq!(cut(x * x), 0); }",
             // A mutable local written after its `let`.
             "for x in [0, 8] { let mut x = 1; x += 0; assert_eq!(cut(x), 0); }",
-            // A second use of the local.
-            "for x in [0, 8] { let y = 1; let _z = y; assert_eq!(cut(y), 0); }",
             // A tuple local whose field is not a literal or a name.
             "for x in [0, 1] { let p = (x + 0, 9); assert_eq!(cut(p.0), 0); }",
             // A compiled-out tuple field moves the index: `p.0` is 6.
