@@ -457,6 +457,22 @@ fn scoped_file(root: &Path, file: &str) -> Option<PathBuf> {
     (!relative.as_os_str().is_empty() && target.is_file()).then_some(relative)
 }
 
+/// What a produced stub already knows about its test: the inputs ripr wrote
+/// from the changed comparison, as `name = value`, in the stub's order
+/// (#20283). Raw repository text; a renderer spells it terminal-safe.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StubPreview {
+    pub(crate) derived_inputs: Vec<String>,
+}
+
+impl StubPreview {
+    fn of(stub: &RustTestStub) -> Self {
+        Self {
+            derived_inputs: stub.derived_inputs.clone(),
+        }
+    }
+}
+
 /// What `ripr check` prints under its selected finding for the test-stub
 /// route (#5471).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -467,6 +483,9 @@ pub(crate) enum StubRouteDecision {
         file: String,
         line: usize,
         kind: &'static str,
+        /// The inputs the stub this command prints already holds, so
+        /// `check` can name them without a second command (#20283).
+        preview: StubPreview,
     },
     /// The shared resolver refuses: print its reason instead of a command
     /// that would only refuse.
@@ -951,15 +970,21 @@ fn plan_stub_decision(
         // (#6298). Print the line that stub is for, and only when asking for
         // that line resolves to the same seam, so the command shown is the
         // command that produces the stub it promises (#8444).
-        Ok(_) if resolution.at_note.is_some() => {
+        Ok(ref stub) if resolution.at_note.is_some() => {
             let seam_line = verified_seam_line(root, config, &file, kind, &resolution, seam_index)?;
             StubRouteDecision::Stub {
                 file,
                 line: seam_line,
                 kind,
+                preview: StubPreview::of(stub),
             }
         }
-        Ok(_) => StubRouteDecision::Stub { file, line, kind },
+        Ok(ref stub) => StubRouteDecision::Stub {
+            file,
+            line,
+            kind,
+            preview: StubPreview::of(stub),
+        },
         Err(refusal) => StubRouteDecision::Refused {
             reason: refusal.reason().to_string(),
         },
@@ -1078,6 +1103,11 @@ fn const_consumer_route(
                         file: file.to_string(),
                         line: stub_line,
                         kind,
+                        // This resolution is shape-only. The printed
+                        // command also consults the classified entry and
+                        // can place the stub where a private constant is
+                        // not nameable, so no input is promised (#20283).
+                        preview: StubPreview::default(),
                     });
                 }
                 Err(refusal) => {
