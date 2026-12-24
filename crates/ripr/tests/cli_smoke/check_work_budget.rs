@@ -21,6 +21,11 @@
 //! read the file once per test and assertion (1304). The earlier ceiling of
 //! 1150 had four reads left, so it moves to 1320, about 15% over the measure.
 //!
+//! Measured 2026-12-23 on Linux x86_64, one worker: 1278 reads on main
+//! `d39975dc`, 1341 with bare `assert!`s on a changed condition taking the
+//! run-context gate (#19988), and 1143 once that gate reads the test file
+//! once per assertion instead of three times. The ceiling stays.
+//!
 //! Measured 2026-12-23 on Linux x86_64, one worker: 1278 reads with #19785's
 //! literal-fold neither-version withhold on main `3762b559` (#14466 included).
 //! `expected_matches_neither_version` folds the current owner before the
@@ -28,6 +33,9 @@
 //!
 //! Measured 2026-12-24 on Linux x86_64, one worker: 1067 reads after merging
 //! main `e7d7494861` (#19709 byte-literal call read) atop #19861.
+//!
+//! Measured 2026-12-24 on Linux x86_64, one worker: 1064 reads after merging
+//! main `c88a36d8a4` (#19988 on `main` atop the stack above).
 //!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
@@ -48,7 +56,7 @@ const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 1067 (#19785 on `e7d7494861`).
+/// Total indexed reads across all rows. Measured: 1064 (#19861 on `c88a36d8a4`).
 const READS_CEILING: u64 = 1_320;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A

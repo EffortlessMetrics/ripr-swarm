@@ -245,8 +245,9 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util", "process"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 # Owned Linux interruption witnesses: safe signals, pipes and failure reaping.
+# FIFO fixtures use it on every Unix, macOS included.
 nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 
 [lints]
