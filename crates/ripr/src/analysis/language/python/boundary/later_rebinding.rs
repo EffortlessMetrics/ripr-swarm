@@ -6,12 +6,12 @@
 //! can be placed like an unrebound parameter's.
 //!
 //! The reading is syntax-backed and narrow. The changed line must belong to
-//! the condition of exactly one `if` / `elif` of the owner that no loop, no
-//! `try` and no nested scope encloses, so the condition runs at most once per
-//! call and source order is run order. Every store of the operand must start
-//! below that condition. A condition holding a lambda, a comprehension or a
-//! walrus, and an owner with a statement that binds names another way, keep
-//! the "rebound" answer.
+//! the condition of the first statement the owner runs (below its docstring),
+//! an `if`: the condition then runs once per call, before anything can leave,
+//! raise or change either operand, and source order is run order. Every store
+//! of the operand must start below that condition. A condition holding a
+//! lambda, a comprehension or a walrus, and an owner with a statement that
+//! binds names another way, keep the "rebound" answer.
 
 use super::guarded_rebinding::owner_function;
 use crate::analysis::language::python::PythonOwner;
@@ -60,20 +60,25 @@ pub(super) fn only_after_the_condition(
     }
     let text = SourceText::new(owner_source);
     let changed = changed_line_text.trim();
-    let mut conditions = Vec::new();
-    collect_conditions(&function.body, &mut conditions);
-    let mut holding = conditions.into_iter().filter(|test| {
-        let first = text.line_for_offset(usize::from(test.range().start()));
-        let last = text.line_for_offset(usize::from(test.range().end()));
-        owner_source
-            .lines()
-            .skip(first.saturating_sub(1))
-            .take(last + 1 - first)
-            .any(|line| line.trim() == changed)
-    });
-    let (Some(condition), None) = (holding.next(), holding.next()) else {
+    let first_run = function.body.iter().find(
+        |stmt| !matches!(stmt, Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_))),
+    );
+    let Some(Stmt::If(ast::StmtIf {
+        test: condition, ..
+    })) = first_run
+    else {
         return false;
     };
+    let first = text.line_for_offset(usize::from(condition.range().start()));
+    let last = text.line_for_offset(usize::from(condition.range().end()));
+    if !owner_source
+        .lines()
+        .skip(first.saturating_sub(1))
+        .take(last + 1 - first)
+        .any(|line| line.trim() == changed)
+    {
+        return false;
+    }
     // The same text elsewhere in the owner (a loop's own condition) leaves
     // the changed line's place unknown.
     let same_text = owner_source
@@ -86,7 +91,6 @@ pub(super) fn only_after_the_condition(
         return false;
     }
     let end = condition.range().end();
-    let last_line = text.line_for_offset(usize::from(end));
     let mut stores = 0usize;
     let mut before = false;
     visit_exprs_in_statements(&function.body, &mut |expr| {
@@ -103,25 +107,7 @@ pub(super) fn only_after_the_condition(
         && !before
         && owner_binding_lines(owner_source, owner, operand)
             .iter()
-            .all(|(index, _)| index + 1 >= last_line)
-}
-
-/// The conditions of every `if` / `elif` reached without entering a loop or
-/// another scope.
-fn collect_conditions<'a>(body: &'a [Stmt], out: &mut Vec<&'a Expr>) {
-    for stmt in body {
-        match stmt {
-            Stmt::If(ast::StmtIf {
-                test, body, orelse, ..
-            }) => {
-                out.push(test);
-                collect_conditions(body, out);
-                collect_conditions(orelse, out);
-            }
-            Stmt::With(with) => collect_conditions(&with.body, out),
-            _ => {}
-        }
-    }
+            .all(|(index, _)| index + 1 >= last)
 }
 
 /// Whether part of the condition runs later than the condition itself, more

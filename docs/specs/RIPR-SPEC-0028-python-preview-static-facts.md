@@ -2029,12 +2029,13 @@ guard, or a parameter value that is not a readable literal keeps the
 limitation.
 
 A rebinding below the changed condition does not count either (#20255): when
-the changed line belongs to the condition of one `if` or `elif` that no loop,
-`try` or nested scope encloses, and every store of the operand starts after
-that condition (`if value <= floor: value = floor`), the comparison read the
-call's argument. An owner with a `match`, `try`, import, `del`, nested `def` or
-`class`, `global` or `nonlocal` statement, and a condition that holds a lambda,
-a comprehension or a walrus, keep the limitation.
+the owner's first statement below any docstring is an `if`, the changed line
+belongs to its condition, and every store of the operand starts after that
+condition (`if value <= floor: value = floor`), the comparison read the call's
+argument. Any statement above it keeps the limitation, because it may leave,
+raise or change the other operand. So does an owner with a `match`, `try`,
+import, `del`, nested `def` or `class`, `global` or `nonlocal` statement, and a
+condition that holds a lambda, a comprehension or a walrus.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes
@@ -2043,8 +2044,10 @@ statement of the owner body to a same-length copy of one: a comprehension with
 one loop and no filter, `list(p)`, `tuple(p)` or `sorted(p)`. The call's
 argument must be a list or tuple display without a starred item, or a plain
 string literal. A parametrize row's list counts only when the test body names
-its argname once. Where an expression above the condition may raise, a call in
-a test that expects or handles an exception is not read. Every mention of the name up to the condition must be `len`,
+its argname once. A call in a test that holds a `with` or `try`
+block or a `raises` check is read only when nothing above the condition can
+raise: a docstring, a readable length condition, or a plain, `str`, `list` or
+`tuple` copy. Every mention of the name up to the condition must be `len`,
 one of those copies, a subscript read, a loop or comprehension iterable, or a
 truth test, so nothing the owner does can change the length first. Only `if`
 arms may enclose the condition. Each enclosing arm, each earlier arm of its

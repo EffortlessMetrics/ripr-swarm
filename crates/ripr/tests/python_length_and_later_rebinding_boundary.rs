@@ -399,23 +399,41 @@ fn an_earlier_arm_moves_the_length_that_enters_an_added_one() -> Result<(), Stri
 fn a_call_that_may_raise_or_pass_another_length_is_no_witness() -> Result<(), String> {
     let raises = |argument: &str| {
         format!(
-            "def test_raises():\n    with pytest.raises(ValueError):\n        pick({argument})\n\n\n"
+            "def test_raises():\n    with pytest.raises(ValueError):\n        pick({argument})\n    assert pick([1]) == \"small\"\n\n\n"
         )
     };
-    // `int(x)` raises before the condition, on both versions.
-    let found = edited(
-        &["ys = [int(x) for x in xs]"],
-        "if len(ys) > 5:",
-        "if len(ys) >= 5:",
-        &(raises("[\"a\", \"b\", \"c\", \"d\", \"e\"]") + &asserts(&[("[1]", "small")]) + UNREAD),
+    // Each step raises before the condition, on both versions.
+    for step in [
+        "ys = [int(x) for x in xs]",
+        "ys = xs[9]",
+        "ys = xs < 3",
+        "ys = [x for x in 5]",
+        "ys = [y for x in xs]",
+        "ys, zs = list(xs)",
+        "for y in 5:\n        pass",
+    ] {
+        let expected_error = "def test_raises():\n    with pytest.raises(Exception):\n        pick([\"a\", \"b\", \"c\", \"d\", \"e\"])\n    assert pick([1]) == \"small\"\n\n\n";
+        let found = edited(&[step], OLD, NEW, &(expected_error.to_string() + UNREAD))?;
+        assert_eq!(class(&found), "weakly_exposed", "{step}");
+    }
+    // Nothing above this condition can raise, so the arm did.
+    let raising = "def pick(xs):\n    if not xs:\n        return \"none\"\n    if len(xs) >= 5:\n        raise ValueError(\"big\")\n    return \"small\"\n";
+    let found = finding(
+        raising,
+        &format!("    {OLD}"),
+        &format!("    {NEW}"),
+        &(raises(FIVE) + UNREAD),
     )?;
-    assert_eq!(class(&found), "weakly_exposed");
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     // The test shortens the row's list before it passes it.
     let row = |body: &str| {
         format!(
             "@pytest.mark.parametrize(\"value\", [[1, 2, 3, 4, 5]])\ndef test_row(value):\n{body}    assert pick(value) == \"big\"\n\n\n"
         )
     };
+    let keyword = row("").replace("pick(value)", "pick(xs=value)");
+    let found = edited(&[], OLD, NEW, &(keyword + UNREAD))?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     for (body, expected) in [("", "exposed"), ("    value.pop()\n", "weakly_exposed")] {
         let found = edited(&[], OLD, NEW, &(row(body) + UNREAD))?;
         assert_eq!(class(&found), expected, "{body:?}: {}", missing(&found));
@@ -434,8 +452,10 @@ fn a_rebinding_below_the_condition_leaves_the_argument_placeable() -> Result<(),
     let after = "    if floor is not None and value <= floor:";
     let read = |setup: &str, tests: &str| finding(&clamp(setup, "<="), before, after, tests);
 
-    let found = read("", &(asserts(&[("2, floor=2", "low")]) + UNREAD))?;
-    assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    for setup in ["", "    \"\"\"Clamp.\"\"\"\n"] {
+        let found = read(setup, &(asserts(&[("2, floor=2", "low")]) + UNREAD))?;
+        assert_eq!(class(&found), "exposed", "{}", missing(&found));
+    }
     // Away from the boundary both versions return the same value.
     let found = read("", &asserts(&[("1, floor=2", "low")]))?;
     assert_eq!(class(&found), "weakly_exposed");
@@ -455,6 +475,12 @@ fn a_rebinding_below_the_condition_leaves_the_argument_placeable() -> Result<(),
             "a handler name above",
             "    try:\n        pass\n    except ValueError as value:\n        pass\n",
         ),
+        (
+            "a return above",
+            "    if value == 2:\n        return \"ok\"\n",
+        ),
+        ("the other operand changed above", "    floor = 1\n"),
+        ("a step that may raise above", "    int(value)\n"),
     ] {
         let found = read(setup, &(asserts(&[("2, floor=2", "ok")]) + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");

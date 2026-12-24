@@ -64,11 +64,17 @@ pub(super) fn display_length(text: &str) -> Option<usize> {
     (!items.iter().any(|item| matches!(item, Expr::Starred(_)))).then_some(items.len())
 }
 
-/// Whether the test body, below its header, names `name` exactly once.
+/// Whether the test body, below its header, names `name` exactly once. The
+/// keyword of a `name=name` argument is not a mention.
 pub(super) fn named_once(test_text: &str, name: &str) -> bool {
     test_body_after_header(test_text).is_some_and(|body| {
-        body.split(|ch: char| !is_python_identifier_char(ch))
-            .filter(|word| *word == name)
+        body.match_indices(name)
+            .filter(|(start, _)| {
+                let after = &body[start + name.len()..];
+                !body[..*start].ends_with(is_python_identifier_char)
+                    && !after.starts_with(is_python_identifier_char)
+                    && (!after.starts_with('=') || after.starts_with("=="))
+            })
             .count()
             == 1
     })
@@ -198,8 +204,8 @@ struct LengthGuard {
     /// Each condition on the way to the changed one, and the result it must
     /// have for a call to get there.
     earlier: Vec<(Earlier, bool)>,
-    /// An expression above the condition may raise (`int(x)`, `xs[5]`), so a
-    /// test that expects an exception may never get to the condition.
+    /// A step above the condition may raise (`int(x)`, `n += 1`), so a test
+    /// that expects an exception may never get to the condition.
     may_raise_first: bool,
 }
 
@@ -309,12 +315,17 @@ impl LengthGuard {
             .into_iter()
             .map(|(test, needed)| Some((Earlier::read(test, &names)?, needed)))
             .collect::<Option<_>>()?;
+        let may_raise_first = !only_plain_steps_before(
+            &function.body,
+            &names,
+            usize::from(condition.range().start()),
+        ) || !builtin_ok("str");
         Some(Self {
             parameter: parameter.to_string(),
             new,
             old,
             earlier,
-            may_raise_first: may_raise_before(function, usize::from(condition.range().start())),
+            may_raise_first,
         })
     }
 
@@ -454,31 +465,66 @@ fn condition_on_line<'a>(
     None
 }
 
-/// Whether an expression that starts before `start` is anything but a name, a
-/// constant, a comparison, a truth test, `len`, or a `str` copy of the items.
-fn may_raise_before(function: &ast::StmtFunctionDef, start: usize) -> bool {
-    let mut may_raise = false;
-    visit_exprs_in_statements(&function.body, &mut |expr| {
-        if usize::from(expr.range().start()) >= start {
-            return;
-        }
-        may_raise |= match expr {
-            Expr::Name(_)
-            | Expr::Constant(_)
-            | Expr::Compare(_)
-            | Expr::BoolOp(_)
-            | Expr::UnaryOp(_)
-            | Expr::ListComp(_) => false,
-            Expr::Call(call) => !matches!(call.func.as_ref(), Expr::Name(name)
-                if matches!(name.id.as_str(), "len" | "list" | "tuple" | "str")),
-            _ => true,
-        };
-    });
-    may_raise
+/// Whether every statement a call runs before `start` is one that cannot
+/// raise on a readable argument: a docstring, a readable length condition that
+/// leaves or encloses `start`, or a plain, `str`, `list` or `tuple` copy.
+fn only_plain_steps_before(body: &[Stmt], names: &[&str], start: usize) -> bool {
+    body.iter()
+        .take_while(|stmt| usize::from(stmt.range().start()) < start)
+        .all(|stmt| match stmt {
+            Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Constant(_)),
+            Stmt::Assign(assign) => {
+                matches!(assign.targets.as_slice(), [Expr::Name(_)])
+                    && is_plain_copy(&assign.value, names)
+            }
+            Stmt::If(found) => {
+                usize::from(found.test.range().start()) == start
+                    || (Earlier::read(&found.test, names).is_some()
+                        && if usize::from(found.range.end()) <= start {
+                            can_leave(&found.body)
+                        } else {
+                            only_plain_steps_before(&found.body, names, start)
+                                && only_plain_steps_before(&found.orelse, names, start)
+                        })
+            }
+            _ => false,
+        })
 }
 
-/// Whether the test that makes the call names an exception check or handler
-/// anywhere (`pytest.raises`, `assertRaises`, `suppress`, `except`).
+/// `list(name)`, `tuple(name)`, `[x for x in name]` or `[str(x) for x in name]`
+/// for one of `names`.
+fn is_plain_copy(value: &Expr, names: &[&str]) -> bool {
+    let measured =
+        |expr: &Expr| matches!(expr, Expr::Name(name) if names.contains(&name.id.as_str()));
+    let only_argument = |call: &ast::ExprCall, functions: &[&str]| {
+        matches!(call.func.as_ref(), Expr::Name(name) if functions.contains(&name.id.as_str()))
+            && call.keywords.is_empty()
+            && call.args.len() == 1
+    };
+    match value {
+        Expr::Call(call) => only_argument(call, &["list", "tuple"]) && measured(&call.args[0]),
+        Expr::ListComp(copy) => {
+            let [generator] = copy.generators.as_slice() else {
+                return false;
+            };
+            let Expr::Name(item) = &generator.target else {
+                return false;
+            };
+            let is_item = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id == item.id);
+            measured(&generator.iter)
+                && generator.ifs.is_empty()
+                && !generator.is_async
+                && match copy.elt.as_ref() {
+                    Expr::Call(call) => only_argument(call, &["str"]) && is_item(&call.args[0]),
+                    elt => is_item(elt),
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Whether the test that makes the call may expect or handle an exception: it
+/// holds a `with` or `try` block, or names a `raises` check.
 fn expects_an_exception(row: &CallRow, related_candidates: &[PythonRelatedCandidate<'_>]) -> bool {
     related_candidates
         .iter()
@@ -488,9 +534,16 @@ fn expects_an_exception(row: &CallRow, related_candidates: &[PythonRelatedCandid
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
         .any(|test| {
-            ["raises", "Raises", "suppress", "except"]
-                .iter()
-                .any(|word| test.body_text.contains(word))
+            test.body_text.contains("raises")
+                || test.body_text.contains("Raises")
+                || test.body_text.lines().any(|line| {
+                    let line = line.trim_start();
+                    ["with", "async", "try"].iter().any(|word| {
+                        line.strip_prefix(word).is_some_and(|rest| {
+                            !rest.starts_with(|ch: char| is_python_identifier_char(ch))
+                        })
+                    }) && !line.starts_with("async def")
+                })
         })
 }
 
@@ -610,9 +663,9 @@ fn only_measured_before(
     else {
         return false;
     };
-    // A comment line is not code, unless a triple-quoted f-string may hold it.
+    // A comment line is not code, unless a string that spans lines may hold it.
     // A comment after code still counts, which only refuses.
-    let comments = !text.contains("\"\"\"") && !text.contains("'''");
+    let comments = !text.contains("\"\"\"") && !text.contains("'''") && !text.contains("\\\n");
     let mentions: usize = text
         .lines()
         .filter(|line| !(comments && line.trim_start().starts_with('#')))
