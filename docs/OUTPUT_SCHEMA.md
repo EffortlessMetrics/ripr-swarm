@@ -1825,8 +1825,8 @@ dirty working tree), the route ends with `--committed` (#17001), because
 `--base HEAD~1` alone reads the dirty working tree.
 The object may also carry `expected_transition` (`from_state`, `to_state`), as
 on `scope_missing` (`missing_scope` to `scope_provided`). On the
-`canonical_next_action` of `ripr repair` and `ripr continue` attempt status, a
-`terminal_complete` stop carries `receipt_ref`, the path of the attempt record
+`canonical_next_action` of attempt status (`ripr repair`, `ripr continue` and
+`ripr agent status --attempt`), a `terminal_complete` stop carries `receipt_ref`, the path of the attempt record
 that holds the terminal details.
 Classification
 fixture goldens strip the member so analyzer contracts stay finding-shaped.
@@ -6318,10 +6318,10 @@ this snapshot copy their stamps from it.
 A producer-generated snapshot may also carry an optional top-level
 `portable_workspace_identity` string (#10166): a checkout-path independent
 identity of the in-tree analysis inputs. It is absent when the tree cannot be
-described without machine-bound inputs, for example a root nested under a
-parent `[workspace]` or `Cargo.lock`; the
-[gap artifact source subject](#gap-artifact-source-subject) section lists the
-cases.
+described without machine-bound inputs, for example a root without a
+`Cargo.toml`, or one without its own `Cargo.lock` below a directory that has
+one; the [gap artifact source subject](#gap-artifact-source-subject) section
+lists the cases.
 
 The gap decision ledger built from a snapshot of this kind
 (`ripr reports gap-ledger --repo-exposure`) additionally carries an optional
@@ -6367,7 +6367,8 @@ target. Line endings are compared as bytes (a CRLF checkout refuses). It is
 absent (route closed) for a workspace member outside the root, an in-root
 manifest or Cargo configuration naming a path outside the root or Cargo
 configuration using `include` (#19616), a link leaving
-the root, a root nested under a parent `[workspace]` or parent `Cargo.lock` or naming
+the root, a root without its own `Cargo.lock` below a directory that has one or
+without its own `[workspace]` below a manifest that declares one, a root naming
 another workspace through `package.workspace`, an unreadable in-root Cargo
 configuration, and for older ledgers. Admission through it adds
 `workspace_inputs_compared: "in_tree_only"` and `workspace_inputs_note` to the
@@ -11606,7 +11607,8 @@ receipt records what was run; it does not certify semantic correctness.
 `receipt_gap_mismatch` or `not_available` (no `--ledger` was given). `ok` is
 `false`, with a non-zero exit, for `orphan_receipt` and
 `receipt_gap_mismatch`. `ok: true` with `not_available` means no
-cross-reference ran. A receipt that fails structural validation prints the
+cross-reference ran. A missing or malformed receipt, an unreadable `--ledger`,
+or a `--gap` that differs from the receipt prints the
 [`cli_refusal` document](#cli_refusal-schema-01-11584) instead of this
 document.
 
@@ -22264,8 +22266,9 @@ top-level `source_subject`:
   when the tree can be described without machine-bound inputs; it is absent for
   a workspace member outside the root, an in-root manifest or Cargo configuration
   naming a path outside the root or using `include` (#19616), a link leaving the
-  root, a root nested
-  under a parent `[workspace]` or `Cargo.lock`, a root `Cargo.toml` that is
+  root, a root without
+  its own `Cargo.lock` below a directory that has one or without its own
+  `[workspace]` below a manifest that declares one, a root `Cargo.toml` that is
   missing, unparseable or sets `package.workspace` elsewhere, and an unreadable
   in-root Cargo configuration. A gate recomputes them to admit baseline
   coverage. The seven hash fields use
