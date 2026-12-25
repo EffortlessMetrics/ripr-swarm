@@ -183,7 +183,7 @@ fn an_assertion_on_another_member_is_not_credited() -> Result<(), String> {
             ),
             (
                 "method",
-                "class V():\n    def h(self, s):\n        out = {\"a\": 1}\n        if s:\n            out[\"b\"] = \"x\"\n        return out\n",
+                "class V():\n    def h(self, s):\n        out = {\"a\": 1}\n        if s > 0:\n            out[\"b\"] = \"x\"\n        return out\n",
                 "= \"x\"",
                 "= \"y\"",
                 "from m import V\n\ndef test_p():\n    assert V().h(1)[\"a\"] == 1\n",
