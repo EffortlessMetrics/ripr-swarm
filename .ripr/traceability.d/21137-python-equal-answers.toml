@@ -18,6 +18,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::the_message_names_a_call_and_an_input_that_notices",
   "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::an_edit_that_changes_no_result_keeps_the_credit",
   "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_parameter_the_tests_leave_out_is_varied_too",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::an_input_no_literal_names_is_found",
 ]
 fixtures = [
   "fixtures/python_equal_answers_all_calls",

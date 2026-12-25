@@ -2,13 +2,13 @@
 //!
 //! The tested calls all give one value, so a test that notices the edit needs
 //! another input. The search changes one argument of a tested call at a time,
-//! to nearby values and to values built from the literals of the changed line,
-//! and runs both versions. An edit that changes no result (`a * b` made
+//! then two, to nearby values, to values built from the literals of the changed
+//! line, and to the number where the answer changes. It runs both versions. An edit that changes no result (`a * b` made
 //! `b * a`) has no such input: there is nothing a test could notice, so the
 //! finding keeps its class.
 
 use super::super::PythonOwner;
-use super::{Module, Names, Run, Value};
+use super::{Module, Names, Run, Value, ast};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// The positional and the keyword arguments of one call.
@@ -16,11 +16,17 @@ pub(super) type Arguments = (Vec<Value>, Vec<(String, Value)>);
 
 /// Tested calls the search starts from, and calls it runs in all.
 const MAX_STARTS: usize = 8;
-const MAX_RUNS: usize = 600;
+const MAX_RUNS: usize = 2000;
 /// Calls that may give no answer: a loop that never ends costs a whole run.
 const MAX_UNREAD: usize = 60;
 /// Lists inside lists that are varied.
 const MAX_DEPTH: usize = 3;
+/// Values one argument takes while another is varied.
+const MAX_PAIRED: usize = 8;
+/// Places looked at where the answer changes between two numbers.
+const MAX_CHANGES: usize = 3;
+/// A number past the limits a function usually compares with.
+const FAR: i128 = 1_000_000;
 /// The longest input or value a message shows.
 const SHOWN: usize = 60;
 
@@ -45,10 +51,11 @@ pub(super) fn telling_input(
         unread: 0,
         found: false,
     };
+    let given = given.get(..MAX_STARTS).unwrap_or(given);
     let shown = given
         .iter()
-        .take(MAX_STARTS)
-        .find_map(|start| search.near(start));
+        .find_map(|start| search.near(start, None))
+        .or_else(|| given.iter().find_map(|start| search.near_pairs(start)));
     (search.found || shown.is_some()).then_some(TellingInput { shown })
 }
 
@@ -62,89 +69,219 @@ struct Search<'s, 'a> {
     found: bool,
 }
 
+/// An argument the search varies.
+struct Varied {
+    /// Its place among the positional and then the keyword arguments; a
+    /// parameter the call leaves out comes after them.
+    at: usize,
+    name: String,
+    tested: Value,
+}
+
+/// What both versions return for one input.
+enum Told {
+    Same(Value),
+    Apart(Option<(String, String)>),
+    Unread,
+}
+
 impl Search<'_, '_> {
-    /// The first call near `start` with two answers that can be shown.
-    fn near(&mut self, (positional, keywords): &Arguments) -> Option<(String, String)> {
-        let omitted = self.omitted(positional.len(), keywords);
-        for at in 0..positional.len() + keywords.len() + omitted.len() {
-            let after = at.checked_sub(positional.len());
-            let (name, tested) = match after {
-                None => (
-                    self.owner.parameters.get(at)?.name.clone(),
-                    positional.get(at)?.clone(),
-                ),
-                Some(at) => keywords.iter().chain(&omitted).nth(at)?.clone(),
-            };
-            for value in nearby(&tested, &self.literals, MAX_DEPTH) {
-                let (mut positional, mut keywords) = (positional.clone(), keywords.clone());
-                match after {
-                    None => *positional.get_mut(at)? = value.clone(),
-                    Some(at) => match keywords.get_mut(at) {
-                        Some(keyword) => keyword.1 = value.clone(),
-                        None => keywords.push((name.clone(), value.clone())),
-                    },
+    /// The first call near `start` with two answers that can be shown. `also` is
+    /// an argument of `start` that no test gives.
+    fn near(&mut self, start: &Arguments, also: Option<&str>) -> Option<(String, String)> {
+        for varied in self.varied(start) {
+            let mut answered = Vec::new();
+            for value in nearby(&varied.tested, &self.literals, MAX_DEPTH) {
+                match self.told(start, &varied, &value, also)? {
+                    Told::Apart(Some(shown)) => return Some(shown),
+                    Told::Same(answer) => {
+                        if let Value::Int(value) = value {
+                            answered.push((value, answer));
+                        }
+                    }
+                    Told::Apart(None) | Told::Unread => {}
                 }
-                if self.runs >= MAX_RUNS || self.unread > MAX_UNREAD {
-                    return None;
+            }
+            if let Some(shown) = self.between(start, &varied, answered, also) {
+                return Some(shown);
+            }
+        }
+        None
+    }
+
+    /// `2 * x > 100` made `2 * x >= 100` differs at `x == 50` only, and no
+    /// literal says so. The answer changes between two of the numbers tried, so
+    /// the place where it changes is looked for.
+    fn between(
+        &mut self,
+        start: &Arguments,
+        varied: &Varied,
+        mut answered: Vec<(i128, Value)>,
+        also: Option<&str>,
+    ) -> Option<(String, String)> {
+        if answered.is_empty() {
+            return None;
+        }
+        for far in [FAR, -FAR] {
+            if let Told::Same(answer) = self.told(start, varied, &Value::Int(far), also)? {
+                answered.push((far, answer));
+            }
+        }
+        answered.sort_by_key(|(value, _)| *value);
+        let changes: Vec<_> = answered
+            .windows(2)
+            .filter_map(|pair| match pair {
+                [(low, before), (high, after)] if before.equals(after) == Some(false) => {
+                    Some((*low, *high, before.clone()))
                 }
-                self.runs += 1;
-                let (old, new) = self.versions;
-                let answer = |module| {
-                    Run::new(module).call(&self.owner.name, positional.clone(), keywords.clone())
-                };
-                let (Some(before), Some(after)) = (answer(old), answer(new)) else {
-                    self.unread += 1;
-                    continue;
-                };
-                if before.equals(&after) != Some(false) {
-                    continue;
-                }
-                self.found = true;
-                let short = |value: &Value| value.repr().filter(|text| text.len() <= SHOWN);
-                let given = positional.iter().map(Value::repr).chain(
-                    keywords
-                        .iter()
-                        .map(|(name, value)| Some(format!("{name}={}", value.repr()?))),
-                );
-                let call = given
-                    .collect::<Option<Vec<_>>>()
-                    .map(|given| format!("{}({})", self.owner.name, given.join(", ")))
-                    .filter(|call| call.len() <= SHOWN);
-                if let (Some(value), Some(before), Some(after), Some(call)) =
-                    (short(&value), short(&before), short(&after), call)
-                {
-                    return Some((
-                        format!("{name} == {value}"),
-                        format!(
-                            "`{call}` returns `{before}` with the old line and `{after}` with the new one"
-                        ),
-                    ));
+                _ => None,
+            })
+            .collect();
+        for (mut low, mut high, before) in changes.into_iter().take(MAX_CHANGES) {
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                match self.told(start, varied, &Value::Int(middle), also)? {
+                    Told::Apart(Some(shown)) => return Some(shown),
+                    Told::Same(answer) if answer.equals(&before) == Some(true) => low = middle,
+                    Told::Same(_) => high = middle,
+                    Told::Apart(None) | Told::Unread => break,
                 }
             }
         }
         None
     }
 
-    /// The parameters a call leaves out, with their defaults.
-    fn omitted(&self, positional: usize, keywords: &[(String, Value)]) -> Vec<(String, Value)> {
+    /// Two arguments changed at once: `x >= 100 and flag` needs `flag` true.
+    fn near_pairs(&mut self, start: &Arguments) -> Option<(String, String)> {
+        let varied = self.varied(start);
+        if varied.len() < 2 {
+            return None;
+        }
+        for varied in varied {
+            let values = nearby(&varied.tested, &self.literals, MAX_DEPTH);
+            for value in values.into_iter().take(MAX_PAIRED) {
+                let start = put(start, &varied, &value)?;
+                let also = value.repr().filter(|text| text.len() <= SHOWN);
+                let also = also.map(|value| format!("{} == {value}", varied.name));
+                if let Some(shown) = self.near(&start, also.as_deref()) {
+                    return Some(shown);
+                }
+                if self.spent() {
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    fn spent(&self) -> bool {
+        self.runs >= MAX_RUNS || self.unread > MAX_UNREAD
+    }
+
+    /// Runs both versions with `value` in the place of `varied`. `None` when
+    /// the search has run enough.
+    fn told(
+        &mut self,
+        start: &Arguments,
+        varied: &Varied,
+        value: &Value,
+        also: Option<&str>,
+    ) -> Option<Told> {
+        if self.spent() {
+            return None;
+        }
+        self.runs += 1;
+        let given = put(start, varied, value)?;
+        let (old, new) = self.versions;
+        let (Some(before), Some(after)) = (self.answer(old, &given), self.answer(new, &given))
+        else {
+            self.unread += 1;
+            return Some(Told::Unread);
+        };
+        match before.equals(&after) {
+            Some(false) => self.found = true,
+            Some(true) => return Some(Told::Same(before)),
+            None => return Some(Told::Unread),
+        }
+        let short = |value: &Value| value.repr().filter(|text| text.len() <= SHOWN);
+        let call = self.text(&given).filter(|call| call.len() <= SHOWN);
+        let (Some(value), Some(before), Some(after), Some(call)) =
+            (short(value), short(&before), short(&after), call)
+        else {
+            return Some(Told::Apart(None));
+        };
+        let also = also.map(|also| format!("{also} and ")).unwrap_or_default();
+        Some(Told::Apart(Some((
+            format!("{also}{} == {value}", varied.name),
+            format!("`{call}` returns `{before}` with the old line and `{after}` with the new one"),
+        ))))
+    }
+
+    fn answer(&self, module: &Module<'_>, (positional, keywords): &Arguments) -> Option<Value> {
+        Run::new(module).call(&self.owner.name, positional.clone(), keywords.clone())
+    }
+
+    fn text(&self, (positional, keywords): &Arguments) -> Option<String> {
+        let given = positional.iter().map(Value::repr).chain(
+            keywords
+                .iter()
+                .map(|(name, value)| Some(format!("{name}={}", value.repr()?))),
+        );
+        let given = given.collect::<Option<Vec<_>>>()?;
+        Some(format!("{}({})", self.owner.name, given.join(", ")))
+    }
+
+    fn varied(&self, start: &Arguments) -> Vec<Varied> {
         let (_, module) = self.versions;
         let Some(function) = module.functions.get(self.owner.name.as_str()) else {
             return Vec::new();
         };
-        let arguments = &function.args;
-        let listed = arguments.posonlyargs.iter().chain(&arguments.args);
-        listed
-            .skip(positional)
-            .chain(&arguments.kwonlyargs)
-            .filter_map(|parameter| {
-                let name = parameter.def.arg.as_str();
-                let default = parameter.default.as_deref()?;
-                let given = keywords.iter().any(|(keyword, _)| keyword == name);
-                let value = Run::new(module).value(default, &Names::new());
-                Some((name.to_string(), value.filter(|_| !given)?))
-            })
-            .collect()
+        arguments(&function.args, start)
     }
+}
+
+/// The arguments of a call and the parameters it leaves out, with their
+/// defaults.
+fn arguments(called: &ast::Arguments, (positional, keywords): &Arguments) -> Vec<Varied> {
+    let listed: Vec<_> = called.posonlyargs.iter().chain(&called.args).collect();
+    let nothing = Module::read("", &[]);
+    let by_position = positional.iter().zip(&listed).map(|(value, parameter)| {
+        let name = parameter.def.arg.to_string();
+        (name, value.clone())
+    });
+    let omitted = listed
+        .iter()
+        .skip(positional.len())
+        .copied()
+        .chain(&called.kwonlyargs)
+        .filter_map(|parameter| {
+            let name = parameter.def.arg.as_str();
+            let default = parameter.default.as_deref()?;
+            let given = keywords.iter().any(|(keyword, _)| keyword == name);
+            let value = Run::new(&nothing).value(default, &Names::new());
+            Some((name.to_string(), value.filter(|_| !given)?))
+        });
+    let known = positional.len() + keywords.len();
+    by_position
+        .chain(keywords.iter().cloned())
+        .enumerate()
+        .chain(omitted.map(|omitted| (known, omitted)))
+        .map(|(at, (name, tested))| Varied { at, name, tested })
+        .collect()
+}
+
+/// `start` with `value` in the place of one argument.
+fn put(start: &Arguments, varied: &Varied, value: &Value) -> Option<Arguments> {
+    let mut given = start.clone();
+    let (positional, keywords) = &mut given;
+    match varied.at.checked_sub(positional.len()) {
+        None => *positional.get_mut(varied.at)? = value.clone(),
+        Some(at) => match keywords.get_mut(at) {
+            Some(keyword) => keyword.1 = value.clone(),
+            None => keywords.push((varied.name.clone(), value.clone())),
+        },
+    }
+    Some(given)
 }
 
 /// The number and text literals of the lines.
