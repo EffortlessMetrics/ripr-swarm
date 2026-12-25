@@ -1198,7 +1198,10 @@ followed into the parent. `toMatchObject({ code: "E_BAD" })` with
 `code = "E_BAD"` as a class field stays the same when the message changes and
 reads `broad_error` / weak. A class of another file, a constructor this
 reading does not follow, and a payload with any other matcher keep the
-ladder's reading.
+ladder's reading. So does an error the test may not see as thrown: the throw
+stands in a `try` block or before a promise handler of the owner, inside a
+callback handed to another call, or the matched expression is not itself a
+call of the owner.
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual

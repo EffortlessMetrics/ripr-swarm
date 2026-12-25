@@ -325,3 +325,183 @@ fn a_match_that_lists_the_moved_field_keeps_its_credit() -> Result<(), String> {
         "exposed",
     )
 }
+
+/// The owner's file with the edited throw inside `body`.
+fn wrapped(body: &'static str) -> Edit {
+    Edit {
+        source: body,
+        old: r#"new Error("OLD")"#,
+        new: r#"new Error("NEW")"#,
+    }
+}
+
+const REJECTS_CODE: &str = r#"it("c", async () => {
+  await expect(load(-1)).rejects.toMatchObject({ code: "NEW" });
+});
+"#;
+
+/// The test sees the error a handler builds from the thrown one, so the
+/// listed field can hold the edited message.
+#[test]
+fn an_error_the_owner_catches_again_keeps_its_credit() -> Result<(), String> {
+    let caught = wrapped(
+        r#"export async function load(n: number): Promise<number> {
+  try {
+    if (n < 0) {
+      throw @@;
+    }
+  } catch (e) {
+    throw Object.assign(new Error("x"), { code: (e as Error).message });
+  }
+  return n;
+}
+"#,
+    );
+    let chained = wrapped(
+        r#"export function load(n: number): Promise<number> {
+  return Promise.resolve(n).then((v) => {
+    if (v < 0) {
+      throw @@;
+    }
+    return v;
+  }).catch((e) => Promise.reject({ code: (e as Error).message }));
+}
+"#,
+    );
+    let inner = wrapped(
+        r#"export async function load(n: number): Promise<number> {
+  const check = (v: number) => {
+    if (v < 0) {
+      throw @@;
+    }
+  };
+  try {
+    check(n);
+  } catch (e) {
+    throw Object.assign(new Error("x"), { code: (e as Error).message });
+  }
+  return n;
+}
+"#,
+    );
+    assert_class(
+        &[
+            ("try", &caught, file(REJECTS_CODE)),
+            ("promise chain", &chained, file(REJECTS_CODE)),
+            ("local function", &inner, file(REJECTS_CODE)),
+        ],
+        "exposed",
+    )
+}
+
+/// Controls: a handler that cannot see the thrown error changes nothing.
+#[test]
+fn a_handler_away_from_the_throw_earns_no_exact_credit() -> Result<(), String> {
+    let in_catch = wrapped(
+        r#"export async function load(n: number): Promise<number> {
+  try {
+    return JSON.parse(String(n));
+  } catch {
+    throw @@;
+  }
+}
+"#,
+    );
+    let earlier = wrapped(
+        r#"export async function load(n: number): Promise<number> {
+  try {
+    n = Math.abs(n) - 9;
+  } catch {
+    n = 0;
+  }
+  if (n < 0) {
+    throw @@;
+  }
+  return n;
+}
+"#,
+    );
+    let callback = wrapped(
+        r#"export function load(n: number): Promise<number> {
+  return Promise.resolve(n).then((v) => {
+    if (v < 0) {
+      throw @@;
+    }
+    return v;
+  });
+}
+"#,
+    );
+    assert_class(
+        &[
+            ("catch block", &in_catch, file(REJECTS_CODE)),
+            ("earlier try", &earlier, file(REJECTS_CODE)),
+            ("then callback", &callback, file(REJECTS_CODE)),
+            (
+                "a local bound to the call",
+                &MESSAGE,
+                file(
+                    r#"it("c", async () => {
+  const pending = load(-1);
+  await expect(pending).rejects.toMatchObject({ code: "E_BAD" });
+});
+"#,
+                ),
+            ),
+            (
+                "an arrow",
+                &MESSAGE,
+                file(
+                    r#"it("c", async () => {
+  await expect(() => load(-1)).rejects.toMatchObject({ code: "E_BAD" });
+});
+"#,
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Another function stands between the changed throw and the test, so the
+/// matched object is no gap in the test.
+#[test]
+fn a_throw_reached_through_another_function_keeps_its_reading() -> Result<(), String> {
+    let helper = wrapped(
+        r#"function check(n: number): number {
+  if (n < 0) {
+    throw @@;
+  }
+  return n;
+}
+export function load(n: number): Promise<number> {
+  return Promise.resolve(n)
+    .then(check)
+    .catch((e) => Promise.reject({ code: (e as Error).message }));
+}
+"#,
+    );
+    let class = class_of(&helper, &file(REJECTS_CODE))?;
+    if class == "weakly_exposed" {
+        return Err(format!("a gap that is not there: {class}"));
+    }
+    Ok(())
+}
+
+/// A comment beside the listed key does not hide it.
+#[test]
+fn a_comment_after_the_moved_field_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[(
+            "block comment",
+            &MESSAGE,
+            file(
+                r#"it("c", async () => {
+  await expect(load(-1)).rejects.toMatchObject({ message /* text */: "wrong id -1" });
+});
+"#,
+            ),
+        )],
+        "exposed",
+    )
+}

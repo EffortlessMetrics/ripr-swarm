@@ -9,13 +9,16 @@
 //! each changed parameter in. Anything it does not follow (an imported
 //! class, a constructor that does more than store its parameters, an
 //! accessor, an argument that calls something and may throw its own error)
-//! gives `None`, and the payload keeps the credit it had.
+//! gives `None`, and the payload keeps the credit it had. So does an error
+//! the owner may catch again: the test then sees whatever the handler throws.
 
 use super::*;
 use oxc_ast::ast::{
-    AssignmentTarget, CallExpression, Class, ClassElement, MethodDefinitionKind, NewExpression,
+    ArrowFunctionExpression, AssignmentTarget, CallExpression, Class, ClassElement, Function,
+    MethodDefinitionKind, NewExpression, TryStatement,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::ScopeFlags;
 use std::collections::BTreeSet;
 
 /// The error properties the edit of one thrown expression can change.
@@ -26,22 +29,40 @@ impl MovedErrorKeys {
     /// Whether an object payload lists a property the edit can change.
     /// `true` for text ripr cannot read.
     pub(super) fn listed_in(&self, payload: &str) -> bool {
-        tokenize(payload).is_none()
+        let Some(payload) = super::super::committed_snapshot::blank_comments(payload) else {
+            return true;
+        };
+        tokenize(&payload).is_none()
             || self
                 .0
                 .iter()
-                .any(|key| object_has_top_level_key(payload, key))
+                .any(|key| object_has_top_level_key(&payload, key))
     }
 }
 
 /// Reads the edit of `old_line` to `new_line`, a one-line `throw` or
-/// `Promise.reject(..)` of the file `source`.
+/// `Promise.reject(..)` on line `line` of the file `source`.
 pub(super) fn moved_error_keys(
     file: &Path,
     source: &str,
+    line: usize,
     old_line: &str,
     new_line: &str,
 ) -> Option<MovedErrorKeys> {
+    let site = site_in_file(source, line, new_line)?;
+    let leaves_owner = parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return false;
+        }
+        let mut reader = ThrowRoute::new(site);
+        reader.visit_program(&parsed.program);
+        reader.error_leaves_unchanged()
+    })
+    .unwrap_or(false);
+    if !leaves_owner {
+        return None;
+    }
     let (old, new) = (thrown_expression(old_line)?, thrown_expression(new_line)?);
     let text = format!("({old});\n({new});\n");
     let edit = parse_on_worker(file, &text, |file, text, allocator| {
@@ -104,6 +125,18 @@ fn builtin_keys(position: usize) -> Option<Vec<String>> {
 
 /// The operand of the one `throw` on the line, or its `Promise.reject(..)`.
 fn thrown_expression(line: &str) -> Option<&str> {
+    let start = throw_start(line)?;
+    let masked = super::super::tests_extract::byte_preserving_code_mask(line)?;
+    let end = masked.trim_end().len();
+    let end = masked[..end]
+        .strip_suffix(';')
+        .map_or(end, |text| text.trim_end().len());
+    let text = line.get(start..end)?;
+    Some(text.strip_prefix("throw ").unwrap_or(text).trim())
+}
+
+/// Where the one `throw` or `Promise.reject(` of the line starts.
+fn throw_start(line: &str) -> Option<usize> {
     let masked = super::super::tests_extract::byte_preserving_code_mask(line)?;
     let starts: Vec<usize> = ["throw ", "Promise.reject("]
         .iter()
@@ -112,12 +145,112 @@ fn thrown_expression(line: &str) -> Option<&str> {
     let [start] = starts.as_slice() else {
         return None;
     };
-    let end = masked.trim_end().len();
-    let end = masked[..end]
-        .strip_suffix(';')
-        .map_or(end, |text| text.trim_end().len());
-    let text = line.get(*start..end)?;
-    Some(text.strip_prefix("throw ").unwrap_or(text).trim())
+    Some(*start)
+}
+
+/// The offset in `source` of the throw on its line `line` (from 1), which
+/// must read as `text`.
+fn site_in_file(source: &str, line: usize, text: &str) -> Option<u32> {
+    let index = line.checked_sub(1)?;
+    let mut lines = source.split_inclusive('\n');
+    let before: usize = lines.by_ref().take(index).map(str::len).sum();
+    let written = lines.next()?;
+    if written.trim() != text.trim() {
+        return None;
+    }
+    u32::try_from(before + throw_start(written)?).ok()
+}
+
+/// What stands between the throw at `site` and the caller of the outermost
+/// function that holds it.
+struct ThrowRoute {
+    site: u32,
+    /// The functions around the throw, outermost first.
+    functions: Vec<oxc_span::Span>,
+    /// `try` statements and promise handlers that do not hold the throw.
+    handlers: Vec<oxc_span::Span>,
+    /// The error is caught, or handed to a call that may catch it.
+    intercepted: bool,
+}
+
+impl ThrowRoute {
+    fn new(site: u32) -> Self {
+        Self {
+            site,
+            functions: Vec::new(),
+            handlers: Vec::new(),
+            intercepted: false,
+        }
+    }
+
+    fn holds(&self, span: oxc_span::Span) -> bool {
+        span.start <= self.site && self.site < span.end
+    }
+
+    /// A throw in a nested function (`const check = () => { throw .. }`) can
+    /// be run under any handler of the outermost one.
+    fn error_leaves_unchanged(&self) -> bool {
+        let Some(outermost) = self.functions.first() else {
+            return false;
+        };
+        let nested = self.functions.len() > 1;
+        !(self.intercepted
+            || nested
+                && self.handlers.iter().any(|handler| {
+                    outermost.start <= handler.start && handler.end <= outermost.end
+                }))
+    }
+}
+
+impl<'a> Visit<'a> for ThrowRoute {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if self.holds(function.span) {
+            self.functions.push(function.span);
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if self.holds(arrow.span) {
+            self.functions.push(arrow.span);
+        }
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+
+    fn visit_try_statement(&mut self, statement: &TryStatement<'a>) {
+        if !self.holds(statement.span) {
+            self.handlers.push(statement.span);
+        } else if self.holds(statement.block.span) || statement.finalizer.is_some() {
+            // A throw in the `catch` block leaves the statement, unless a
+            // `finally` replaces it.
+            self.intercepted = true;
+        }
+        walk::walk_try_statement(self, statement);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let settles = match &call.callee {
+            Expression::StaticMemberExpression(member) => {
+                matches!(member.property.name.as_str(), "then" | "catch" | "finally")
+            }
+            Expression::ComputedMemberExpression(_) => true,
+            _ => false,
+        };
+        let in_argument = call
+            .arguments
+            .iter()
+            .any(|argument| self.holds(argument.span()));
+        if settles && self.holds(call.callee.span()) {
+            // `Promise.resolve().then(() => { throw .. }).catch(..)`.
+            self.intercepted = true;
+        } else if in_argument && !settles {
+            // `retry(() => { throw .. })` may catch it.
+            self.intercepted = true;
+        } else if settles && !in_argument {
+            self.handlers.push(call.span);
+        }
+        walk::walk_call_expression(self, call);
+    }
 }
 
 struct ArgumentEdit {

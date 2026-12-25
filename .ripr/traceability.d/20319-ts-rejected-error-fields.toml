@@ -4,6 +4,10 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_match_that_lists_no_moved_field_earns_no_exact_credit",
   "crates/ripr/tests/typescript_rejected_error_fields.rs::a_match_that_lists_the_moved_field_keeps_its_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::an_error_the_owner_catches_again_keeps_its_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::a_handler_away_from_the_throw_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::a_throw_reached_through_another_function_keeps_its_reading",
+  "crates/ripr/tests/typescript_rejected_error_fields.rs::a_comment_after_the_moved_field_keeps_its_credit",
 ]
 fixtures = [
   "fixtures/typescript_rejects_match_object_other_field",

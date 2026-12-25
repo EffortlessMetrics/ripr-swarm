@@ -19,7 +19,7 @@ use super::*;
 mod payload_call;
 
 pub(crate) use payload_call::{
-    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner,
+    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner, payload_is_owner_call,
 };
 
 /// One lexical token of a changed line, as far as rule 4 needs it.
@@ -828,6 +828,7 @@ impl ErrorChangeFacts {
     pub(crate) fn with_moved_error_keys(
         mut self,
         file: &Path,
+        line: usize,
         old_line: Option<&str>,
         new_line: &str,
         read_source: impl FnOnce() -> Option<String>,
@@ -837,7 +838,7 @@ impl ErrorChangeFacts {
             && let Some(source) = read_source()
         {
             self.moved_error_keys =
-                match_object_keys::moved_error_keys(file, &source, old_line, new_line);
+                match_object_keys::moved_error_keys(file, &source, line, old_line, new_line);
         }
         self
     }
@@ -1289,15 +1290,9 @@ pub(crate) fn error_payload_credits(
         // which a class-only change leaves the same on both versions (#17989).
         Kind::ThrowsObject | Kind::RejectsThrowObject => !facts.builtin_class_only,
         // `toMatchObject` reads `name` off the rejected error, so only an
-        // object that names it tells a class-only change apart (#17989). An
-        // edited argument is seen only through a property it reaches
-        // (#20319).
+        // object that names it tells a class-only change apart (#17989).
         Kind::RejectsMatchObject => {
-            (!facts.builtin_class_only || object_has_top_level_key(&payload.expected, "name"))
-                && facts
-                    .moved_error_keys
-                    .as_ref()
-                    .is_none_or(|keys| keys.listed_in(&payload.expected))
+            !facts.builtin_class_only || object_has_top_level_key(&payload.expected, "name")
         }
         Kind::AssertThrowsObject
         | Kind::AssertRejectsObject
@@ -1367,6 +1362,21 @@ pub(crate) fn error_payload_credits(
             facts.separates_string_form(|candidate| candidate == literal)
         }
     }
+}
+
+/// Whether a `rejects.toMatchObject` payload lists no property that the edit
+/// of the thrown error can move (#20319). It says so only for the error at
+/// the throw site: the caller also asks `payload_is_owner_call`, since a
+/// function between the owner and the test may replace that error.
+pub(crate) fn matched_object_misses_edit(
+    payload: &TypeScriptErrorPayload,
+    facts: &ErrorChangeFacts,
+) -> bool {
+    payload.kind == TypeScriptErrorPayloadKind::RejectsMatchObject
+        && facts
+            .moved_error_keys
+            .as_ref()
+            .is_some_and(|keys| !keys.listed_in(&payload.expected))
 }
 
 /// The value of a single string-literal source text.
