@@ -298,7 +298,7 @@ jobs:
           mode: self-test
           max-changed-files: '160'
           max-changed-lines: '3700'
-      - name: Check native queue ref before history fetch
+      - name: Check native queue group before history fetch
         if: github.event_name == 'merge_group'
         uses: ./.admission-trusted/.github/actions/queue-group-current
       - name: Resolve queued PR
