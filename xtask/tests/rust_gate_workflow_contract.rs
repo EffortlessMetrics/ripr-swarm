@@ -1724,7 +1724,7 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     // without them.
     for required in [
         "      test-shards: 2\n",
-        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only]\n    if: >-\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.admission.outputs.proof_phase == 'qualification' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml\n",
+        "  rust-github-tests:\n    name: Ripr Rust Small tests on GitHub Hosted\n    needs: [admission, detect-docs-only]\n    if: >-\n      github.repository == 'EffortlessMetrics/ripr-swarm' && (\n      !cancelled() &&\n      needs.admission.result == 'success' &&\n      needs.admission.outputs.proof_phase == 'qualification' &&\n      needs.detect-docs-only.result == 'success' &&\n      needs.admission.outputs.docs_only != 'true'\n      )\n    uses: ./.github/workflows/rust-test-shards.yml\n",
         "rust-github, rust-github-tests, docs-gate,",
         "GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
@@ -2080,8 +2080,8 @@ fn routed_result_cannot_pass_without_the_hosted_shards() {
             "rust-github, docs-gate,",
         ),
         (
-            "needs.admission.outputs.docs_only != 'true'\n    uses: ./.github/workflows/rust-test-shards.yml",
-            "needs.admission.outputs.docs_only != 'true' || always()\n    uses: ./.github/workflows/rust-test-shards.yml",
+            "needs.admission.outputs.docs_only != 'true'\n      )\n    uses: ./.github/workflows/rust-test-shards.yml",
+            "needs.admission.outputs.docs_only != 'true' || always()\n      )\n    uses: ./.github/workflows/rust-test-shards.yml",
         ),
     ] {
         let changed = ROUTED.replace(from, to);
@@ -2681,7 +2681,7 @@ fn failed_group_stop_violations(routed: &str) -> Vec<String> {
             continue;
         };
         let expected_if = format!(
-            "    if: ${{{{ !cancelled() && github.event_name == 'merge_group' && needs.{lane}.result == 'failure' }}}}\n"
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && github.event_name == 'merge_group' && needs.{lane}.result == 'failure')\n"
         );
         for required in [
             format!("    needs: [{lane}]\n"),
@@ -2705,7 +2705,7 @@ fn failed_group_stop_violations(routed: &str) -> Vec<String> {
         return findings;
     };
     for required in [
-        "    if: always()\n",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())\n",
         "      - name: Summarize routed result\n        if: always()\n",
         "elif [ \"$GITHUB_RESULT\" != \"success\" ]; then status=fail",
         "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
@@ -2720,26 +2720,26 @@ fn failed_group_stop_violations(routed: &str) -> Vec<String> {
 #[test]
 fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     assert_eq!(failed_group_stop_violations(ROUTED), Vec::<String>::new());
-    let gate_if = "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}\n";
+    let gate_if = "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure')\n";
     for (from, to) in [
         // No explicit status function means GitHub implicitly checks success().
         (
             gate_if,
-            "    if: github.event_name == 'merge_group' && needs.rust-github.result == 'failure'\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.event_name == 'merge_group' && needs.rust-github.result == 'failure')\n",
         ),
         (
-            "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}\n",
-            "    if: github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure'\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure')\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure')\n",
         ),
         // Admission or manual diagnostics would lose their complete outcome.
         (
             gate_if,
-            "    if: ${{ !cancelled() && needs.rust-github.result == 'failure' }}\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.rust-github.result == 'failure')\n",
         ),
         // A lane that has not failed must never be stopped.
         (
             gate_if,
-            "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result != 'success' }}\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && github.event_name == 'merge_group' && needs.rust-github.result != 'success')\n",
         ),
         // The stop job must not run candidate code with a write token.
         (
