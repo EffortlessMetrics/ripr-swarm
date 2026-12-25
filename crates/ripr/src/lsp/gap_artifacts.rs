@@ -2601,7 +2601,7 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         [
             ".venv/bin/python" | "venv/bin/python",
             "-m",
-            "pytest",
+            "pytest" | "unittest",
             arguments @ ..,
         ] => Some(arguments),
         // TypeScript verify commands (RIPR-SPEC-0085). Package scripts first,

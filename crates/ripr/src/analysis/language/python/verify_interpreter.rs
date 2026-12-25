@@ -11,6 +11,8 @@
 //! - A project `.venv/bin/python` or `venv/bin/python` (POSIX only) replaces
 //!   `python`, root-relative, because that is the interpreter the project's
 //!   pytest lives in.
+//!   A `python -m unittest` route names it too (#20823): the test imports the
+//!   project's dependencies there, and `unittest` is in every venv.
 //! - When that venv statically lacks pytest, or its layout cannot be read
 //!   statically, the route confidence drops below `high`.
 //! - A Windows-layout project venv caps a PATH pytest command at medium.
@@ -51,7 +53,7 @@
 mod django_settings;
 mod import_scan;
 mod related_routes;
-mod uv_workspace;
+mod root_venv;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
 };
@@ -132,7 +134,7 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 /// repair. Other foreign tests keep their root-relative PATH commands.
 /// When the nested project has no venv but the root has one, PATH `python`
 /// may not hold pytest, so the route drops to `medium` unless the project
-/// runs in the root venv as a uv workspace member.
+/// runs in the root venv as a uv workspace member or a Poetry path dependency.
 ///
 /// Windows keeps the root-relative route, because the rooted
 /// `(cd -- <dir> && ...)` form every surface prints is POSIX shell syntax.
@@ -146,7 +148,7 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding], tests: &[super::Py
 fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest], windows: bool) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
-    let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
+    let mut root_venv_projects: BTreeMap<String, bool> = BTreeMap::new();
     let mut related = (!windows && !tests.is_empty() && !findings.is_empty())
         .then(|| related_routes::Resolver::new(tests));
     for finding in findings
@@ -163,8 +165,8 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
             .find_map(|line| line.strip_prefix(TEST_FILE))
             .and_then(|file| nested_project_dir(root, file))
             .filter(|dir| {
-                !*uv_members.entry(dir.clone()).or_insert_with(|| {
-                    uv_workspace::runs_in_the_root_venv(root, dir, root_decision.venv_python)
+                !*root_venv_projects.entry(dir.clone()).or_insert_with(|| {
+                    root_venv::runs_in_the_root_venv(root, dir, root_decision.venv_python)
                 })
             })
             .and_then(|dir| {
@@ -222,6 +224,7 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
                 test_file.as_deref(),
                 &mut finding.evidence,
             );
+            root_decision.rewrite_unittest(&mut finding.evidence, &[]);
             continue;
         };
         let decision = decisions
@@ -244,6 +247,7 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
             test_file.as_deref(),
             &mut finding.evidence,
         );
+        decision.rewrite_unittest(&mut finding.evidence, &foreign);
     }
 }
 
@@ -840,6 +844,31 @@ impl PytestVerifyInterpreter {
             .position(|line| line.starts_with(CONFIDENCE))
             .map_or(evidence.len(), |at| at + 1);
         evidence.insert(at, format!("{VENV_PYTEST}{}", self.pytest_fact()));
+    }
+
+    /// Name the venv interpreter in the unittest commands of `evidence`, with
+    /// the same `foreign` exemption as [`Self::rewrite_evidence`]. Runs after
+    /// the Django pass, which reads the PATH spelling and may choose
+    /// `manage.py test` instead. The confidence stays: `unittest` needs no
+    /// install.
+    fn rewrite_unittest(&self, evidence: &mut [String], foreign: &[usize]) {
+        let Some(venv_python) = self.venv_python else {
+            return;
+        };
+        for (index, line) in evidence.iter_mut().enumerate() {
+            if foreign.contains(&index) {
+                continue;
+            }
+            for prefix in [SUGGESTED, PER_TEST] {
+                if let Some(label) = line
+                    .strip_prefix(prefix)
+                    .and_then(|command| command.strip_prefix(PATH_UNITTEST))
+                {
+                    *line = format!("{prefix}{venv_python} -m unittest {label}");
+                    break;
+                }
+            }
+        }
     }
 }
 
