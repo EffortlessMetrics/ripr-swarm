@@ -1,12 +1,13 @@
 //! Owner extraction for the TypeScript preview adapter.
 
 mod default_object;
-mod whole_export_const;
 
 use super::*;
 use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, PropertyKind, StaticMemberExpression,
 };
+
+mod whole_export_const;
 
 #[cfg_attr(
     not(test),
