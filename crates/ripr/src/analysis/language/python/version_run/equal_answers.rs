@@ -77,7 +77,7 @@ pub(in super::super) fn equal_answers(
             (old, new),
             &reader.given,
             &[site.old_line_text, new_line],
-        );
+        )?;
         Some((reader.seen, telling))
     })?;
     // The calls read are all there are.
@@ -92,12 +92,12 @@ pub(in super::super) fn equal_answers(
     let mut observed_values = seen;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
-    let next = telling
-        .as_ref()
-        .map(|input| format!("; {}", input.results))
-        .unwrap_or_default();
+    let (discriminator, next) = match telling.shown {
+        Some((input, results)) => (Some(input), format!("; {results}")),
+        None => (None, String::new()),
+    };
     Some(PythonTermEvidence {
-        discriminator: telling.map(|input| input.input),
+        discriminator,
         observed_values,
         reason: format!(
             "every related call returns the same value with the old line and with the new one{shown}{next}"

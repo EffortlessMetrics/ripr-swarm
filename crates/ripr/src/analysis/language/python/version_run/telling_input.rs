@@ -3,11 +3,12 @@
 //! The tested calls all give one value, so a test that notices the edit needs
 //! another input. The search changes one argument of a tested call at a time,
 //! to nearby values and to values built from the literals of the changed line,
-//! and runs both versions. An edit that changes no result (`sum(n)` made
-//! `sum(n, 0)`) has no such input, and then nothing is suggested.
+//! and runs both versions. An edit that changes no result (`a * b` made
+//! `b * a`) has no such input: there is nothing a test could notice, so the
+//! finding keeps its class.
 
 use super::super::PythonOwner;
-use super::{Module, Run, Value};
+use super::{Module, Names, Run, Value};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// The positional and the keyword arguments of one call.
@@ -25,83 +26,125 @@ const SHOWN: usize = 60;
 
 /// An input that tells the two versions apart.
 pub(super) struct TellingInput {
-    /// `n == -1`.
-    pub(super) input: String,
-    /// What both versions return for it.
-    pub(super) results: String,
+    /// `n == -1`, and what both versions return for it. `None` when they are
+    /// too long to show.
+    pub(super) shown: Option<(String, String)>,
 }
 
 pub(super) fn telling_input(
     owner: &PythonOwner,
-    (old, new): (&Module<'_>, &Module<'_>),
+    versions: (&Module<'_>, &Module<'_>),
     given: &[Arguments],
     changed_lines: &[&str],
 ) -> Option<TellingInput> {
-    let literals = literals(changed_lines);
-    let mut runs = 0;
-    let mut unread = 0;
-    for (positional, keywords) in given.iter().take(MAX_STARTS) {
-        for at in 0..positional.len() + keywords.len() {
-            let (name, tested) = match at.checked_sub(positional.len()) {
-                None => (owner.parameters.get(at)?.name.as_str(), positional.get(at)?),
-                Some(at) => {
-                    let (name, value) = keywords.get(at)?;
-                    (name.as_str(), value)
-                }
+    let mut search = Search {
+        owner,
+        versions,
+        literals: literals(changed_lines),
+        runs: 0,
+        unread: 0,
+        found: false,
+    };
+    let shown = given
+        .iter()
+        .take(MAX_STARTS)
+        .find_map(|start| search.near(start));
+    (search.found || shown.is_some()).then_some(TellingInput { shown })
+}
+
+struct Search<'s, 'a> {
+    owner: &'s PythonOwner,
+    versions: (&'s Module<'a>, &'s Module<'a>),
+    literals: Vec<Value>,
+    runs: usize,
+    unread: usize,
+    /// Some input gave two values, shown or not.
+    found: bool,
+}
+
+impl Search<'_, '_> {
+    /// The first call near `start` with two answers that can be shown.
+    fn near(&mut self, (positional, keywords): &Arguments) -> Option<(String, String)> {
+        let omitted = self.omitted(positional.len(), keywords);
+        for at in 0..positional.len() + keywords.len() + omitted.len() {
+            let after = at.checked_sub(positional.len());
+            let (name, tested) = match after {
+                None => (
+                    self.owner.parameters.get(at)?.name.clone(),
+                    positional.get(at)?.clone(),
+                ),
+                Some(at) => keywords.iter().chain(&omitted).nth(at)?.clone(),
             };
-            for value in nearby(tested, &literals, MAX_DEPTH) {
-                runs += 1;
-                if runs > MAX_RUNS {
+            for value in nearby(&tested, &self.literals, MAX_DEPTH) {
+                let (mut positional, mut keywords) = (positional.clone(), keywords.clone());
+                match after {
+                    None => *positional.get_mut(at)? = value.clone(),
+                    Some(at) => match keywords.get_mut(at) {
+                        Some(keyword) => keyword.1 = value.clone(),
+                        None => keywords.push((name.clone(), value.clone())),
+                    },
+                }
+                if self.runs >= MAX_RUNS || self.unread > MAX_UNREAD {
                     return None;
                 }
-                let (mut positional, mut keywords) = (positional.clone(), keywords.clone());
-                match at.checked_sub(positional.len()) {
-                    None => *positional.get_mut(at)? = value.clone(),
-                    Some(at) => keywords.get_mut(at)?.1 = value.clone(),
-                }
+                self.runs += 1;
+                let (old, new) = self.versions;
                 let answer = |module| {
-                    Run::new(module).call(&owner.name, positional.clone(), keywords.clone())
+                    Run::new(module).call(&self.owner.name, positional.clone(), keywords.clone())
                 };
                 let (Some(before), Some(after)) = (answer(old), answer(new)) else {
-                    unread += 1;
-                    if unread > MAX_UNREAD {
-                        return None;
-                    }
+                    self.unread += 1;
                     continue;
                 };
                 if before.equals(&after) != Some(false) {
                     continue;
                 }
-                let texts = (value.repr(), before.repr(), after.repr(), {
-                    let mut given = Vec::new();
-                    given.extend(positional.iter().map(Value::repr));
-                    given.extend(
-                        keywords
-                            .iter()
-                            .map(|(name, value)| Some(format!("{name}={}", value.repr()?))),
-                    );
-                    given.into_iter().collect::<Option<Vec<_>>>()
-                });
-                let (Some(value), Some(before), Some(after), Some(given)) = texts else {
-                    continue;
-                };
-                let call = format!("{}({})", owner.name, given.join(", "));
-                if [&value, &before, &after, &call]
-                    .iter()
-                    .any(|text| text.len() > SHOWN)
+                self.found = true;
+                let short = |value: &Value| value.repr().filter(|text| text.len() <= SHOWN);
+                let given = positional.iter().map(Value::repr).chain(
+                    keywords
+                        .iter()
+                        .map(|(name, value)| Some(format!("{name}={}", value.repr()?))),
+                );
+                let call = given
+                    .collect::<Option<Vec<_>>>()
+                    .map(|given| format!("{}({})", self.owner.name, given.join(", ")))
+                    .filter(|call| call.len() <= SHOWN);
+                if let (Some(value), Some(before), Some(after), Some(call)) =
+                    (short(&value), short(&before), short(&after), call)
                 {
-                    continue;
+                    return Some((
+                        format!("{name} == {value}"),
+                        format!(
+                            "`{call}` returns `{before}` with the old line and `{after}` with the new one"
+                        ),
+                    ));
                 }
-                return Some(TellingInput {
-                    input: format!("{name} == {value}"),
-                    results: format!(
-                        "`{call}` returns `{before}` with the old line and `{after}` with the new one"
-                    ),
-                });
             }
         }
+        None
     }
-    None
+
+    /// The parameters a call leaves out, with their defaults.
+    fn omitted(&self, positional: usize, keywords: &[(String, Value)]) -> Vec<(String, Value)> {
+        let (_, module) = self.versions;
+        let Some(function) = module.functions.get(self.owner.name.as_str()) else {
+            return Vec::new();
+        };
+        let arguments = &function.args;
+        let listed = arguments.posonlyargs.iter().chain(&arguments.args);
+        listed
+            .skip(positional)
+            .chain(&arguments.kwonlyargs)
+            .filter_map(|parameter| {
+                let name = parameter.def.arg.as_str();
+                let default = parameter.default.as_deref()?;
+                let given = keywords.iter().any(|(keyword, _)| keyword == name);
+                let value = Run::new(module).value(default, &Names::new());
+                Some((name.to_string(), value.filter(|_| !given)?))
+            })
+            .collect()
+    }
 }
 
 /// The number and text literals of the lines.
