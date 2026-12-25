@@ -3179,6 +3179,26 @@ impl PythonAdapter {
         // Resolve related pytest routes while the original test identities
         // are still available, including on findings without a repair.
         verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
+        // A project without tests has none to inspect: ask for a first one.
+        if all_tests.is_empty()
+            && refused_files == 0
+            && workspace_read.limits.is_empty()
+            && workspace_read.io_failures.is_empty()
+            && parse_failure_paths.is_empty()
+            && !workspace_files.iter().any(|file| is_test_file(file))
+            && !super::first_test::sources_may_hold_tests(
+                workspace_read.sources.values().map(String::as_str),
+            )
+        {
+            super::first_test::ask_for_first_test(
+                &mut findings,
+                &super::first_test::FirstTestWording {
+                    missing_prefix: classify::NO_PYTHON_TEST_REFERENCE_PREFIX,
+                    inspect: "check the existing tests for a call ripr does not trace, and if none runs it, ",
+                    no_tests: crate::domain::NO_PYTHON_TESTS,
+                },
+            );
+        }
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).
