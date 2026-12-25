@@ -602,11 +602,16 @@ fn a_table_some_row_or_call_may_enter_keeps_credit() -> Result<(), String> {
         ),
         (
             "a registration with a third argument is not read",
-            each(quiet, ROW_BODY).replace("\n});", "\n}, 500);"),
+            each("  [5, false, \"base5\"],\n  [6, true, \"vip\"],", ROW_BODY)
+                .replace("\n});", "\n}, 500);"),
         ),
     ] {
         assert_eq!(tier_class(&test)?, "exposed", "{name}");
     }
+    // This rule still leaves such a table alone. With quiet rows both versions
+    // give every expected value, which the two-version reading sees (#20427).
+    let timed = each(quiet, ROW_BODY).replace("\n});", "\n}, 500);");
+    assert_eq!(tier_class(&timed)?, "weakly_exposed");
     Ok(())
 }
 
