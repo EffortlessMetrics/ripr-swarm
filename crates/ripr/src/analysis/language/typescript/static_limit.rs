@@ -653,7 +653,19 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 }
             }
             let tsconfig_map = nested_map.or_else(|| alias_map.filter(|map| map.has_tsconfig()));
+            // The module is known; the test just never loads it (#20821).
+            let replaced_by = test
+                .mocks_in_file
+                .iter()
+                .find(|mock| mock.specifier() == import.source);
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
+                _ if let Some(mock) = replaced_by => (
+                    format!(
+                        "{} replaces that module for this test (a module mock or a runner alias onto another file)",
+                        mock_site(mock, &test.file)
+                    ),
+                    "add a test that loads the real module, for credit".to_string(),
+                ),
                 _ if nested_unavailable => (
                     "the importing file's nearest package tsconfig.json/jsconfig.json declares compilerOptions.paths but cannot be followed exactly (an unreadable references entry, a package-name extends form, an unreadable or invalid config, or both tsconfig.json and jsconfig.json declaring paths)".to_string(),
                     "declare compilerOptions.paths together with compilerOptions.baseUrl in that package config, or extend only relative config files inside the workspace, for credit".to_string(),
@@ -714,6 +726,19 @@ pub(crate) fn alias_gap_for_unresolved_import(
         }
     }
     None
+}
+
+/// Where `mock` is declared, as `file:line`; the file alone without a line.
+fn mock_site(mock: &TypeScriptMockRegistration, test_file: &Path) -> String {
+    let file = if mock.file.as_os_str().is_empty() {
+        normalized_path(test_file)
+    } else {
+        normalized_path(&mock.file)
+    };
+    match mock.line {
+        0 => format!("`{file}`"),
+        line => format!("`{file}:{line}`"),
+    }
 }
 
 /// The first uncredited, name-matched, non-relative owner import the adapter
