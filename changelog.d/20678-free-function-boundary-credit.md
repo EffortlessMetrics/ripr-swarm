@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a free function that shares an associated function's name no longer closes that function's equality-boundary gap in the repository view. Called with equal arguments (`total(7, 7)` beside `Rival::total`), by alias, by `crate::` path or bare, it is read as the other function it is, and the "equality boundary" gap stays until the associated function itself is called on its boundary (#20678, #14619).
