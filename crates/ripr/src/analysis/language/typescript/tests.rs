@@ -22789,6 +22789,7 @@ mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
+mod object_property_entry_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod oracle_disclosure_tests;

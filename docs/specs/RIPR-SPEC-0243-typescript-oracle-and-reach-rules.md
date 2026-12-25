@@ -1893,26 +1893,6 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
-   **Tested callers (#21048).** Tests that call the owner itself decide its
-   reading, and entry reach adds no credit beside them. It does limit what
-   may be said against them. Some rules withdraw the credit of the owner's
-   own tests because those pass on both versions of the edit: the rule for a
-   returned expression whose literal inputs give one value, the rule for a
-   returned literal that every assertion already expects (#18936), and every
-   rule that runs after the ladder. Such a rule sees only the owner's own tests.
-   When a test with an assertion also reaches the owner through an entry
-   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
-   `f(n) + 1`), the finding reads `static_unknown` instead of
-   `weakly_exposed`: observe and discriminate are unknown, the first missing
-   line names the callers and keeps the rule's own text, and no repair is
-   offered. This is the reading the owner has when the caller's test is the
-   only one. It does not stay `exposed`, because the caller's test may miss
-   the edit too. A caller no test calls changes nothing, and neither does a
-   test that mocks the owner's module or a test whose assertions name
-   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
-   other than the call's result still counts, because the call may have
-   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the fan-in cap reads the
-   same way, because the tests of its callers were not looked at.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
    on its first row (`const reserved = new Set([`) and only closed on its
@@ -1943,6 +1923,27 @@ Candidates come from the first non-empty tier:
    read by their own pass and later ones are not named. On knitwork's
    `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
    all of which the tests let through, and on no mutant the tests caught.
+   **Tested callers (#21048).** Tests that call the owner itself decide its
+   reading, and entry reach adds no credit beside them. It does limit what
+   may be said against them. Some rules withdraw the credit of the owner's
+   own tests because those pass on both versions of the edit: the rule for a
+   returned expression whose literal inputs give one value, the rule for a
+   returned literal that every assertion already expects (#18936), and every
+   rule that runs after the ladder. Such a rule sees only the owner's own tests.
+   When a test with an assertion also reaches the owner through an entry
+   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
+   `f(n) + 1`), the finding reads `static_unknown` instead of
+   `weakly_exposed`: observe and discriminate are unknown, the first missing
+   line names the callers and keeps the rule's own text, and no repair is
+   offered. This is the reading the owner has when the caller's test is the
+   only one. It does not stay `exposed`, because the caller's test may miss
+   the edit too. A caller no test calls changes nothing, and neither does a
+   test that mocks the owner's module or a test whose assertions name
+   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
+   other than the call's result still counts, because the call may have
+   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the
+   fan-in cap reads the same way, because the tests of its callers were not
+   looked at.
    **Exported namespace functions (#18443).** A directly exported concrete
    function in a top-level runtime TypeScript namespace owns its body as
    `Namespace.member`. An ordinary named import, including a renamed import
@@ -2016,6 +2017,29 @@ Candidates come from the first non-empty tier:
    moves 296 caught mutants and 49 missed ones from `no_static_path` to
    `static_unknown` against main with #13719, and changes no other verdict.
    File-fact schema 13 carries the `closure` flag.
+   **Exported object properties (#18333).** A function value stored as a
+   property of an exported `const` object literal (`export const util = {
+   dbl: (n) => twice(n), inc(n) { return bump(n) } }`, arrow, function
+   expression or method shorthand, `as const` and `satisfies` unwrapped) is a
+   same-module entry of what it bare-calls, within `MODULE_ENTRY_MAX_HOPS`,
+   and the entry records the property name. A test reaches it only by calling
+   `local.property(...)` on the single named import of that object from the
+   owner's module, where the test file uses the local only for static member
+   calls and reads (the #18443 stability rule), no test-body or enclosing
+   binding shadows it, the module is not mocked, and the module is not
+   bound a second time. The object records no property entries when it is
+   `let`/`var`, has a spread, computed, numeric or `__proto__` key, a getter,
+   a setter, a repeated key, or mentions `this`, or when its module writes,
+   `Object.assign`s, deletes, aliases, re-exports by specifier or passes the
+   object along. A destructured property, bracket or optional call,
+   `.call`/`.apply`, `Reflect.set`, `delete`, a spy, a namespace or default
+   import, a local shadow, and a call of another property all withhold the
+   relation. Object property entries do not continue across importers. Reach
+   reads as a same-module entry (`weakly_exposed` or `static_unknown`, never
+   `exposed`). Limits: a write to the object from another production module
+   or from a test setup file is not seen, and a call-built object
+   (`Object.assign(f, {...})`, a chainable factory product) is not followed.
+   File-fact schema 25 carries `object_property`.
 3. **Heuristic relations** when tiers 1 and 2 are empty, package-filtered,
    for function, arrow and component owners, when the test body
    references the owner name and does not import that name from an
