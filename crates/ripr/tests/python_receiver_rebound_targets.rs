@@ -207,7 +207,7 @@ fn a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak() -> Result<(),
         ("other-class", "    v = Legacy(None)\n"),
         ("factory", "    v = make_legacy()\n"),
         ("conditional", "    v = Version(6) if v else Legacy(None)\n"),
-        ("branch", "    if v:\n        v = Version(6)\n"),
+        ("branch", "    if v.patch:\n        v = Version(6)\n"),
         ("loop", "    for n in (6, 7):\n        v = Version(n)\n"),
         ("walrus", "    (v := Legacy(None))\n"),
         (

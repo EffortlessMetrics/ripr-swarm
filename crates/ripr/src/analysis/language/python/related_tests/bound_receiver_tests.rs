@@ -104,7 +104,7 @@ fn a_local_rebound_to_anything_else_is_not_a_receiver() -> Result<(), String> {
         "    try:\n        v = Version(6)\n    except ValueError:\n        pass\n",
         "    for v in others:\n        pass\n",
         "    with ctx() as v:\n        pass\n",
-        "    match x:\n        case [v]:\n            pass\n",
+        "    match other:\n        case [v]:\n            pass\n",
         "    from helpers import v\n",
         "    def swap():\n        nonlocal v\n        v = Legacy()\n    swap()\n",
         "    Version = Legacy\n    v = Version(6)\n",
