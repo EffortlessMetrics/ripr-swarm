@@ -3088,6 +3088,8 @@ tests = [
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_uses_gap_ledger_targets_when_supplied",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_prefers_evidence_record_repair_context",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_reports_achieved_when_no_visible_debt_remains",
+  "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_refuses_a_malformed_excluded_language_list",
+  "crates/ripr/tests/check_guidance_parity.rs::ripr_zero_never_certifies_changed_source_excluded_from_analysis",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_reports_incomplete_when_delta_is_missing",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_reports_unknown_for_a_content_free_delta",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_reports_unknown_for_a_partial_delta_section",
@@ -4432,6 +4434,9 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_method_call_on_a_test_module_class_does_not_relate_the_owner",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::an_owner_or_unresolved_receiver_keeps_the_relation",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_test_class_that_could_inherit_the_owner_method_is_not_foreign",
   "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_changed_constructor_default_read_through_its_store_is_exposed",
   "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_changed_constructor_store_read_through_the_instance_is_exposed",
   "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_value_the_assertion_cannot_tell_apart_keeps_the_prior_reading",
@@ -4909,6 +4914,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/test_module_constant_tests.rs::a_parameter_of_the_test_is_not_the_module_constant",
 ]
 fixtures = [
+  "fixtures/python_method_call_on_test_module_class_not_owner_reach",
+  "fixtures/python_method_call_on_test_module_class_owner_test_control",
   "fixtures/python_attribute_unpack_keeps_helper_reach",
   "fixtures/python_bool_owner_patched_callee",
   "fixtures/python_bool_method_bare_assert_exposed",
@@ -5055,6 +5062,7 @@ fixtures = [
   "fixtures/python-real-repo-evals",
 ]
 code = [
+  "crates/ripr/src/analysis/language/python/local_receivers.rs",
   "crates/ripr/src/analysis/language/python/constructor_store.rs",
   "crates/ripr/src/analysis/language/python/bool_oracle.rs",
   "crates/ripr/src/analysis/language/python/bool_oracle/patch_scope.rs",
@@ -16189,6 +16197,11 @@ id = "RIPR-SPEC-0197"
 name = "Owner-return pins through calls that name the owner"
 spec = "docs/specs/RIPR-SPEC-0197-owner-return-pins.md"
 tests = [
+  "crates/ripr/tests/predicate_assert_run_context.rs::a_bare_assert_behind_an_earlier_conditional_return_is_not_credited",
+  "crates/ripr/tests/predicate_assert_run_context.rs::a_bare_assert_reads_like_assert_eq_behind_the_same_guard",
+  "crates/ripr/tests/predicate_assert_run_context.rs::an_unguarded_bare_assert_keeps_its_credit",
+  "crates/ripr/tests/predicate_assert_run_context.rs::a_bare_assert_in_a_branch_on_the_owner_result_keeps_its_reading",
+  "crates/ripr/tests/predicate_assert_run_context.rs::a_branch_held_bare_assert_after_an_earlier_return_is_not_credited",
   "crates/ripr/tests/member_reexport_owner_call.rs::the_owner_crate_spelling_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_call_through_the_member_item_reexport_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_bare_call_imported_from_the_member_reexport_is_noticed",
@@ -16471,7 +16484,7 @@ tests = [
   "crates/ripr/tests/check_helper_argument_pins.rs::a_direct_template_rendering_pins_a_scalar_owner",
   "crates/ripr/tests/check_helper_argument_pins.rs::a_later_genuine_pin_counts_after_a_wrong_owner_call",
   "crates/ripr/tests/check_helper_argument_pins.rs::decoy_helper_arguments_lend_no_pin",
-  "crates/ripr/src/analysis/classify/owner_pin/helper_arguments/tests.rs::reads_only_a_bare_call_statement",
+  "crates/ripr/src/analysis/classify/owner_pin/helper_arguments/tests.rs::reads_only_an_exact_bare_or_propagated_call_statement",
   "crates/ripr/src/analysis/classify/owner_pin/helper_arguments/tests.rs::reads_a_template_around_one_placeholder",
   "crates/ripr/src/analysis/classify/owner_pin/helper_arguments/tests.rs::reads_only_literal_expected_values",
   "crates/ripr/src/analysis/classify/owner_pin/helper_arguments/tests.rs::reads_parameter_types_without_spacing",
@@ -23775,7 +23788,7 @@ tests = [
   "crates/ripr/src/output/agent_seam_packets_tests.rs::typescript_gap_repair_packet_stays_fail_closed",
   "crates/ripr/src/app/navigation/tests.rs::commit_prerequisite_commits_literal_paths_from_a_decoy_directory",
   "crates/ripr/src/app/task_first/tests.rs::dirty_paths_outside_surface_mirror_the_start_premise_check",
-  "crates/ripr/src/app/task_first/tests.rs::commit_hint_paths_are_relative_to_the_analyzed_root",
+  "crates/ripr/src/app/task_first/tests.rs::commit_hint_paths_are_relative_to_a_subdirectory_root",
   "crates/ripr/src/app/agent_status/tests.rs::pilot_routing_messages_name_the_commit_before_a_start_on_a_dirty_tree",
   "crates/ripr/src/output/human/tests.rs::gap_bound_start_names_the_commit_first_on_a_dirty_tree",
   "crates/ripr/src/cli/tests.rs::gap_artifact_backup_restores_prior_bytes_and_removes_only_new_files",

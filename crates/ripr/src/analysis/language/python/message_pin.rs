@@ -36,12 +36,14 @@
 //! counts as not discriminating, alongside the match-both patterns. That
 //! reading needs `str()` of the raised exception to be its one message
 //! argument, so it applies only to an untouched builtin class other than
-//! `KeyError`, and only when no `try` / `with` of the owner encloses the
-//! changed raise (it could re-raise the message wrapped); otherwise it fails
-//! open as before. Under the same conditions, an assertion that expects only
-//! builtin classes the raised class is not an instance of
-//! (`pytest.raises(IndexError)` against `raise ValueError(..)`) never catches
-//! the changed raise and counts as not discriminating as well (#17580).
+//! `KeyError`, or to a same-file class that only names such a builtin as its
+//! base (`class ParseError(ValueError): pass`, #17973), and only when no
+//! `try` / `with` of the owner encloses the changed raise (it could re-raise
+//! the message wrapped); otherwise it fails open as before. Under the same
+//! conditions, an assertion that expects only builtin classes the raised class
+//! is not an instance of (`pytest.raises(IndexError)` against
+//! `raise ValueError(..)`) never catches the changed raise and counts as not
+//! discriminating as well (#17580).
 //!
 //! The same reading covers the two-step form `msg = "..."` then
 //! `raise Exc(msg)` (the attrs `default_if_none` instance of #9185). The
@@ -269,7 +271,8 @@ pub(super) fn python_message_pin_gap(
 
 /// Whether `str()` of a `raise Exc("message")` is exactly `message`: `Exc` is
 /// a builtin exception class (not `KeyError`, which quotes its argument) that
-/// neither the owner module nor the owner's own scope binds, so a custom
+/// neither the owner module nor the owner's own scope binds, or a plain
+/// same-file subclass of one ([`plain_message_class`]), so a custom
 /// `__str__` cannot reshape the text an `assertRaisesRegex` / `match=`
 /// pattern searches.
 fn builtin_str_is_message(
@@ -277,9 +280,7 @@ fn builtin_str_is_message(
     owner_source: Option<&str>,
     exception: &str,
 ) -> bool {
-    if (exception != "BaseException" && builtin_exception_parent(exception).is_none())
-        || exception == "KeyError"
-    {
+    if exception == "KeyError" {
         return false;
     }
     let Some(source) = owner_source else {
@@ -288,8 +289,67 @@ fn builtin_str_is_message(
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
         return false;
     };
-    ModuleBindingFacts::of(source, &module.body).unbound(exception)
-        && owner_scope_leaves_unbound(Some(source), owner, &[exception])
+    let facts = ModuleBindingFacts::of(source, &module.body);
+    let class_keeps_message = if is_builtin_exception(exception) {
+        facts.unbound(exception)
+    } else {
+        plain_message_class(exception, &module.body, &facts, 0)
+    };
+    class_keeps_message && owner_scope_leaves_unbound(Some(source), owner, &[exception])
+}
+
+fn is_builtin_exception(name: &str) -> bool {
+    name == "BaseException" || builtin_exception_parent(name).is_some()
+}
+
+/// Whether `name` is a same-file exception class that cannot reshape its
+/// message (#17973): bound exactly once in the module, by a top-level
+/// `class` with no decorator or keyword, one base and a body of only `pass`,
+/// `...` or a docstring, whose base is an unbound builtin exception class
+/// other than `KeyError` or another such class. `str()` of
+/// `raise ParseError("message")` is then `message`, as for the builtin. A
+/// class with any method or attribute, several bases, an imported base or a
+/// second binding is not read, and neither is any class of a module that
+/// assigns a dunder attribute (`ParseError.__str__ = render`).
+fn plain_message_class(
+    name: &str,
+    module_body: &[Stmt],
+    facts: &ModuleBindingFacts,
+    depth: usize,
+) -> bool {
+    if depth >= 4 || !facts.bound_once(name) || facts.assigns_dunder() {
+        return false;
+    }
+    let Some(class) = module_body.iter().find_map(|statement| match statement {
+        Stmt::ClassDef(class) if class.name.as_str() == name => Some(class),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let body_is_empty = class.body.iter().all(|statement| match statement {
+        Stmt::Pass(_) => true,
+        Stmt::Expr(expr) => matches!(
+            expr.value.as_ref(),
+            Expr::Constant(ast::ExprConstant {
+                value: ast::Constant::Str(_) | ast::Constant::Ellipsis,
+                ..
+            })
+        ),
+        _ => false,
+    });
+    let [Expr::Name(base)] = class.bases.as_slice() else {
+        return false;
+    };
+    let base = base.id.as_str();
+    body_is_empty
+        && class.decorator_list.is_empty()
+        && class.keywords.is_empty()
+        && base != "KeyError"
+        && if is_builtin_exception(base) {
+            facts.unbound(base)
+        } else {
+            plain_message_class(base, module_body, facts, depth + 1)
+        }
 }
 
 /// Whether any related test may rebind `exception` where the owner looks it

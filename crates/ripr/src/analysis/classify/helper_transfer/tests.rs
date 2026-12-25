@@ -838,6 +838,25 @@ fn uniqueness_stop_does_not_credit_qualified_sibling_of_the_hop() {
     );
 }
 
+/// #19605: a same-named forwarder is a direct caller, not recursion.
+#[test]
+fn a_same_named_forwarder_stays_a_direct_caller_of_the_owner() {
+    let mut owner = function("src/a.rs", "weight", &[("weight", "weight(x)")]);
+    owner.impl_context = FunctionImplContext::Free;
+    let mut forwarder = function("src/b.rs", "weight", &[("weight", "crate::a::weight(x)")]);
+    forwarder.impl_context = FunctionImplContext::Free;
+    let index = index(vec![owner.clone(), forwarder.clone()]);
+    let callers = super::direct_callers("weight", Some(&owner.id), &index);
+    assert!(
+        callers.iter().any(|caller| caller.id == forwarder.id),
+        "the forwarder must call the owner without being dropped as recursion"
+    );
+    assert!(
+        !callers.iter().any(|caller| caller.id == owner.id),
+        "the owner must not count as its own caller"
+    );
+}
+
 #[test]
 fn incomplete_workspace_stops_by_name() -> Result<(), String> {
     let owner = function("src/lib.rs", "helper", &[]);
