@@ -41,6 +41,7 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/invisible_change_tuple_agreeing_component/input --diff <cwd>/fixtures/invisible_change_tuple_agreeing_component/diff.patch --mode fast --at probe:src_lib.rs:predicate:2397416e
   no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
 Write a test for it:
+  Inputs from the changed code: a = 0
   ripr agent stub --root <cwd>/fixtures/invisible_change_tuple_agreeing_component/input --at src/lib.rs:2 --kind predicate
 
 Hidden:

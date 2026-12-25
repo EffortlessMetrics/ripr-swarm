@@ -834,11 +834,14 @@ fn check_human(root: &Path, diff: &Path) -> Result<String, String> {
 }
 
 /// The command `check` printed under `Write a test for it:`, as arguments
-/// after `ripr`.
+/// after `ripr`. One line naming the stub's inputs may precede it (#20283).
 fn printed_stub_args(stdout: &str) -> Option<Vec<String>> {
     let mut lines = stdout.lines();
     lines.find(|line| *line == "Write a test for it:")?;
-    let command = lines.next()?.trim();
+    let mut command = lines.next()?;
+    if command.starts_with("  Inputs from the changed code: ") {
+        command = lines.next()?;
+    }
     let mut words = command.split_whitespace();
     (words.next() == Some("ripr")).then(|| words.map(str::to_string).collect())
 }

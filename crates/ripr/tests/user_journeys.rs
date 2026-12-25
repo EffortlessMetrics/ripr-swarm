@@ -625,8 +625,16 @@ fn rust_check_explain_stub_run_recheck_reaches_noticed() -> Result<(), String> {
 
     // "Write a test for it:" prints the stub preview; its own `Write it:`
     // line is the command that writes the stub.
-    let stub_line = line_after(&check, "Write a test for it:")
+    // The block first names the inputs that stub holds (#20283).
+    let inputs_line = line_after(&check, "Write a test for it:")
         .ok_or_else(|| format!("dead end: no stub follow-up\n{check}"))?;
+    if inputs_line != "Inputs from the changed code: amount = 100, discount_threshold = 100" {
+        return Err(format!(
+            "expected the stub's inputs, got {inputs_line:?}\n{check}"
+        ));
+    }
+    let stub_line = line_after(&check, &inputs_line)
+        .ok_or_else(|| format!("dead end: no stub command after its inputs\n{check}"))?;
     let preview = stdout(&follow(&stub_line, &scratch)?);
     // Advice check: the drafted inputs are the equality case.
     need(
