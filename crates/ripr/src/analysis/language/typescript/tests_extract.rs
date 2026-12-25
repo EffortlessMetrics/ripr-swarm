@@ -519,7 +519,7 @@ fn extract_tests_expanding_suite_factories(
             }
         }
         let function_replacements =
-            super::function_replacement::replaced_function_member_names(source, &imports);
+            super::function_replacement::replaced_function_member_names(source);
         if !function_replacements.is_empty() {
             let function_replacements: Shared<_> = function_replacements.into();
             for test in &mut tests {
