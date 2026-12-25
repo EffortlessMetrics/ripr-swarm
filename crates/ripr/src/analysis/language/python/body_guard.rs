@@ -150,22 +150,12 @@ fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
     // `os.environ.update`, `mock.patch.dict(os.environ, ..)`) or an
     // attribute or item write is the test's own too (review on #18189), but
     // only from the point the write runs: the scan below adds each write as
-    // it passes it (#19466). A decorator runs before the body.
-    let decorators = match statement {
-        Stmt::FunctionDef(function) => function.decorator_list.as_slice(),
-        Stmt::AsyncFunctionDef(function) => function.decorator_list.as_slice(),
-        _ => &[],
-    };
-    let mut set = Vec::new();
-    for decorator in decorators {
-        if let Expr::Call(call) = decorator {
-            call_set_names(call, &test.imports, &mut set);
-        }
-    }
+    // it passes it (#19466). The stored body has no decorators, so a
+    // `@mock.patch.dict(os.environ, ..)` over the test is not read.
     let mut scan = Scan {
         own: &own,
         imports: &test.imports,
-        set,
+        set: Vec::new(),
         presence: false,
         swallowed: 0,
         guarded: 0,
@@ -328,7 +318,7 @@ impl Scan<'_> {
         finalbody: &[Stmt],
         guarded: bool,
     ) {
-        let swallows = handlers.iter().any(handler_swallows_assertion);
+        let swallows = handlers_swallow_assertion(handlers);
         if swallows {
             self.swallowed += 1;
         }
@@ -381,8 +371,9 @@ impl Scan<'_> {
     /// (`return`, a skip, a `raise`) never reaches the code after it, so the
     /// other arm's writes hold alone (review round 2 on #19466). Two more
     /// writes hold: any write under a condition on what the test supplies,
-    /// since one of its rows runs it, and the write that fills in the key the
-    /// condition found missing (`if "K" not in os.environ: ..`).
+    /// since one of its rows runs it, and the write that settles the key the
+    /// condition asks about (`asked_key`): it fills in a missing key, removes
+    /// a present one, or sets one that is not the value asked for.
     fn branches(&mut self, branch: &ast::StmtIf, guarded: bool) {
         let supplied = !self.outside(&branch.test, &self.set);
         let body = self.arm(&branch.body, guarded);
@@ -396,10 +387,20 @@ impl Scan<'_> {
                 self.set.extend(orelse);
             }
             (false, false) => {
-                if let Some((key, in_body)) = missing_key(&branch.test, self.imports) {
-                    let filled = SetName::Env(Some(key));
-                    if (if in_body { &body } else { &orelse }).contains(&filled) {
-                        self.set.push(filled);
+                if let Some(asked) = asked_key(&branch.test, self.imports) {
+                    let (unset, present) = if asked.unset_in_body {
+                        (&body, &branch.orelse)
+                    } else {
+                        (&orelse, &branch.body)
+                    };
+                    let key = SetName::Env(Some(asked.key.clone()));
+                    if unset.contains(&key)
+                        || (asked.missing
+                            && present
+                                .iter()
+                                .any(|statement| removes_key(statement, &asked.key, self.imports)))
+                    {
+                        self.set.push(key);
                     }
                 }
                 for set in body {
@@ -524,9 +525,34 @@ impl Scan<'_> {
             if self.statement_asserts(statement, &set) {
                 return true;
             }
-            statement_writes(statement, self.imports, &mut set);
+            self.passed_writes(statement, &mut set);
         }
         false
+    }
+
+    /// Add what `statement`, nested blocks included, sets for the code after
+    /// it, as the counting scan carries it.
+    fn passed_writes(&self, statement: &Stmt, set: &mut Vec<SetName>) {
+        let mut scan = Scan {
+            own: self.own,
+            imports: self.imports,
+            set: std::mem::take(set),
+            presence: true,
+            swallowed: 0,
+            guarded: 0,
+            unguarded: 0,
+            first: None,
+        };
+        scan.statements(std::slice::from_ref(statement), false, false);
+        *set = scan.set;
+    }
+
+    /// Whether a block that may not run (a branch on a test input, a loop
+    /// body, a handler) asserts when it does. Its `pytest.fail(..)` or `raise
+    /// AssertionError` alone checks nothing on the runs that skip it (`except
+    /// ImportError: pytest.fail(..)`), so it needs an assertion to show.
+    fn block_asserts(&self, statements: &[Stmt], set: &[SetName]) -> bool {
+        shows_assertion(statements) && self.arm_asserts(statements, set)
     }
 
     fn statement_asserts(&self, statement: &Stmt, set: &[SetName]) -> bool {
@@ -542,18 +568,18 @@ impl Scan<'_> {
                 .is_some_and(|name| name.rsplit('.').next() == Some("AssertionError")),
             Stmt::If(node) if self.outside(&node.test, set) => self.every_branch_asserts(node, set),
             Stmt::If(node) => {
-                self.arm_asserts(&node.body, set) || self.arm_asserts(&node.orelse, set)
+                self.block_asserts(&node.body, set) || self.block_asserts(&node.orelse, set)
             }
             Stmt::With(node) => self.with_asserts(&node.items, &node.body, set),
             Stmt::AsyncWith(node) => self.with_asserts(&node.items, &node.body, set),
             Stmt::For(node) => {
-                self.arm_asserts(&node.body, set) || self.arm_asserts(&node.orelse, set)
+                self.block_asserts(&node.body, set) || self.block_asserts(&node.orelse, set)
             }
             Stmt::AsyncFor(node) => {
-                self.arm_asserts(&node.body, set) || self.arm_asserts(&node.orelse, set)
+                self.block_asserts(&node.body, set) || self.block_asserts(&node.orelse, set)
             }
             Stmt::While(node) => {
-                self.arm_asserts(&node.body, set) || self.arm_asserts(&node.orelse, set)
+                self.block_asserts(&node.body, set) || self.block_asserts(&node.orelse, set)
             }
             Stmt::Try(node) => self.try_asserts(
                 &node.body,
@@ -581,12 +607,12 @@ impl Scan<'_> {
         finalbody: &[Stmt],
         set: &[SetName],
     ) -> bool {
-        (!handlers.iter().any(handler_swallows_assertion) && self.arm_asserts(body, set))
+        (!handlers_swallow_assertion(handlers) && self.arm_asserts(body, set))
             || handlers.iter().any(|handler| {
                 let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                self.arm_asserts(&handler.body, set)
+                self.block_asserts(&handler.body, set)
             })
-            || self.arm_asserts(orelse, set)
+            || self.block_asserts(orelse, set)
             || self.arm_asserts(finalbody, set)
     }
 
@@ -595,7 +621,15 @@ impl Scan<'_> {
             || (!items
                 .iter()
                 .any(|item| swallows_failure(&item.context_expr, self.imports))
-                && self.arm_asserts(body, set))
+                && {
+                    let mut set = set.to_vec();
+                    for item in items {
+                        if let Expr::Call(call) = &item.context_expr {
+                            call_set_names(call, self.imports, &mut set);
+                        }
+                    }
+                    self.arm_asserts(body, &set)
+                })
     }
 }
 
@@ -729,14 +763,14 @@ fn fails_test(call: &ast::ExprCall) -> bool {
         .is_some_and(|name| matches!(name.as_str(), "pytest.fail" | "self.fail"))
 }
 
-/// An `except` that catches an `AssertionError` (bare, `AssertionError`,
-/// `Exception`, `BaseException`, or a tuple holding one) and does nothing but
+/// Whether the first `except` that catches an `AssertionError` (bare,
+/// `AssertionError`, `Exception`, `BaseException`, or a tuple holding one; a
+/// later one never sees it) does nothing but
 /// pass, return, skip or print: the assertions of its `try` body cannot fail
 /// the test. A handler that does anything else (`raise`, `tools.fail(..)`,
 /// `error = caught`, `continue`) may fail it now or later, so it keeps the
 /// earlier reading (#19466).
-fn handler_swallows_assertion(handler: &ast::ExceptHandler) -> bool {
-    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+fn handlers_swallow_assertion(handlers: &[ast::ExceptHandler]) -> bool {
     let catches = |expr: &Expr| {
         expr_full_name(expr).is_some_and(|name| {
             matches!(
@@ -745,12 +779,18 @@ fn handler_swallows_assertion(handler: &ast::ExceptHandler) -> bool {
             )
         })
     };
-    let caught = match handler.type_.as_deref() {
-        None => true,
-        Some(Expr::Tuple(tuple)) => tuple.elts.iter().any(catches),
-        Some(other) => catches(other),
-    };
-    caught && handler.body.iter().all(does_nothing)
+    handlers
+        .iter()
+        .map(|handler| {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            handler
+        })
+        .find(|handler| match handler.type_.as_deref() {
+            None => true,
+            Some(Expr::Tuple(tuple)) => tuple.elts.iter().any(catches),
+            Some(other) => catches(other),
+        })
+        .is_some_and(|handler| handler.body.iter().all(does_nothing))
 }
 
 /// A statement after which the test still passes: `pass`, a bare constant,
@@ -773,13 +813,13 @@ fn does_nothing(statement: &Stmt) -> bool {
 
 /// A bare call that is an assertion or may hold one: `self.assertEqual(...)`,
 /// `mock.assert_called_once()`, `np.testing.assert_allclose(...)`, a helper
-/// called by bare name or on `self`.
+/// called by bare name or on `self`. `print(..)` checks nothing.
 fn may_assert(call: &ast::ExprCall) -> bool {
     if is_exit_call(call) {
         return false;
     }
     match call.func.as_ref() {
-        Expr::Name(_) => true,
+        Expr::Name(name) => name.id.as_str() != "print",
         Expr::Attribute(attribute) => {
             attribute.attr.as_str().starts_with("assert")
                 || matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self")
@@ -1046,15 +1086,15 @@ fn call_set_names(call: &ast::ExprCall, imports: &[super::PythonImport], out: &m
             }
             // `patch.dict(os.environ, {..}, clear=True)` empties the rest.
             "dict"
-                if !call
-                    .keywords
-                    .iter()
-                    .any(|keyword| keyword.arg.as_deref() == Some("clear")) =>
+                if !call.keywords.iter().any(|keyword| {
+                    keyword.arg.as_deref() == Some("clear") && !is_false(&keyword.value)
+                }) =>
             {
                 // `values` is the mapping's own parameter name, not a key.
                 let (values, keys): (Vec<_>, Vec<_>) = call
                     .keywords
                     .iter()
+                    .filter(|keyword| keyword.arg.as_deref() != Some("clear"))
                     .cloned()
                     .partition(|keyword| keyword.arg.as_deref() == Some("values"));
                 let mapping = call
@@ -1147,6 +1187,10 @@ fn literal_text(expr: &Expr) -> Option<String> {
     }
 }
 
+fn is_false(expr: &Expr) -> bool {
+    matches!(expr, Expr::Constant(constant) if matches!(constant.value, ast::Constant::Bool(false)))
+}
+
 /// Whether `expr` is `os.environ`, read through a name a plain `import os`
 /// (or `import os as alias`) binds, or a name `from os import environ` binds,
 /// and that no other import rebinds.
@@ -1180,15 +1224,25 @@ fn is_bound_only_by(
     bindings.peek().is_some() && bindings.all(accepts)
 }
 
-/// Whether `name` may stand for `os` or a part of it: a call on it can read
-/// the environment (`os.path.expanduser("~")` reads `HOME`), and `os` itself
-/// may be bound in a way `is_os_module` does not follow (`import os.path`).
-fn may_read_environment(name: &str, imports: &[super::PythonImport]) -> bool {
-    let of_os = |module: &str| module == "os" || module.starts_with("os.");
+/// Whether `name` may stand for `os` or its `environ`, bound in a way
+/// `is_os_module` does not follow (`import os.path`, a second import).
+fn may_be_os(name: &str, imports: &[super::PythonImport]) -> bool {
     name == "os"
         || imports.iter().any(|import| {
-            import.alias == name && (of_os(&import.source_module) || of_os(&import.imported))
+            import.alias == name
+                && match import.source_module.as_str() {
+                    "" => import.imported == "os",
+                    "os" => import.imported == "environ",
+                    _ => false,
+                }
         })
+}
+
+/// `path.expanduser("~")` and `expandvars` read the environment through any
+/// name (`from os import path`, `import os.path as osp`).
+fn expands_environment(call: &ast::ExprCall) -> bool {
+    matches!(call.func.as_ref(), Expr::Attribute(attribute)
+        if matches!(attribute.attr.as_str(), "expanduser" | "expandvars"))
 }
 
 /// The key of `os.environ.get("K")`, `os.getenv("K")` or `os.environ["K"]`,
@@ -1213,47 +1267,141 @@ fn keyed_read(expr: &Expr, imports: &[super::PythonImport]) -> Option<Option<Str
     }
 }
 
-/// The key a condition finds missing, and whether its `if` body is the arm
-/// that runs then: `"K" not in os.environ`, `not os.environ.get("K")` and
-/// `os.getenv("K") is None` give `K` and the body, their opposites the `else`.
-fn missing_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<(String, bool)> {
+/// What a condition asks about one environment key.
+struct AskedKey {
+    key: String,
+    /// Whether the `if` body, not the `else`, runs when the key is unset.
+    unset_in_body: bool,
+    /// Whether the other arm runs for every value of the key. `!= "1"` sends
+    /// the other values to the unset arm too, so a removal there settles
+    /// nothing.
+    missing: bool,
+}
+
+/// The key a condition asks about: `"K" not in os.environ`, `not
+/// os.environ.get("K")`, `os.getenv("K") is None`, `os.environ.get("K", "")
+/// == ""` and `os.environ.get("K") != "1"` run the body when `K` is unset,
+/// their opposites the `else`. A default that stands for a set key
+/// (`os.environ.get("K", "1")`) sends an unset key the other way, so it is not
+/// read.
+fn asked_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<AskedKey> {
+    let asked = |key, unset_in_body, missing| {
+        Some(AskedKey {
+            key,
+            unset_in_body,
+            missing,
+        })
+    };
     match condition {
         Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::Not) => {
-            missing_key(&unary.operand, imports).map(|(key, in_body)| (key, !in_body))
+            asked_key(&unary.operand, imports).map(|asked| AskedKey {
+                unset_in_body: !asked.unset_in_body,
+                ..asked
+            })
         }
         Expr::Compare(compare) => {
             let ([op], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
                 return None;
             };
-            let none = matches!(right, Expr::Constant(constant) if constant.value.is_none());
-            match op {
-                ast::CmpOp::In | ast::CmpOp::NotIn if is_os_environ(right, imports) => Some((
-                    literal_text(&compare.left)?,
-                    matches!(op, ast::CmpOp::NotIn),
-                )),
-                ast::CmpOp::Is | ast::CmpOp::IsNot if none => Some((
-                    keyed_read(&compare.left, imports)??,
-                    matches!(op, ast::CmpOp::Is),
-                )),
+            if matches!(op, ast::CmpOp::In | ast::CmpOp::NotIn) {
+                return is_os_environ(right, imports)
+                    .then(|| literal_text(&compare.left))
+                    .flatten()
+                    .and_then(|key| asked(key, matches!(op, ast::CmpOp::NotIn), true));
+            }
+            let equal = match op {
+                ast::CmpOp::Eq | ast::CmpOp::Is => true,
+                ast::CmpOp::NotEq | ast::CmpOp::IsNot => false,
+                _ => return None,
+            };
+            let key = keyed_read(&compare.left, imports)??;
+            let default = read_default(&compare.left);
+            match (right, literal_text(right).as_deref()) {
+                // `== None`, or `== ""` with the default `""`: unset is equal.
+                (Expr::Constant(constant), None)
+                    if constant.value.is_none() && matches!(default, UnsetReads::None) =>
+                {
+                    asked(key, equal, true)
+                }
+                (_, Some("")) if matches!(default, UnsetReads::Empty) => asked(key, equal, true),
+                // `!= "1"`: an unset key is another value.
+                (_, Some(value)) if !value.is_empty() && !matches!(default, UnsetReads::Other) => {
+                    asked(key, !equal, false)
+                }
                 _ => None,
             }
         }
-        _ => Some((keyed_read(condition, imports)??, false)),
+        _ => match read_default(condition) {
+            UnsetReads::Other => None,
+            _ => asked(keyed_read(condition, imports)??, false, true),
+        },
+    }
+}
+
+/// What a keyed environment read gives for an unset key.
+enum UnsetReads {
+    /// `None`, or an error (`os.environ["K"]`).
+    None,
+    Empty,
+    Other,
+}
+
+fn read_default(read: &Expr) -> UnsetReads {
+    let Expr::Call(call) = read else {
+        return UnsetReads::None;
+    };
+    let default = call
+        .args
+        .get(1)
+        .or_else(|| call.keywords.first().map(|keyword| &keyword.value));
+    match default {
+        None => UnsetReads::None,
+        Some(Expr::Constant(constant)) if constant.value.is_none() => UnsetReads::None,
+        Some(other) if literal_text(other).as_deref() == Some("") => UnsetReads::Empty,
+        Some(_) => UnsetReads::Other,
+    }
+}
+
+/// Whether a plain statement removes the environment key: `del
+/// os.environ["K"]`, `os.environ.pop("K")` or `monkeypatch.delenv("K")`.
+fn removes_key(statement: &Stmt, key: &str, imports: &[super::PythonImport]) -> bool {
+    match statement {
+        Stmt::Delete(delete) => delete.targets.iter().any(|target| {
+            matches!(target, Expr::Subscript(subscript)
+                if is_os_environ(&subscript.value, imports)
+                    && literal_text(&subscript.slice).as_deref() == Some(key))
+        }),
+        Stmt::Expr(expr) => {
+            let Expr::Call(call) = expr.value.as_ref() else {
+                return false;
+            };
+            let Expr::Attribute(attribute) = call.func.as_ref() else {
+                return false;
+            };
+            let removes = match attribute.attr.as_str() {
+                "pop" => is_os_environ(&attribute.value, imports),
+                "delenv" => true,
+                _ => false,
+            };
+            removes && call.args.first().and_then(literal_text).as_deref() == Some(key)
+        }
+        _ => false,
     }
 }
 
 /// The environment keys a condition reads: `os.environ.get("K")`,
 /// `os.getenv("K")`, `os.environ["K"]` and `"K" in os.environ` give `K`; any
-/// other use of `os` but `os.name` gives None, a key the reader cannot name.
+/// other use of `os` but `os.name`, and `expanduser`, give None, a key the reader cannot name.
 fn environment_reads(expr: &Expr, imports: &[super::PythonImport], out: &mut Vec<Option<String>>) {
     match expr {
         _ if is_os_environ(expr, imports) => out.push(None),
-        Expr::Name(name) if may_read_environment(name.id.as_str(), imports) => out.push(None),
+        Expr::Name(name) if may_be_os(name.id.as_str(), imports) => out.push(None),
         Expr::Attribute(attribute)
             if attribute.attr.as_str() == "name" && is_os_module(&attribute.value, imports) => {}
         Expr::Call(call) => {
             match keyed_read(expr, imports) {
                 Some(key) => out.push(key),
+                None if expands_environment(call) => out.push(None),
                 None => environment_reads(&call.func, imports, out),
             }
             for arg in &call.args {
