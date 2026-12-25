@@ -183,3 +183,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_constant_tail_change (17)
+
+Reason:
+RIPR-SPEC-0197: a guard in front of a constant body cannot tell whether the change is seen (#21084, #20803)
+
+Command:
+`cargo xtask goldens bless rust_constant_tail_change --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
