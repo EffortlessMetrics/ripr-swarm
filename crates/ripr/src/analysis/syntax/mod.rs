@@ -41,7 +41,6 @@ pub(crate) use module_ancestors::{
 pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 #[cfg(test)]
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
-#[cfg(test)]
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
@@ -111,8 +110,9 @@ pub(crate) use name_scope::{
 #[cfg(test)]
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
-    WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_source_file,
-    parse_clean_source_file_memoized, rust_nesting_refusal, string_literal_continuation_lines,
+    WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_expression,
+    parse_clean_source_file, parse_clean_source_file_memoized, rust_nesting_refusal,
+    string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::cfg_gated_statement_lines;
