@@ -2917,6 +2917,38 @@ idx + 1 });` got no pin and read as a gap although
    the pinned value (`fixtures/err_tail_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_opaque_sibling_control`).
+   An exit may also be one call `receiver.map_err(|..| Type::Sibling ..)`,
+   `receiver.map_err(Type::Sibling)`, `receiver.ok_or(Type::Sibling ..)` or
+   `receiver.ok_or_else(|| Type::Sibling ..)` (#15274). On a standard
+   `Result` or `Option` these methods return `Ok(..)` or an `Err` holding
+   exactly that value, so the exit is read as `Err(Type::Sibling ..)`
+   (`fixtures/err_early_return_converted_tail_exact_pin`). The receiver must
+   be one by construction, because no search can show that a workspace,
+   dependency or generated file defines no method of that name. It is a
+   `&str` parameter followed only by calls with literal arguments of `trim`,
+   `trim_start`, `trim_end`, `parse`, `find`, `rfind`, `split_once`,
+   `rsplit_once`, `strip_prefix`, `strip_suffix` and, after `parse`, `ok`.
+   These are inherent methods, which no trait can replace on that receiver.
+   Nothing else in the owner may bind the parameter's name (`r#name` is the
+   same name), hand it to a macro or declare an item, and no generic, item,
+   import, glob or item macro in the scopes around the owner may take the type
+   name `str`. Any other receiver, such as a helper call or a value of
+   a workspace type, refuses
+   (`fixtures/err_early_return_workspace_map_err_control`). The exit is parsed
+   whole: a converter that builds the changed variant refuses
+   (`fixtures/err_early_return_converted_same_variant_control`), and so does a
+   block or conditional closure body, a converter passed by function name, a
+   method after the conversion or an attribute inside it. The diff must
+   leave every line of the exit alone: a conversion the diff appends removes
+   no line, yet the old exit may have built the pinned error
+   (`fixtures/err_early_return_appended_conversion_control`), so without the
+   diff's lines the exit is not read either, nor when a line the diff adds to
+   the owner holds `/*` or `*/`. Limit: declarations outside the owner are
+   read only as the diff leaves them. `Type::Sibling` may have been an
+   associated constant before the diff, or `str` a workspace type the diff
+   removes, and neither is detected; nor is a derive or attribute macro that
+   emits a type named `str`. Every exit above must read the same with its
+   comments blanked.
    The gate reads only the new owner, so every error-variant pin (early
    return, tail arm or chain arm) also refuses when the diff removes lines
    of the owner other than the changed line's own old text: a removed arm or
@@ -5032,10 +5064,32 @@ assertions. This repair shares the existing callback without that larger migrati
     argument block (`exit({ assert_eq!(over(10), true); 0 })`) is read as
     exiting before them; and generic impls (`impl H<u8>` and `impl H<u16>`)
     share one `H::f` name, so a quiet one is read as exiting when the other
-    exits.
+    exits. Rows whose argument takes one more step are read the same way
+    (#20229). Given `fn cut(x: u32) -> u32 { x / 3 }` changed from `x / 2`,
+    none of these reads `exposed`: `for x in [0, 1] { for _ in [0, 1, 2] {
+    assert_eq!(cut(x), 0); } }` (an unlabeled `for _` over a non-empty
+    array of literals binds nothing and runs at least once for every row),
+    `for x in [0, 8] { assert_eq!(cut(x % 2), 0); }` (the column once,
+    among plain decimal integers, parentheses and `+ - * / %`, over rows
+    that are plain decimal integers), `for x in [0, 8] { let x = 1;
+    assert_eq!(cut(x), 0); }` and `for x in [0, 1] { let p = (x, 9);
+    assert_eq!(cut(p.0), 0); }` (a plain name or one tuple field of it,
+    spelled once outside its bindings, whose last binding is an immutable
+    `let` without attribute or `else` in a block still open at the call,
+    holding a plain decimal integer or a single name). The same forms with
+    a row that separates the versions (`cut(x % 2 + 6)` pinned to `3`,
+    `let x = 6;` pinned to `3`) stay `exposed`, and a step outside these
+    forms (an inner loop that binds a name or whose array holds an
+    attribute, the column twice, a `let mut`, a second use of the local, a
+    later binding of its name, any `use` inside the test function) keeps
+    the reading it had.
 
 ## Test Mapping
 
+- Row arguments one step from the column (#20229):
+  `crates/ripr/tests/array_row_argument_step.rs` (the rows that agree, the
+  rows that separate the versions, and the steps the reading does not
+  follow).
 - Literal-row honesty (#19523): `crates/ripr/tests/literal_row_honesty.rs`
   (one refusal case per shape above and the controls that stay `exposed`,
   each checked against a compiled run of the changed and the original owner)

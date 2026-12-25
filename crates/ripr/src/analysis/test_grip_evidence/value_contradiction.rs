@@ -1392,9 +1392,7 @@ fn bound_multiplier_inputs_at(
 
 /// Read a single Rust integer literal with its radix, suffix and sign.
 fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
-    let parsed = ast::Expr::parse(text, ra_ap_syntax::Edition::CURRENT)
-        .ok()
-        .ok()?;
+    let parsed = crate::analysis::syntax::parse_clean_expression(text)?;
     let (expr, negative) = match strip_parens(parsed)? {
         ast::Expr::PrefixExpr(prefix)
             if prefix.op_kind() == Some(ast::UnaryOp::Neg) && ty.starts_with('i') =>
@@ -1427,6 +1425,15 @@ fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
 /// with each table column replaced by its cell. `None` when the columns
 /// disagree on the row count or no row runs.
 fn table_runs(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String>>> {
+    // #20229: a local that holds a literal or a column stands for it.
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| {
+            row_argument::through_local(test.body.as_str(), argument)
+                .unwrap_or_else(|| argument.clone())
+        })
+        .collect();
+    let arguments = arguments.as_slice();
     let columns: Vec<Option<Vec<String>>> = arguments
         .iter()
         .map(|argument| {
@@ -1434,6 +1441,8 @@ fn table_runs(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String
                 test.body.as_str(),
                 crate::analysis::syntax::dereferenced_identifier(argument),
             )
+            // #20229: the same rows, read one step further.
+            .or_else(|| row_argument::column(test.body.as_str(), argument))
         })
         .collect();
     let Some(rows) = columns.iter().flatten().map(Vec::len).max() else {
@@ -3599,6 +3608,7 @@ pub(in crate::analysis) use literal_range_input::{
 mod module_const_inline;
 mod operand_change;
 mod owner_fold;
+mod row_argument;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;
@@ -4418,6 +4428,11 @@ struct Parser<'a> {
     /// The lowest and highest arithmetic result checked since the innermost
     /// enclosing comparison began reading its operands.
     operand_span: Option<(i128, i128)>,
+    /// Whether the current comparison's operands read an owner parameter
+    /// directly (#18728). Only such an operand has a parameter's type;
+    /// literal-only arithmetic computes in `i32` whatever the parameters'
+    /// widths, so its span says nothing about a parameter overflowing.
+    operand_reads_parameter: bool,
 }
 
 /// The widths a comparison operand's arithmetic may compute in (#17022).
@@ -4431,10 +4446,11 @@ enum OperandWidth {
     /// intersection of the result range, each parameter's declared width
     /// and `i32` (an unconstrained literal's type). `certain` is the hull of
     /// the parameters' declared widths when the body has no `as` cast and
-    /// calls no folded helper (whose result has the return type): a
-    /// runtime comparison operand then has one parameter's type (literal-only
-    /// arithmetic that overflows does not compile), so a result outside the
-    /// hull overflows whichever type the operand has.
+    /// calls no folded helper (whose result has the return type): an
+    /// operand that reads a parameter then has one parameter's type, so a
+    /// result outside the hull overflows whichever type it has. Literal-only
+    /// arithmetic computes in `i32` instead and is never read against the
+    /// hull (#18728).
     Within {
         low: i128,
         high: i128,
@@ -4526,7 +4542,7 @@ impl<'a> Parser<'a> {
         else {
             return false;
         };
-        low < certain_low || certain_high < high
+        self.operand_reads_parameter && (low < certain_low || certain_high < high)
     }
 
     /// Whether every arithmetic result read for the current comparison's
@@ -4776,7 +4792,15 @@ impl<'a> Parser<'a> {
     /// toward any enclosing comparison's operands.
     fn parse_comparison(&mut self) -> Option<Value> {
         let enclosing = self.operand_span.take();
-        let value = self.parse_comparison_operands();
+        // A parameter read inside a comparison types only that comparison's
+        // operands; the enclosing operand gets a `bool`. Without an operator
+        // (a parenthesized operand such as `(a + 291) > 5`) the read stays
+        // with the enclosing operand.
+        let enclosing_reads = std::mem::replace(&mut self.operand_reads_parameter, false);
+        let mut compared = false;
+        let value = self.parse_comparison_operands(&mut compared);
+        self.operand_reads_parameter =
+            enclosing_reads || (!compared && self.operand_reads_parameter);
         self.operand_span = match (enclosing, self.operand_span) {
             (Some((low, high)), Some((inner_low, inner_high))) => {
                 Some((low.min(inner_low), high.max(inner_high)))
@@ -4786,7 +4810,7 @@ impl<'a> Parser<'a> {
         value
     }
 
-    fn parse_comparison_operands(&mut self) -> Option<Value> {
+    fn parse_comparison_operands(&mut self, compared: &mut bool) -> Option<Value> {
         let left = self.parse_bit_or()?;
         let Some(op) = self.peek_symbol() else {
             return Some(left);
@@ -4794,6 +4818,7 @@ impl<'a> Parser<'a> {
         if !matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
             return Some(left);
         }
+        *compared = true;
         self.position += 1;
         let right = self.parse_bit_or()?;
         if !self.operands_fit_their_width() {
@@ -4967,6 +4992,7 @@ impl<'a> Parser<'a> {
                 && let Some(&(low, high)) = widths.get(name)
             {
                 let value = *self.environment.get(name)?;
+                self.operand_reads_parameter = true;
                 let value = if negated { value.checked_neg()? } else { value };
                 self.position = name_at + 1;
                 return self.apply_casts(value, low, high);
@@ -5214,20 +5240,18 @@ impl<'a> Parser<'a> {
                 match self.peek_symbol() {
                     Some("(") => {
                         let body = self.helpers?.body(&name)?;
-                        self.parse_helper_call(body)
+                        return self.parse_helper_call(body);
                     }
-                    Some("::") => None,
-                    _ => self
-                        .environment
-                        .get(&name)
-                        .copied()
-                        .map(Value::Int)
-                        .or_else(|| {
-                            self.bools
-                                .and_then(|bools| bools.get(&name).copied())
-                                .map(Value::Bool)
-                        }),
+                    Some("::") => return None,
+                    _ => {}
                 }
+                if let Some(&value) = self.environment.get(&name) {
+                    self.operand_reads_parameter = true;
+                    return Some(Value::Int(value));
+                }
+                self.bools
+                    .and_then(|bools| bools.get(&name).copied())
+                    .map(Value::Bool)
             }
             _ => None,
         }
@@ -5357,6 +5381,7 @@ fn fold_expression_with_width(
         helpers: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -6142,6 +6167,7 @@ fn fold_typed(
         helpers: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     (parser.position == tokens.len()).then_some(value)
@@ -6341,6 +6367,7 @@ fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bo
         helpers: None,
         operand_width: OperandWidth::Result,
         operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_expression()?;
     if parser.position != tokens.len() {
@@ -6396,6 +6423,7 @@ fn fold_block_with_helpers(
         helpers,
         operand_width,
         operand_span: None,
+        operand_reads_parameter: false,
     };
     let value = parser.parse_block_value()?;
     if parser.position != tokens.len() {
