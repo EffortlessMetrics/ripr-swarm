@@ -471,7 +471,7 @@ pub(crate) fn run_output_owned_with_envs(
 
 /// Default deadline for building the ripr binary inside PR-evidence commands.
 ///
-/// The required Rust gates build the workspace before PR evidence runs, so
+/// The required PR evidence job builds the binary in its own earlier step, so
 /// this build is incremental in CI; fifteen minutes stays generous for a cold
 /// local build while still bounding a wedged toolchain (issue #2230).
 pub(crate) const DEFAULT_TOOL_BUILD_TIMEOUT_SECS: u64 = 900;

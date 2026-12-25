@@ -9539,6 +9539,12 @@ jobs:
         if: success() && inputs.run-advisory-reports
       - name: Upload RIPR reports
         if: failure() || inputs.upload-success-artifacts
+  pr-evidence:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Upload PR evidence
+        if: failure() || inputs.upload-success-artifacts
 defaults:
   run:
     shell: bash

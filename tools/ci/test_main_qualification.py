@@ -23,6 +23,7 @@ REPO = "EffortlessMetrics/ripr-swarm"
 RUN = 123
 ATTEMPT = 1
 RESULT = "Ripr Rust Small Result"
+EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
 PREFIX = "Ripr Rust Small tests on GitHub Hosted"
 RUNS = f"actions/runs?event=merge_group&head_sha={SHA}&per_page=100&page=1"
 JOBS = f"actions/runs/{RUN}/attempts/{ATTEMPT}/jobs?per_page=100&page=1"
@@ -31,7 +32,8 @@ RUN_PATH = f"actions/runs/{RUN}"
 MAIN = "git/ref/heads/main"
 
 
-def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None, refusal_hygiene=None):
+def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None, refusal_hygiene=None,
+            inline_evidence=False):
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -65,6 +67,8 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
                          f"{PREFIX} / Rust tests shard 1 of 2": "success",
                          f"{PREFIX} / Rust tests shard 2 of 2": "success",
                          f"{PREFIX} / Rust test shards verify": "success"})
+        if not (legacy or inline_evidence):
+            outcomes[EVIDENCE] = "success"
     jobs = []
     for job_id, (name, conclusion) in enumerate(outcomes.items(), start=1000):
         steps = []
@@ -76,6 +80,8 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admi
                 "Require the extension e2e result for the admitted head",
                 "Summarize routed result",
             )]
+        elif inline_evidence and name == OBSERVER.GATES:
+            steps = [dict(name="PR evidence", status="completed", conclusion="success")]
         jobs.append(dict(id=job_id, name=name, run_id=RUN, run_attempt=ATTEMPT,
                          head_sha=SHA, head_branch=branch, status="completed", conclusion=conclusion,
                          check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/{job_id}",
@@ -247,6 +253,27 @@ class MainQualificationTests(unittest.TestCase):
             with self.subTest(conclusion=conclusion):
                 self.unknown(fixture(failure_stops=True, refusal_hygiene=conclusion))
         self.unknown(fixture(legacy=True, refusal_hygiene="skipped"))
+
+    def test_evidence_job_is_required_unless_the_gates_ran_it_inline(self):
+        # #20606: the evidence left the gates job. A run without the job is the
+        # earlier generation only if its gates job shows the green step.
+        self.assertEqual("green", self.observe(fixture(failure_stops=True))["verdict"])
+        self.assertEqual("green", self.observe(fixture(failure_stops=True, inline_evidence=True))["verdict"])
+        for conclusion in ("skipped", "failure", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                job(facts, EVIDENCE)["conclusion"] = conclusion
+                self.unknown(facts)
+                facts = fixture(failure_stops=True, inline_evidence=True)
+                job(facts, OBSERVER.GATES)["steps"][0]["conclusion"] = conclusion
+                self.unknown(facts)
+        facts = fixture(failure_stops=True)
+        facts[JOBS]["jobs"].remove(job(facts, EVIDENCE))
+        facts[JOBS]["total_count"] -= 1
+        self.unknown(facts)
+        facts = fixture(failure_stops=True)
+        job(facts, OBSERVER.GATES)["steps"] = [dict(name="PR evidence", status="completed", conclusion="success")]
+        self.unknown(facts)
 
     def test_skipped_stops_do_not_admit_other_roster_changes(self):
         for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):

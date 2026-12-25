@@ -179,7 +179,10 @@ On the candidate it validates every corpus row and feeds the runtime-only rows
 with bytes that same run produced: `doctor` from the freshly built binary on
 every run, and on pull requests and merge groups also `pr-evidence`
 (`target/ripr/pr/repo-exposure.json`) and `review-comments`
-(`target/ripr/review/comments.json`) from the PR evidence step. A missing or
+(`target/ripr/review/comments.json`) from the PR evidence step. Those two rows
+are fed by the step `Schema producer sweep of PR evidence` in the separate `PR
+evidence` job that writes the files (#20606); each of the two reports shows the
+other job's runtime rows as `not_run`. A missing or
 unparseable artifact fails the step, so a producer that stops writing cannot
 turn a row into `not_run`. A producer that drifts from its published schema
 (for example renaming a `doctor` field) fails the gate with

@@ -143,8 +143,8 @@ on:
       scratch_message:
         value: ${{ jobs.rust-gates.outputs.scratch_message }}
       pr_evidence:
-        description: "`produced`, `not_applicable:history_sync:<head>`, `not_applicable:mechanical_relocation:<head>`, or empty when the step did not run."
-        value: ${{ jobs.rust-gates.outputs.pr_evidence }}
+        description: "`produced`, `not_applicable:history_sync:<head>`, `not_applicable:mechanical_relocation:<head>`, or empty when the pr-evidence job did not record one."
+        value: ${{ jobs.pr-evidence.outputs.pr_evidence }}
 
 permissions:
   contents: read
@@ -162,7 +162,6 @@ jobs:
       group_digest: ${{ steps.group_receipt.outputs.digest }}
       scratch_status: ${{ steps.scratch.outputs.status }}
       scratch_message: ${{ steps.scratch.outputs.message }}
-      pr_evidence: ${{ steps.pr_evidence.outputs.evidence }}
     env:
       CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
       CARGO_TERM_COLOR: always
@@ -869,8 +868,317 @@ jobs:
       - name: Required Rust doctests
         run: cargo test --workspace --doc
 
+      # Published schema vs real producer bytes on the candidate (#9505, #3920).
+      # Corpus rows read committed bytes via `git archive HEAD`; the doctor
+      # runtime row is fed from the freshly built binary. The pr-evidence and
+      # review-comments runtime rows are fed in the pr-evidence job, which
+      # writes those bytes (#20606). A missing artifact file fails the step, so
+      # a producer that stops writing cannot silently turn a row into
+      # `not_run`. Producer-only rows (repair-attempt, execution_result) carry a
+      # reviewed narrower authority instead (#9561); see docs/verification/schema-producer-audit.md.
+      - name: Schema producer sweep
+        id: schema_producer_sweep
+        run: |
+          mkdir -p target/ripr/sweep
+          cargo run --quiet -p ripr -- doctor --json > target/ripr/sweep/doctor.json
+          cargo xtask schema-producer-sweep --artifact schemas/ripr/doctor.schema.json=target/ripr/sweep/doctor.json
+
+      - name: Proof route dry-run (advisory)
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
+          { echo "### Proof Route (dry-run, advisory)"; echo ""; cat target/ripr/reports/proof-route.md; } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Advisory reports
+        if: success() && inputs.run-advisory-reports
+        run: |
+          cargo xtask test-efficiency-report || true
+          cargo xtask badge-artifacts || true
+          cargo xtask pr-summary || true
+          cargo xtask receipts || true
+          cargo xtask reports index || true
+
+      - name: Show sccache stats
+        if: always() && inputs.use-scratch && steps.scratch.outputs.status != 'tempfail'
+        run: sccache --show-stats || true
+
+      - name: Write gate summary
+        id: gate_summary
+        if: always()
+        env:
+          SUBJECT_HEAD: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.sha }}
+          INTEGRATION_SUBJECT: ${{ inputs.subject-sha || github.sha }}
+          INTEGRATION_TREE: ${{ steps.admitted.outputs.tree }}
+          EXECUTION_ROUTE: ${{ inputs.artifact-name }}
+          FORMATTING_RESULT: ${{ steps.formatting.outcome }}
+          USER_TEXT_BASE_RESULT: ${{ steps.user_text_base.outcome }}
+          USER_TEXT_RECOVERY_RESULT: ${{ steps.user_text_recovery.outcome }}
+          USER_TEXT_MATCHER_RESULT: ${{ steps.user_text_matcher.outcome }}
+          PRECOMMIT_RESULT: ${{ steps.precommit.outcome }}
+          PROMOTION_HONESTY_RESULT: ${{ steps.promotion_honesty.outcome }}
+          AGENT_SKILLS_RESULT: ${{ steps.agent_skills.outcome }}
+          ALL_FEATURES_CHECK_RESULT: ${{ steps.all_features_check.outcome }}
+          CLIPPY_RESULT: ${{ steps.clippy.outcome }}
+          RUST_TESTS_RESULT: ${{ steps.rust-tests.outcome }}
+          GOLDENS_FIXTURES_RESULT: ${{ steps.goldens_fixtures.outcome }}
+          CAPABILITY_PRODUCERS_RESULT: ${{ steps.capability_producers.outcome }}
+          CAPABILITY_DOCS_RESULT: ${{ steps.capability_docs.outcome }}
+          VERDICT_CORPUS_RESULT: ${{ steps.verdict_corpus.outcome }}
+          BASE_STILL_MERGES_RESULT: ${{ steps.base_still_merges.outcome }}
+          SCHEMA_SWEEP_RESULT: ${{ steps.schema_producer_sweep.outcome }}
+        run: |
+          {
+            echo "## Rust gate outcomes"
+            [[ -z "$INTEGRATION_TREE" ]] || printf -- '- Integration subject: `%s`\n- Integration tree: `%s`\n' "$INTEGRATION_SUBJECT" "$INTEGRATION_TREE"
+            echo ""
+            printf -- '- Workflow commit: `%s`\n- Subject head: `%s`\n- Run / attempt: `%s` / `%s`\n- Route: `%s`\n' "$GITHUB_SHA" "$SUBJECT_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$EXECUTION_ROUTE"
+            echo ""
+            printf '| Gate | Outcome |\n| --- | --- |\n'
+            printf '| formatting | %s |\n' "${FORMATTING_RESULT:-not_reported}"
+            printf '| user_text_base | %s |\n| user_text_recovery | %s |\n| user_text_matcher | %s |\n' "${USER_TEXT_BASE_RESULT:-not_reported}" "${USER_TEXT_RECOVERY_RESULT:-not_reported}" "${USER_TEXT_MATCHER_RESULT:-not_reported}"
+            printf '| precommit | %s |\n' "${PRECOMMIT_RESULT:-not_reported}"
+            printf '| promotion_honesty | %s |\n' "${PROMOTION_HONESTY_RESULT:-not_reported}"
+            printf '| agent_skills | %s |\n' "${AGENT_SKILLS_RESULT:-not_reported}"
+            printf '| all_features_check | %s |\n' "${ALL_FEATURES_CHECK_RESULT:-not_reported}"
+            printf '| clippy | %s |\n' "${CLIPPY_RESULT:-not_reported}"
+            printf '| rust-tests | %s |\n' "${RUST_TESTS_RESULT:-not_reported}"
+            printf '| goldens_fixtures | %s |\n' "${GOLDENS_FIXTURES_RESULT:-not_reported}"
+            printf '| capability_producers | %s |\n' "${CAPABILITY_PRODUCERS_RESULT:-not_reported}"
+            printf '| capability_docs | %s |\n' "${CAPABILITY_DOCS_RESULT:-not_reported}"
+            printf '| verdict_corpus | %s |\n' "${VERDICT_CORPUS_RESULT:-not_reported}"
+            printf '| base_still_merges | %s |\n' "${BASE_STILL_MERGES_RESULT:-not_reported}"
+            printf '| schema_producer_sweep | %s |\n' "${SCHEMA_SWEEP_RESULT:-not_reported}"
+            echo ""
+            echo "Step timings are available in the Actions job view and workflow-jobs API."
+            echo "The first failed step is authoritative. Skipped, cancelled, and not_reported are not passes."
+            echo "Dependency, process and network policies run inside precommit (ci-policy); their leaf reports retain individual diagnostics."
+            echo "This summary is diagnostic; Ripr Rust Small Result remains the required check."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain gate dependency seed observations
+        if: ${{ !cancelled() && !inputs.use-scratch }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          CAPTURE_POLICY: ${{ steps.agent_skills.outputs.capture }}
+          CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}
+        run: |
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$CAPTURE_POLICY" "$CAPTURE_XTASK"
+          mkdir -p target/ripr/reports/dependency-seed/
+          for receipt in "$RUNNER_TEMP"/ripr-gate-deps-*.json "$RUNNER_TEMP"/ripr-gate-*.artifacts.jsonl; do
+            if [ -f "$receipt" ]; then cp -- "$receipt" target/ripr/reports/dependency-seed/; fi
+          done
+
+      - name: Remove RIPR analysis cache before artifact upload
+        if: failure() || inputs.upload-success-artifacts
+        run: rm -rf target/ripr/cache
+
+      - name: Upload RIPR reports
+        if: failure() || inputs.upload-success-artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          # The action roots the artifact at the common ancestor of these paths,
+          # present or not. The run context (written when test-shards is 1) keeps
+          # that root at target/, so files stay under ripr/reports/ (#20606).
+          path: |
+            target/ripr/reports/
+            target/ripr/receipts/
+            target/nextest/ci/run-context.txt
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Clean scratch
+        if: always() && inputs.use-scratch
+        run: |
+          cargo clean || true
+          rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$TMPDIR"
+          df -h /mnt/ci-scratch /mnt/ci-cache || true
+
+      - name: Release scratch lease
+        if: always() && inputs.use-scratch
+        uses: ./.github/actions/ci-scratch-lease
+        with:
+          mode: release
+
+      # An advisory record, only after hosted gates completed. The terminal Result
+      # still requires the PR evidence job, shards, verifier, review and eligibility.
+      - name: Record hosted group checkout
+        id: group_receipt
+        if: success() && github.event_name == 'merge_group' && inputs.group-members != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          MEMBERS: ${{ inputs.group-members }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP: ${{ github.event.merge_group.head_sha }}
+          CHECK_ID: ${{ job.check_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" = "$GROUP" && "$(git rev-parse HEAD)" = "$GROUP" ]]
+          [[ "$CHECK_ID" =~ ^[1-9][0-9]*$ ]]
+          git diff --no-ext-diff --quiet HEAD --
+          tree=$(git rev-parse 'HEAD^{tree}')
+          # Sorted compact UTF-8 JSON including its terminating newline.
+          digest=$(jq -ceS --arg base "$BASE" --arg group "$GROUP" --arg tree "$tree" \
+            --arg repository "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" \
+            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg check "$CHECK_ID" \
+            'select(type == "array" and length > 0) | {schema:"hosted-group-v1",
+             $repository,$base,$group,$tree,$run,$attempt,$check,
+             members:map({pr,head,queue_entry})}' <<<"$MEMBERS" | sha256sum)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+  # #20606: the diff-scoped PR evidence beside the gates, not after them. Over 30
+  # green merge-queue runs it took 251 to 2,393 s at the end of the gates job,
+  # and that job was the longest of half of the runs. This job has no `needs` on
+  # the gates: the caller reads one result for the whole reusable workflow, so
+  # a failed, cancelled or timed-out evidence job fails `rust-github` exactly
+  # as the step did. No job in this file may carry a job-level `if:` (a skipped
+  # job would read as success), so runs without a PR subject set up and stop.
+  #
+  # It never enters the /mnt/ci-scratch trees, also when a caller selects
+  # `use-scratch`: they and their lease are keyed by run and attempt, not by job,
+  # so the gates job's `Clean scratch` would delete a live build here. Its
+  # target/ stays in the job's own checkout.
+  pr-evidence:
+    name: PR evidence
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    # The producer's own ceiling is 3,600 s (RIPR_PR_EVIDENCE_TIMEOUT_SECS), plus
+    # a cold build, so it takes the caller's deadline like the gates job.
+    timeout-minutes: ${{ inputs.job-timeout-minutes }}
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      pr_evidence: ${{ steps.pr_evidence.outputs.evidence }}
+    env:
+      CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.subject-sha || github.sha }}
+
+      - name: Check native queue group before PR evidence setup
+        uses: ./.github/actions/queue-group-current
+
+      - name: Verify admitted integration before proof
+        id: admitted
+        env:
+          PROFILE: ${{ inputs.proof-profile }}
+          SUBJECT_JSON: ${{ inputs.subject-json }}
+          ADMITTED_HEAD: ${{ inputs.head-sha }}
+          ADMITTED_BASE: ${{ inputs.base-sha }}
+          ADMITTED_MERGE: ${{ inputs.subject-sha }}
+          ADMITTED_TREE: ${{ inputs.subject-tree }}
+          GENERATION: ${{ inputs.workflow-generation }}
+          IDENTITY: ${{ inputs.subject-identity }}
+          REPOSITORY_ID: ${{ github.event.repository.node_id }}
+          PR_ID: ${{ inputs.constituent-pr-node-id }}
+          PR_NUMBER: ${{ inputs.constituent-pr-number }}
+          CONSTITUENT_HEAD: ${{ inputs.constituent-head-sha }}
+        run: |
+          set -euo pipefail
+          case "$PROFILE" in
+            legacy)
+              for value in "$SUBJECT_JSON" "$ADMITTED_HEAD" "$ADMITTED_BASE" "$ADMITTED_MERGE" "$ADMITTED_TREE" "$GENERATION" "$IDENTITY" "$PR_ID" "$PR_NUMBER" "$CONSTITUENT_HEAD"; do
+                [[ -z "$value" ]] || { echo 'Partial qualification cannot use legacy profile' >&2; exit 1; }
+              done
+              # Legacy publishes no outputs: consumers fall back to the original event expressions.
+              ;;
+            qualification)
+              for value in "$ADMITTED_HEAD" "$ADMITTED_BASE" "$ADMITTED_MERGE" "$ADMITTED_TREE" "$GENERATION"; do [[ "$value" =~ ^[0-9a-f]{40}$ ]]; done
+              [[ "$IDENTITY" =~ ^[0-9a-f]{64}$ && "$GENERATION" == "$GITHUB_WORKFLOW_SHA" ]]
+              # Constituent identity comes only from the caller's inputs: merge_group events carry no pull_request object.
+              [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ && -n "$PR_ID" && -n "$REPOSITORY_ID" && "$CONSTITUENT_HEAD" == "$ADMITTED_HEAD" ]]
+              jq -e -s --arg repo "$GITHUB_REPOSITORY" --arg repo_id "$REPOSITORY_ID" --arg pr_id "$PR_ID" --argjson number "$PR_NUMBER" --arg head "$ADMITTED_HEAD" --arg base "$ADMITTED_BASE" --arg merge "$ADMITTED_MERGE" --arg tree "$ADMITTED_TREE" --arg generation "$GENERATION" '
+                length == 1 and (.[0] | type == "object") and
+                .[0].version == 2 and .[0].repository == $repo and .[0].repository_id == $repo_id and .[0].pr_id == $pr_id and .[0].pr_number == $number and
+                .[0].destination_repository_id == $repo_id and .[0].destination_ref == "refs/heads/main" and
+                .[0].head == $head and .[0].base == $base and .[0].merge == $merge and .[0].tree == $tree and
+                .[0].parents == [$base,$head] and .[0].workflow_generation == $generation' <<< "$SUBJECT_JSON" >/dev/null
+              canonical=$(jq -cS . <<< "$SUBJECT_JSON")
+              [[ "$(printf '%s' "$canonical" | sha256sum | cut -d ' ' -f1)" == "$IDENTITY" ]]
+              [[ "$(git cat-file -t HEAD)" == commit && "$(git rev-parse HEAD)" == "$ADMITTED_MERGE" ]]
+              [[ "$(git rev-parse 'HEAD^{tree}')" == "$ADMITTED_TREE" ]]
+              [[ "$(git show -s --format=%P HEAD)" == "$ADMITTED_BASE $ADMITTED_HEAD" ]]
+              printf 'head=%s\nbase=%s\nmerge=%s\ntree=%s\n' "$ADMITTED_HEAD" "$ADMITTED_BASE" "$ADMITTED_MERGE" "$ADMITTED_TREE" >> "$GITHUB_OUTPUT"
+              ;;
+            *) echo 'Unknown source profile' >&2; exit 1 ;;
+          esac
+
+      - name: Isolate hosted Rust toolchain
+        if: ${{ !inputs.use-scratch }}
+        # The cache action hashes the home path. Keep it stable across images.
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+        id: rust_toolchain
+
+      - name: Verify hosted Rust toolchain
+        if: ${{ !inputs.use-scratch }}
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
+
+      - name: Align hosted dev and test debug settings
+        if: ${{ !inputs.use-scratch }}
+        run: echo 'CARGO_PROFILE_DEV_DEBUG=0' >> "$GITHUB_ENV"
+
+      - name: Restore hosted Rust cache
+        # Reads the gates job's domain. It never saves: this smaller build would
+        # race the gates job for the same key on a manual main qualification.
+        if: ${{ !inputs.use-scratch }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
+          save-if: "false"
+
+      - name: Add swap headroom for the memory-heavy builds
+        if: ${{ !inputs.use-scratch }}
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the memory-heavy builds run without extra headroom (#15935)"
+          fi
+          free -m
+
+      # `ripr` probes `cargo metadata --offline --locked` and reads registry
+      # sources, so an absent package can change a verdict. The gates job has
+      # these from its own steps; fetch the same lockfiles here.
+      - name: Fetch locked dependencies for PR evidence
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: |
+          for manifest in Cargo.toml fixtures/owner_return_pin_fallible_literal/input/Cargo.toml fixtures/owner_return_pin_json_real_literal/input/Cargo.toml crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml; do
+            cargo fetch --locked --manifest-path "$manifest"
+          done
+
+      # `ripr-pr` runs this same build itself under a 900 s deadline that assumes
+      # a warm target (DEFAULT_TOOL_BUILD_TIMEOUT_SECS); do the cold part first.
+      - name: Build the PR evidence producer
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        run: cargo build --locked -p ripr
+
+      # The last point at which this job can stop: the producers can run for 40
+      # minutes, and the caller's group stop waits for them. In the gates job they
+      # ran after three guards that also read the groups ahead (#17438).
       - name: Check native queue group before PR evidence
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       - name: PR evidence
         id: pr_evidence
@@ -964,178 +1272,55 @@ jobs:
           cargo xtask ripr-annotations --check
           echo "evidence=produced" >> "$GITHUB_OUTPUT"
 
-      # Published schema vs real producer bytes on the candidate (#9505, #3920).
-      # Corpus rows read committed bytes via `git archive HEAD`; the runtime-only
-      # rows are fed this run's own producer output: doctor from the freshly
-      # built binary, plus (pull requests and merge groups) the pr-evidence and review-comments
-      # bytes the PR evidence step just wrote. A missing artifact file fails the
-      # step, so a producer that stops writing cannot silently turn a row into
-      # `not_run`. Producer-only rows (repair-attempt, execution_result) carry a
-      # reviewed narrower authority instead (#9561); see docs/verification/schema-producer-audit.md.
-      - name: Schema producer sweep
-        id: schema_producer_sweep
+      # The pr-evidence and review-comments rows of the schema sweep, on the bytes
+      # the step above just wrote (#9505). A missing artifact file fails the step.
+      # The doctor row stays in the gates job and reads `not_run` here.
+      - name: Schema producer sweep of PR evidence
+        id: pr_schema_sweep
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_EVIDENCE: ${{ steps.pr_evidence.outputs.evidence }}
         run: |
-          mkdir -p target/ripr/sweep
-          cargo run --quiet -p ripr -- doctor --json > target/ripr/sweep/doctor.json
-          artifacts=(--artifact schemas/ripr/doctor.schema.json=target/ripr/sweep/doctor.json)
-          # Only the typed history-sync record (#12437) withholds the PR rows.
+          # Only the typed not_applicable records (#12437, #15217) withhold the PR rows.
           if { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; } && [[ "$PR_EVIDENCE" != not_applicable:* ]]; then
-            artifacts+=(
-              --artifact schemas/ripr/pr-evidence.schema.json=target/ripr/pr/repo-exposure.json
+            cargo xtask schema-producer-sweep \
+              --artifact schemas/ripr/pr-evidence.schema.json=target/ripr/pr/repo-exposure.json \
               --artifact schemas/ripr/review-comments.schema.json=target/ripr/review/comments.json
-            )
+          else
+            echo "PR rows withheld for $EVENT_NAME: ${PR_EVIDENCE:-no PR subject}"
           fi
-          cargo xtask schema-producer-sweep "${artifacts[@]}"
 
-      - name: Proof route dry-run (advisory)
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-        run: |
-          cargo xtask proof route --base "$BASE_SHA" --head "$HEAD_SHA" || true
-          { echo "### Proof Route (dry-run, advisory)"; echo ""; cat target/ripr/reports/proof-route.md; } >> "$GITHUB_STEP_SUMMARY" || true
-
-      - name: Advisory reports
-        if: success() && inputs.run-advisory-reports
-        run: |
-          cargo xtask test-efficiency-report || true
-          cargo xtask badge-artifacts || true
-          cargo xtask pr-summary || true
-          cargo xtask receipts || true
-          cargo xtask reports index || true
-
-      - name: Show sccache stats
-        if: always() && inputs.use-scratch && steps.scratch.outputs.status != 'tempfail'
-        run: sccache --show-stats || true
-
-      - name: Write gate summary
-        id: gate_summary
+      - name: Write PR evidence summary
+        id: pr_evidence_summary
         if: always()
         env:
           SUBJECT_HEAD: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.sha }}
-          INTEGRATION_SUBJECT: ${{ inputs.subject-sha || github.sha }}
-          INTEGRATION_TREE: ${{ steps.admitted.outputs.tree }}
           EXECUTION_ROUTE: ${{ inputs.artifact-name }}
-          FORMATTING_RESULT: ${{ steps.formatting.outcome }}
-          USER_TEXT_BASE_RESULT: ${{ steps.user_text_base.outcome }}
-          USER_TEXT_RECOVERY_RESULT: ${{ steps.user_text_recovery.outcome }}
-          USER_TEXT_MATCHER_RESULT: ${{ steps.user_text_matcher.outcome }}
-          PRECOMMIT_RESULT: ${{ steps.precommit.outcome }}
-          PROMOTION_HONESTY_RESULT: ${{ steps.promotion_honesty.outcome }}
-          AGENT_SKILLS_RESULT: ${{ steps.agent_skills.outcome }}
-          ALL_FEATURES_CHECK_RESULT: ${{ steps.all_features_check.outcome }}
-          CLIPPY_RESULT: ${{ steps.clippy.outcome }}
-          RUST_TESTS_RESULT: ${{ steps.rust-tests.outcome }}
-          GOLDENS_FIXTURES_RESULT: ${{ steps.goldens_fixtures.outcome }}
-          CAPABILITY_PRODUCERS_RESULT: ${{ steps.capability_producers.outcome }}
-          CAPABILITY_DOCS_RESULT: ${{ steps.capability_docs.outcome }}
-          VERDICT_CORPUS_RESULT: ${{ steps.verdict_corpus.outcome }}
-          BASE_STILL_MERGES_RESULT: ${{ steps.base_still_merges.outcome }}
           PR_EVIDENCE_RESULT: ${{ steps.pr_evidence.outcome }}
           PR_EVIDENCE_SCOPE: ${{ steps.pr_evidence.outputs.evidence }}
-          SCHEMA_SWEEP_RESULT: ${{ steps.schema_producer_sweep.outcome }}
+          PR_SCHEMA_SWEEP_RESULT: ${{ steps.pr_schema_sweep.outcome }}
         run: |
           {
-            echo "## Rust gate outcomes"
-            [[ -z "$INTEGRATION_TREE" ]] || printf -- '- Integration subject: `%s`\n- Integration tree: `%s`\n' "$INTEGRATION_SUBJECT" "$INTEGRATION_TREE"
+            echo "## PR evidence outcomes"
             echo ""
             printf -- '- Workflow commit: `%s`\n- Subject head: `%s`\n- Run / attempt: `%s` / `%s`\n- Route: `%s`\n' "$GITHUB_SHA" "$SUBJECT_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$EXECUTION_ROUTE"
             echo ""
             printf '| Gate | Outcome |\n| --- | --- |\n'
-            printf '| formatting | %s |\n' "${FORMATTING_RESULT:-not_reported}"
-            printf '| user_text_base | %s |\n| user_text_recovery | %s |\n| user_text_matcher | %s |\n' "${USER_TEXT_BASE_RESULT:-not_reported}" "${USER_TEXT_RECOVERY_RESULT:-not_reported}" "${USER_TEXT_MATCHER_RESULT:-not_reported}"
-            printf '| precommit | %s |\n' "${PRECOMMIT_RESULT:-not_reported}"
-            printf '| promotion_honesty | %s |\n' "${PROMOTION_HONESTY_RESULT:-not_reported}"
-            printf '| agent_skills | %s |\n' "${AGENT_SKILLS_RESULT:-not_reported}"
-            printf '| all_features_check | %s |\n' "${ALL_FEATURES_CHECK_RESULT:-not_reported}"
-            printf '| clippy | %s |\n' "${CLIPPY_RESULT:-not_reported}"
-            printf '| rust-tests | %s |\n' "${RUST_TESTS_RESULT:-not_reported}"
-            printf '| goldens_fixtures | %s |\n' "${GOLDENS_FIXTURES_RESULT:-not_reported}"
-            printf '| capability_producers | %s |\n' "${CAPABILITY_PRODUCERS_RESULT:-not_reported}"
-            printf '| capability_docs | %s |\n' "${CAPABILITY_DOCS_RESULT:-not_reported}"
-            printf '| verdict_corpus | %s |\n' "${VERDICT_CORPUS_RESULT:-not_reported}"
-            printf '| base_still_merges | %s |\n' "${BASE_STILL_MERGES_RESULT:-not_reported}"
             printf '| pr_evidence | %s |\n| pr_evidence scope | %s |\n' "${PR_EVIDENCE_RESULT:-not_reported}" "${PR_EVIDENCE_SCOPE:-not_reported}"
-            printf '| schema_producer_sweep | %s |\n' "${SCHEMA_SWEEP_RESULT:-not_reported}"
+            printf '| pr_schema_sweep | %s |\n' "${PR_SCHEMA_SWEEP_RESULT:-not_reported}"
             echo ""
-            echo "Step timings are available in the Actions job view and workflow-jobs API."
-            echo "The first failed step is authoritative. Skipped, cancelled, and not_reported are not passes."
-            echo "Dependency, process and network policies run inside precommit (ci-policy); their leaf reports retain individual diagnostics."
-            echo "This summary is diagnostic; Ripr Rust Small Result remains the required check."
+            echo "Skipped, cancelled, and not_reported are not passes. Ripr Rust Small Result remains the required check."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Retain gate dependency seed observations
-        if: ${{ !cancelled() && !inputs.use-scratch }}
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          CAPTURE_POLICY: ${{ steps.agent_skills.outputs.capture }}
-          CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}
-        run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-gate-deps-cargo.json" --messages "$CAPTURE_POLICY" "$CAPTURE_XTASK"
-          mkdir -p target/ripr/reports/dependency-seed/
-          for receipt in "$RUNNER_TEMP"/ripr-gate-deps-*.json "$RUNNER_TEMP"/ripr-gate-*.artifacts.jsonl; do
-            if [ -f "$receipt" ]; then cp -- "$receipt" target/ripr/reports/dependency-seed/; fi
-          done
-
-      - name: Remove RIPR analysis cache before artifact upload
-        if: failure() || inputs.upload-success-artifacts
-        run: rm -rf target/ripr/cache
-
-      - name: Upload RIPR reports
+      - name: Upload PR evidence
         if: failure() || inputs.upload-success-artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.artifact-name }}
+          name: ${{ inputs.artifact-name }}-pr-evidence
           path: |
             target/ripr/reports/
-            target/ripr/receipts/
             target/ripr/pr/
             target/ripr/review/
             target/xtask/impacted-evidence/
           if-no-files-found: ignore
           retention-days: 5
-
-      - name: Clean scratch
-        if: always() && inputs.use-scratch
-        run: |
-          cargo clean || true
-          rm -rf "$CARGO_HOME" "$CARGO_TARGET_DIR" "$TMPDIR"
-          df -h /mnt/ci-scratch /mnt/ci-cache || true
-
-      - name: Release scratch lease
-        if: always() && inputs.use-scratch
-        uses: ./.github/actions/ci-scratch-lease
-        with:
-          mode: release
-
-      # An advisory record, only after hosted gates completed. The terminal Result
-      # still requires the separate shards, verifier, review and eligibility.
-      - name: Record hosted group checkout
-        id: group_receipt
-        if: success() && github.event_name == 'merge_group' && inputs.group-members != ''
-        continue-on-error: true
-        shell: bash
-        env:
-          MEMBERS: ${{ inputs.group-members }}
-          BASE: ${{ github.event.merge_group.base_sha }}
-          GROUP: ${{ github.event.merge_group.head_sha }}
-          CHECK_ID: ${{ job.check_run_id }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_SHA" = "$GROUP" && "$(git rev-parse HEAD)" = "$GROUP" ]]
-          [[ "$CHECK_ID" =~ ^[1-9][0-9]*$ ]]
-          git diff --no-ext-diff --quiet HEAD --
-          tree=$(git rev-parse 'HEAD^{tree}')
-          # Sorted compact UTF-8 JSON including its terminating newline.
-          digest=$(jq -ceS --arg base "$BASE" --arg group "$GROUP" --arg tree "$tree" \
-            --arg repository "$GITHUB_REPOSITORY" --arg run "$GITHUB_RUN_ID" \
-            --arg attempt "$GITHUB_RUN_ATTEMPT" --arg check "$CHECK_ID" \
-            'select(type == "array" and length > 0) | {schema:"hosted-group-v1",
-             $repository,$base,$group,$tree,$run,$attempt,$check,
-             members:map({pr,head,queue_entry})}' <<<"$MEMBERS" | sha256sum)
-          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"

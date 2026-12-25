@@ -1050,6 +1050,14 @@ pub const ROUTED_RUST_DEADLINE_JOBS: [&str; 4] =
 
 pub const ROUTED_RUST_IMPLEMENTATION_JOBS: [&str; 1] = ["rust-github"];
 
+/// Jobs of the reusable workflow that run proof, each with its report upload
+/// step. Each must carry the runner and artifact contracts itself: a whole-file
+/// search would let one job's or step's copy cover another's (#20606).
+pub const RUST_GATES_PROOF_JOBS: [(&str, &str); 2] = [
+    ("rust-gates", "Upload RIPR reports"),
+    ("pr-evidence", "Upload PR evidence"),
+];
+
 pub const ROUTED_RUST_REUSABLE_WORKFLOW_PATH: &str = ".github/workflows/rust-gates.yml";
 
 pub const ROUTED_RUST_REUSABLE_WORKFLOW_REF: &str = "uses: ./.github/workflows/rust-gates.yml";
@@ -1701,10 +1709,14 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
                 ));
             }
         }
-        if !implementation_workflow.contains("runs-on: ${{ fromJSON(inputs.runner-config) }}") {
-            violations.push(
-                "rust-gates.yml must convert the string runner-config input with fromJSON before assigning runs-on".to_string(),
-            );
+        for (job, _) in RUST_GATES_PROOF_JOBS {
+            if !routed_rust_job_block_any(implementation_workflow, job, |line| {
+                line == "    runs-on: ${{ fromJSON(inputs.runner-config) }}"
+            }) {
+                violations.push(format!(
+                    "rust-gates.yml job `{job}` must convert the string runner-config input with fromJSON before assigning runs-on"
+                ));
+            }
         }
         if !implementation_workflow.contains(
             "runner-config:\n        description: JSON string or object accepted by jobs.<job_id>.runs-on.\n        required: true\n        type: string",
@@ -1760,10 +1772,19 @@ pub fn routed_rust_workflow_contract_violations_with_reusable(
             "rust-gates.yml advisory reports must require successful required proof and explicit opt-in".to_string(),
         );
     }
-    if !implementation_workflow.contains("if: failure() || inputs.upload-success-artifacts") {
-        violations.push(
-            "rust-gates.yml must retain failure artifacts and permit explicitly opted-in successful artifacts".to_string(),
-        );
+    for (job, upload) in RUST_GATES_PROOF_JOBS {
+        let header = format!("      - name: {upload}");
+        let mut in_upload = false;
+        if !routed_rust_job_block_any(implementation_workflow, job, |line| {
+            if line.starts_with("      - ") {
+                in_upload = line == header;
+            }
+            in_upload && line == "        if: failure() || inputs.upload-success-artifacts"
+        }) {
+            violations.push(format!(
+                "rust-gates.yml job `{job}` must retain failure artifacts and permit explicitly opted-in successful artifacts"
+            ));
+        }
     }
 
     let toolchain_temp_steps = implementation_workflow

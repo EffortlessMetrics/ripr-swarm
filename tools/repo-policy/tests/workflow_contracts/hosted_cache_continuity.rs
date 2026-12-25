@@ -60,9 +60,22 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
             findings.push("selected hosted producer binding changed");
         }
     }
+    // #20606: the PR evidence job reads the gates job's domain and never saves.
+    let jobs = block(gates, "jobs", 0).unwrap_or("");
+    let gate_job = block(jobs, "rust-gates", 2).unwrap_or("");
+    let evidence_job = block(jobs, "pr-evidence", 2).unwrap_or("");
+    if gates.matches("uses: Swatinem/rust-cache@").count() != 2 {
+        findings.push("rust-gates.yml has one cache writer and one restore-only reader");
+    }
     for (source, key, guard, scratch) in [
         (
-            gates,
+            evidence_job,
+            "ripr-swarm-rust-small-${{ runner.os }}",
+            "\"false\"",
+            true,
+        ),
+        (
+            gate_job,
             "ripr-swarm-rust-small-${{ runner.os }}",
             "${{ github.ref == 'refs/heads/main' }}",
             true,
@@ -184,6 +197,23 @@ fn neither_gate_nor_shard_can_broaden_write_authority() {
     ] {
         assert!(!findings(CALLER, &gates, &shards).is_empty());
     }
+}
+
+#[test]
+fn evidence_reader_cannot_save_or_leave_the_gates_domain() {
+    for (from, to) in [
+        ("save-if: \"false\"", "save-if: \"true\""),
+        ("          save-if: \"false\"\n", ""),
+    ] {
+        let changed = GATES.replacen(from, to, 1);
+        assert_ne!(changed, GATES);
+        assert!(!findings(CALLER, &changed, SHARDS).is_empty());
+    }
+    let key = "shared-key: ripr-swarm-rust-small-${{ runner.os }}";
+    let (before, last) = GATES.rsplit_once(key).unwrap_or(("", ""));
+    let changed = format!("{before}shared-key: other-${{{{ runner.os }}}}{last}");
+    assert_ne!(before, "");
+    assert!(!findings(CALLER, &changed, SHARDS).is_empty());
 }
 
 #[test]

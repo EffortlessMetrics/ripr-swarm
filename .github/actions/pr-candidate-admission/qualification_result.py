@@ -12,13 +12,14 @@ import re
 import sys
 
 GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
+EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
 PREFIX = "Ripr Rust Small tests on GitHub Hosted"
 PACKED = PREFIX + " / Rust tests packed workspace"
 VERIFY = PREFIX + " / Rust test shards verify"
 DOCS = "Ripr Docs Gate"
 EDITOR = "vscode extension e2e / vscode"
 ADMIT = "Admit PR Candidate"
-OWNERS = {GATES: "rust-github", PACKED: "rust-github-tests", VERIFY: "rust-github-tests",
+OWNERS = {GATES: "rust-github", EVIDENCE: "rust-github", PACKED: "rust-github-tests", VERIFY: "rust-github-tests",
           DOCS: "docs-gate", EDITOR: "vscode-e2e"}
 # Multiple obligations may share one invocation. The partition verifier
 # independently checks native lists, producer provenance, exact cover and JUnit.
@@ -52,8 +53,8 @@ STEPS = {
     "policy.base_format_recovery": (GATES, "Recover pinned base missed-txt match if needed"),
     "policy.base_user_text": (GATES, "User-text goldens judged by the merge-base matcher"),
     "repository.base_merge": (GATES, "Base still merges cleanly"),
-    "evidence.pr": (GATES, "PR evidence"),
-    "evidence.pr_exception": (GATES, "PR evidence"),
+    "evidence.pr": (EVIDENCE, "PR evidence"),
+    "evidence.pr_exception": (EVIDENCE, "PR evidence"),
     "docs.preflight": (DOCS, "Docs policy preflight"),
     "docs.inventory": (DOCS, "Capture authenticated docs qualification inventory"),
     "docs.markdown_contracts": (DOCS, "Markdown contract tests (prose pinned by Rust tests)"),
@@ -119,11 +120,17 @@ def verify(raw, frame, env):
         expected[OWNERS[job]] = "success"
     require(expected == plan["expected_results"], "wrong required producer set")
     require((GATES in selected) == (PACKED in selected) == (VERIFY in selected)
-            and (GATES in selected) != (DOCS in selected), "inconsistent product partition")
+            and (GATES in selected) != (DOCS in selected)
+            and (EVIDENCE not in selected or GATES in selected), "inconsistent product partition")
     if PACKED in selected:
         wanted.update({(ADMIT, "Format admitted integration before allocation"),
                        (PACKED, "Required Rust tests (concurrent native partitions)"),
                        (VERIFY, "Upload combined test results")})
+    if GATES in selected:
+        # The evidence job runs beside the gates on every event (without a PR it
+        # only sets up); the PR rows of contract.schema_sweep are fed there.
+        selected.add(EVIDENCE)
+        wanted.add((EVIDENCE, "Schema producer sweep of PR evidence"))
     if EDITOR in selected:
         wanted.add((EDITOR, "Run npm ci"))
     for job in selected | {ADMIT}:

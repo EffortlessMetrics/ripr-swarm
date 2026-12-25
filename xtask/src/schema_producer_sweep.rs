@@ -16,7 +16,7 @@
 //!
 //! The required Rust gate runs it on the candidate (#9505), feeding the
 //! `doctor`, `pr-evidence` and `review-comments` runtime rows from that run's
-//! own producer output. `repair-attempt` and `execution_result` need an agent
+//! own producer output; the two PR rows are fed in the PR evidence job (#20606). `repair-attempt` and `execution_result` need an agent
 //! repair transaction too heavy for that gate; they carry a reviewed narrower
 //! authority instead (#9561, pinned by a test below). The binding table below is the
 //! reviewed rule for which committed bytes are producer output, which are
@@ -2732,31 +2732,48 @@ mod tests {
     /// produce, so deleting the step or an `--artifact` fails here (#9505).
     #[test]
     fn the_required_rust_gate_runs_the_sweep_with_live_producer_artifacts() -> Result<(), String> {
-        let gates = include_str!("../../.github/workflows/rust-gates.yml");
-        let step = gates
-            .split("- name: Schema producer sweep")
-            .nth(1)
-            .and_then(|rest| rest.split("\n      - name:").next())
-            .ok_or("rust-gates.yml has no `Schema producer sweep` step")?;
-        assert!(step.contains("cargo xtask schema-producer-sweep"));
-        let guard = step
-            .find("\"$EVENT_NAME\" = \"pull_request\" ] || [ \"$EVENT_NAME\" = \"merge_group\"")
-            .ok_or("pr-evidence and review-comments feeds are not guarded to the events that run PR evidence")?;
-        for schema in ["pr-evidence", "review-comments"] {
-            let feed = step
-                .find(&format!("--artifact schemas/ripr/{schema}.schema.json="))
-                .ok_or_else(|| format!("sweep step does not feed {schema}"))?;
+        let workflow = include_str!("../../.github/workflows/rust-gates.yml");
+        let (gates, evidence) = workflow
+            .split_once("\n  rust-gates:\n")
+            .and_then(|(_, jobs)| jobs.split_once("\n  pr-evidence:\n"))
+            .ok_or("rust-gates.yml has no gates job followed by a PR evidence job")?;
+        // The PR rows read bytes the PR evidence step writes, so they are fed in
+        // that step's job (#20606); the doctor row needs no PR and stays.
+        for (job, name, schemas) in [
+            (gates, "Schema producer sweep", &["doctor"][..]),
+            (
+                evidence,
+                "Schema producer sweep of PR evidence",
+                &["pr-evidence", "review-comments"][..],
+            ),
+        ] {
+            let mut steps = job
+                .split("\n      - ")
+                .filter(|step| step.lines().next() == Some(&format!("name: {name}")));
+            let step = steps
+                .next()
+                .ok_or_else(|| format!("rust-gates.yml has no `{name}` step in its job"))?;
+            assert!(steps.next().is_none(), "`{name}` must be one step");
+            assert!(step.contains("cargo xtask schema-producer-sweep"));
             assert!(
-                feed > guard,
-                "{schema} feed sits outside the pull_request/merge_group guard"
+                !step.lines().any(|line| line.starts_with("        if:")),
+                "`{name}` must not be skippable"
             );
+            for schema in schemas {
+                assert!(
+                    step.contains(&format!("--artifact schemas/ripr/{schema}.schema.json=")),
+                    "`{name}` does not feed the {schema} runtime row"
+                );
+            }
         }
-        for schema in ["doctor", "pr-evidence", "review-comments"] {
-            assert!(
-                step.contains(&format!("--artifact schemas/ripr/{schema}.schema.json=")),
-                "sweep step does not feed the {schema} runtime row"
-            );
-        }
+        let (producer, consumer) = evidence
+            .split_once("      - name: Schema producer sweep of PR evidence\n")
+            .ok_or("missing PR schema sweep")?;
+        assert!(
+            producer.contains("      - name: PR evidence\n")
+                && !consumer.contains("      - name: PR evidence\n"),
+            "the PR rows must be fed after the PR evidence step writes them"
+        );
         Ok(())
     }
 

@@ -181,18 +181,18 @@ fails any other way, returns several frames or answers with another ref or a
 non-commit leaves that run alone, a refused
 cancel is skipped, and nothing is cancelled unless the run's own live ref first
 reads back exactly. Each case still succeeds. A queue edit rebuilds every later
-composition under new refs, so this stops the old compositions' three hosted
+composition under new refs, so this stops the old compositions' four hosted
 jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional
 housekeeping, never as proof.
 
-The checks precede gate setup, repository policy, Clippy, verdict corpora and
-PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
+The checks precede gate setup, repository policy, Clippy, verdict corpora, the
+setup and the producers of the separate PR evidence job, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
 supersession cannot be cleared by a later unknown read. Each invocation makes
 at most two GETs, each limited to five seconds plus one second of termination
 grace, with no retries. A full two-shard qualification therefore adds at most
-twenty reads and 120 raw runner-seconds of API wait; local validation is
+twenty-two reads and 132 raw runner-seconds of API wait; local validation is
 additional. Logs and step summaries report the decision, reason, call count
 and measured API seconds. This is a phase-boundary cost limit; savings require
 native measurement after deployment and are not implied by a passing fixture.
@@ -208,9 +208,9 @@ same narrow evidence to skip artifact download/cover verification only when
 both shards never started after guard failure. A malformed or incomplete jobs
 frame leaves the existing proof in place.
 
-Five of those checkpoints also read the groups ahead (#17438): repository
-policy, goldens and Clippy in the gates job, and the build and the tests in each
-shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+Six of those checkpoints also read the groups ahead (#17438): repository
+policy, goldens and Clippy in the gates job, the producers in the PR evidence
+job, and the build and the tests in each shard. Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
@@ -231,7 +231,7 @@ head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
 eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 28 reads; the first group of a window adds one per
+qualification adds up to 32 reads; the first group of a window adds one per
 checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
 fails its own job and cancels nothing. The stop rests on two facts about the
 queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
@@ -1518,6 +1518,31 @@ matching the test profile. Dev artifacts lose file/line debug metadata; assertio
 overflow checks, features, commands and scratch execution remain unchanged.
 The environment-key change can make initial qualification cold.
 
+The diff-scoped PR evidence (`ripr-pr`, review comments, impacted evidence, PR
+summary and annotations, each with its `--check`) runs in the `PR evidence` job
+of `rust-gates.yml`, beside the `Rust gates` job (#20606). At the end of the
+gates job it took 251 to 2,393 s over 30 green merge-queue runs and made that
+job the longest of half of them. The new job has its own checkout, queue guards,
+admitted-subject check and build, validates the `pr-evidence` and
+`review-comments` rows of the schema sweep on the bytes it wrote, and uploads
+them as `<artifact-name>-pr-evidence`. It restores the gates job's cache domain
+and never saves it. It does not use the self-hosted scratch trees, whose names
+and lease belong to one job per run attempt. `routed-rust.yml` reads one
+`rust-github` result for both jobs, so either failing fails `Ripr Rust Small
+Result`. That result exists only when both have ended: a gate failure stops the
+merge group no earlier than the evidence job finishes. The guard directly before
+the producers also reads the groups ahead (#17438), so evidence does not start
+behind an entry whose required result has already failed. Evidence that has
+started runs to its end: an entry ahead that fails later, or a gate failure in
+its own group, does not interrupt it.
+
+`<artifact-name>` keeps its `target/` root (`ripr/reports/`, `ripr/receipts/`).
+The files of `target/ripr/pr/`, `target/ripr/review/`,
+`target/xtask/impacted-evidence/` and
+`target/ripr/reports/pr-evidence-summary.{json,md}` are now in
+`<artifact-name>-pr-evidence`, with the same root. Each artifact has its own
+`ripr/reports/schema-producer-sweep.json`, for the rows that job validated.
+
 Separate gate/shard caches restore compatible default-branch entries. Only
 selected manual main qualification may save (shard 1 for tests); no PR/G write
 or automatic warmer is added. Missing, incompatible or evicted entries require
@@ -1693,8 +1718,8 @@ An unchanged base or an unavailable base fetch leaves goldens on the admitted
 checkout. A confirmed merge conflict fails preparation. Exact-subject runs use
 their admitted checkout directly. For a fresh merge, Cargo gives its workspace packages a distinct artifact identity, reuses
 registry dependencies, and writes the fresh executables under that worktree.
-The original admitted checkout and its binaries remain available for capability,
-verdict and PR evidence checks. The gate writes its golden reports and wildcard
+The original admitted checkout and its binaries remain available for capability
+and verdict checks. PR evidence builds its own in its separate job. The gate writes its golden reports and wildcard
 calibration outputs to the usual upload paths.
 It evaluates each selected fixture once and writes both `fixtures.md` and the existing golden
 reports from that in-memory result. It retains preparation, assistant-loop corpus,
@@ -2095,7 +2120,8 @@ an H admission Result cannot open or heal the monitor.
 `tools/ci/main-qualification.py` requires exact G=M, one native routed run,
 current attempt, complete jobs, the authenticated Actions Result and local
 workflow sources at M. Result owns applicability; hosted two-shard and docs-only
-layouts are supported. Ambiguous, missing, stale, unreadable, incomplete or
+layouts are supported. A hosted run needs its green `PR evidence` job, or, from
+before #20606, the green `PR evidence` step in its gates job. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
 

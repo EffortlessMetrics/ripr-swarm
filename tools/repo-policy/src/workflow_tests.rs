@@ -562,6 +562,12 @@ jobs:
         if: success() && inputs.run-advisory-reports
       - name: Upload RIPR reports
         if: failure() || inputs.upload-success-artifacts
+  pr-evidence:
+    runs-on: ${{ fromJSON(inputs.runner-config) }}
+    timeout-minutes: 90
+    steps:
+      - name: Upload PR evidence
+        if: failure() || inputs.upload-success-artifacts
 defaults:
   run:
     shell: bash
@@ -2501,4 +2507,62 @@ fn mcp_pair_receipt_uses_the_subject_build_compiler() -> Result<(), String> {
     assert!(text.contains("(cd pair-source/baseline && cargo -vV) > pair/cargo-version.txt"));
     assert!(!text.contains("          rustc -vV > pair/rustc-version.txt"));
     Ok(())
+}
+
+/// #20606: each proof job of the reusable workflow carries its own runner
+/// conversion and failure upload; the other job's copy does not cover it.
+#[test]
+fn routed_rust_live_contract_checks_each_reusable_proof_job() {
+    let workflow = include_str!("../../../.github/workflows/routed-rust.yml");
+    let reusable = include_str!("../../../.github/workflows/rust-gates.yml");
+    let settings = include_str!("../../../.github/settings.yml");
+    let lane = include_str!("../../../policy/ci-lane-whitelist.toml");
+    let violations = |reusable: &str| {
+        routed_rust_workflow_contract_violations_with_reusable(
+            workflow,
+            Some(reusable),
+            Some(settings),
+            Some(lane),
+        )
+    };
+    assert_eq!(violations(reusable), Vec::<String>::new());
+    for (job, from, to, expected) in [
+        (
+            "rust-gates",
+            "  rust-gates:\n    name: Rust gates\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
+            "  rust-gates:\n    name: Rust gates\n    runs-on: ubuntu-latest\n",
+            "must convert the string runner-config input",
+        ),
+        (
+            "pr-evidence",
+            "  pr-evidence:\n    name: PR evidence\n    runs-on: ${{ fromJSON(inputs.runner-config) }}\n",
+            "  pr-evidence:\n    name: PR evidence\n    runs-on: ubuntu-latest\n",
+            "must convert the string runner-config input",
+        ),
+        // The gates job's cache removal carries the same condition; it must not
+        // stand in for the upload either.
+        (
+            "rust-gates",
+            "      - name: Upload RIPR reports\n        if: failure() || inputs.upload-success-artifacts\n",
+            "      - name: Upload RIPR reports\n        if: inputs.upload-success-artifacts\n",
+            "must retain failure artifacts",
+        ),
+        (
+            "pr-evidence",
+            "      - name: Upload PR evidence\n        if: failure() || inputs.upload-success-artifacts\n",
+            "      - name: Upload PR evidence\n        if: inputs.upload-success-artifacts\n",
+            "must retain failure artifacts",
+        ),
+    ] {
+        assert_eq!(
+            reusable.matches(from).count(),
+            1,
+            "control must engage: {from}"
+        );
+        let found = violations(&reusable.replace(from, to));
+        assert!(
+            matches!(found.as_slice(), [only] if only.contains(expected) && only.contains(&format!("job `{job}`"))),
+            "{job}: {found:#?}"
+        );
+    }
 }

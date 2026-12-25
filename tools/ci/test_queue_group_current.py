@@ -16,18 +16,23 @@ ACTION = ROOT / ".github/actions/queue-group-current/action.yml"
 REPOSITORY = "EffortlessMetrics/ripr-swarm"
 API = "https://api.github.com/repos/" + REPOSITORY
 SUITE = Path(tempfile.mkdtemp(prefix="ripr-queue-current-controls-"))
+# (workflow, job) to the phases a guard immediately precedes. Two jobs of
+# rust-gates.yml share setup step names, so its phases are read per job (#20606).
 BOUNDARIES = {
-    ".github/workflows/routed-rust.yml": (
+    (".github/workflows/routed-rust.yml", None): (
         "Doc/spec gates (full precommit table)",
     ),
-    ".github/workflows/rust-gates.yml": (
+    (".github/workflows/rust-gates.yml", "rust-gates"): (
         "Verify admitted integration before proof",
         "Repository policy preflight",
         "Strict all-features ripr Clippy",
         "Verdict corpora",
+    ),
+    (".github/workflows/rust-gates.yml", "pr-evidence"): (
+        "Verify admitted integration before proof",
         "PR evidence",
     ),
-    ".github/workflows/rust-test-shards.yml": (
+    (".github/workflows/rust-test-shards.yml", None): (
         "Build the test binaries one memory-heavy crate at a time",
         "Required Rust tests (shard ${{ matrix.shard }} of 2)",
     ),
@@ -36,8 +41,15 @@ SHARDS = ".github/workflows/rust-test-shards.yml"
 CLIPPY = "Strict Rust-only ripr library Clippy"
 
 
-def workflow_steps(workflow):
-    return re.split(r"(?m)^      - ", (ROOT / workflow).read_text())[1:]
+def workflow_steps(workflow, job=None):
+    source = (ROOT / workflow).read_text()
+    if job is not None:
+        source = source.split("\njobs:\n", 1)[1]
+        bodies = re.findall(rf"(?ms)^  {re.escape(job)}:\n(.*?)(?=^  \S|\Z)", source)
+        if len(bodies) != 1:
+            raise AssertionError("missing or ambiguous retained job: " + job)
+        source = bodies[0]
+    return re.split(r"(?m)^      - ", source)[1:]
 
 
 def named_step(workflow, name):
@@ -116,9 +128,9 @@ def workflow_run_shell(workflow, name):
     return "\n".join(line[10:] if line else "" for line in shell)
 
 
-def phase_guard(workflow, phase):
+def phase_guard(workflow, phase, job=None):
     """Replay only the actual immediately preceding composite invocation."""
-    steps = workflow_steps(workflow)
+    steps = workflow_steps(workflow, job)
     selected = [i for i, step in enumerate(steps) if step.startswith("name: " + phase + "\n")]
     if len(selected) != 1:
         raise AssertionError("missing or ambiguous retained proof phase: " + phase)
@@ -681,25 +693,32 @@ class QueueGroupCurrent(unittest.TestCase):
         self.assert_withheld(f, f.run(updates={"GITHUB_STEP_SUMMARY": str(f.root)}), "exact_ref_absent")
 
     def test_every_retained_phase_runs_for_current_and_unknown(self):
-        for workflow, phases in BOUNDARIES.items():
+        for (workflow, job), phases in BOUNDARIES.items():
             for phase in phases:
                 for status in ("current", "unknown"):
-                    with self.subTest(workflow=workflow, phase=phase, status=status):
+                    with self.subTest(workflow=workflow, job=job, phase=phase, status=status):
                         f = Fixture()
                         f.respond([f.row()] if status == "current" else [], status="200 OK" if status == "current" else "503 Error")
-                        self.assert_continues(f, f.run(phase_guard(workflow, phase)), status)
+                        self.assert_continues(f, f.run(phase_guard(workflow, phase, job)), status)
 
     def test_every_retained_boundary_withholds_an_obsolete_producer(self):
-        for workflow, phases in BOUNDARIES.items():
+        for (workflow, job), phases in BOUNDARIES.items():
             for phase in phases:
-                with self.subTest(workflow=workflow, phase=phase):
+                with self.subTest(workflow=workflow, job=job, phase=phase):
                     f = Fixture()
                     f.respond([])
-                    self.assert_withheld(f, f.run(phase_guard(workflow, phase)), "exact_ref_absent")
+                    self.assert_withheld(f, f.run(phase_guard(workflow, phase, job)), "exact_ref_absent")
+
+    def test_job_scope_does_not_borrow_the_other_jobs_guard(self):
+        workflow = ".github/workflows/rust-gates.yml"
+        with self.assertRaisesRegex(AssertionError, "missing or ambiguous retained proof phase"):
+            phase_guard(workflow, "PR evidence", "rust-gates")
+        with self.assertRaisesRegex(AssertionError, "missing or ambiguous retained job"):
+            phase_guard(workflow, "PR evidence", "no-such-job")
 
     def test_group_can_change_between_shard_build_and_execution(self):
         workflow = ".github/workflows/rust-test-shards.yml"
-        build, execute = BOUNDARIES[workflow]
+        build, execute = BOUNDARIES[workflow, None]
         f = Fixture()
         f.respond([f.row()])
         self.assert_continues(f, f.run(phase_guard(workflow, build)), "current")
@@ -1266,6 +1285,7 @@ class QueuePredecessorResult(unittest.TestCase):
                 "Check native queue group before repository policy",
                 "Check native queue group before goldens",
                 "Check native queue group before Clippy",
+                "Check native queue group before PR evidence",
             ),
             SHARDS: (
                 "Check native queue group before test build",

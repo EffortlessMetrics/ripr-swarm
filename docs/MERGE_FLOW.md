@@ -299,9 +299,12 @@ had failed. With at least about one entry in four failing its first group, a
 group deeper than about five rarely lands. Building it mostly adds invalidated
 work ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/14500#issuecomment-7446065815)).
 
-A group stops once a hosted lane has failed. When the gates job or the
+A group stops once a hosted lane has failed. When the gates lane or the
 sharded test lane concludes `failure` on a `merge_group` run, a small job with
-no candidate code cancels the rest of the run. `Summarize routed result` still
+no candidate code cancels the rest of the run. The gates lane is the `Rust
+gates` and `PR evidence` jobs of `rust-gates.yml`: it fails when either job
+fails, but only after both have ended, so a gate failure does not stop the group
+while PR evidence is still running (#20606). `Summarize routed result` still
 runs and fails on the cancelled lane, so the queue ejects the entry without
 waiting for the rest of the group. A cancellation can end a group early but
 never pass it. PR admission and manual dispatch do not stop early.
@@ -803,7 +806,7 @@ honored:
   source history. The shape of `H` itself is not authority: repair commits
   after the sync merge are expected.
 
-The rust-gates job then binds the tested commit `G` (the pull_request merge
+The PR evidence job of `rust-gates.yml` then binds the tested commit `G` (the pull_request merge
 ref) to the same identities before it records anything: `G`'s parents must be
 the base tip then `H`, `B` must be in that base tip, `S` must be in `H`, and `S`
 must not already be in that base tip. A moved head, a base that already carries

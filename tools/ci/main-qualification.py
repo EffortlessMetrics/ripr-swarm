@@ -24,6 +24,9 @@ WORKFLOW_PATH = ".github/workflows/routed-rust.yml"
 APP_ID = 15368
 RESULT = "Ripr Rust Small Result"
 GATES = "Ripr Rust Small on GitHub Hosted / Rust gates"
+# #20606: PR evidence left the gates job for its own job in the same workflow.
+EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
+EVIDENCE_STEP = "PR evidence"
 TESTS = "Ripr Rust Small tests on GitHub Hosted"
 SHARDS = {f"{TESTS} / Rust tests shard {i} of 2" for i in (1, 2)}
 VERIFY = f"{TESTS} / Rust test shards verify"
@@ -261,6 +264,12 @@ def judge(run, jobs, result):
     else:
         required = {GATES, VERIFY, *SHARDS}
         skipped = {DOCS}
+        # A run without the evidence job is the earlier generation only when its
+        # gates job carries the green evidence step; otherwise the job is due.
+        inline = [step for step in jobs.get(GATES, {}).get("steps") or [] if step.get("name") == EVIDENCE_STEP]
+        if EVIDENCE in jobs or not legacy and [step.get("conclusion") for step in inline] != ["success"]:
+            require(not legacy and not inline, "mixed_evidence_generation")
+            required.add(EVIDENCE)
     # The routed workflow added both failure stops together. Green runs from
     # that generation include both skipped rows; earlier runs have neither.
     if not FAILURE_STOPS.isdisjoint(jobs):

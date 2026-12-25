@@ -12,6 +12,7 @@ HEAD = "a" * 40
 BASE = "b" * 40
 PACKED = "Ripr Rust Small tests on GitHub Hosted / Rust tests packed workspace"
 GATE = "Ripr Rust Small on GitHub Hosted / Rust gates"
+EVIDENCE = "Ripr Rust Small on GitHub Hosted / PR evidence"
 VERIFY = "Ripr Rust Small tests on GitHub Hosted / Rust test shards verify"
 
 
@@ -30,6 +31,7 @@ def packet(docs=False, editor=False):
         steps["Admit PR Candidate"].add("Format admitted integration before allocation")
         steps[PACKED] = {"Required Rust tests (concurrent native partitions)"}
         steps[VERIFY] = {"Upload combined test results"}
+        steps[EVIDENCE] = {"Schema producer sweep of PR evidence"}
     if editor:
         steps["vscode extension e2e / vscode"] = {"Run npm ci"}
     for key, (job, step) in reader["STEPS"].items():
@@ -67,6 +69,8 @@ class QualificationResultTests(unittest.TestCase):
     def test_success_cannot_cover_missing_or_failed_execution(self):
         for job, step in (
             (GATE, "Strict workspace Clippy"),
+            (EVIDENCE, "PR evidence"),
+            (EVIDENCE, "Schema producer sweep of PR evidence"),
             (PACKED, "Required Rust tests (concurrent native partitions)"),
             (PACKED, "Upload partition 2 results"),
             (PACKED, "Perl adapter library tests (lang-perl)"),
@@ -108,6 +112,30 @@ class QualificationResultTests(unittest.TestCase):
         frame["total_count"] -= 1
         with self.assertRaisesRegex(ValueError, "missing"):
             verify(raw, frame, env)
+
+    def test_green_gates_cannot_stand_in_for_the_evidence_job(self):
+        # #20606: both jobs share one producer result, so each is read by name.
+        plan, frame, env = packet()
+        raw = encoded(plan, env)
+        frame["jobs"] = [job for job in frame["jobs"] if job["name"] != EVIDENCE]
+        frame["total_count"] = len(frame["jobs"])
+        with self.assertRaisesRegex(ValueError, f"missing or unsuccessful job {EVIDENCE}"):
+            verify(raw, frame, env)
+        gate = next(job for job in frame["jobs"] if job["name"] == GATE)
+        gate["steps"].append(dict(name="PR evidence", status="completed", conclusion="success"))
+        with self.assertRaisesRegex(ValueError, f"missing or unsuccessful job {EVIDENCE}"):
+            verify(raw, frame, env)
+        # A run without a PR subject owes no evidence, but its job still ran green.
+        plan, frame, env = packet()
+        for row in plan["obligations"]:
+            if row["id"] == "product.evidence.pr":
+                row["disposition"] = "not_applicable"
+        self.assertGreater(verify(encoded(plan, env), frame, env), 5)
+        for outcome in ("skipped", "failure", "cancelled"):
+            plan, frame, env = packet()
+            next(job for job in frame["jobs"] if job["name"] == EVIDENCE)["conclusion"] = outcome
+            with self.assertRaisesRegex(ValueError, f"missing or unsuccessful job {EVIDENCE}"):
+                verify(encoded(plan, env), frame, env)
 
     def test_rehashed_foreign_obligation_cannot_qualify(self):
         plan, frame, env = packet()
