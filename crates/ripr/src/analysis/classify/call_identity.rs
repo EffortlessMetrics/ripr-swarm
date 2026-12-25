@@ -269,6 +269,8 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #11613: see [`super::owner_pin::names_after_type_or_as`].
+    pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     /// Per-key boolean answers that are pure functions of the index sources
     /// (#5334: the sole std `from_str` impl of an owner, the typed uniqueness
     /// of an associated callee, a module name's declaration ambiguity), so a
