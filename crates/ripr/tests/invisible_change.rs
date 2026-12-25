@@ -592,10 +592,9 @@ fn a_nonzero_receiver_field_keeps_the_credit() -> Result<(), String> {
 #[test]
 fn a_receiver_the_assertion_does_not_spell_keeps_the_credit() -> Result<(), String> {
     // Controls: the receiver's fields are read only from a record literal of
-    // the owner's self type. A binding, a constructor, a functional update
-    // and a field shorthand each hold a value the assertion does not show.
+    // the owner's self type. A free constructor, a functional update and a
+    // field shorthand each hold a value the assertion does not show.
     for body in [
-        "    let acc = Acc { base: 0 };\n    assert_eq!(acc.double(), 0);",
         "    assert_eq!(zero().double(), 0);\n}\n\nfn zero() -> Acc {\n    Acc { base: 0 }",
         "    assert_eq!(Acc { ..Acc { base: 0 } }.double(), 0);",
         "    let base = 0;\n    assert_eq!(Acc { base }.double(), 0);",
@@ -675,10 +674,9 @@ fn a_tuple_receiver_at_which_the_operators_differ_keeps_the_credit() -> Result<(
 
 #[test]
 fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(), String> {
-    // Controls: a binding, a constructor fn and a named field value each
-    // hold a receiver value the assertion does not show.
+    // Controls: a free constructor fn and a named field value each hold a
+    // receiver value the assertion does not show.
     for body in [
-        "    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);",
         "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)",
         "    let n = 2;\n    assert_eq!(Unicode(n).doubled(), 4);",
     ] {
@@ -775,7 +773,8 @@ fn a_constructed_receiver_at_which_the_quotients_differ_keeps_the_credit() -> Re
 #[test]
 fn a_constructor_the_reading_does_not_follow_keeps_its_reading() -> Result<(), String> {
     // Controls: the stored value comes through a helper, a rebound binding or
-    // an early return, or the type is declared a second time in the file.
+    // an early return the fold cannot decide, or the type is declared a second
+    // time in the file.
     let body = built_test("    assert_eq!(ByteSize::b(0).is_zero(), false);");
     for (name, lib) in [
         (
@@ -788,11 +787,11 @@ fn a_constructor_the_reading_does_not_follow_keeps_its_reading() -> Result<(), S
             BUILT.replace("let n = n + 1;", "let mut n = n; n += 1;"),
         ),
         (
-            "early return",
+            "early return on a helper's answer",
             BUILT.replace(
                 "let n = n + 1;",
-                "if n > 9 { return ByteSize(0); } let n = n + 1;",
-            ),
+                "if large(n) { return ByteSize(0); } let n = n + 1;",
+            ) + "\nfn large(n: u64) -> bool {\n    n > 9\n}\n",
         ),
         (
             "second declaration",
@@ -803,6 +802,124 @@ fn a_constructor_the_reading_does_not_follow_keeps_its_reading() -> Result<(), S
         let findings = findings_at(&lib, BUILT_LINE, BUILT_OLD, &body)?;
         let finding = return_value(&findings)?;
         assert!(!reads_same_value(finding), "{name}: {finding:?}");
+    }
+    Ok(())
+}
+
+/// `BUILT_PART` with a constructor that stores its argument, a zero past 100.
+fn capped_part() -> String {
+    BUILT_PART.replace(
+        "let n = n + 1;",
+        "if n > 100 { return ByteSize(0); } let n = n;",
+    )
+}
+
+#[test]
+fn a_literal_receiver_named_by_a_let_is_read_like_the_spelled_one() -> Result<(), String> {
+    // #20423: `0 * 2` and `0 * 3` are both 0; `2 * 2` and `2 + 2` are both 4.
+    let record = findings_at(
+        DOUBLE,
+        DOUBLE_LINE,
+        DOUBLE_OLD,
+        &double_test("    let acc = Acc { base: 0 };\n    assert_eq!(acc.double(), 0);"),
+    )?;
+    let tuple = findings_at(
+        TUPLE_DOUBLE,
+        TUPLE_DOUBLE_LINE,
+        TUPLE_DOUBLE_OLD,
+        &tuple_double_test("    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);"),
+    )?;
+    for findings in [record, tuple] {
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        assert!(reads_same_value(finding), "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_receiver_named_by_a_let_is_read_like_the_spelled_one() -> Result<(), String> {
+    // #20423: `0 / 2` and `0 / 4` are both 0, however the receiver is spelled.
+    let derived = format!("#[derive(Default)]\n{BUILT_PART}");
+    let from = BUILT_PART.to_string()
+        + "\nimpl From<u64> for ByteSize {\n    fn from(n: u64) -> Self {\n        Self(n)\n    }\n}\n";
+    for (lib, line, body) in [
+        (
+            BUILT_PART.to_string(),
+            BUILT_LINE,
+            "    let z = ByteSize(0);\n    assert_eq!(z.part(), 0);",
+        ),
+        (
+            BUILT_PART.to_string(),
+            BUILT_LINE,
+            "    let z = ByteSize::b(0);\n    assert_eq!(z.part(), 0);",
+        ),
+        (
+            derived,
+            BUILT_LINE + 1,
+            "    assert_eq!(ByteSize::default().part(), 0);",
+        ),
+        (
+            from,
+            BUILT_LINE,
+            "    assert_eq!(ByteSize::from(0).part(), 0);",
+        ),
+        (
+            capped_part(),
+            BUILT_LINE,
+            "    assert_eq!(ByteSize::b(101).part(), 0);",
+        ),
+        (
+            capped_part(),
+            BUILT_LINE,
+            "    assert_eq!(ByteSize::b(1).part(), 0);",
+        ),
+    ] {
+        let findings = findings_at(&lib, line, BUILT_PART_OLD, &built_test(body))?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{body}: {finding:?}"
+        );
+        assert!(reads_same_value(finding), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_named_receiver_that_separates_the_versions_keeps_the_credit() -> Result<(), String> {
+    // Controls: a receiver that holds 4 or 8, one changed after its `let`, a
+    // hand-written `Default`, and a `from` that scales its argument.
+    let written = BUILT_PART.to_string()
+        + "\nimpl Default for ByteSize {\n    fn default() -> Self {\n        Self(4)\n    }\n}\n";
+    let scaled = BUILT_PART.to_string()
+        + "\nimpl From<u64> for ByteSize {\n    fn from(n: u64) -> Self {\n        Self(n * 4)\n    }\n}\n";
+    for (lib, body) in [
+        (
+            BUILT_PART.to_string(),
+            "    let z = ByteSize(4);\n    assert_eq!(z.part(), 1);",
+        ),
+        (
+            BUILT_PART.to_string(),
+            "    let z = ByteSize::b(3);\n    assert_eq!(z.part(), 1);",
+        ),
+        (
+            BUILT_PART.to_string(),
+            "    let mut z = ByteSize(0);\n    z.0 = 4;\n    assert_eq!(z.part(), 1);",
+        ),
+        (
+            BUILT_PART.to_string(),
+            "    let z = ByteSize(0);\n    let z = ByteSize(z.0 + 4);\n    assert_eq!(z.part(), 1);",
+        ),
+        (written, "    assert_eq!(ByteSize::default().part(), 1);"),
+        (scaled, "    assert_eq!(ByteSize::from(1).part(), 1);"),
+        (capped_part(), "    assert_eq!(ByteSize::b(4).part(), 1);"),
+    ] {
+        let findings = findings_at(&lib, BUILT_LINE, BUILT_PART_OLD, &built_test(body))?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert!(!reads_same_value(finding), "{body}: {finding:?}");
     }
     Ok(())
 }

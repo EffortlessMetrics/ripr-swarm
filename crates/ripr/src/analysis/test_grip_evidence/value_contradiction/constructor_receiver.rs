@@ -15,8 +15,10 @@
 //! integer type, and a call spelled `Type::name(literal, ..)` supplies the
 //! receiver's fields by folding them at its arguments. A plain `let` ahead
 //! of the tail (`let n = n + 1;`) is folded the same way, in order, and its
-//! name then stands for that value; any other statement leaves the fn
-//! unread. The constructors come from the inherent `impl` blocks beside the
+//! name then stands for that value; an `if condition { return Self(..); }`
+//! ahead of it is taken when its condition folds to true (#20423). Any other
+//! statement leaves the fn unread. A derived `Default` and the file's one
+//! `From` impl for the type are read the same way. The constructors come from the inherent `impl` blocks beside the
 //! one tuple `struct` the owner's self type names. Nothing here evaluates
 //! anything new, and the callers use the reading only for "the versions
 //! agree at this call": it can withhold credit and cannot grant it.
@@ -57,6 +59,16 @@ struct Binding {
     value: String,
 }
 
+/// One `if condition { return Self(..); }` ahead of a constructor's tail
+/// (#20423).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Exit {
+    /// How many of the constructor's `let` bindings stand before it.
+    after_bindings: usize,
+    condition: String,
+    fields: Vec<Option<(String, String)>>,
+}
+
 /// One constructor, in the pieces its free-function forms are built from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Constructor {
@@ -64,6 +76,8 @@ struct Constructor {
     parameters: Vec<(String, String)>,
     /// The `let` bindings ahead of the tail, in order.
     bindings: Vec<Binding>,
+    /// The early returns ahead of the tail, in order.
+    exits: Vec<Exit>,
     /// Each field's declared integer type and tail expression, in
     /// declaration order; `None` for a field whose declared type the fold
     /// does not read.
@@ -87,7 +101,10 @@ impl Constructor {
             .zip(arguments)
             .map(|((name, ty), value)| (name.clone(), ty.clone(), *value))
             .collect();
-        for binding in &self.bindings {
+        for (index, binding) in self.bindings.iter().enumerate() {
+            if let Some(exit) = self.exit_taken(index, &names)? {
+                return Some(stored_fields(&exit.fields, &names));
+            }
             let value = self.binding_value(binding, &names);
             // The binding shadows an earlier name whether or not it is read:
             // an unread one leaves the name unknown to every later fold.
@@ -97,16 +114,25 @@ impl Constructor {
                 names.push((binding.name.clone(), ty.to_string(), value));
             }
         }
-        Some(
-            self.fields
-                .iter()
-                .enumerate()
-                .filter_map(|(index, field)| {
-                    let (ty, value) = field.as_ref()?;
-                    Some((index.to_string(), fold_at(&names, Some(ty), value)?))
-                })
-                .collect(),
-        )
+        let exit = self.exit_taken(self.bindings.len(), &names)?;
+        let fields = exit.map_or(&self.fields, |exit| &exit.fields);
+        Some(stored_fields(fields, &names))
+    }
+
+    /// The early return standing just after `bindings` bindings that `names`
+    /// take, if any. The outer `None` is a condition the fold does not read:
+    /// which return runs is then unknown.
+    fn exit_taken(
+        &self,
+        bindings: usize,
+        names: &[(String, String, i128)],
+    ) -> Option<Option<&Exit>> {
+        for exit in &self.exits {
+            if exit.after_bindings == bindings && condition_at(names, &exit.condition)? {
+                return Some(Some(exit));
+            }
+        }
+        Some(None)
     }
 
     fn binding_value(&self, binding: &Binding, names: &[(String, String, i128)]) -> Option<i128> {
@@ -116,9 +142,40 @@ impl Constructor {
     }
 }
 
-/// `value` folded as the body of a free function taking `names` at their
-/// values and returning `ty`, when it is an integer.
+/// The fields the fold reads at `names`, keyed by position.
+fn stored_fields(
+    fields: &[Option<(String, String)>],
+    names: &[(String, String, i128)],
+) -> BTreeMap<String, i128> {
+    fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| {
+            let (ty, value) = field.as_ref()?;
+            Some((index.to_string(), fold_at(names, Some(ty), value)?))
+        })
+        .collect()
+}
+
+/// `value` folded at `names`, when it is an integer.
 fn fold_at(names: &[(String, String, i128)], ty: Option<&str>, value: &str) -> Option<i128> {
+    match folded_at(names, ty, value)? {
+        Value::Int(value) => Some(value),
+        Value::Bool(_) => None,
+    }
+}
+
+/// `condition` folded at `names`, when it is a boolean.
+fn condition_at(names: &[(String, String, i128)], condition: &str) -> Option<bool> {
+    match folded_at(names, Some("bool"), condition)? {
+        Value::Bool(value) => Some(value),
+        Value::Int(_) => None,
+    }
+}
+
+/// `value` folded as the body of a free function taking `names` at their
+/// values and returning `ty`.
+fn folded_at(names: &[(String, String, i128)], ty: Option<&str>, value: &str) -> Option<Value> {
     let parameters = names
         .iter()
         .map(|(name, ty, _)| format!("{name}: {ty}"))
@@ -127,10 +184,7 @@ fn fold_at(names: &[(String, String, i128)], ty: Option<&str>, value: &str) -> O
     let returns = ty.map(|ty| format!(" -> {ty}")).unwrap_or_default();
     let text = format!("fn stored({parameters}){returns} {{\n    {value}\n}}\n");
     let arguments: Vec<i128> = names.iter().map(|(_, _, value)| *value).collect();
-    match fold_function_value_within(&text, &arguments, None)? {
-        Value::Int(value) => Some(value),
-        Value::Bool(_) => None,
-    }
+    fold_function_value_within(&text, &arguments, None)
 }
 
 /// The associated constructor fns of an owner's tuple-struct self type, by
@@ -164,7 +218,9 @@ impl ReceiverConstructors {
         // a receiver field is read through a constructed receiver, and only
         // a file that spells a tuple literal of the type can hold one.
         if !owner.body.as_str().contains("self.")
-            || !(source.contains("Self(") || source.contains(&format!("{self_type}(")))
+            || !(source.contains("Self(")
+                || source.contains(&format!("{self_type}("))
+                || source.contains("Default"))
         {
             return None;
         }
@@ -238,6 +294,28 @@ impl ReceiverConstructors {
             if let Some(constructor) = constructor_form(function, self_type, &field_types) {
                 constructors.insert(name, constructor);
             }
+        }
+        // #20423: `Type::default()` of a derived `Default` stores a zero in
+        // every integer field, and `Type::from(literal)` runs the file's one
+        // `From` impl for the type.
+        let named = |function: &ast::Fn, spelled: &str| {
+            function.name().is_some_and(|name| name.text() == spelled)
+        };
+        if derives_default(&declaration)
+            && !root
+                .syntax()
+                .descendants()
+                .filter_map(ast::Fn::cast)
+                .any(|function| named(&function, "default"))
+        {
+            constructors.insert("default".to_string(), zeroed_form(&field_types));
+        }
+        // An inherent `from` is the one a call runs.
+        if !functions.iter().any(|function| named(function, "from"))
+            && let Some(from) = sole_from_impl(root.syntax(), self_type, &scope)
+            && let Some(constructor) = constructor_form(&from, self_type, &field_types)
+        {
+            constructors.insert("from".to_string(), constructor);
         }
         if constructors.is_empty() {
             return None;
@@ -338,11 +416,76 @@ fn function_is_owner(function: &ast::Fn, source: &str, owner: &FunctionSummary) 
     (owner.start_line..=owner.end_line).contains(&line)
 }
 
+/// Whether a `#[derive(..)]` on `declaration` names `Default`.
+fn derives_default(declaration: &ast::Struct) -> bool {
+    declaration.attrs().any(|attribute| {
+        attribute.simple_name().as_deref() == Some("derive")
+            && attribute
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| token.text() == "Default")
+    })
+}
+
+/// The constructor a derived `Default` is: no parameters, zero in every
+/// integer field.
+fn zeroed_form(field_types: &[String]) -> Constructor {
+    Constructor {
+        parameters: Vec::new(),
+        bindings: Vec::new(),
+        exits: Vec::new(),
+        fields: field_types
+            .iter()
+            .map(|ty| {
+                FIELD_INTEGER_TYPES
+                    .contains(&ty.as_str())
+                    .then(|| (ty.clone(), "0".to_string()))
+            })
+            .collect(),
+        binding_range: NARROWEST_FALLBACK_RANGE,
+    }
+}
+
+/// The `from` of the file's one `impl From<..> for self_type`, when it sits
+/// in `scope` with no generics and no attributes. A second impl leaves the
+/// argument's type, and so the `from` that runs, to inference.
+fn sole_from_impl(root: &SyntaxNode, self_type: &str, scope: &SyntaxNode) -> Option<ast::Fn> {
+    let mut impls = root
+        .descendants()
+        .filter_map(ast::Impl::cast)
+        .filter(|block| {
+            let text = |ty: Option<ast::Type>| ty.map(|ty| ty.syntax().text().to_string());
+            text(block.self_ty()).is_some_and(|ty| ty.trim() == self_type)
+                && text(block.trait_()).is_some_and(|ty| {
+                    ty.rsplit("::")
+                        .next()
+                        .is_some_and(|ty| ty.starts_with("From<"))
+                })
+        });
+    let (Some(block), None) = (impls.next(), impls.next()) else {
+        return None;
+    };
+    if block.syntax().parent().as_ref() != Some(scope)
+        || block.generic_param_list().is_some()
+        || block.attrs().next().is_some()
+    {
+        return None;
+    }
+    block
+        .assoc_item_list()?
+        .assoc_items()
+        .find_map(|item| match item {
+            ast::AssocItem::Fn(function) => Some(function),
+            _ => None,
+        })
+}
+
 /// `function` read as a constructor: no receiver, no generics, no
 /// attributes, plainly named parameters, a tail that is `Self(..)` or
 /// `Type(..)` with one argument per field, and nothing ahead of the tail but
-/// plain `let name = value;` bindings. Any other statement (an item, a
-/// `return`, a call, a `let` with a pattern, `mut` or `else`) leaves the fn
+/// plain `let name = value;` bindings and `if condition { return Self(..); }`
+/// exits. Any other statement (an item, a bare `return`, a call, a `let` with a pattern, `mut` or `else`) leaves the fn
 /// unread: it could change what the tail stores in a way this reading does
 /// not follow.
 fn constructor_form(
@@ -368,40 +511,101 @@ fn constructor_form(
         })
         .collect::<Option<Vec<_>>>()?;
     let body = function.body()?;
-    let bindings = body
-        .statements()
-        .map(|statement| {
-            let ast::Stmt::LetStmt(binding) = statement else {
-                return None;
-            };
-            if binding.let_else().is_some() || binding.attrs().next().is_some() {
+    let mut bindings = Vec::new();
+    let mut exits = Vec::new();
+    for statement in body.statements() {
+        match statement {
+            ast::Stmt::LetStmt(binding) => bindings.push(plain_binding(&binding, self_type)?),
+            ast::Stmt::ExprStmt(statement) => {
+                let (condition, returned) = early_return(&statement.expr()?)?;
+                exits.push(Exit {
+                    after_bindings: bindings.len(),
+                    condition,
+                    fields: built_fields(&returned, self_type, field_types)?,
+                });
+            }
+            _ => return None,
+        }
+    }
+    let fields = built_fields(&body.tail_expr()?, self_type, field_types)?;
+    let binding_range = parameters
+        .iter()
+        .map(|(_, ty)| ty)
+        .chain(field_types)
+        .filter_map(|ty| declared_integer_range(ty))
+        .reduce(|(low, high), (other_low, other_high)| (low.max(other_low), high.min(other_high)))
+        .unwrap_or(NARROWEST_FALLBACK_RANGE);
+    Some(Constructor {
+        parameters,
+        bindings,
+        exits,
+        fields,
+        binding_range,
+    })
+}
+
+/// `let name[: int] = value;` with a plain name that does not shadow the type.
+fn plain_binding(binding: &ast::LetStmt, self_type: &str) -> Option<Binding> {
+    if binding.let_else().is_some() || binding.attrs().next().is_some() {
+        return None;
+    }
+    let name = plain_binding_name(&binding.pat()?)?;
+    if name == "Self" || name == self_type {
+        return None;
+    }
+    let ty = match binding.ty() {
+        Some(ty) => {
+            let ty = ty.syntax().text().to_string().trim().to_string();
+            if !FIELD_INTEGER_TYPES.contains(&ty.as_str()) {
                 return None;
             }
-            let name = plain_binding_name(&binding.pat()?)?;
-            if name == "Self" || name == self_type {
-                return None;
-            }
-            let ty = match binding.ty() {
-                Some(ty) => {
-                    let ty = ty.syntax().text().to_string().trim().to_string();
-                    if !FIELD_INTEGER_TYPES.contains(&ty.as_str()) {
-                        return None;
-                    }
-                    Some(ty)
-                }
-                None => None,
-            };
-            Some(Binding {
-                name,
-                ty,
-                value: binding.initializer()?.syntax().text().to_string(),
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let ast::Expr::CallExpr(tail) = body.tail_expr()? else {
+            Some(ty)
+        }
+        None => None,
+    };
+    Some(Binding {
+        name,
+        ty,
+        value: binding.initializer()?.syntax().text().to_string(),
+    })
+}
+
+/// The condition and the returned value of `if condition { return value; }`
+/// with no `else`, no attribute and nothing else in the block.
+fn early_return(expr: &ast::Expr) -> Option<(String, ast::Expr)> {
+    let ast::Expr::IfExpr(branch) = expr else {
         return None;
     };
-    let ast::Expr::PathExpr(callee) = tail.expr()? else {
+    if branch.else_branch().is_some() || branch.attrs().next().is_some() {
+        return None;
+    }
+    let block = branch.then_branch()?;
+    let mut statements = block.statements();
+    let returned = match (statements.next(), block.tail_expr(), statements.next()) {
+        (Some(ast::Stmt::ExprStmt(statement)), None, None) => statement.expr()?,
+        (None, Some(tail), None) => tail,
+        _ => return None,
+    };
+    let ast::Expr::ReturnExpr(returned) = returned else {
+        return None;
+    };
+    Some((
+        branch.condition()?.syntax().text().to_string(),
+        returned.expr()?,
+    ))
+}
+
+/// Each field `Self(..)` or `Type(..)` stores, one argument per field; `None`
+/// inside for a field whose declared type the fold does not read.
+fn built_fields(
+    built: &ast::Expr,
+    self_type: &str,
+    field_types: &[String],
+) -> Option<Vec<Option<(String, String)>>> {
+    let ast::Expr::CallExpr(built) = built else {
+        return None;
+    };
+    let ast::Expr::PathExpr(callee) = built.expr()? else {
         return None;
     };
     let path = callee.path()?;
@@ -413,32 +617,21 @@ fn constructor_form(
     {
         return None;
     }
-    let values: Vec<ast::Expr> = tail.arg_list()?.args().collect();
+    let values: Vec<ast::Expr> = built.arg_list()?.args().collect();
     if values.len() != field_types.len() {
         return None;
     }
-    let fields: Vec<Option<(String, String)>> = values
-        .iter()
-        .zip(field_types)
-        .map(|(value, ty)| {
-            FIELD_INTEGER_TYPES
-                .contains(&ty.as_str())
-                .then(|| (ty.clone(), value.syntax().text().to_string()))
-        })
-        .collect();
-    let binding_range = parameters
-        .iter()
-        .map(|(_, ty)| ty)
-        .chain(field_types)
-        .filter_map(|ty| declared_integer_range(ty))
-        .reduce(|(low, high), (other_low, other_high)| (low.max(other_low), high.min(other_high)))
-        .unwrap_or(NARROWEST_FALLBACK_RANGE);
-    Some(Constructor {
-        parameters,
-        bindings,
-        fields,
-        binding_range,
-    })
+    Some(
+        values
+            .iter()
+            .zip(field_types)
+            .map(|(value, ty)| {
+                FIELD_INTEGER_TYPES
+                    .contains(&ty.as_str())
+                    .then(|| (ty.clone(), value.syntax().text().to_string()))
+            })
+            .collect(),
+    )
 }
 
 /// The name `pattern` binds when it is one plain identifier: no `mut`, no

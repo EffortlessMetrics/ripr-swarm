@@ -1,0 +1,8 @@
+# A receiver a `let` names, a derived default and a `From` constructor (#20423).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::a_literal_receiver_named_by_a_let_is_read_like_the_spelled_one",
+  "crates/ripr/tests/invisible_change.rs::a_receiver_named_by_a_let_is_read_like_the_spelled_one",
+  "crates/ripr/tests/invisible_change.rs::a_named_receiver_that_separates_the_versions_keeps_the_credit",
+]

@@ -6016,12 +6016,37 @@ since its inferred type is not read. Each field is folded at its declared
 integer type; a field of another type is left out, and an owner that reads it
 stays unread.
 
-A helper call, an early `return`, any other statement, a `cfg`-gated
+A helper call, an early `return` other than the one #20423 reads below, any
+other statement, a `cfg`-gated
 constructor, a generic constructor, a qualified call (`crate::Type::name(..)`),
 a generic call (`Type::name::<u8>(..)`), a non-literal argument or a free fn
 returning the type keeps today's reading. Like the literal-receiver readings,
 this one only downgrades: a constructed receiver at which the versions differ
 is left unread and grants nothing.
+
+#### A receiver a `let` names, a default and a `from` (#20423)
+
+`self.0 / 2` changed to `self.0 / 4` read `exposed` under
+`let z = ByteSize(0); assert_eq!(z.part(), 0)`, because the two readings above
+look for the receiver in the assertion itself. The asserted call is now read
+as if the receiver were spelled there when the name is bound once, by a plain
+immutable `let` with no attribute, and every later use of it is a field or
+method access inside the block that holds the `let`. A `mut` binding, a second
+`let`, a pattern, a closure parameter or a loop variable of that name leaves
+the call unread.
+
+Three more constructors are read as well:
+
+- `Type::default()`, when the struct derives `Default` and the file has no
+  `fn default`: every primitive integer field holds zero;
+- `Type::from(literal)`, when the file has one `From` impl for the type, in
+  the struct's own scope and without generics or attributes, whose `from`
+  meets the constructor rules above;
+- a constructor with `if condition { return Self(..); }` ahead of its tail.
+  The condition is folded at the call's arguments. One the fold does not read
+  leaves the whole constructor unread.
+
+These too only downgrade.
 
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 

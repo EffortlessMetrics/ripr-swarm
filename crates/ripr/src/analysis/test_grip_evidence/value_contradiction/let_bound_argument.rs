@@ -39,7 +39,7 @@ pub(super) fn with_let_bound_literals(body: &str, arguments: Vec<String>) -> Vec
 /// How many `let b = a;` copies a name is followed through (#20188).
 const COPY_DEPTH: usize = 4;
 
-fn is_plain_name(text: &str) -> bool {
+pub(super) fn is_plain_name(text: &str) -> bool {
     text.bytes()
         .next()
         .is_some_and(|byte| !byte.is_ascii_digit())
@@ -162,7 +162,7 @@ fn bound_integer_literal(
 /// delimiter opened before the `let` closes. Every kind counts: a `}` ends the
 /// block that holds the `let`, and a `)` or `]` ends the macro input that only
 /// spells it (`stringify!(let k = 2;)`).
-fn scope_depth(text: &str, mut depth: usize) -> Option<usize> {
+pub(super) fn scope_depth(text: &str, mut depth: usize) -> Option<usize> {
     for byte in text.bytes() {
         match byte {
             b'{' | b'(' | b'[' => depth += 1,
@@ -219,7 +219,7 @@ fn is_copy_initializer(masked: &str, at: usize, name: &str) -> bool {
 }
 
 /// The byte offsets of the whole-identifier occurrences of `name` in `text`.
-fn name_offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub(super) fn name_offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
     text.match_indices(name).filter_map(move |(at, _)| {
         let bytes = text.as_bytes();
         let starts = at == 0 || !bytes.get(at - 1).copied().is_some_and(is_ident_byte);

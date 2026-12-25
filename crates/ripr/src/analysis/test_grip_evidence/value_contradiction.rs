@@ -1131,6 +1131,12 @@ fn change_is_invisible_in_body(
                     })
                     .map(|value| (None, vec![value.to_string()])),
                 Some(self_type) => receiver_call(actual, self_type, &owner.name, constructors)
+                    .or_else(|| {
+                        // #20423: `let z = ByteSize(0); assert_eq!(z.part(), 0)`.
+                        let spelled =
+                            bound_receiver::with_bound_receiver(test.body.as_str(), actual)?;
+                        receiver_call(&spelled, self_type, &owner.name, constructors)
+                    })
                     .map(|(receiver, arguments)| (Some(receiver), arguments)),
                 None => {
                     invisible_call_arguments(actual, &owner.name).map(|arguments| (None, arguments))
@@ -3595,6 +3601,7 @@ impl FoldPlan {
     }
 }
 
+mod bound_receiver;
 mod branch_index;
 mod branch_line;
 mod byte_literal;
