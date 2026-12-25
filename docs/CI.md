@@ -7,6 +7,9 @@ configuration are mature enough to support opt-in failure policies.
 New to RIPR in CI? Start with the short ordered path in
 [Adopting RIPR in CI](ADOPTING_IN_CI.md); this page is the long reference.
 
+For the repository CI rebuild, start with
+[Implement the CI replacement](ci/CI_REPLACEMENT.md). It maps the accepted work
+graph to source owners, focused proof and the protected cutover boundary.
 
 ## Required shard discovery supervision
 
@@ -132,7 +135,7 @@ A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
 `native-h-admission-v1` capability it produces H admission (metadata checks plus
-the repository policy preflight, #17438); without
+formatting and product-independent workflow and agent-skill checks, #17709). Without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
@@ -281,9 +284,9 @@ request route.
 
 Source review disposition (#8157): a `merge-ready` request also needs a current-head
 source review attestation, read by `review_disposition.py` from the immutable trusted
-admission bundle (the PR base for pull requests, the group base for queue entries; the
-script is covered by the bundle hash check). The admission job refuses at request
-time; the Result job repeats the read before the eligibility recheck. A trusted
+admission bundle (the preview base for pull requests or a protected main ancestor
+for queue entries). The bundle hash check covers this script. The admission job refuses
+at request time and the Result job repeats the read before the eligibility recheck. A trusted
 (OWNER/MEMBER/COLLABORATOR) reviewer must post a native APPROVED, or a COMMENT whose
 first line is the readiness marker with an allowed tail; a trusted reviewer's later
 negative or `CHANGES_REQUESTED` review refuses. The marker line is the binding signal.
@@ -334,7 +337,9 @@ Native `CHANGES_REQUESTED` remains a separate veto until its native decisive
 state is superseded. Review timestamp and native ID order these statements,
 independently of input-page order; missing submission timestamps still refuse.
 A negated change/repair phrase is resolved work, not a blocker: `no code change
-needed`, `no changes needed` and `without a change` admit, while `Code change
+needed`, `no changes needed` and `without a change` admit, as does a phrase with
+a subject word from the closed set in `review_disposition.py` such as `no cache
+version change is needed`, while `Code change
 needed`, `A change is needed`, `Changes required` and `Repairs required` still
 refuse. The phrase is stripped only when it ends a sentence and no recognized
 refutation cue appears before it in the same clause or after it in the same
@@ -1340,7 +1345,8 @@ For admitted non-docs qualification, the admission job first installs and
 verifies Rust 1.100.0 (the build pin) with rustfmt in its isolated toolchain home, then requires
 `cargo fmt --check` on the actual integration checkout (#8198). Formatting
 failure prevents the gate, shard and extension product jobs from allocating.
-H admission and docs-only qualification skip this toolchain and formatting work.
+Docs-only qualification skips this step. H admission checks formatting on
+its own preview.
 Only exit zero with the same clean tracked checkout before and after the command
 emits a formatting receipt, bound to repository, checkout, run, attempt and
 pinned toolchain. Result requires that exact receipt for full proof and refuses
@@ -1357,12 +1363,15 @@ The normal required workflow does not query runner inventory, read
 (#14200). The historical workflow name stays stable for existing check and
 report consumers. Ordinary H admission allocates neither hosted producer, the
 docs gate, nor extension product jobs. It runs one job, `Repository policy
-preflight for the admitted head`, which runs the gates' `xtask ci-policy` on the
-admitted PR preview, deferring only the test-valued `covered_by` build and
-listing to G (enumerated in full on the Rust route; the docs-only route skips
-only an unaffected change set, which now also means one that deletes or renames no path and changes only valid UTF-8 text), so a PR-local policy finding is refused before
-enqueue instead of failing every deeper queue composition (#17438; rationale and
-numbers in [merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)).
+preflight for the admitted head`, on the admitted PR preview (#17709).
+It checks out the preview at depth two to verify its second parent, then runs
+`cargo fmt --check` followed by `cargo run --locked -p repo-policy -- preflight`.
+It checks workflow and agent-skill policy without restoring a product cache
+or building RIPR or native tests. Product-scoped G still runs full
+`xtask ci-policy`, including native file-policy coverage. Docs-only G retains
+its selected docs qualification.
+H does not claim either qualification passed. On the Docs route, deletion, rename, unreadable input or invalid UTF-8
+forfeits the unaffected-change-set listing skip. A skipped listing supplies no fresh evidence.
 Its Result requires current metadata verdicts, that preflight to succeed and all
 product children to be skipped, and reports the `admission` proof phase. Every
 qualification requires the preflight job to be skipped. It carries no product evidence. The trusted-base capability keeps the
@@ -1527,8 +1536,9 @@ test-valued `covered_by` enumeration builds the `ripr` and xtask test binaries
 that build (#17438). Local `precommit` keeps file policy first.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
-defines these obligations. Docs-only qualification uses local `precommit`;
-advisory artifacts remain non-blocking and release packaging stays separate.
+defines these obligations. Docs-only qualification uses `precommit` with the
+frozen inventory and runs both golden and live CLI user-text checks (#17709).
+Advisory artifacts remain non-blocking and release packaging stays separate.
 The docs gate job may run for 90 minutes: a merge group restores no cache and
 `precommit` builds with one cargo job on the hosted runner, and the earlier 45
 minute limit cancelled a docs-only entry during Clippy (#19791).
@@ -3707,14 +3717,21 @@ journeys themselves are re-checked by hand under the new runner
 before the update lands.
 
 The routed admission job checks out its executable bundle (the composite action
-wrapper and both admission interpreters) separately at the event's immutable
-PR base SHA, merge-group base SHA, or non-PR event SHA. The candidate checkout
-remains the input tree. The reserved `.admission-trusted` destination must be
+wrapper and admission interpreters) separately at the PR preview base SHA,
+the protected queue anchor, or the manual event SHA. For a queue group, the
+event base can itself be an unmerged predecessor. Admission compares that
+commit to main and pins the earlier of the two on the same chain. All members
+use this one accepted commit for admission code, the hard-cut packet and
+generated-path exemptions. Missing or divergent comparisons refuse admission.
+The final eligibility check also requires the exact native queue ref to still
+name the tested commit. An unavailable final read cannot authorize landing.
+
+The candidate checkout remains the input tree. The reserved `.admission-trusted` destination must be
 absent from that tree; before invoking either action mode the job verifies the
-trusted checkout's exact HEAD and all three executable file blobs. Missing or
+trusted checkout's exact HEAD and the executable bundle blobs. Missing or
 modified trusted bytes refuse admission without falling back to candidate code.
 Candidate `.gitattributes` declarations are still checked as data by the trusted
-interpreter, and generated exemptions still come only from the live base.
+interpreter, and generated exemptions come only from the pinned admission source.
 
 This bundle pin does not authenticate a candidate-edited caller or its supplied
 thresholds and parameters. It does not establish reviewed-head/merge-group
@@ -3891,8 +3908,11 @@ test binaries that pin agent/public-guide markdown. When its frozen inventory co
 `docs/how-to/first-rust-test.md` or `docs/ci/coverage.md`, it also runs the
 `ripr` binaries `cli_reference_doc`, `troubleshooting_guide`, `user_journeys`,
 `documented_commands` and `generated_review_workflow` (which pins this file's
-`Run RIPR` step) and the `repo-policy` binary `future_clippy`. Inventories
-without those paths skip those test builds.
+`Run RIPR` step) and the `repo-policy` binary `future_clippy`. A `docs/CI.md` change also
+requires the exact passing
+`generated_workflow_env_comments_match_the_gate_contract` libtest result for the
+settings embedded at compile time. Inventories without those paths skip those
+test builds.
 
 ## Changelog Fold
 
