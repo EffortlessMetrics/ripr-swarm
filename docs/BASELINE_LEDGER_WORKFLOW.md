@@ -264,19 +264,21 @@ The `config_error` for a missing or invalid baseline names its own next step
 without blocking, then `ripr baseline create --from
 target/ripr/reports/gate-decision.json`, commit the result, and pass it with
 `--baseline` (`RIPR_GATE_BASELINE`). Likewise, a `--gap-ledger` input that is
-not a gap decision ledger is a `config_error`. A repo-exposure or `ripr check`
-report is reported as an unsupported `schema_version`. Gate a pull request with
-`--pr-guidance target/ripr/review/comments.json` (from `ripr review-comments`)
-instead. On a one-line boundary change with a weak test, converting a report
-with `ripr reports gap-ledger` gave the gate nothing to block, and it passed: a
-Rust check report produced no records, a Rust repo-exposure report produced
-only repository-scoped records, and the Python and TypeScript check reports produced
-records that were not gate candidates. The Python and TypeScript findings did
-not gate through `--pr-guidance` either.
+not a gap decision ledger (for example a repo-exposure report) is a
+`config_error` that points at `ripr gate check` and `--pr-guidance`. A ledger
+built from a repo-exposure report serves baseline comparison: its records cover
+the whole repository rather than the pull request, so they never block. A ledger from
+`ripr reports gap-ledger --check-output` that recorded none of its report's
+findings is also a `config_error`: that route records no ordinary Rust finding,
+so an empty ledger is not a clean result (#20554).
 
 Use `baseline-check` only after reviewers understand the job summary and can
 find the repair path: missing discriminator, suggested test shape, related test
 when available, acknowledgement label, and verification command.
+
+Python and TypeScript preview findings do not block this gate by either route:
+records built from their `ripr check` report are not gate candidates, and they
+did not gate through `--pr-guidance`.
 
 ## 5. Review New Debt
 
