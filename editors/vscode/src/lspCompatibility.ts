@@ -3,6 +3,12 @@ import * as crypto from 'crypto';
 import { hasUnsafeShellMetacharacter } from './packetJson.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 5000;
+// The Windows probe timed out at 10s on a cold runner and failed activation in
+// #9526. Where that time goes (PowerShell start, the Add-Type compile, or the
+// server itself) is not measured yet; #9631 tracks it. The install probe takes
+// the same limit: it is the first launch of a new binary, which the platform's
+// malware scan can hold up (#20660).
+export const SERVER_START_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 10_000;
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 const PROBE_EXIT_CODE_MARKER = '__RIPR_PROBE_EXIT_CODE__';
 const PROBE_START_FAILURE_MARKER = '__RIPR_PROBE_ERROR__';
