@@ -20,12 +20,6 @@ const MANIFEST: &str =
 /// `(line, family, expression)` of every finding when `old` becomes `new`
 /// in `src/lib.rs`, with `tests/it.rs` reaching both functions.
 fn findings(old: &str, new: &str) -> Result<Vec<(usize, ProbeFamily, String)>, String> {
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "ripr-changed-binding-read-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
     let mut diff = format!(
@@ -39,12 +33,23 @@ fn findings(old: &str, new: &str) -> Result<Vec<(usize, ProbeFamily, String)>, S
     for line in &new_lines {
         diff.push_str(&format!("+{line}\n"));
     }
+    findings_with_patch(new, &diff)
+}
+
+/// `(line, family, expression)` of every finding for `new` with `diff`.
+fn findings_with_patch(new: &str, diff: &str) -> Result<Vec<(usize, ProbeFamily, String)>, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ripr-changed-binding-read-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
     let test = "use bind::*;\n\n#[test]\nfn reaches() {\n    assert!(prefix_matches(\"a\", \"ab\"));\n    assert_eq!(total(&[1, 2]), 3);\n}\n";
     for (relative, text) in [
         ("Cargo.toml", MANIFEST),
         ("src/lib.rs", new),
         ("tests/it.rs", test),
-        ("diff.patch", diff.as_str()),
+        ("diff.patch", diff),
     ] {
         let path = scratch.0.join(relative);
         if let Some(parent) = path.parent() {
@@ -131,5 +136,19 @@ fn a_changed_binding_with_a_read_elsewhere_keeps_its_finding() -> Result<(), Str
             "line {kept} keeps its finding:\n{new}\n{found:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn an_inline_format_capture_on_an_unchanged_line_keeps_the_finding() -> Result<(), String> {
+    // `let total` and `let big` change; the tail `format!("{total}")` does
+    // not, and it reads `total` inside its string (#21332 review).
+    let new = "pub fn prefix_matches(prefix: &str, seg: &str) -> bool {\n    seg.len() >= prefix.len()\n}\n\npub fn total(xs: &[u32]) -> u32 {\n    xs.iter().sum()\n}\n\npub fn label(a: u32, b: u32) -> String {\n    let total = a * b;\n    let big = total > 12;\n    if big {\n        return String::from(\"big\");\n    }\n    format!(\"{total}\")\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,8 +9,8 @@\n pub fn label(a: u32, b: u32) -> String {\n-    let total = a + b;\n-    let big = total > 10;\n+    let total = a * b;\n+    let big = total > 12;\n     if big {\n         return String::from(\"big\");\n     }\n     format!(\"{total}\")\n";
+    let found = findings_with_patch(new, diff)?;
+    assert!(
+        static_unknown_lines(&found).contains(&10),
+        "line 10 keeps its finding: {found:?}"
+    );
     Ok(())
 }

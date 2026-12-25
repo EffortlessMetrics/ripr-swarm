@@ -72,6 +72,26 @@ pub(super) fn binding_read_only_on_classified_lines(
         .filter_map(|element| element.into_token())
         .filter(|token| usize::from(token.text_range().start()) >= end)
     {
+        // An inline format capture (`format!("{total}")`, `"{total:>4}"`)
+        // reads the binding inside a string token. Every string that spells
+        // one counts as a read on each line it spans, `{{total}}` included:
+        // over-counting only keeps a probe (#21332 review).
+        if matches!(
+            token.kind(),
+            SyntaxKind::STRING | SyntaxKind::BYTE_STRING | SyntaxKind::C_STRING
+        ) && names.iter().any(|name| spells_capture(token.text(), name))
+        {
+            let range = token.text_range();
+            let (first, last) = (
+                line_of(usize::from(range.start())),
+                line_of(usize::from(range.end())),
+            );
+            if first <= end_line || (first..=last).any(|at| !classified.contains(&at)) {
+                return false;
+            }
+            read_lines.extend(first..=last);
+            continue;
+        }
         if token.kind() == SyntaxKind::IDENT && names.contains(token.text()) {
             // A later pattern of the same name rebinds it (a shadowing `let`,
             // a closure or match binder): what follows may read another value.
@@ -89,6 +109,16 @@ pub(super) fn binding_read_only_on_classified_lines(
         }
     }
     !read_lines.is_empty()
+}
+
+/// Whether `text` holds `{name}` or `{name:`, an inline format capture of
+/// `name`.
+fn spells_capture(text: &str, name: &str) -> bool {
+    text.match_indices('{').any(|(at, _)| {
+        text[at + 1..]
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('}') || rest.starts_with(':'))
+    })
 }
 
 /// The names a plain (`x`, `mut x`) or tuple (`(a, mut b)`) pattern binds;
