@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0038"
+tests = [
+  "crates/ripr/src/output/pr_summary_comment/tests.rs::missing_check_preserves_comparisons_inside_a_script_finding",
+]
+code = [
+  "crates/ripr/src/output/pr_summary_comment.rs",
+]

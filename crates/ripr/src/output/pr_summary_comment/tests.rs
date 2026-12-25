@@ -598,7 +598,8 @@ fn a_row_shows_the_changed_code_and_what_the_tests_may_miss() -> Result<(), Stri
 
 /// #18748: inside the changed-code span a comparison keeps its operators,
 /// while a backtick or `|` that would end the span or the cell is still
-/// replaced, and the prose cell still turns `<` into `(`. Other code spans
+/// replaced. The prose cell keeps a spaced comparison too (#17926) and still
+/// turns an angle bracket before a name into a parenthesis. Other code spans
 /// (gate text, paths) keep the stricter mapping, pinned in
 /// `gate_text_from_the_analyzed_change_cannot_inject_markup_or_mentions`.
 #[test]
@@ -606,9 +607,15 @@ fn the_changed_code_cell_keeps_comparison_operators() -> Result<(), String> {
     let mut compare = row("src/lib.rs", 3);
     compare["seam"]["expression"] = json!("a < b && c <= d || e > `f`");
     compare["missing_discriminator"] = json!("a < b");
+    let body = body_of(vec![compare.clone()])?;
+    assert!(
+        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a < b |"),
+        "{body}"
+    );
+    compare["missing_discriminator"] = json!("a <b");
     let body = body_of(vec![compare])?;
     assert!(
-        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a ( b |"),
+        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a (b |"),
         "{body}"
     );
     Ok(())
@@ -719,6 +726,73 @@ fn a_gap_ledger_card_is_a_changed_behavior_row() -> Result<(), String> {
         "{body}"
     );
     assert!(!body.contains("did not complete"), "{body}");
+    Ok(())
+}
+
+#[test]
+fn missing_check_preserves_comparisons_inside_a_script_finding() -> Result<(), String> {
+    let mut card = gap_card("src/discount.ts", 2);
+    card["gap_id"] = json!("gap:pr:gap:typescript:src/discount.ts:discount:predicate_boundary");
+    card["language"] = json!("typescript");
+    for comparison in [
+        "total > 100",
+        "total < 100",
+        "total >= 100",
+        "total <= 100",
+        "total>100",
+        "total<100",
+        "total>=100",
+        "total<=100",
+        "total> 100",
+        "total< 100",
+        "total >-1",
+        "total>-1",
+        "total<-1",
+        "total>.5",
+        "total<.5",
+        "total<-.5",
+        "total> - .5",
+        "total<+1",
+        "total > limit",
+        "total < limit",
+        "x >> 2",
+        "x >>> 0",
+        "x << 2",
+        "x >>= 2",
+        "(a >> 8) === 1",
+        "x => x > 10",
+        "x=>x",
+    ] {
+        let expression = format!("return {comparison} ? 10 : 0;");
+        card["missing_discriminator"] = json!(format!(
+            "predicate changed at src/discount.ts:2: `{expression}` <img src=x> | @team"
+        ));
+        let body = gap_body(&gap_ledger_guidance(vec![card.clone()], vec![]))
+            .ok_or("missing script finding")?;
+        assert!(
+            body.contains(&format!(
+                "| predicate changed at src/discount.ts:2: '{expression}' (img src=x) / @\u{200b}team |"
+            )),
+            "{body}"
+        );
+    }
+    card["missing_discriminator"] = json!("<-tag> <.tag> <+tag> <b>text</b> <!-- x");
+    let body = gap_body(&gap_ledger_guidance(vec![card], vec![])).ok_or("missing markup row")?;
+    assert!(
+        body.contains("| (-tag) (.tag) (+tag) (b)text(/b) (\\!-- x |"),
+        "{body}"
+    );
+    for (raw, shown) in [
+        ("total >\n limit", "total >  limit"),
+        ("total <\tlimit", "total < limit"),
+        ("<<b> <<!-- x <<?y <</z>", "((b) ((\\!-- x ((?y ((/z)"),
+        ("x <<script>", "x ((script)"),
+        ("a <\u{c}b", "a (b"),
+        ("a =><b>", "a =)(b)"),
+    ] {
+        assert_eq!(prose(raw), shown, "{raw:?}");
+    }
+    assert_eq!(code("total>-1"), "`total)-1`");
     Ok(())
 }
 
