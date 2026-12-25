@@ -22,7 +22,6 @@ fn a_lone_equality_is_graded_as_its_assert_eq_twin() -> Result<(), String> {
         "assert!(3 == price(50));",
         "assert!(price(50) == 3, \"price is {}\", 3);",
         "assert!(price(50) == Some(3));",
-        "if price(50) != 3 { return Err(\"other\".into()); }",
     ] {
         let before = read(text);
         assert_eq!(before.kind, OracleKind::RelationalCheck, "premise: {text}");
@@ -32,6 +31,25 @@ fn a_lone_equality_is_graded_as_its_assert_eq_twin() -> Result<(), String> {
         assert_eq!((graded.line, graded.text.as_str()), (7, text));
     }
     Ok(())
+}
+
+/// The extractor gives a terminal guard the grade of its `assert!` twin.
+#[test]
+fn a_terminal_guard_is_graded_as_its_assert_eq_twin() {
+    let guard = |text: &str| OracleFact {
+        text: text.to_string(),
+        ..read("assert!(price(50) == 3);")
+    };
+    let graded = graded_as_assert_eq(&guard(
+        "if price(50) != 3 { return Err(\"other\".into()); }",
+    ));
+    assert_eq!(
+        graded.map(|fact| fact.strength),
+        Some(OracleStrength::Strong)
+    );
+    // This one fails when the value is 3.
+    let opposite = guard("if price(50) == 3 { return Err(\"other\".into()); }");
+    assert_eq!(graded_as_assert_eq(&opposite), None);
 }
 
 #[test]
