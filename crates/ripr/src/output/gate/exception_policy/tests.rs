@@ -176,6 +176,38 @@ expires = "2026-09-30"
         "unknown ledger keys must fail parsing loudly: {err:?}"
     );
 
+    // #21197: only `active` and `final` are ledger statuses. A capitalized
+    // or misspelled `final` must not load as a ledger without final
+    // enforcement.
+    for status in ["Final", "finall", "FINAL", ""] {
+        let unsupported_status = format!(
+            "schema_version = 1\npolicy = \"quality-gate-exceptions\"\nstatus = \"{status}\"\n"
+        );
+        let err = toml::from_str::<RawExceptionLedger>(&unsupported_status)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| validate_ledger(raw, "x.toml"))
+            .err();
+        assert!(
+            err.as_deref().is_some_and(|e| e.contains(&format!(
+                "status = `{status}` is not supported (expected `active` or `final`)"
+            ))),
+            "status {status:?} err: {err:?}"
+        );
+    }
+    for status in ["active", "final"] {
+        let supported_status = format!(
+            "schema_version = 1\npolicy = \"quality-gate-exceptions\"\nstatus = \"{status}\"\n"
+        );
+        let ledger = toml::from_str::<RawExceptionLedger>(&supported_status)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| validate_ledger(raw, "x.toml"));
+        assert_eq!(
+            ledger.as_ref().map(|ledger| ledger.ledger_status.as_str()),
+            Ok(status),
+            "status {status:?}"
+        );
+    }
+
     let unsupported_due =
         "schema_version = 1\npolicy = \"quality-gate-exceptions\"\ndue_review = \"ignore\"\n";
     let err = toml::from_str::<RawExceptionLedger>(unsupported_due)
