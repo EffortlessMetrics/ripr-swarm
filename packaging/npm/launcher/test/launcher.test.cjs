@@ -122,10 +122,11 @@ function waitForExit(child, timeoutMilliseconds = 10000) {
 }
 
 function signalProbe(root, signalName) {
+  // Publish the PID by rename so a polling parent never reads an empty file.
   const script = path.join(root, `${signalName}-signal-probe.cjs`);
   fs.writeFileSync(
     script,
-    `"use strict";\nconst fs = require("node:fs");\nconst signal = process.env.RIPR_SIGNAL_NAME;\nconst ready = process.env.RIPR_SIGNAL_READY;\nconst receipt = process.env.RIPR_SIGNAL_RECEIPT;\nlet count = 0;\nprocess.on(signal, () => {\n  count += 1;\n  fs.writeFileSync(receipt, JSON.stringify({ signal, count, pid: process.pid }));\n  if (count === 1) {\n    setTimeout(() => process.exit(0), 150);\n  }\n});\nfs.writeFileSync(ready, String(process.pid));\nsetInterval(() => {}, 1000);\n`,
+    `"use strict";\nconst fs = require("node:fs");\nconst signal = process.env.RIPR_SIGNAL_NAME;\nconst ready = process.env.RIPR_SIGNAL_READY;\nconst receipt = process.env.RIPR_SIGNAL_RECEIPT;\nlet count = 0;\nprocess.on(signal, () => {\n  count += 1;\n  fs.writeFileSync(receipt, JSON.stringify({ signal, count, pid: process.pid }));\n  if (count === 1) {\n    setTimeout(() => process.exit(0), 150);\n  }\n});\nfs.writeFileSync(ready + ".tmp", String(process.pid));\nfs.renameSync(ready + ".tmp", ready);\nsetInterval(() => {}, 1000);\n`,
   );
   return script;
 }
