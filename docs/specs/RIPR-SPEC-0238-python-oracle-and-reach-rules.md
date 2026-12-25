@@ -1463,6 +1463,41 @@ This order is the existing behavior and is normative:
      and a patching fixture the test cannot reach keep their credit. A
      helper a fixture calls that itself substitutes is not followed.
 
+   - `missing_import_graph` does not apply to an edit of one literal,
+     `status_code` or `detail`, of a `raise HTTPException(...)` in a route
+     handler when a request test pins its old or new value (#20407). The class
+     is the one FastAPI or Starlette exports. The test sends one request, to
+     that route, and an unconditional equality compares `status_code`,
+     `json()["detail"]` or the whole `json()` body `{"detail": ...}` of its
+     response with the value. Nothing else may answer the request with the
+     pinned value: not the framework (400, 401, 403, 422 and the like), and
+     no other production code that spells it, computes a status or a detail,
+     mounts another application, or passes the request to a dependency from
+     outside the workspace. The handler has no decorator but its routes and
+     is defined at the top level of its module. No code gives the class
+     another name or a subclass or edits the route table, and no test adds a
+     handler, a middleware or a route to the application. The application is
+     bound once, in the handler's module, to a plain `FastAPI(...)` or
+     `APIRouter(...)`, and is used only in listed forms: route decorators,
+     `include_router` of a workspace router, `add_middleware` and
+     `add_exception_handler`, a test client, `uvicorn.run` and attributes
+     that answer nothing. A middleware is one of the framework's that pass a
+     status through, or a workspace `BaseHTTPMiddleware` or function that
+     returns the response of `call_next` or one it constructs. It gives
+     `call_next` the request it received and otherwise only reads its
+     `client`, `cookies`, `headers`, `method`, `query_params`, `state` or
+     `url`, because a changed `scope` leads to another route or to none. An
+     exception handler's answers are held to the same reading. For a pinned
+     404, which the
+     framework also answers for a path without a route, the test file and the
+     `conftest.py` files construct the framework's `TestClient`, or
+     `httpx.AsyncClient`, over that application with no path in `base_url`,
+     and only send requests with it. A library function that the handler
+     calls and that answers the request by itself is not seen. Another
+     handler of the same router is exempt when nothing names it and its path
+     or method cannot match the request. The credited assertion is reported as
+     a `module_value_read` of `status_code` or `detail`.
+
 ### Sink alignment
 
 The credit branches are, in order: `direct` by owner identity token;
