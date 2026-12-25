@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::proptest_expansions;
 
 const SOURCE: &str = "proptest::proptest! {\n #[test]\n fn boundary(n in proptest::strategy::Just(100i32)) {\n  proptest::prop_assert_eq!(owner(n, 100), 90);\n }\n}\n";

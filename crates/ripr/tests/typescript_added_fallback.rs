@@ -144,6 +144,173 @@ fn finding(
     )
 }
 
+/// The values written in the test need not be the values compared by the
+/// owner. Check the public finding, including its proposed missing input.
+#[test]
+fn predicate_boundary_guidance_follows_the_compared_input() -> Result<(), String> {
+    const RECURSIVE: &str = "  return a > 1 ? a < 3 || f(a - 2) : false;";
+    let cases = [
+        ("recursive", RECURSIVE, "5", "a == 1", false, None),
+        (
+            "recursive-at-boundary",
+            RECURSIVE,
+            "1",
+            "a == 1",
+            false,
+            Some("exposed"),
+        ),
+        (
+            "far",
+            "  return a > 1;",
+            "5",
+            "a == 1",
+            true,
+            Some("weakly_exposed"),
+        ),
+        (
+            "continued-sum",
+            "  return base +\n    a > 60;",
+            "58, 2",
+            "a == 60",
+            false,
+            None,
+        ),
+        (
+            "sum-away-from-boundary",
+            "  return base +\n    a > 60;",
+            "60, 2",
+            "a == 60",
+            false,
+            Some("weakly_exposed"),
+        ),
+        (
+            "continued-conjunction",
+            "  return base === 0 &&\n    a > 60;",
+            "60",
+            "a == 60",
+            false,
+            Some("exposed"),
+        ),
+    ];
+    for (label, body, args, boundary, names_missing, expected_class) in cases {
+        let owner = format!("export function f(a: number, base = 0): boolean {{\n{body}\n}}\n");
+        let changed = body.lines().last().ok_or("missing comparison")?;
+        let old = changed.replacen(" > ", " >= ", 1);
+        let found = finding(
+            label,
+            "f",
+            &owner,
+            (1 + body.lines().count(), &old),
+            &format!("expect(f({args})).toBe(true);"),
+        )?;
+        assert_eq!(
+            found.text.contains(boundary),
+            names_missing,
+            "{label}: {}",
+            found.text
+        );
+        if let Some(expected) = expected_class {
+            assert_eq!(found.class, expected, "{label}: {}", found.text);
+        }
+    }
+    Ok(())
+}
+
+/// An arrow function's captured source ends before the declaration's `;`, so
+/// its last line is shorter than the file's. The comparison is still the whole
+/// body and the boundary call still witnesses it.
+#[test]
+fn an_arrow_body_on_its_own_line_keeps_its_boundary() -> Result<(), String> {
+    for (label, owner, line, old, args, expected) in [
+        (
+            "arrow-at-boundary",
+            "export const f = (a: number): boolean =>\n  a > 60;\n",
+            2,
+            "  a >= 60;",
+            "60",
+            "exposed",
+        ),
+        (
+            "arrow-far",
+            "export const f = (a: number): boolean =>\n  a > 60;\n",
+            2,
+            "  a >= 60;",
+            "90",
+            "weakly_exposed",
+        ),
+        (
+            "arrow-sum",
+            "export const f = (a: number, base = 0): boolean =>\n  base +\n  a > 60;\n",
+            3,
+            "  a >= 60;",
+            "58, 2",
+            "weakly_exposed",
+        ),
+    ] {
+        let found = finding(
+            label,
+            "f",
+            owner,
+            (line, old),
+            &format!("expect(f({args})).toBe({});", args == "90"),
+        )?;
+        assert_eq!(found.class, expected, "{label}: {}", found.text);
+        assert_eq!(
+            found.text.contains("a == 60"),
+            label == "arrow-far",
+            "{label}: {}",
+            found.text
+        );
+    }
+    Ok(())
+}
+
+/// A method reaches itself through `this`, like a function through its name.
+#[test]
+fn a_method_calling_itself_through_this_is_recursion() -> Result<(), String> {
+    for (label, inner, names_missing) in [
+        ("method-recursion", "this.f(a - 2)", false),
+        ("other-method", "this.flat(a - 2)", true),
+    ] {
+        let owner = format!(
+            "export class Walk {{\n  flat(a: number): boolean {{\n    return a === 3;\n  }}\n  f(a: number): boolean {{\n    return a > 1 ? a < 3 || {inner} : false;\n  }}\n}}\n"
+        );
+        let old = format!("    return a >= 1 ? a < 3 || {inner} : false;");
+        let test = "import { expect, test } from 'vitest';\nimport { Walk } from '../src/lib';\ntest('walks', () => {\n  expect(new Walk().f(5)).toBe(true);\n});\n";
+        let found = owner_finding(
+            label,
+            &[("src/lib.ts", &owner), ("tests/lib.test.ts", test)],
+            "src/lib.ts",
+            (6, &old),
+            "f",
+        )?;
+        assert_eq!(found.class, "weakly_exposed", "{label}: {}", found.text);
+        assert_eq!(
+            found.text.contains("a == 1"),
+            names_missing,
+            "{label}: {}",
+            found.text
+        );
+    }
+    Ok(())
+}
+
+/// A property that shares the owner's name is not a recursive call, so the
+/// boundary input is still named.
+#[test]
+fn a_property_named_like_the_owner_is_not_recursion() -> Result<(), String> {
+    let found = finding(
+        "owner-named-property",
+        "size",
+        "export function size(a: number): boolean {\n  const o = { size: a };\n  return o.size > 60;\n}\n",
+        (3, "  return o.size >= 60;"),
+        "expect(size(100)).toBe(true);",
+    )?;
+    assert_eq!(found.class, "weakly_exposed", "{}", found.text);
+    assert!(found.text.contains("o.size == 60"), "{}", found.text);
+    Ok(())
+}
+
 /// Checks `(label, assertion, expected class)` rows and reports each miss.
 fn assert_rows(
     name: &str,
@@ -1116,4 +1283,91 @@ fn a_bare_undefined_is_not_a_witness_because_a_test_may_shadow_it() -> Result<()
             ),
         ],
     )
+}
+
+/// Run the separator replacement through the production CLI, including test
+/// extraction and row substitution, using the same fixture as the other input classes.
+fn join_separator_class(join: &str, registration: &str) -> Result<String, String> {
+    let line = format!("  return words.join({join});");
+    let owner = format!(
+        "export function joinWords(words: string[], joiner?: string): string {{\n{line}\n}}\n"
+    );
+    let test = format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ joinWords }} from '../src/lib';\n{registration}\n"
+    );
+    let result = owner_finding(
+        "join-separator",
+        &[("src/lib.ts", &owner), ("tests/lib.test.ts", &test)],
+        "src/lib.ts",
+        (2, &line.replace("'_'", "'-'")),
+        "joinWords",
+    )?;
+    Ok(result.class)
+}
+
+#[test]
+fn join_separator_must_appear_in_the_asserted_call_result() -> Result<(), String> {
+    for (join, args, expected, class_wanted) in [
+        ("joiner ?? '_'", "['a']", "'a'", "weakly_exposed"),
+        ("joiner ?? '_'", "['a','b'], '+'", "'a+b'", "weakly_exposed"),
+        ("joiner ?? '_'", "['a','b']", "'other'", "weakly_exposed"),
+        ("joiner ?? '_'", "['a','b']", "'a-b'", "exposed"),
+        ("joiner ?? '_'", "['a','b'], null", "'a_b'", "exposed"),
+        ("'_'", "[]", "''", "weakly_exposed"),
+        ("'_'", "['a','b']", "'a-b'", "exposed"),
+    ] {
+        let registration =
+            format!("it('joins', () => {{ expect(joinWords({args})).toBe({expected}); }});");
+        assert_eq!(
+            join_separator_class(join, &registration)?,
+            class_wanted,
+            "{registration}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn join_separator_undefined_only_selects_the_fallback_when_unshadowed() -> Result<(), String> {
+    let call = "expect(joinWords(['a','b'], undefined)).toBe('a-b');";
+    let registration = format!("it('joins', () => {{ {call} }});");
+    assert_eq!(
+        join_separator_class("joiner ?? '_'", &registration)?,
+        "exposed"
+    );
+    for shadowed in [
+        format!("it('joins', () => {{ const undefined = '+'; {call} }});"),
+        format!("const undefined = '+';\n{registration}"),
+    ] {
+        assert_eq!(
+            join_separator_class("joiner ?? '_'", &shadowed)?,
+            "weakly_exposed"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn join_separator_tuple_rows_supply_the_array_separator_and_expected_value_together()
+-> Result<(), String> {
+    for (rows, wanted) in [
+        ("[[['a'],'a'],[[],'']]", "weakly_exposed"),
+        ("[[['a'],'a'],[['foo','bar'],'foo-bar']]", "exposed"),
+        ("[[['a'],'foo-bar'],[['foo','bar'],'a']]", "weakly_exposed"),
+    ] {
+        let registration = format!(
+            "it.each({rows})('joins', (words, expected) => {{ expect(joinWords(words)).toBe(expected); }});"
+        );
+        assert_eq!(
+            join_separator_class("joiner ?? '_'", &registration)?,
+            wanted,
+            "{registration}"
+        );
+    }
+    let split = "it.each([[['a'],null,'a'],[['a','b'],'+','a+b']])('joins', (words, sep, expected) => { expect(joinWords(words, sep)).toBe(expected); });";
+    assert_eq!(
+        join_separator_class("joiner ?? '_'", split)?,
+        "weakly_exposed"
+    );
+    Ok(())
 }

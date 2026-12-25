@@ -100,7 +100,7 @@
               "repair_packet_ready": false,
               "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
               "unlock_condition": null,
-              "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+              "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
             },
             "probe_delta": "control",
             "probe_family": "predicate",
@@ -165,7 +165,7 @@
               "verify": {
                 "command": null
               },
-              "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+              "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
             }
           },
           "ruleId": "ripr.finding.no_static_path"

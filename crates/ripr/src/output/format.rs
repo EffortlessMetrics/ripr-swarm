@@ -128,9 +128,8 @@ struct OutputFormatSpec {
     /// test-efficiency report exists (#5263 review), so it discloses too.
     is_full_repo_analysis: bool,
     /// `true` only when warm reruns of the format's walk can hit a
-    /// seam-facts cache: the classified and compact-classified inventory
-    /// paths (`seam_inventory.rs` `RepoSeamFactCache::at` /
-    /// `::at_compact_classified`). The raw `repo-seams-*` walks rebuild the
+    /// seam-facts cache: the classified inventory path (`seam_inventory.rs`
+    /// `RepoSeamFactCache::at`). The raw `repo-seams-*` walks rebuild the
     /// corpus index on every invocation and read no cache, so their
     /// disclosure must not promise cache-backed warm reruns (#4945 review).
     is_seam_fact_cache_backed: bool,
@@ -480,8 +479,9 @@ impl OutputFormat {
     }
 
     /// Returns `true` only when warm reruns of the format's walk can hit a
-    /// seam-facts cache: the classified and compact-classified inventory
-    /// paths. The raw `repo-seams-*` walks rebuild the corpus index on every
+    /// seam-facts cache: the classified inventory paths. Retired
+    /// compact-classified on-disk families are not part of the product walk.
+    /// The raw `repo-seams-*` walks rebuild the corpus index on every
     /// invocation and read no cache, so only this group may claim faster
     /// warm reruns (#4945 review).
     pub(crate) fn is_seam_fact_cache_backed(&self) -> bool {
@@ -497,7 +497,7 @@ impl OutputFormat {
     /// `repo-exposure-json` run took about 76 minutes on 4 vCPUs, a warm run
     /// with the classified cache 42 seconds), without promising a wall clock.
     /// The warm-rerun clause is honest per format: only the
-    /// cache-backed classified/compact-classified walks claim seam-facts
+    /// cache-backed classified walks claim seam-facts
     /// cache reuse; the raw `repo-seams-*` walks disclose that every run
     /// pays the full walk (#4945 review).
     pub(crate) fn repo_audit_path_disclosure(
@@ -508,10 +508,8 @@ impl OutputFormat {
             return None;
         }
         let warm_rerun_clause = if self.is_seam_fact_cache_backed() {
-            let compact = matches!(self, OutputFormat::RepoExposureSummaryJson);
             if crate::analysis::seam_cache::RepoSeamFactCache::seam_facts_cache_has_stored_entries(
                 workspace_root,
-                compact,
             ) {
                 "warm reruns can reuse the seam-facts cache when an entry matches this workspace state, and are much faster."
             } else {
