@@ -629,6 +629,8 @@ fn submodule_snapshot_credit_requires_a_verified_superproject() -> Result<(), St
             "apps/child",
         ],
     )?;
+    // Selected by the `*.config.*` pathspec, but no runner reads it.
+    write(&repo.0, "local.config.yaml", "debug: false\n")?;
     commit_all(&repo.0, "parent without runner configs")?;
     let child = repo.0.join("apps/child");
     let check = |expected: OracleStrength, case: &str| -> Result<(), String> {
@@ -650,6 +652,14 @@ fn submodule_snapshot_credit_requires_a_verified_superproject() -> Result<(), St
         Ok(())
     };
     check(OracleStrength::Strong, "verified superproject")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&repo.0, &["update-index", mark, "local.config.yaml"])?;
+        check(OracleStrength::Strong, "hidden file no runner reads")?;
+        git(&repo.0, &["update-index", unmark, "local.config.yaml"])?;
+    }
 
     write(
         &repo.0,
@@ -693,6 +703,44 @@ fn submodule_snapshot_credit_requires_a_verified_superproject() -> Result<(), St
     check(OracleStrength::Medium, "child ahead of the gitlink")?;
     commit_all(&repo.0, "record child")?;
     check(OracleStrength::Strong, "recorded child")
+}
+
+/// A plain linked worktree has a `.git` pointer file but no superproject. A
+/// root spelling without a final name (`.`, `src/..`) must not change that.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn linked_worktree_snapshot_is_verified_however_the_root_is_spelled() -> Result<(), String> {
+    const TEST: &str = "import { price } from \"../src/price\";\n\ntest(\"price\", () => {\n  expect(price(150)).toMatchSnapshot();\n});\n";
+    let repo = fixture_root("snapshot-worktree-main")?;
+    write(&repo.0, "src/price.ts", "export const price = 1;")?;
+    write(&repo.0, "test/price.test.ts", TEST)?;
+    write(
+        &repo.0,
+        "test/__snapshots__/price.test.ts.snap",
+        "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n\nexports[`price 1`] = `140`;\n\n",
+    )?;
+    commit_all(&repo.0, "base")?;
+    let linked = RepoGuard(repo.0.with_extension("linked"));
+    let linked_path = linked.0.to_str().ok_or("non-UTF-8 fixture path")?;
+    git(&repo.0, &["worktree", "add", "-q", "--detach", linked_path])?;
+    assert!(linked.0.join(".git").is_file(), "fixture needs a pointer");
+    // `src/..` stands in for the CLI's "." without changing this process's
+    // directory: neither has a file name.
+    for root in [linked.0.clone(), linked.0.join("src/.."), linked.0.join("")] {
+        let overlay = probe(&root, DEADLINE)?;
+        assert!(overlay.is_none(), "root {}: {overlay:?}", root.display());
+        assert_eq!(
+            crate::analysis::language::committed_snapshot_strengths(
+                &root,
+                Path::new("test/price.test.ts"),
+                TEST,
+            ),
+            vec![OracleStrength::Strong],
+            "root {}",
+            root.display()
+        );
+    }
+    Ok(())
 }
 
 #[test]

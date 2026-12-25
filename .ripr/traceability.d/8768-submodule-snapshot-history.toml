@@ -3,4 +3,5 @@ id = "RIPR-SPEC-0258"
 tests = [
   "crates/ripr/src/analysis/committed_source/tests.rs::submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink",
   "crates/ripr/src/analysis/committed_source/tests.rs::submodule_snapshot_credit_requires_a_verified_superproject",
+  "crates/ripr/src/analysis/committed_source/tests.rs::linked_worktree_snapshot_is_verified_however_the_root_is_spelled",
 ]

@@ -2,7 +2,7 @@
 
 use super::{
     SNAPSHOT_PARENT_LIMIT, git_bytes, normalized_key, parent_snapshot_pathspecs, parse_ls_tree_z,
-    status_records,
+    snapshot_input, status_records,
 };
 use std::{
     path::{Path, PathBuf},
@@ -15,17 +15,16 @@ pub(super) fn unverified(root: &Path, prefix: &str, deadline: Option<Duration>) 
     let depth = Path::new(prefix).components().count();
     // Git reports the prefix of the physical directory even for "." or a
     // symlink to a nested package. Follow the same path as the config reader.
-    let mut checkout = if depth == 0 {
-        root.to_path_buf()
-    } else {
-        let Ok(canonical) = root.canonicalize() else {
-            return true;
-        };
-        let Some(top) = canonical.ancestors().nth(depth) else {
-            return true;
-        };
-        top.to_path_buf()
+    // The boundary check also needs a named directory at every depth: "." has
+    // no name to look up in an enclosing index, so a plain linked worktree
+    // would read as a submodule.
+    let Ok(canonical) = root.canonicalize() else {
+        return true;
     };
+    let Some(top) = canonical.ancestors().nth(depth) else {
+        return true;
+    };
+    let mut checkout = top.to_path_buf();
     let mut remaining = SNAPSHOT_PARENT_LIMIT.saturating_sub(depth);
     // The config reader decides which checkouts belong to a superproject: a
     // `.git` pointer file. A submodule that keeps a `.git` directory reads as
@@ -113,10 +112,10 @@ fn index_hides_configs(directory: &Path, prefix: &str, deadline: Option<Duration
     let mut args = vec!["--no-literal-pathspecs", "ls-files", "-v", "-z", "--"];
     args.extend(specs.iter().map(String::as_str));
     let listing = git_bytes(directory, &args, deadline).ok()?;
-    Some(
-        listing
-            .split(|byte| *byte == 0)
-            .filter_map(<[u8]>::first)
-            .any(|tag| *tag == b'S' || tag.is_ascii_lowercase()),
-    )
+    // Each record is `<tag> <path>`. The pathspecs also select names the
+    // snapshot reading never opens, such as `local.config.yaml`.
+    Some(listing.split(|byte| *byte == 0).any(|record| {
+        matches!(record, [tag, b' ', path @ ..]
+            if (*tag == b'S' || tag.is_ascii_lowercase()) && snapshot_input(path))
+    }))
 }
