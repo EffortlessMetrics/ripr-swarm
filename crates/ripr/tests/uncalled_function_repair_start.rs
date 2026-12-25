@@ -1,8 +1,8 @@
 //! #20755: a new function nothing in the workspace calls gets a repair start
 //! for its changed return value, as its changed boundary already did.
 //!
-//! Controls: a function something calls, and a neighbouring test that
-//! invokes a macro ripr cannot see through, keep the refusal.
+//! Controls: a function something calls, a test that invokes a macro ripr
+//! cannot see through, and a tail with no value to pin keep the refusal.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -43,7 +43,6 @@ impl Repo {
         ));
         std::fs::create_dir(&root).map_err(|e| e.to_string())?;
         let repo = Self(root);
-        std::fs::create_dir_all(repo.0.join("src")).map_err(|e| e.to_string())?;
         repo.write(".gitignore", "/target/\n")?;
         repo.write("Cargo.toml", CARGO_TOML)?;
         repo.write("src/lib.rs", &format!("{TYPE}{old}{NEW}{tests}"))?;
@@ -62,7 +61,11 @@ impl Repo {
     }
 
     fn write(&self, name: &str, text: &str) -> Result<(), String> {
-        std::fs::write(self.0.join(name), text).map_err(|e| e.to_string())
+        let path = self.0.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|e| e.to_string())
     }
 
     fn git(&self, args: &[&str]) -> Result<(), String> {
@@ -192,5 +195,73 @@ fn neighbouring_opaque_macro_keeps_the_refusal() -> Result<(), String> {
     let check = repo.check()?;
     assert!(check.contains(NO_START), "{check}");
     assert!(!offers_repair_start(&check), "{check}");
+    Ok(())
+}
+
+/// The route lookup in `check` reads the changed file and the tests listed on
+/// the finding. A test elsewhere that hides its calls in a macro leaves the
+/// spot undecided for `ripr repair`, so `check` must not print a start that
+/// `ripr repair` refuses.
+#[test]
+fn opaque_macro_in_an_integration_test_prints_no_dead_command() -> Result<(), String> {
+    const INTEGRATION: &str = "use dd::V;\n\n#[test]\nfn makes_one() {\n    if cfg!(miri) {\n        return;\n    }\n    assert_eq!(V::new().pre.len(), 0);\n}\n";
+    let repo = Repo::create_with(ADDED, TESTS, &[("tests/t.rs", INTEGRATION)])?;
+    let check = repo.check()?;
+    assert!(
+        check.contains("(unreferenced in workspace)"),
+        "precondition: check reads the function as uncalled\n{check}"
+    );
+    assert!(check.contains(NO_START), "{check}");
+    assert!(!offers_repair_start(&check), "{check}");
+    let repair = repo.ripr(&["repair"])?;
+    assert!(!repair.contains("Repair prepared for seam"), "{repair}");
+    Ok(())
+}
+
+/// Without the macro the same integration test keeps the start, and the
+/// printed command prepares it.
+#[test]
+fn plain_integration_test_keeps_the_start() -> Result<(), String> {
+    const INTEGRATION: &str =
+        "use dd::V;\n\n#[test]\nfn makes_one() {\n    assert_eq!(V::new().pre.len(), 0);\n}\n";
+    let repo = Repo::create_with(ADDED, TESTS, &[("tests/t.rs", INTEGRATION)])?;
+    let repair = repo.run_printed_repair(&repo.check()?)?;
+    assert!(repair.contains("Repair prepared for seam"), "{repair}");
+    Ok(())
+}
+
+/// A tail with no value to pin gets no start from any command.
+#[test]
+fn unpinnable_returns_get_no_start() -> Result<(), String> {
+    for tail in [
+        "todo!()",
+        "unimplemented!()",
+        "unreachable!()",
+        "panic!(\"no {}\", self.pre)",
+        "std::process::exit(1)",
+    ] {
+        let added =
+            format!("    pub fn is_prerelease(&self) -> bool {{\n        {tail}\n    }}\n\n");
+        assert_no_start(&Repo::create(&added, TESTS)?, tail)?;
+    }
+    Ok(())
+}
+
+/// No test can name a function nested in another function's body.
+#[test]
+fn nested_function_gets_no_start() -> Result<(), String> {
+    const OLD: &str = "    pub fn outer(&self) -> u32 {\n        fn inner(n: u32) -> u32 {\n            n * 2\n        }\n        3\n    }\n\n";
+    let repo = Repo::create_from(OLD, &OLD.replace("n * 2", "n * 5"), TESTS, &[])?;
+    assert_no_start(&repo, "nested")
+}
+
+fn assert_no_start(repo: &Repo, case: &str) -> Result<(), String> {
+    let check = repo.check()?;
+    assert!(!offers_repair_start(&check), "{case}\n{check}");
+    let repair = repo.ripr(&["repair"])?;
+    assert!(
+        !repair.contains("Repair prepared for seam"),
+        "{case}\n{repair}"
+    );
     Ok(())
 }

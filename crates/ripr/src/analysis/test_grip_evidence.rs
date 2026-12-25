@@ -1717,6 +1717,30 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
 
+const UNCALLED_OWNER_START_REASON: &str =
+    "nothing in the workspace calls the changed function, so no test asserts this changed value";
+
+/// Whether the changed return expression hands back a value a new test can
+/// pin. A tail that panics or exits returns none, and an `Err(..)` tail is an
+/// error-variant change, which `check` refuses for an uncalled function.
+fn returns_a_pinnable_value(expression: &str) -> bool {
+    let expression = expression.trim_start();
+    let expression = expression
+        .strip_prefix("return ")
+        .map_or(expression, str::trim_start);
+    let head: String = expression
+        .chars()
+        .take_while(|ch| !matches!(ch, '(' | '[' | '{') && !ch.is_whitespace())
+        .collect();
+    let last = head.rsplit("::").next().unwrap_or_default();
+    !matches!(
+        last,
+        "panic!" | "todo!" | "unimplemented!" | "unreachable!" | "Err"
+    ) && !["process::exit", "process::abort"]
+        .iter()
+        .any(|call| head == *call || head.ends_with(&format!("::{call}")))
+}
+
 /// The value fact for a changed return value of a function nothing in the
 /// workspace names (#20755). No test can call such an owner, so the repair is
 /// a new test that pins the value, the same start a changed boundary of such
@@ -1724,12 +1748,10 @@ pub(crate) const MATCH_ARM_START_REASON: &str =
 /// [`crate::analysis::classify::owner_unreferenced_in_workspace`]: an owner
 /// something names (a caller, an alias, a doc) or that carries a non-inert
 /// attribute emits nothing, and the caller's reach `No` already excludes a
-/// std trait method the language dispatches. Return values only: a match arm or an
-/// error variant of such an owner is refused later for its own reasons, so a
-/// fact for them would claim a start that never comes.
-const UNCALLED_OWNER_START_REASON: &str =
-    "nothing in the workspace calls the changed function, so no test asserts this changed value";
-
+/// std trait method the language dispatches. A function nested in another
+/// function's body is out of every test's scope. Return values only: a match
+/// arm or an error variant of such an owner is refused later for its own
+/// reasons, so a fact for them would claim a start that never comes.
 fn uncalled_owner_value_discriminator(
     seam: &RepoSeam,
     owner_fn: Option<&FunctionSummary>,
@@ -1743,6 +1765,8 @@ fn uncalled_owner_value_discriminator(
     };
     if seam.kind() != SeamKind::ReturnValue
         || description.trim().is_empty()
+        || owner_fn.item.container == crate::analysis::facts::FunctionContainer::Local
+        || !returns_a_pinnable_value(seam.expression())
         || is_struct_literal_expression(seam.expression())
         || names_non_plain_drop_type(owner_fn, seam.expression(), index)
         // A few-file index cannot rule out a caller elsewhere: its caller's

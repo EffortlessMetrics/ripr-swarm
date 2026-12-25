@@ -4164,6 +4164,38 @@ fn repair_route_lookup(
     if bound.next().is_some() {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeveralBindingSeams);
     }
+    // #20755: a start for a function nothing calls rests on what no test in
+    // the workspace does, and the bounded index above read only the finding's
+    // file and its listed tests. A test it did not read can still leave the
+    // spot undecided for `ripr repair`, which reads the whole workspace, so
+    // read this one spot the same way before offering the start.
+    let workspace_entry;
+    let entry = if finding.is_unreferenced_no_static_path()
+        && repair_refusal(entry, policy, RefusalRoot::named(root)).is_none()
+    {
+        let seam_id = entry.seam.id().as_str();
+        let scoped = crate::analysis::inventory_diff_scoped_seam_at_with_config(
+            root,
+            &config,
+            &[gap_file.clone()],
+            seam_id,
+        )
+        .and_then(|scoped| {
+            scoped.require_complete_evidence("repair start")?;
+            Ok(scoped.classified)
+        });
+        let Some(found) = scoped.ok().and_then(|classified| {
+            classified
+                .into_iter()
+                .find(|found| found.seam.id().as_str() == seam_id)
+        }) else {
+            return CheckRepairRoute::Refused(RepairRouteRefusal::ClassificationFailed);
+        };
+        workspace_entry = found;
+        &workspace_entry
+    } else {
+        entry
+    };
     if let Some((kind, reason)) = repair_refusal(entry, policy, RefusalRoot::named(root)) {
         // #12867: a static-limited finding never offered a start, so the new
         // no-card refusal adds nothing to its screen (its limitation

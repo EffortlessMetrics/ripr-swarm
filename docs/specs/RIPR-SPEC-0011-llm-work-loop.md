@@ -900,12 +900,19 @@ its value fact with no test call, while a return-value seam got one only from
 an existing direct test call, which an unreferenced function cannot have. A
 changed plain return value of an owner that
 `owner_unreferenced_in_workspace` admits now carries the fact too (reach
-`no`, no other fact, not a struct literal, no non-plain `Drop` type), so the
-same start applies. The scan is workspace-wide, so an index built from a few
-files never decides it: the route lookup inside `ripr check` passes the
-finding's own `is_unreferenced_no_static_path` reading, and without it the
-fact is withheld. A match arm or error variant of such an owner stays
-no-start for its own reasons. A `fn r#name` is named by `name` as well as `r#name`.
+`no`, no other fact), so the same start applies. The fact is withheld for a
+struct literal, a generic or opaque return type, a non-plain `Drop` type, a
+tail that panics or exits, an `Err(..)` tail, and a function nested in another
+function's body. A match arm or error variant of such an owner stays no-start
+for its own reasons. A `fn r#name` is named by `name` as well as `r#name`.
+
+The reading is workspace-wide, so an index built from a few files never offers
+this start by itself. The route lookup inside `ripr check` passes the finding's
+own `is_unreferenced_no_static_path` reading, and withholds the fact without
+it. Before it offers a start for such a finding, it also reads that one seam
+over the whole workspace, as `ripr repair` does: a test the bounded lookup did
+not read can leave the seam undecided, and then `check` names that refusal
+instead of printing a command that refuses.
 
 ## Amendment (#12867): no start whose handoff card cannot be produced
 
