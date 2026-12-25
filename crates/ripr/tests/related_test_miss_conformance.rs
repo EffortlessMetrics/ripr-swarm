@@ -300,7 +300,7 @@ fn module_entry_and_unproven_assertion_are_not_negative_evidence() -> Result<(),
         _ => {}
     })?;
     let finding = rendered(&output)?;
-    assert_eq!(finding["classification"], "weakly_exposed");
+    assert_eq!(finding["classification"], "static_unknown");
     let test = row(&finding, "via entry")?;
     assert_eq!(test["relation_reason"], "helper_owner_call");
     assert_eq!(test["oracle_kind"], "unknown");
