@@ -1114,6 +1114,11 @@ fn gate_check_producer_that_writes_then_fails_still_fails_closed() -> Result<(),
             text.contains("exceeded --timeout-ms during artifact_io"),
             "{text}"
         );
+        // This failure names no repair of its own, so the report must.
+        assert!(
+            text.contains("rerun `ripr gate check --base <rev>`"),
+            "{text}"
+        );
         assert!(!text.contains("failed: not found"), "{text}");
     }
 

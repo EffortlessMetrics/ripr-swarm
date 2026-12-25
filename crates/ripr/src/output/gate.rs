@@ -95,7 +95,7 @@ pub(crate) fn build_gate_decision_report_for(
         // than the internal file that is missing because of it (#20358).
         (Some(_), GuidanceOrigin::ThisRunFailed(failure)) => {
             config_errors.push(format!(
-                "`ripr review-comments` could not complete, so there is no PR guidance to evaluate: {failure}"
+                "`ripr review-comments` could not complete, so there is no PR guidance to evaluate. Fix this failure, then rerun `ripr gate check --base <rev>`: {failure}"
             ));
             Value::Null
         }
