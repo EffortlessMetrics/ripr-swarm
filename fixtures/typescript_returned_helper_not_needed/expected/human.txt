@@ -1,0 +1,61 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_returned_helper_not_needed/input
+config: <cwd>/fixtures/typescript_returned_helper_not_needed/input/ripr.toml
+
+Summary: 2 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `src/m.test.ts`, add a focused assertion for the missing check `return value == uniqueWith(all, same)`, shaped like `expect(joinLists([{ x: 1 }], [{ x: 2 }], sameX)).toBe(expected)`; run `npx --no-install vitest run src/m.test.ts`, then rerun `ripr check`
+  File: src/m.ts:13
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Changed behavior: return uniqueWith(all, same);
+  Missing check (1 of 2): Every related assertion calls `joinLists` with inputs on which the code
+    returns the same value with `all` in place of `uniqueWith(all, same)`, so it passes either way.
+    Add an input that needs the call
+  Related test: src/m.test.ts:6 joins two lists
+  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
+    check `return value == uniqueWith(all, same)`; the repair packet is complete (advisory: `ripr
+    context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    - reach yes: 1 related test(s) found for owner `joinLists`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_returned_helper_not_needed/input --diff <cwd>/fixtures/typescript_returned_helper_not_needed/diff.patch --mode fast probe:src_m.ts:typescript_preview:ba5bf25f
+  ripr context --root <cwd>/fixtures/typescript_returned_helper_not_needed/input --diff <cwd>/fixtures/typescript_returned_helper_not_needed/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:ba5bf25f
+  no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this TypeScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
+
+Hidden:
+  1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
+    - src/m.ts:12 (weak); kind: return_value; reason: Related tests reach `joinLists` with a strong oracle, but the TypeScript preview adapter does not recognise the shape of the changed line, so static evidence cannot tie an…
+  Hidden classes:
+    weak = linked to a test, with only weak evidence of a check
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
