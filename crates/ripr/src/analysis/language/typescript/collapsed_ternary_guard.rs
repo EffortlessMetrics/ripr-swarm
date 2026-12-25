@@ -135,21 +135,7 @@ pub(crate) fn ts_collapsed_ternary(old_line: &str, new_line: &str) -> Option<Col
     let text = |from: usize, to: usize| -> String { old[from..to].iter().collect() };
     // The first `?` of a conditional, at any bracket depth: the conditional
     // may be an argument (`f(a ? b : c, d)`), which the arm scan below bounds.
-    let mut question = None;
-    for (index, &c) in masked.iter().enumerate() {
-        if c == '?' {
-            let next = masked.get(index + 1).copied();
-            let optional_chain = next == Some('.')
-                && !masked
-                    .get(index + 2)
-                    .is_some_and(|after| after.is_ascii_digit());
-            if !optional_chain && next != Some('?') && index > 0 && masked[index - 1] != '?' {
-                question = Some(index);
-                break;
-            }
-        }
-    }
-    let question = question?;
+    let question = (1..masked.len()).find(|&index| opens_ternary(&masked, index))?;
     // The matching `:` (nested conditionals in the consequent open more `?`)
     // and the end of the alternate: a delimiter that closes the expression.
     let (mut colon, mut end, mut open, mut depth) = (None, masked.len(), 0usize, 0usize);
@@ -163,16 +149,7 @@ pub(crate) fn ts_collapsed_ternary(old_line: &str, new_line: &str) -> Option<Col
                 }
                 depth -= 1;
             }
-            '?' if depth == 0 => {
-                let next = masked.get(index + 1).copied();
-                let optional_chain = next == Some('.')
-                    && !masked
-                        .get(index + 2)
-                        .is_some_and(|after| after.is_ascii_digit());
-                if !optional_chain && next != Some('?') && masked[index - 1] != '?' {
-                    open += 1;
-                }
-            }
+            '?' if depth == 0 && opens_ternary(&masked, index) => open += 1,
             ':' if depth == 0 && colon.is_none() => {
                 if open == 0 {
                     colon = Some(index);
@@ -226,6 +203,29 @@ pub(crate) fn ts_collapsed_ternary(old_line: &str, new_line: &str) -> Option<Col
             },
         })
     })
+}
+
+/// Whether the `?` at `index` of the masked line is a conditional's `?`: not
+/// `?.` (an optional chain, unless a digit follows, as in `a?.5:b`), not one
+/// of `??` and not an optional marker. #20260: a marker (`proto?: string`,
+/// `(proto?)`, `proto?,`, `proto? = x`, `[string?, number?]`, `{ a?; b? }`)
+/// is followed by `:`, `)`, `,`, `=`, `]`, `;` or `}`, none of which can start
+/// a conditional's consequent.
+fn opens_ternary(masked: &[char], index: usize) -> bool {
+    if masked.get(index) != Some(&'?') {
+        return false;
+    }
+    let next = masked.get(index + 1).copied();
+    let optional_chain = next == Some('.')
+        && !masked
+            .get(index + 2)
+            .is_some_and(|after| after.is_ascii_digit());
+    let previous = index.checked_sub(1).and_then(|at| masked.get(at)).copied();
+    let marker = masked
+        .get(index + 1..)
+        .and_then(|rest| rest.iter().find(|c| !c.is_whitespace()))
+        .is_some_and(|c| matches!(c, ':' | ')' | ',' | '=' | ']' | ';' | '}'));
+    !optional_chain && next != Some('?') && previous != Some('?') && !marker
 }
 
 /// The text before a conditional opens an operand position that takes a whole
