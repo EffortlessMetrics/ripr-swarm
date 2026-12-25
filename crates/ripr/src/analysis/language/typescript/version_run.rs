@@ -435,6 +435,7 @@ fn inputs_near<'a>(
             single.push(input);
         }
     }
+    single.extend(with_a_default_replaced(owner, call, hints));
     for (at, axis) in axes.iter().enumerate() {
         for (other, second) in axes.iter().enumerate().skip(at + 1) {
             for value in axis {
@@ -450,6 +451,32 @@ fn inputs_near<'a>(
         }
     }
     Some((single, double))
+}
+
+/// The calls that write the first argument `call` leaves to a literal default,
+/// with a value near that default.
+fn with_a_default_replaced<'a>(
+    owner: &Value<'a>,
+    call: &[Value<'a>],
+    hints: &facts::LineLiterals,
+) -> Vec<Input<'a>> {
+    let Value::Func(function) = owner else {
+        return Vec::new();
+    };
+    let default = function
+        .params
+        .items
+        .get(call.len())
+        .and_then(|parameter| parameter.initializer.as_deref())
+        .and_then(|default| match default {
+            Expression::NumericLiteral(number) => Some(Value::Num(number.value)),
+            Expression::BooleanLiteral(flag) => Some(Value::Bool(flag.value)),
+            Expression::StringLiteral(letters) => text(letters.value.as_str()),
+            _ => None,
+        });
+    let moved = default.map(|default| near(&default, hints));
+    let with = |value| call.iter().cloned().chain([value]).collect();
+    moved.into_iter().flatten().map(with).collect()
 }
 
 /// Whether the owner declares its parameter `at` as `unknown` or `any`.

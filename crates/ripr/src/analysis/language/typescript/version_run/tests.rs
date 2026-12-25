@@ -1208,3 +1208,20 @@ fn each_round_of_a_loop_has_its_own_variable() {
     // 0 and 1 are their own squares.
     assert!(reads("g() * g()", "f(2)"));
 }
+
+#[test]
+fn a_default_no_test_replaces_can_hide_an_edit() {
+    let source = "export function f(a: number, b = 1) {\n  return @@;\n}\n";
+    let reads = |call: &str, new: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  expect({call}).toBe(3);\n}});\n"
+        );
+        unseen(source, "a * b", new, &test, &[call]).is_some()
+    };
+    // `3 * 1` is `3 / 1`; `f(3, 2)` would tell.
+    assert!(reads("f(3)", "a / b"));
+    assert!(!reads("f(3)", "a + b"));
+    assert!(!reads("f(1, 3)", "a / b"));
+    // No default value tells `a * b` from `b * a`.
+    assert!(!reads("f(3)", "b * a"));
+}
