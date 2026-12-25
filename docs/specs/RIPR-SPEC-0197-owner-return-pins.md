@@ -2181,6 +2181,27 @@ taken any other exit, because the unwrap panics on `Err`/`None`.
    written file refuses. `assert_ne!`, a different owner and a discarded
    unwrap do not pin.
 
+#### One-exit owners (#20377)
+
+The same reading holds when the owner has a single exit (the `Any` exit gate)
+and declares `Option<..>` or `Result<..>`: `assert_eq!(owner(..).unwrap(), 3)`
+reads as `assert_eq!(owner(..), Some(3))` (`Ok(3)`), and earns exactly what
+that wrapped comparison earns. The wrapper comes from the declared return
+type, because a one-exit tail need not spell a constructor
+(`value.checked_add(1)`).
+
+1. The declared type must be the standard one: a workspace type named
+   `Option` or `Result`, or an owner file that rebinds the name or binds the
+   constructor (or its opposite) as a value, refuses, so a custom `unwrap`
+   never reads as the standard one.
+2. The comparison keeps the call text it was written with, so the
+   same-value fold of #8659 still reads the call's arguments through
+   `.unwrap()` and `.expect("..")`: `assert_eq!(scale(0).unwrap(), 0)` beside
+   `n * 2` to `n * 3` stays uncredited, as `assert_eq!(scale(0), Some(0))`
+   does.
+3. Every gate of the wrapped comparison applies unchanged, including a pinned
+   value neither version returns and a computed expectation.
+
 ### Claims payload pins (#9619)
 
 claims' `assert_ok!(call)` and `assert_some!(call)` evaluate `call` once, panic
@@ -5154,6 +5175,11 @@ assertions. This repair shares the existing callback without that larger migrati
   bound and `Option` positives; `mut`, shadowing, method use, owner-derived
   expected value, `unwrap_or`, `unwrap_err`, `assert_ne!`, other owner,
   discarded unwrap and wrapper- or opposite-exit-binding negatives).
+- One-exit owners (#20377): `crates/ripr/tests/single_exit_unwrap_pin.rs`
+  (`Option`, `Result` and `expect` positives; parity with the wrapped twin for
+  an input the change cannot affect, a value neither version returns, a
+  computed expectation and `is_some`; a workspace `Result`, a custom `unwrap`
+  and an imported `Result` keep the refusal).
 
 - Closure-callback helper facts (#9981): the `closure_callback_*` controls in
   `crates/ripr/src/analysis/facts/test_helpers/tests.rs` (direct, generic
