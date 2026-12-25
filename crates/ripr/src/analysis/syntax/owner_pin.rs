@@ -8275,8 +8275,9 @@ fn admitted_assertions(
 /// - the test binds or imports nothing of that name: no pattern, parameter,
 ///   nested item or `use` item anywhere in its body;
 /// - the helper is a plain function: no attributes other than
-///   `#[track_caller]`, no generics or `where` clause, not `async`, `const`
-///   or `unsafe`, no `self` parameter, and no `return` in its body, so
+///   `#[track_caller]`, no generics or `where` clause, not `const` or
+///   `unsafe`, not `async` unless the test awaits every call of it and
+///   names it nowhere else (#20539), no `self` parameter, and no `return` in its body, so
 ///   the assertion cannot be skipped by an early exit; a `?` is allowed
 ///   only when every eager call is `check(..)?`, so its error fails the
 ///   test (#14116);
@@ -8349,7 +8350,12 @@ fn local_helper_assertions(
         // `check(..)?` evaluates its call before the `?` reads the result,
         // so the call is eager wherever its `?` is.
         let propagated = propagates_to_test(&call);
-        let evaluated = if propagated {
+        // #20539: `check(..).await` runs the helper where the await sits.
+        let awaited = call
+            .syntax()
+            .parent()
+            .is_some_and(|parent| ast::AwaitExpr::can_cast(parent.kind()));
+        let evaluated = if propagated || awaited {
             call.syntax().parent()
         } else {
             Some(call.syntax().clone())
@@ -8393,6 +8399,7 @@ fn local_helper_assertions(
                 empty_macros,
                 json_uses,
                 !unpropagated.contains(&name),
+                super::every_mention_awaited(test.syntax(), &name),
             )
         {
             continue;
@@ -8511,7 +8518,8 @@ fn propagates_to_test(call: &ast::CallExpr) -> bool {
         .is_some_and(|parent| ast::TryExpr::can_cast(parent.kind()))
 }
 
-/// A synchronous helper with no early exit: see [`local_helper_assertions`].
+/// A helper with no early exit, synchronous or awaited wherever the test
+/// names it (`awaited`): see [`local_helper_assertions`].
 /// Its return type does not swallow a panic from the borrowed `assert_eq!`,
 /// even if the caller discards a returned `Result`. Fallible macros remain
 /// refused, and so does a `?` unless `errors_fail_test`: every eager call
@@ -8524,16 +8532,22 @@ fn plain_check_helper(
     empty_macros: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     errors_fail_test: bool,
+    awaited: bool,
 ) -> bool {
     let Some(body) = helper.body() else {
         return false;
     };
+    // #20539: an `async fn` helper runs only when polled. The test awaits
+    // every call it makes of it and names it nowhere else, and the helper
+    // defers none of its own code, so its assertion runs as a plain one's.
+    if helper.async_token().is_some() && (!awaited || super::helper_defers_code(helper)) {
+        return false;
+    }
     helper
         .attrs()
         .all(|attr| attr.simple_name().as_deref() == Some("track_caller"))
         && helper.generic_param_list().is_none()
         && helper.where_clause().is_none()
-        && helper.async_token().is_none()
         && helper.const_token().is_none()
         && helper.unsafe_token().is_none()
         && helper
