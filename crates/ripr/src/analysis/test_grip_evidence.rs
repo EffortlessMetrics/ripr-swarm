@@ -62,7 +62,7 @@ pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{
-    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name, tests_agree_on_the_change,
 };
 
 pub(crate) use related_tests::CompactGripContext;

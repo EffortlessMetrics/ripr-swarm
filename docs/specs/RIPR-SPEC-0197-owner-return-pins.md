@@ -6346,6 +6346,20 @@ calls of the owner are read together. An operand that is not read (a named
 constant as the input, a loop variable, a tail with an unread call) keeps its
 credit, and so does an assertion whose call takes the changed exit.
 
+This reading is asked of a finding that is otherwise `exposed`, and it needs
+all of these:
+
+- At least one assertion of the related tests calls the owner, and every such
+  assertion that is read has one value on both versions. An exact assertion on
+  the owner that is not read keeps the credit, since it may notice the change.
+- No test in these files runs the owner by another way: a helper that calls it,
+  another function that uses its result, a renaming import, or a value that
+  holds the function. Such a test may notice the change.
+- Some other input gives the owner two values. The versions are run on up to
+  512 inputs made from the numbers and texts that the code and its tests spell.
+  A rewrite such as `2 * n` for `n * 2` has none, so the test that pins its
+  value keeps `exposed`.
+
 The body may also end in a `match` whose patterns are literals, `|` and `_`.
 
 The tests are `crates/ripr/tests/text_exit_other_input_20831.rs`.

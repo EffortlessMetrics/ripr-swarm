@@ -34,8 +34,10 @@ use ra_ap_syntax::{
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+mod agreement;
 mod body_owner;
 
+pub(in crate::analysis) use agreement::tests_agree_on_the_change;
 use body_owner::BodyOwner;
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
@@ -52,10 +54,10 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// this one is). Asked only when the operand would otherwise hide the
     /// change.
     pub(in crate::analysis) rebind_a_read_name: &'a dyn Fn(bool) -> bool,
-    /// Whether the change is to a value the owner returns, so an assertion
-    /// whose every operand is one value on both versions observes none of it
-    /// (#20831). A changed condition asks for the input that separates it, and
-    /// the infection reading says so.
+    /// Whether [`tests_agree_on_the_change`] holds for a change to a value the
+    /// owner returns, so an assertion whose every operand is one value on both
+    /// versions observes none of it (#20831). A changed condition asks for the
+    /// input that separates it, and the infection reading says so.
     pub(in crate::analysis) returned_value_change: bool,
     /// The owner's whole text before the diff. A changed text the body spells
     /// more than once (`return "0sec"` beside a tail `"0sec"`) does not say
@@ -84,33 +86,8 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     oracle_text: &str,
     files: OperandFiles<'_>,
 ) -> bool {
-    let names: Vec<&str> = std::iter::once(owner)
-        .chain(forwarders.iter().copied())
-        .map(|function| function.name.as_str())
-        .collect();
-    if !names.iter().any(|name| test.body.contains(name))
-        || names.iter().any(|name| {
-            test.let_bindings
-                .iter()
-                .any(|binding| binding.name == *name)
-                || super::body_declares_same_name_fn(test, name)
-                || super::body_imports_same_name(test, name)
-        })
-    {
+    let Some(mut reading) = Reading::of(owner, forwarders, test, oracle_text, files) else {
         return false;
-    }
-    let mut reading = Reading {
-        names,
-        wrappers: forwarders
-            .iter()
-            .map(|wrapper| Wrapper::read(wrapper))
-            .collect(),
-        owner: None,
-        body_owner: None,
-        test_body: test.body.as_str(),
-        assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
-        initializers: RefCell::default(),
-        helper_ignores_argument: files.helper_ignores_argument,
     };
     // A bare local stays a name here, so its binding is read by the rule
     // every other local follows.
@@ -123,13 +100,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         return false;
     };
     let current = owner.body.as_str();
-    let baseline = change
-        .filter(|(before, after)| before != after)
-        .and_then(|(before, after)| match current.matches(after).count() {
-            1 => Some(current.replacen(after, before, 1)),
-            _ => files.old_owner.map(str::to_string),
-        });
-    if let Some(baseline) = baseline {
+    if let Some(baseline) = baseline_text(current, change, files.old_owner) {
         reading.owner = OwnerVersions::read(current, &baseline);
         if reading.owner.is_none() {
             reading.body_owner = BodyOwner::read(current, &baseline);
@@ -143,13 +114,23 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     let agrees = || {
         files.returned_value_change
             && reading.body_owner.is_some()
-            && operands.iter().all(|operand| {
-                parse_operand(operand.binding.as_deref().unwrap_or(&operand.text))
-                    .and_then(|operand| reading.on_both(&operand))
-                    .is_some_and(|(changed, unchanged)| changed.same(&unchanged))
-            })
+            && reading.agree(&operands) == Some(true)
     };
     (collapses() || agrees()) && !(files.rebind_a_read_name)(reading.body_owner.is_some())
+}
+
+/// The owner's text before the change: `current` with the one place that
+/// spells the changed text put back, or `old_owner` when there are several.
+fn baseline_text(
+    current: &str,
+    change: Option<(&str, &str)>,
+    old_owner: Option<&str>,
+) -> Option<String> {
+    let (before, after) = change.filter(|(before, after)| before != after)?;
+    match current.matches(after).count() {
+        1 => Some(current.replacen(after, before, 1)),
+        _ => old_owner.map(str::to_string),
+    }
 }
 
 /// Whether `source` declares or imports something under a name the evaluation
@@ -440,7 +421,59 @@ struct Reading<'a> {
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
 }
 
+impl<'a> Reading<'a> {
+    /// The reading of `oracle_text` in `test`, with neither version of the
+    /// owner in it yet. `None` when the test does not name one of the
+    /// functions, or may give the name another meaning.
+    fn of(
+        owner: &'a FunctionSummary,
+        forwarders: &[&'a FunctionSummary],
+        test: &'a TestSummary,
+        oracle_text: &str,
+        files: OperandFiles<'a>,
+    ) -> Option<Self> {
+        let names: Vec<&str> = std::iter::once(owner)
+            .chain(forwarders.iter().copied())
+            .map(|function| function.name.as_str())
+            .collect();
+        if !names.iter().any(|name| test.body.contains(name))
+            || names.iter().any(|name| {
+                test.let_bindings
+                    .iter()
+                    .any(|binding| binding.name == *name)
+                    || super::body_declares_same_name_fn(test, name)
+                    || super::body_imports_same_name(test, name)
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            names,
+            wrappers: forwarders
+                .iter()
+                .map(|wrapper| Wrapper::read(wrapper))
+                .collect(),
+            owner: None,
+            body_owner: None,
+            test_body: test.body.as_str(),
+            assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
+            initializers: RefCell::default(),
+            helper_ignores_argument: files.helper_ignores_argument,
+        })
+    }
+}
+
 impl Reading<'_> {
+    /// Whether each of `operands` has one value on both versions. `None` when
+    /// one of them is not read.
+    fn agree(&self, operands: &[super::ResolvedOperand]) -> Option<bool> {
+        operands.iter().try_fold(true, |alike, operand| {
+            let operand = parse_operand(operand.binding.as_deref().unwrap_or(&operand.text))?;
+            let (changed, unchanged) = self.on_both(&operand)?;
+            Some(alike && changed.same(&unchanged))
+        })
+    }
+
     fn call_tokens(&self, text: &str) -> usize {
         let masked = mask_comments_and_strings(text);
         self.names

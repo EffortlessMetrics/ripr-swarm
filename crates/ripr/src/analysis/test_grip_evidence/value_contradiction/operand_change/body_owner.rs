@@ -11,6 +11,7 @@
 //! Any other statement, and any name the body does not bind, leaves the
 //! owner's value unread.
 
+use super::agreement::{Seeds, combinations};
 use super::{
     BTreeMap, Operand, Reading, Scalar, Scope, Version, integer, literal_value,
     parse_clean_source_file_memoized, parse_operand, shared_type,
@@ -84,6 +85,27 @@ impl BodyOwner {
             Exit::Returned(value) | Exit::Tail(value) => body.returned.hold(value),
             Exit::Through => None,
         }
+    }
+}
+
+impl BodyOwner {
+    /// Whether the versions take the same parameters and some input gives them
+    /// two values. The inputs are the numbers and texts `seeds` spells, and
+    /// their neighbors.
+    pub(super) fn separates(&self, reading: &Reading<'_>, seeds: &Seeds) -> bool {
+        let choices: Option<Vec<Vec<Operand>>> = self
+            .current
+            .parameters
+            .iter()
+            .map(|(_, declared)| Some(declared.samples(seeds)).filter(|of| !of.is_empty()))
+            .collect();
+        choices.is_some_and(|choices| {
+            combinations(&choices).any(|arguments| {
+                self.at(reading, Version::Current, arguments.clone())
+                    .zip(self.at(reading, Version::Baseline, arguments))
+                    .is_some_and(|(changed, unchanged)| !changed.same(&unchanged))
+            })
+        })
     }
 }
 
@@ -193,6 +215,20 @@ impl Declared {
             ),
             (_, value) => value,
         })
+    }
+
+    /// Values of this type to try an owner on.
+    fn samples(&self, seeds: &Seeds) -> Vec<Operand> {
+        match self {
+            Self::Scalar(Scalar::Int(_)) => seeds
+                .numbers
+                .iter()
+                .filter_map(|value| self.hold(integer(*value, None)?))
+                .collect(),
+            Self::Scalar(Scalar::Bool) => vec![Operand::Bool(false), Operand::Bool(true)],
+            Self::Text => seeds.texts.iter().cloned().map(Operand::Text).collect(),
+            Self::Maybe(_) | Self::Outcome(_) | Self::List(_) | Self::Other => Vec::new(),
+        }
     }
 
     fn default_value(&self) -> Option<Operand> {

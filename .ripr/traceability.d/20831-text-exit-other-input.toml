@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/text_exit_other_input_20831.rs::a_text_shared_with_another_exit_does_not_credit_a_changed_return",
+  "crates/ripr/tests/text_exit_other_input_20831.rs::a_rewrite_and_a_change_another_test_notices_keep_their_credit",
 ]
 fixtures = [
   "fixtures/text_exit_shared_by_another_input",

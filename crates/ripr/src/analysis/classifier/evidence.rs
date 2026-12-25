@@ -9,7 +9,7 @@ use crate::analysis::classify::{
     assertion_observes_collection_argument, assertion_observes_scope_end, assertion_out_parameter,
     assertion_pins_pushed_collection_count, body_contains_owner_call, bool_field_assertion,
     call_parameter_names, call_text_may_call_free_function, callee_is_unique,
-    chain_entry_pin_admits, chain_forwards_to_observed_hops,
+    chain_entry_pin_admits, chain_forwards_owner_result, chain_forwards_to_observed_hops,
     chain_passes_effect_target_to_observed_hops, classify, confidence_score,
     constructor_starts_empty, contains_as_whole_word, current_path_witness_with_operators,
     diff_flow_sinks, direct_collection_mutation_receiver, error_path_arm_probe,
@@ -44,6 +44,70 @@ use std::sync::Arc;
 /// related tests are proximity guesses and a production caller chain leads to
 /// a function tests call (#12900).
 const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a file or name token with this function, and a production caller that tests call leads to it; their missing assertion does not show the change goes unnoticed";
+
+/// The owner's whole old text, when the diff shows it.
+fn old_owner_text(context: &ProbeContext<'_>) -> Option<String> {
+    let owner = context.owner_fn?;
+    let Some(old_line) = &context.owner_sole_change else {
+        return context
+            .owner_old_body
+            .clone()
+            .filter(|_| context.owner_suffix_unchanged);
+    };
+    let at = context.probe.location.line.checked_sub(owner.start_line)?;
+    let mut lines: Vec<&str> = owner.body.lines().collect();
+    *lines.get_mut(at)? = old_line;
+    Some(lines.join("\n"))
+}
+
+/// #20831: whether the related tests have one value on both versions of a
+/// change that another input tells apart, so that none of them observes it.
+pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bool {
+    let Some(owner) = context
+        .owner_fn
+        .filter(|_| matches!(context.probe.family, ProbeFamily::ReturnValue))
+    else {
+        return false;
+    };
+    let forwarders: Vec<&FunctionSummary> = context
+        .helper_chain
+        .as_ref()
+        .filter(|chain| chain_forwards_owner_result(&owner.name, chain))
+        .map(|chain| chain.hops.iter().map(|hop| &hop.caller).collect())
+        .unwrap_or_default();
+    let tests: Vec<&TestSummary> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| *test)
+        .collect();
+    let files: BTreeSet<&PathBuf> = tests
+        .iter()
+        .map(|test| &test.file)
+        .chain([&owner.file])
+        .collect();
+    let sources: Vec<&str> = files
+        .into_iter()
+        .filter_map(|file| Some(context.index.files().get(file)?.data().source.as_ref()))
+        .collect();
+    let old_owner = old_owner_text(context);
+    crate::analysis::test_grip_evidence::tests_agree_on_the_change(
+        owner,
+        &forwarders,
+        context
+            .probe
+            .before
+            .as_deref()
+            .map(|before| (before, context.probe.expression.as_str())),
+        &tests,
+        &sources,
+        crate::analysis::test_grip_evidence::OperandFiles {
+            helper_ignores_argument: &|_| false,
+            rebind_a_read_name: &|_| false,
+            returned_value_change: true,
+            old_owner: old_owner.as_deref(),
+        },
+    )
+}
 
 mod side_flip;
 mod tuple_match;
@@ -2031,19 +2095,7 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
-        // #20831: the owner's whole old text, when the diff shows it.
-        let old_owner = context.owner_fn.and_then(|owner| {
-            let Some(old_line) = &context.owner_sole_change else {
-                return context
-                    .owner_old_body
-                    .clone()
-                    .filter(|_| context.owner_suffix_unchanged);
-            };
-            let at = context.probe.location.line.checked_sub(owner.start_line)?;
-            let mut lines: Vec<&str> = owner.body.lines().collect();
-            *lines.get_mut(at)? = old_line;
-            Some(lines.join("\n"))
-        });
+        let old_owner = old_owner_text(context);
         let helper_ignores_argument = |test: &TestSummary, name: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 crate::analysis::classify::helper_ignores_its_argument(
@@ -2227,6 +2279,9 @@ impl ClassifiedProbeEvidence {
                     let Some(owner) = context.owner_fn else {
                         return false;
                     };
+                    if !context.tests_agree && context.probe.family != ProbeFamily::Predicate {
+                        return false;
+                    }
                     let change = context
                         .probe
                         .before
@@ -2252,7 +2307,7 @@ impl ClassifiedProbeEvidence {
                     let files = crate::analysis::test_grip_evidence::OperandFiles {
                         helper_ignores_argument: &|_| false,
                         rebind_a_read_name: &rebind_a_read_name,
-                        returned_value_change: context.probe.family == ProbeFamily::ReturnValue,
+                        returned_value_change: context.tests_agree,
                         old_owner: old_owner.as_deref(),
                     };
                     change.is_some_and(|(before, after)| {

@@ -161,17 +161,16 @@ fn patch(before: &str, after: &str) -> String {
     patch
 }
 
-#[test]
-fn a_text_shared_with_another_exit_does_not_credit_a_changed_return() -> Result<(), String> {
-    let root = std::env::temp_dir().join(format!("ripr-text-exit-20831-{}", std::process::id()));
-    let (before, after) = (library(false), library(true));
+/// The classes of the changed returned values of each owner, by its number.
+fn classes(name: &str, before: &str, after: &str, tests: &str) -> Result<Vec<Vec<String>>, String> {
+    let root = std::env::temp_dir().join(format!("ripr-{name}-20831-{}", std::process::id()));
     write(
         &root.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
-    write(&root.join("src/lib.rs"), &after)?;
-    write(&root.join("tests/rows.rs"), &tests())?;
-    write(&root.join("change.patch"), &patch(&before, &after))?;
+    write(&root.join("src/lib.rs"), after)?;
+    write(&root.join("tests/rows.rs"), tests)?;
+    write(&root.join("change.patch"), &patch(before, after))?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--root"])
         .arg(&root)
@@ -192,26 +191,93 @@ fn a_text_shared_with_another_exit_does_not_credit_a_changed_return() -> Result<
         .get("findings")
         .and_then(Value::as_array)
         .ok_or("report has no findings")?;
+    let mut classes = vec![Vec::new(); after.matches("pub fn owner_").count()];
+    for finding in findings {
+        let text = |path: &str| finding.pointer(path).and_then(Value::as_str);
+        let owner = text("/canonical_gap/owner").and_then(|owner| owner.strip_prefix("owner_"));
+        if text("/probe/family") == Some("return_value")
+            && let Some(of) = owner
+                .and_then(|index| index.parse::<usize>().ok())
+                .and_then(|index| classes.get_mut(index))
+        {
+            of.extend(text("/classification").map(str::to_string));
+        }
+    }
+    Ok(classes)
+}
+
+#[test]
+fn a_text_shared_with_another_exit_does_not_credit_a_changed_return() -> Result<(), String> {
+    let found = classes("text-exit", &library(false), &library(true), &tests())?;
     let mut wrong = Vec::new();
-    for (index, (reading, .., test)) in ROWS.iter().enumerate() {
-        let owner = format!("owner_{index}");
-        let classes: Vec<&str> = findings
-            .iter()
-            .filter(|finding| {
-                let text = |path: &str| finding.pointer(path).and_then(Value::as_str);
-                text("/probe/family") == Some("return_value")
-                    && text("/canonical_gap/owner") == Some(owner.as_str())
-            })
-            .filter_map(|finding| finding.get("classification").and_then(Value::as_str))
-            .collect();
+    for (index, ((reading, .., test), classes)) in ROWS.iter().zip(found).enumerate() {
         let expected = match reading {
             Alike => "weakly_exposed",
             Apart => "exposed",
         };
         if classes != [expected] {
-            wrong.push(format!("{owner} {test}: {classes:?}, expected {expected}"));
+            wrong.push(format!(
+                "owner_{index} {test}: {classes:?}, expected {expected}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A rewrite that no input tells apart takes nothing from the test that pins
+/// the value, and one test that tells the versions apart is enough, also where
+/// it runs the function through a helper or another name.
+#[test]
+fn a_rewrite_and_a_change_another_test_notices_keep_their_credit() -> Result<(), String> {
+    let source = |[doubled, more, zero]: [&str; 3]| {
+        let mut source = format!(
+            "pub fn owner_0(n: u64) -> String {{\n    ({doubled}).to_string()\n}}\n\npub fn owner_1(n: u64) -> &'static str {{\n    if {more} {{ \"many\" }} else {{ \"few\" }}\n}}\n\n"
+        );
+        for index in 2..6 {
+            source.push_str(&format!(
+                "pub fn owner_{index}(n: u64) -> &'static str {{\n    if n == 0 {{\n        return \"{zero}\";\n    }}\n    \"0sec\"\n}}\n\n"
+            ));
+        }
+        source
+            .push_str("pub fn padded(n: u64) -> String {\n    format!(\"{:>5}\", owner_5(n))\n}\n");
+        source
+    };
+    let mut tests = String::from(
+        "use app::*;\nuse app::owner_4 as renamed;\n\nfn pins(n: u64) {\n    assert_eq!(owner_3(n), \"0sec\");\n}\n",
+    );
+    for (index, body) in [
+        "assert_eq!(owner_0(4), \"8\");",
+        "assert_eq!(owner_1(4), \"many\");",
+        "assert_eq!(owner_2(3), \"0sec\");",
+        "assert_eq!(owner_2(0), \"0sec\");",
+        "assert_eq!(owner_3(3), \"0sec\");",
+        "pins(0);",
+        "assert_eq!(owner_4(3), \"0sec\");",
+        "assert_eq!(renamed(0), \"0sec\");",
+        "assert_eq!(owner_5(3), \"0sec\");",
+        "assert_eq!(padded(0), \" 0sec\");",
+    ]
+    .iter()
+    .enumerate()
+    {
+        tests.push_str(&format!("\n#[test]\nfn t_{index}() {{\n    {body}\n}}\n"));
+    }
+    let found = classes(
+        "rewrite",
+        &source(["n * 2", "n > 2", "0s"]),
+        &source(["2 * n", "2 < n", "0sec"]),
+        &tests,
+    )?;
+    let exposed = ["exposed".to_string()];
+    assert_eq!(found[0], exposed, "a rewrite");
+    assert!(
+        found[1].iter().all(|class| class == "exposed"),
+        "a turned comparison: {found:?}"
+    );
+    assert!(
+        found[2..].iter().all(|classes| classes == &exposed),
+        "a change another test notices: {found:?}"
+    );
     Ok(())
 }
