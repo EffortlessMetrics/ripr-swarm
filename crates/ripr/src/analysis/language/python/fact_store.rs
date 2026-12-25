@@ -33,9 +33,10 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// On-disk schema version of a `python-file-facts` envelope. Any change to a
-/// serialized fact spelling (field rename, type change, new label) is a
-/// schema change: bump this so stale entries read as misses.
+/// On-disk schema version of a `python-file-facts` envelope. The rule for
+/// moving it is under "When to bump" below.
+///
+/// History of the earlier bumps; do not add to it.
 /// `11`: each file records `<module>.<attr>` writes so a test-module
 /// constant another file rebinds is not credited (#11424). `10` entries
 /// lack that fact.
@@ -125,6 +126,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `45`: each test records the source of the same-module and same-class
 /// helpers it calls (`replacing_helpers`, #19495); `44` entries lack them, so
 /// a helper that replaces the owner method on its receiver is not read.
+///
+/// **When to bump (#20594).** A new, renamed or retyped fact field needs no
+/// new number. An entry's file name and its envelope both bind
+/// [`crate::build_identity::cache_identity`]: the commit of a clean checkout
+/// or of a packaged crate, a digest of the sources for a dirty or commit-less
+/// release build, and a value unique to the process otherwise. Builds from
+/// different commits or different digested sources therefore never share an
+/// entry, and this build is not served another build's field layout
+/// (`an_entry_from_another_build_is_never_served`). Bump when the part read
+/// across builds changes: the framing (`<digest>\n<json>`), the leading
+/// `analyzer_version` field the retention prune reads, or the directory
+/// layout. A known case the identity does not separate: a packaged crate edited
+/// after packaging keeps its recorded commit, so a patch applied that way
+/// which changes a fact field must change this number too.
 pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
