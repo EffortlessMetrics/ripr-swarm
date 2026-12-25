@@ -6836,6 +6836,32 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
         );
     }
 
+    // #21218: the same list rule for languages ripr does not read.
+    let with_excluded = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["excluded_languages"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+    };
+    assert_eq!(with_excluded(json!([]))?["status"], "pass");
+    for (value, named) in [
+        (
+            json!([{"language": "go"}, {"language": "java"}]),
+            "excluded_languages: `go`, `java`",
+        ),
+        (json!("go"), "malformed excluded_languages"),
+        (json!([{"language": " "}]), "malformed excluded_languages"),
+    ] {
+        let gate = with_excluded(value)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains(named)),
+            "{gate}"
+        );
+    }
+
     // The same list rule for the static-limitation count: absent or zero is
     // silent, a positive count warns with the number, anything else is malformed.
     let with_limited = |value: Value| -> Result<Value, String> {

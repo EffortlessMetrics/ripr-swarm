@@ -127,9 +127,13 @@ fn exception_policy_json(report: &ExceptionPolicyReport) -> Value {
 /// the status token then describes the mode, not this run's findings (#7445).
 pub(super) const VISIBLE_ONLY_POSTURE_NOTE: &str = "Visible-only mode never blocks on findings, so a completed run reads `advisory` whatever it found. This run recorded no advisory, suppressed, acknowledged or blocking candidates and no warnings, so the status reflects the mode, not a finding. For an enforcing `pass` or `blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check` or `--mode calibrated-gate`.";
 
+/// The first line of the Markdown report.
+pub(crate) const GATE_DECISION_MARKDOWN_TITLE: &str = "# RIPR Gate Decision";
+
 pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> String {
     let mut out = String::new();
-    out.push_str("# RIPR Gate Decision\n\n");
+    out.push_str(GATE_DECISION_MARKDOWN_TITLE);
+    out.push_str("\n\n");
     out.push_str(&format!("Decision: {}\n", report.status));
     out.push_str(&format!("Mode: {}\n", report.mode.as_str()));
     out.push_str(&format!("Evaluated: {}\n", report.summary.evaluated));
@@ -256,6 +260,26 @@ pub(super) fn status_fails_gate(status: &str) -> bool {
 
 pub(crate) fn gate_decision_status(report: &GateDecisionReport) -> &str {
     &report.status
+}
+
+/// The warnings that name changed files nothing was judged in: not parsed,
+/// not on disk, or in a language ripr does not read.
+pub(crate) fn gate_decision_unjudged_files(report: &GateDecisionReport) -> Vec<&str> {
+    const DISCLOSURES: [&str; 3] = [
+        "parser_declined_files",
+        "absent_changed_files",
+        "excluded_languages",
+    ];
+    report
+        .warnings
+        .iter()
+        .map(String::as_str)
+        .filter(|warning| {
+            DISCLOSURES
+                .iter()
+                .any(|name| warning.starts_with(&format!("analysis_scope lists {name}")))
+        })
+        .collect()
 }
 
 /// Optional inputs the caller named that could not be read, so the CLI can say
