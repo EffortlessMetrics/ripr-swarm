@@ -54,6 +54,7 @@ use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
     NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -148,6 +149,9 @@ pub(crate) struct CallIdentityMemos {
     /// pass over the workspace's tests.
     pub(super) asserting_tests_spelling:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
+    /// #21429: what [`test_file_answer`] read from a test file, per (file,
+    /// question).
+    test_file_answers: crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), bool>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
     shapes: std::sync::OnceLock<BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>>>,
@@ -1709,10 +1713,20 @@ impl OwnerCallIdentity {
                             Some((_, module)) if !module.is_empty() => {
                                 // An import does not rebind its own path prefix:
                                 // `use thr::thr` imports a value from crate `thr`.
-                                let mut import_scope = NameScope::clone(scope);
-                                import_scope.imports.retain(|import| {
-                                    !matches!(&import.binding, UseBinding::Path(bound) if bound == path)
-                                });
+                                // Only the first segment is looked up in the
+                                // scope, which holds every item of the file, so
+                                // it is copied only when that import binds it.
+                                let is_this = |binding: &UseBinding| matches!(binding, UseBinding::Path(bound) if *bound == *path);
+                                let mut import_scope = Cow::Borrowed(&**scope);
+                                if scope.imports.iter().any(|import| {
+                                    is_this(&import.binding)
+                                        && module.first() == Some(&import.bound)
+                                }) {
+                                    import_scope
+                                        .to_mut()
+                                        .imports
+                                        .retain(|import| !is_this(&import.binding));
+                                }
                                 // `use member::owner;` through the member's own
                                 // re-export of the owner (#15911).
                                 self.matches_module(
@@ -1966,6 +1980,29 @@ fn use_target(
         }
         _ => crate_names.reexports.crate_module(path, scope),
     }
+}
+
+/// The answer `read` gives for the text of the indexed file `file`, read once
+/// for the run. Each assertion of each related test asks the same `question` of
+/// one file, and an answer walks the whole file. A file the index does not hold
+/// answers `true`: every question here is whether the file may get in the way.
+pub(super) fn test_file_answer(
+    index: &RustIndex,
+    file: &Path,
+    question: &str,
+    read: impl FnOnce(&str) -> bool,
+) -> bool {
+    let key = (file.to_path_buf(), question.to_string());
+    let memo = &index.call_identity_memos.test_file_answers;
+    if let Some(known) = memo.borrow().get(&key).copied() {
+        return known;
+    }
+    let answer = index
+        .files()
+        .get(file)
+        .is_none_or(|facts| read(&facts.source));
+    memo.borrow().insert(key, answer);
+    answer
 }
 
 /// Whether `scope` binds the crate-name identifier `name` to something other

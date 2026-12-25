@@ -3565,6 +3565,13 @@ pub(crate) fn source_imported_claims_macros(
     source: &str,
     test_lines: (usize, usize),
 ) -> Vec<&'static str> {
+    // An import spells the macro's name, and most files spell none.
+    if !CLAIMS_MACROS
+        .iter()
+        .any(|entry| source.contains(entry.name))
+    {
+        return Vec::new();
+    }
     let Some(parse) = parse_clean_source_file(source) else {
         return Vec::new();
     };
