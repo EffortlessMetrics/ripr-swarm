@@ -315,6 +315,9 @@ pub(crate) struct AgentBriefSelection<'a> {
     /// entry in one of these functions may be among them, and an entry in any
     /// other function is not (#21190).
     pub(crate) omitted_unresolved_owners: BTreeMap<String, usize>,
+    /// The functions among `omitted_unresolved_owners` the base may not have.
+    /// The code of a gap elsewhere may have moved there (#21190).
+    pub(crate) omitted_unresolved_new_owners: BTreeSet<String>,
     /// The gap-class seams among `omitted_by_policy` that sit on a changed
     /// line or in a changed owner and were withheld as static limitations,
     /// itemized so PR guidance discloses each one by name (#13892).
@@ -581,6 +584,7 @@ pub(crate) fn select_agent_brief_seams<'a>(
         ),
         omitted_static_limited: direct.omitted_static_limited,
         omitted_strongly_gripped: direct.omitted_strongly_gripped,
+        omitted_unresolved_new_owners: new_owners(working_set, &direct.omitted_unresolved_owners),
         omitted_unresolved_owners: direct.omitted_unresolved_owners,
     }
 }
@@ -806,6 +810,30 @@ fn direct_candidates<'a>(
         unjudged_lines,
         omitted_unresolved_owners,
     }
+}
+
+/// The `owners` whose `fn` line the diff added: a new, renamed or moved
+/// function. All of them when owner spans were not resolved.
+fn new_owners(
+    working_set: &AgentBriefResolvedWorkingSet,
+    owners: &BTreeMap<String, usize>,
+) -> BTreeSet<String> {
+    let attributed = working_set.edited_function_headers.is_some();
+    let added = working_set
+        .enclosing_owners
+        .iter()
+        .filter(|owner| {
+            owner
+                .owner_lines
+                .is_none_or(|(start, _)| start == owner.line)
+        })
+        .map(|owner| owner.owner.as_str())
+        .collect::<BTreeSet<_>>();
+    owners
+        .keys()
+        .filter(|owner| !attributed || added.contains(owner.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// Counts a policy omission under its owner function, unless the seam was

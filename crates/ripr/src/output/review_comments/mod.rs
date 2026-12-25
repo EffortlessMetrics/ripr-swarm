@@ -312,6 +312,8 @@ pub(crate) fn render_review_comments_json_with_scope(
     let owners = &selection.omitted_unresolved_owners;
     if !owners.is_empty() && owners.len() <= MAX_UNRESOLVED_OMISSION_OWNERS {
         scope_json["unresolved_omitted_seams_by_owner"] = json!(owners);
+        scope_json["unresolved_omitted_new_owners"] =
+            json!(selection.omitted_unresolved_new_owners);
     }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,

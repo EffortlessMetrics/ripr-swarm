@@ -254,3 +254,30 @@ pub fn major_tier(major: u64) -> u8 {
     assert!(named, "{delta}");
     Ok(())
 }
+
+/// The gap's code moves to a function the base does not have, or its type is
+/// renamed, and now reads an opaque call result. No test was added.
+#[test]
+fn a_gap_whose_code_moved_out_of_sight_stays_in_the_baseline() -> Result<(), String> {
+    let body = "    let threshold = limit(|| 10);\n    if major > threshold {\n        2\n    } else {\n        1\n    }\n";
+    let limit = "fn limit(f: fn() -> u64) -> u64 {\n    f()\n}\n\n";
+    let renamed = format!("{limit}pub fn tier_of(major: u64) -> u8 {{\n{body}}}\n");
+    let extracted = format!(
+        "{limit}fn pick(major: u64) -> u8 {{\n{body}}}\n\npub fn major_tier(major: u64) -> u8 {{\n    pick(major)\n}}\n"
+    );
+    let into_type = format!(
+        "{limit}pub struct Tiers;\n\nimpl Tiers {{\n    pub fn major_tier(major: u64) -> u8 {{\n{body}    }}\n}}\n"
+    );
+    for (lib, call) in [
+        (renamed, "fx::tier_of"),
+        (extracted, "fx::major_tier"),
+        (into_type, "fx::Tiers::major_tier"),
+    ] {
+        let repo = Repo::with_baselined_gap()?;
+        let tests = format!("{WEAK_TEST}{UNJUDGED_TEST}").replace("fx::major_tier", call);
+        let (delta, updated) = repo.after(&format!("{lib}{UNJUDGED}"), &tests)?;
+        assert_eq!(delta["delta"]["resolved"], 0, "{call}: {delta}");
+        assert_eq!(entries_of(&updated, GAP_OWNER), 1, "{call}: {updated}");
+    }
+    Ok(())
+}

@@ -500,6 +500,7 @@ impl<'a> BoundedAgentBrief<'a> {
                 sort_withheld_changed_gaps(&mut gaps);
                 gaps
             },
+            omitted_unresolved_new_owners: new_owners(self.working_set, &self.unresolved_owners),
             omitted_unresolved_owners: self.unresolved_owners.clone(),
             fully_judged_changed_functions: fully_judged_changed_functions(
                 self.working_set,

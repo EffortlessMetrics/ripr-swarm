@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/tests/baseline_unresolved_omissions.rs::a_fixed_gap_resolves_beside_a_seam_ripr_cannot_judge",
   "crates/ripr/tests/baseline_unresolved_omissions.rs::a_deleted_gap_resolves_beside_a_seam_ripr_cannot_judge",
   "crates/ripr/tests/baseline_unresolved_omissions.rs::a_gap_ripr_can_no_longer_judge_stays_in_the_baseline",
+  "crates/ripr/tests/baseline_unresolved_omissions.rs::a_gap_whose_code_moved_out_of_sight_stays_in_the_baseline",
 ]
 code = [
   "crates/ripr/src/app/agent_brief.rs",

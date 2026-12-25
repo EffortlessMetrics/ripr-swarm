@@ -385,6 +385,7 @@ fn agent_brief_json_renders_loaded_config_and_empty_file_scope() -> Result<(), S
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
         omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
 
     let json = render_agent_brief_json(&root, &Mode::Fast, &config, &working_set, &selection)?;

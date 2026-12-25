@@ -736,6 +736,15 @@
             "minimum": 1
           }
         },
+        "unresolved_omitted_new_owners": {
+          "description": "The keys of unresolved_omitted_seams_by_owner whose `fn` line the diff added (a new, renamed or moved function), or all of them when function spans were not resolved. The code of a baselined gap may have moved there, so baseline diff keeps every absent entry while the list is not empty (#21190). Present, possibly empty, exactly when unresolved_omitted_seams_by_owner is.",
+          "type": "array",
+          "maxItems": 1000,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
         "fully_judged_changed_functions": {
           "description": "The changed production functions whose span holds no seam counted in static_limited_omitted_seams and overlaps no function that holds one. The inline-comment plan reads it to tell whether an unjudged seam can sit in the function a posted comment is on (#20321). Present only beside static_limited_omitted_seams, and only when at least one such function has a resolved span; absence establishes nothing.",
           "type": "array",

@@ -319,7 +319,10 @@ scoped seams, entries in non-Rust changed files, a scope missing the
 fail closed too. When the gate decision's review-comments source drops seams by
 policy, `unresolved_omitted_seams_by_owner` lists the functions they are in. An
 absent entry in one of those functions stays `not_evaluated`, and an entry in
-any other analyzed function can resolve (#21190). Without that list every absent
+any other analyzed function can resolve (#21190). An entry also stays when the
+change adds, renames or moves one of the listed functions
+(`unresolved_omitted_new_owners`), or when one has the same name in another
+place, because its code may have moved there. Without that list every absent
 entry stays `not_evaluated`. Seams
 omitted because they are `strongly_gripped` (off by default) were evaluated and
 have a discriminating test, so they are disclosed apart as

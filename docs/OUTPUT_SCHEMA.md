@@ -11912,7 +11912,9 @@ Field contract:
   the optional `unresolved_omitted_seams_by_owner` (present when 1 to 1,000
   functions hold the rest of `omitted_by_policy`; #21190) counts that rest per
   function (`file::function`), and baseline diff keeps absent entries in those
-  functions only,
+  functions and in functions of the same name; `unresolved_omitted_new_owners`
+  beside it lists the ones the diff added, renamed or moved, and while it is
+  not empty baseline diff keeps every absent entry,
   a warning says the same, and the brief-cap
   warning reads "at least N" because it counts evaluated seams only. When the
   review budget runs out while related-test and same-file seams are still being

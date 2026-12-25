@@ -394,6 +394,7 @@ fn selection<'a>(seams: &'a [ClassifiedSeam]) -> AgentBriefSelection<'a> {
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
         omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     }
 }
 
@@ -1378,6 +1379,7 @@ fn review_comments_suppresses_repo_actionable_fallback() -> Result<(), String> {
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
         omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
 
     let rendered = render_review_comments_json(
@@ -3041,6 +3043,7 @@ fn review_comments_pr_guidance_fixtures_pin_required_cases() -> Result<(), Strin
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
         omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     assert_json_fixture(
         "configured-off",
@@ -3075,6 +3078,7 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
         omitted_static_limited: 0,
         omitted_strongly_gripped,
         omitted_unresolved_owners: Default::default(),
+        omitted_unresolved_new_owners: Default::default(),
     };
     let strong = render_value_with_selection(&working_set, &selection(3, 2))?;
     assert_eq!(strong["analysis_scope"]["omitted_by_policy"], 3);
@@ -3133,17 +3137,27 @@ fn review_comments_scope_lists_functions_with_unresolved_omissions() -> Result<(
             omitted_unresolved_owners: (0..count)
                 .map(|index| (format!("src/pricing.rs::f{index}"), 1))
                 .collect(),
+            omitted_unresolved_new_owners: ["src/pricing.rs::f1".to_string()].into(),
         };
         render_value_with_selection(&working_set, &selection).map(|document| {
-            document["analysis_scope"]
+            let scope = &document["analysis_scope"];
+            scope
                 .get("unresolved_omitted_seams_by_owner")
-                .cloned()
+                .map(|owners| {
+                    (
+                        owners.clone(),
+                        scope["unresolved_omitted_new_owners"].clone(),
+                    )
+                })
         })
     };
     assert_eq!(listed(0)?, None);
     assert_eq!(
         listed(2)?,
-        Some(json!({"src/pricing.rs::f0": 1, "src/pricing.rs::f1": 1}))
+        Some((
+            json!({"src/pricing.rs::f0": 1, "src/pricing.rs::f1": 1}),
+            json!(["src/pricing.rs::f1"])
+        ))
     );
     assert_eq!(listed(super::MAX_UNRESOLVED_OMISSION_OWNERS + 1)?, None);
     Ok(())

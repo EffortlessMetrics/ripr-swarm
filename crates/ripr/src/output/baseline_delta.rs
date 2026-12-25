@@ -1863,6 +1863,10 @@ enum PolicyOmissions<'a> {
 /// is added, so it is ignored. An entry that records no function is compared
 /// by file. A disclosure that is missing, malformed, or does not add up to
 /// `omitted` establishes nothing.
+///
+/// The code of an entry may also have moved, with nothing fixed. So an entry
+/// stays when one of the functions has its function's name in another place,
+/// or is one of `unresolved_omitted_new_owners`, which the base may not have.
 fn policy_omission_reason(
     scope: &Value,
     omitted: u64,
@@ -1884,9 +1888,16 @@ fn policy_omission_reason(
         }
         (total == omitted).then_some(owners)
     });
-    let Some(owners) = owners else {
+    let new_owners = scope
+        .get("unresolved_omitted_new_owners")
+        .and_then(Value::as_array)
+        .and_then(|new| new.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+        .filter(|new| {
+            owners.is_some_and(|owners| new.iter().all(|name| owners.contains_key(*name)))
+        });
+    let (Some(owners), Some(new_owners)) = (owners, new_owners) else {
         return Some(
-            "the current gate decision's analysis scope has a malformed `unresolved_omitted_seams_by_owner`, or one that does not add up to `omitted_by_policy`, so coverage is not established"
+            "the current gate decision's analysis scope has a malformed `unresolved_omitted_seams_by_owner` or `unresolved_omitted_new_owners`, or one that does not add up to `omitted_by_policy`, so coverage is not established"
                 .to_string(),
         );
     };
@@ -1895,16 +1906,28 @@ fn policy_omission_reason(
     };
     let path = entry_path.map(comparable_path);
     let entry_owner = entry_owner.filter(|owner| owner.contains("::")).map(base);
-    let (owner, seams) = owners.iter().find(|(owner, _)| match &entry_owner {
+    let own = owners.iter().find(|(owner, _)| match &entry_owner {
         Some(entry_owner) => base(owner) == *entry_owner,
         None => path.as_deref().is_none_or(|path| {
             base(owner)
                 .split_once("::")
                 .is_some_and(|(file, _)| file == path)
         }),
+    });
+    if let Some((owner, seams)) = own {
+        return Some(format!(
+            "the current analysis left out {seams} seam(s) in `{owner}` that it could not judge or that are configured off, and this entry may be one of them, so absence is not evidence of resolution"
+        ));
+    }
+    let name = |owner: &str| base(owner).rsplit("::").next().map(str::to_string);
+    let (owner, seams) = owners.iter().find(|(owner, _)| {
+        new_owners.contains(&owner.as_str())
+            || entry_owner
+                .as_deref()
+                .is_some_and(|entry_owner| name(entry_owner) == name(owner))
     })?;
     Some(format!(
-        "the current analysis left out {seams} seam(s) in `{owner}` that it could not judge or that are configured off, and this entry may be one of them, so absence is not evidence of resolution"
+        "the change adds or moves `{owner}`, where the current analysis left out {seams} seam(s) that it could not judge or that are configured off, and this entry's code may have moved there, so absence is not evidence of resolution"
     ))
 }
 

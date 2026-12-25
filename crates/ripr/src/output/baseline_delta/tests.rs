@@ -2173,7 +2173,7 @@ fn baseline_delta_unrelated_diff_resolves_nothing_and_missing_scope_fails_closed
 /// scope says they are in, and a disclosure that does not add up blocks all.
 #[test]
 fn policy_omissions_block_only_their_own_functions() {
-    let reason = |owners: Value, path: &str, owner: Option<&str>| {
+    let with_new = |owners: Value, new: Value, path: &str, owner: Option<&str>| {
         let mut scope = json!({
             "scope": "diff_scoped_changed_files",
             "changed_production_files": ["src/a.rs", "src/b.rs"],
@@ -2184,12 +2184,40 @@ fn policy_omissions_block_only_their_own_functions() {
         if !owners.is_null() {
             scope["unresolved_omitted_seams_by_owner"] = owners;
         }
+        if !new.is_null() {
+            scope["unresolved_omitted_new_owners"] = new;
+        }
         absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(&scope)), Some(path), owner)
     };
+    let reason =
+        |owners: Value, path: &str, owner: Option<&str>| with_new(owners, json!([]), path, owner);
     let owners = json!({"src/a.rs::opaque": 2, "src/a.rs::twin#2": 1});
     let blocked = |path: &str, owner: Option<&str>| reason(owners.clone(), path, owner).is_some();
     assert!(!blocked("src/a.rs", Some("src/a.rs::fixed")));
-    assert!(!blocked("src/b.rs", Some("src/b.rs::opaque")));
+    // The function may have moved to the other file or to another type.
+    assert!(blocked("src/b.rs", Some("src/b.rs::opaque")));
+    assert!(blocked("src/b.rs", Some("src/b.rs::Old::opaque")));
+    assert!(!blocked("src/b.rs", Some("src/b.rs::fixed")));
+    // The base may not have `opaque`, so any entry's code may be in it now.
+    // Without a sound list that is not known.
+    for new in [
+        json!(["src/a.rs::opaque"]),
+        json!(["src/a.rs::unknown"]),
+        json!([1]),
+        json!({}),
+        Value::Null,
+    ] {
+        assert!(
+            with_new(
+                owners.clone(),
+                new.clone(),
+                "src/b.rs",
+                Some("src/b.rs::fixed")
+            )
+            .is_some(),
+            "{new}"
+        );
+    }
     assert!(blocked("src/a.rs", Some("src/a.rs::opaque")));
     assert!(blocked("src/a.rs", Some(".\\src\\a.rs::opaque")));
     // Same-named functions are renumbered when one is added.
