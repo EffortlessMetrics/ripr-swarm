@@ -64,7 +64,14 @@ fn visible_function(name: &str, test: &ast::Fn) -> Option<ast::Fn> {
                     .map(|path| path.syntax().text().to_string())
                     .is_none_or(|path| !super::STATEMENT_MACROS.contains(&path.as_str()))
         });
-    if imported || hidden_items {
+    // A block's glob import wins over the items around the test, so any glob
+    // written in the test may supply another function of this name.
+    let glob_in_test = test
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|tree| tree.star_token().is_some());
+    if imported || hidden_items || glob_in_test {
         return None;
     }
     let module = test.syntax().parent()?;

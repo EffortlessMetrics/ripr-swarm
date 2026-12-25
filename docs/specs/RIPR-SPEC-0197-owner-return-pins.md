@@ -527,7 +527,9 @@ wrong credits.
    one call of that parameter whose arguments are literals, tuples or
    references to them. It sits in the test's own module, or in the inline
    parent module when `use super::*;` is the only glob import. The name is
-   declared once in the file, no `use` ends in it, and no item- or
+   declared once in the file, no `use` ends in it, the test holds no glob
+   import of its own (one in a block wins over the items around the test),
+   and no item- or
    statement-position macro other than a std statement macro could declare it
    again. Limit: a runner in another file (`tests/common/mod.rs`, another
    crate), one that does other work around the call, and an iterator's

@@ -67,6 +67,10 @@ fn a_name_the_file_may_bind_twice_proves_nothing() -> Result<(), String> {
         format!("{runner}\n{}", TEST.replace("scope(", "other::scope(")),
         format!(
             "{runner}\n{}",
+            TEST.replace("{ scope(", "{ use other::*; scope(")
+        ),
+        format!(
+            "{runner}\n{}",
             TEST.replace("{ scope(", "{ let scope = skip; scope(")
         ),
     ] {
