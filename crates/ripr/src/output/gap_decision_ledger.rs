@@ -3009,6 +3009,10 @@ fn gap_record_from_python_no_repair_card_finding(
             .first()
             .cloned()
             .unwrap_or_else(|| unplaced.summary(Some(crate::domain::LanguageId::Python)))
+    } else if crate::output::gap_vocabulary::reached_only_through_helpers(&missing) {
+        // #20570: same reason and step as human triage.
+        manual_step = crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST;
+        crate::output::gap_vocabulary::HELPER_ONLY_REASON.to_string()
     } else if let Some(predicate) = multi_comparison {
         predicate.reason()
     } else if let Some(operand) = unresolved_operand {

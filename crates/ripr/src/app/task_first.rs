@@ -4004,7 +4004,8 @@ fn repair_route_lookup(
                 // never run); the class is the signal, not its wording.
                 exposure_not_established: finding.class
                     == crate::domain::ExposureClass::StaticUnknown
-                    && finding.static_limit_kind.is_none(),
+                    && finding.static_limit_kind.is_none()
+                    || crate::output::gap_vocabulary::existing_check_unread(finding),
                 // #18347: `no_static_path_recommendation` asks for inspection
                 // only for some owners, so read the step this finding prints;
                 // every other finding keeps the existing tail.
@@ -4054,7 +4055,8 @@ fn repair_route_lookup(
             && (finding
                 .confidence_basis
                 .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
-                || finding.class == crate::domain::ExposureClass::NoStaticPath)
+                || finding.class == crate::domain::ExposureClass::NoStaticPath
+                || crate::output::gap_vocabulary::reached_only_through_helpers(&finding.missing))
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             // An unplaced test input is a test-side limit, not production.
