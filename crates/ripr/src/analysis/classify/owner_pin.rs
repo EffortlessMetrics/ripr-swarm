@@ -1127,22 +1127,18 @@ impl OwnerPinSyntax {
         }
         let mut nesting = indexed_item_nesting(index, file, name, line, false);
         // #17464: a gate every default `cargo test` build satisfies (the
-        // `cfg(not(feature = "x"))` twin when nothing may enable `x`)
+        // `cfg(not(feature = "x"))` twin when nothing may enable `x`, or
+        // `cfg(feature = "x")` when the package enables it by default, #20462)
         // compiles the function in, so no complementary item replaces it.
         if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
             && index.files().get(file).is_some_and(|facts| {
-                index
-                    .member_crates
-                    .features_possibly_enabled(file)
-                    .is_some_and(|enabled| {
-                        crate::analysis::diff::function_gates_provably(
-                            &facts.source,
-                            name,
-                            line,
-                            &enabled,
-                            true,
-                        )
-                    })
+                crate::analysis::diff::function_gates_hold_by_default(
+                    &facts.source,
+                    name,
+                    line,
+                    index.member_crates.features_possibly_enabled(file).as_ref(),
+                    index.member_crates.default_test_features(file).as_ref(),
+                )
             })
         {
             found.cfg_gated = false;
@@ -5006,6 +5002,8 @@ impl AssertionRefusal {
                 | AssertionContextRefusal::DuplicateSpelling
                 | AssertionContextRefusal::DuplicateSpellingOneRuns
                 | AssertionContextRefusal::ModelCheckClosure
+                | AssertionContextRefusal::HelperPath { .. }
+                | AssertionContextRefusal::UnreadMacro(_)
                 | AssertionContextRefusal::StaleSource => true,
                 AssertionContextRefusal::TestAttribute(attribute) => {
                     !attribute_settles_test_outcome(attribute)
@@ -5179,7 +5177,8 @@ impl AssertionRefusal {
                 AssertionContextRefusal::GatedItem(attribute) => format!(
                     "an enclosing module carries `{attribute}`, which ripr cannot evaluate for test builds"
                 ),
-                AssertionContextRefusal::OpaqueMacro(name) => format!(
+                AssertionContextRefusal::OpaqueMacro(name)
+                | AssertionContextRefusal::UnreadMacro(name) => format!(
                     "the test calls `{name}!`, whose expansion ripr cannot see, so a hidden `return` or `?` could skip the assertion"
                 ),
                 AssertionContextRefusal::MacroOperandExit(name) => format!(
@@ -5198,6 +5197,9 @@ impl AssertionRefusal {
                 AssertionContextRefusal::ConditionalPath(construct) => {
                     format!("the assertion is inside {construct}")
                 }
+                AssertionContextRefusal::HelperPath { helper, construct } => format!(
+                    "the assertion is inside {construct} in the helper `{helper}`, which ripr does not follow"
+                ),
                 AssertionContextRefusal::ModelCheckClosure => {
                     "the assertion is inside a closure a model-checking runner (`loom::model`, `shuttle::check_*`) calls, and ripr does not read how often the runner calls it".into()
                 }

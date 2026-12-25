@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_sibling_effect_oracle/input
 
-Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 2 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 2 static_unknown; 2 of 2 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -26,10 +26,9 @@ Change type
   family: call_deletion
   delta:  effect (changes a side effect)
   owner:  src/sensors/ripr_limits.rs::module_limit_evidence
-  gap id (for scripts): gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:call_deletion:call_deletion:.or_insert_with_btreeset_new
 
 Static exposure
-  reachable_unrevealed (note, confidence 0.79)
+  static_unknown (note, confidence 0.64)
 
 Evidence
   - reach yes: Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_terminators
@@ -56,8 +55,20 @@ Evidence
   - assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in its arguments, so its expansion may define it
 
 Weakness
-  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
-  - No strong discriminator was detected
+  - A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim
+
+Stop reasons:
+  - ripr could not establish the evidence a gap needs for this change, so it does not claim one (gap_evidence_unresolved)
+
+Static limitation
+  rust_assertion_context_unresolved — A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim.
+  Next: Add an ungated test that uses the standard assertion macro on the changed value, and remove any glob import that rebinds that macro.
+
+Limitation detail
+  last established edge: related tests `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268)
+  first unresolved edge: whether the refused related assertions run as the standard `assert_eq!`
+  analyzer route: analysis/classify/gap-admission
+  non-claim: no missing test, no weak oracle, and no test adequacy is established
 
 Next step
   Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
@@ -66,7 +77,7 @@ Drill in:
   ripr explain --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast probe:src_sensors_ripr_limits.rs:call_deletion:11a3eb55
   ripr context --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast --at probe:src_sensors_ripr_limits.rs:call_deletion:11a3eb55
 
-WARNING ./src/sensors/ripr_limits.rs:137
+NOTE ./src/sensors/ripr_limits.rs:137
   id: probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3
 
 Changed
@@ -78,10 +89,9 @@ Change type
   family: side_effect
   delta:  effect (changes a side effect)
   owner:  src/sensors/ripr_limits.rs::module_limit_evidence
-  gap id (for scripts): gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:side_effect:side_effect:.or_default
 
 Static exposure
-  reachable_unrevealed (warning, confidence 0.79)
+  static_unknown (note, confidence 0.64)
 
 Evidence
   - reach yes: Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_terminators
@@ -108,11 +118,23 @@ Evidence
   - assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in its arguments, so its expansion may define it
 
 Weakness
-  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
-  - No strong discriminator was detected
+  - A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim
+
+Stop reasons:
+  - ripr could not establish the evidence a gap needs for this change, so it does not claim one (gap_evidence_unresolved)
+
+Static limitation
+  rust_assertion_context_unresolved — A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim.
+  Next: Add an ungated test that uses the standard assertion macro on the changed value, and remove any glob import that rebinds that macro.
+
+Limitation detail
+  last established edge: related tests `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268)
+  first unresolved edge: whether the refused related assertions run as the standard `assert_eq!`
+  analyzer route: analysis/classify/gap-admission
+  non-claim: no missing test, no weak oracle, and no test adequacy is established
 
 Next step
-  ripr did not credit the `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374; the "not credited" note says why. If that assertion does run as the standard macro, this is a static limit, not a missing test: confirm with a real mutation run. Otherwise move the check onto a path that always runs
+  ripr could not read whether the assertions in `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268) run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3
