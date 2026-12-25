@@ -50,7 +50,6 @@ mod invoked_closure;
 pub(super) mod item_receiver;
 mod iterator_dispatch;
 mod member_qualifier;
-mod method_return;
 mod module_helper;
 mod operator_dispatch;
 mod own_struct_import;
@@ -8202,7 +8201,7 @@ fn inherent_receiver_call_resolves_with(
         owner,
         trust_unplaced_standard_root,
         assertion,
-        MethodReturnReading::Inherent,
+        false,
         None,
     )
 }
@@ -8210,7 +8209,7 @@ fn inherent_receiver_call_resolves_with(
 /// Receiver resolution with the bounded method-return initializer reading
 /// enabled. This is deliberately separate from the inherent-method authority:
 /// trait impl methods need the factory evidence their extra impl-resolution
-/// checks consume, while an inherent owner is found by its type's one name.
+/// checks consume, while the older callers keep their established behavior.
 pub(super) fn inherent_receiver_call_resolution_with_method_returns(
     test: &TestSummary,
     method: &str,
@@ -8228,7 +8227,7 @@ pub(super) fn inherent_receiver_call_resolution_with_method_returns(
         owner,
         trust_unplaced_standard_root,
         None,
-        MethodReturnReading::TraitImpl,
+        true,
         Some(&method_return_proof),
     );
     ReceiverCallResolution {
@@ -8237,20 +8236,9 @@ pub(super) fn inherent_receiver_call_resolution_with_method_returns(
     }
 }
 
-/// Which owner a method-return receiver is read for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum MethodReturnReading {
-    /// #20824: an inherent method. Autoderef reaches it through a borrow, and
-    /// the declared type is matched by name, so the name must declare one
-    /// workspace type.
-    Inherent,
-    /// A trait impl's method, whose impl the exact returned type selects.
-    TraitImpl,
-}
-
 #[allow(
     clippy::too_many_arguments,
-    reason = "the reading and proof cell select the one opt-in receiver authority beside the established inputs"
+    reason = "the boolean and proof cell select the one opt-in receiver authority beside the established inputs"
 )]
 fn inherent_receiver_call_resolves_with_method_return_proof(
     test: &TestSummary,
@@ -8260,15 +8248,20 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
     owner: Option<&FunctionSummary>,
     trust_unplaced_standard_root: bool,
     assertion: Option<&OracleFact>,
-    method_return_reading: MethodReturnReading,
+    method_return_types: bool,
     method_return_proof: Option<&std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
 ) -> bool {
-    let method_return = index.map(|index| MethodReturnReceiver {
-        index,
-        test,
-        reading: method_return_reading,
-        proof: method_return_proof,
-    });
+    let method_return = if method_return_types {
+        index
+            .zip(method_return_proof)
+            .map(|(index, proof)| MethodReturnReceiver {
+                index,
+                test,
+                proof: Some(proof),
+            })
+    } else {
+        None
+    };
     // The legacy text scan cannot be a deny gate: its last `let` can live in
     // an expired sibling block, and it cannot read a qualified unit variant.
     // The AST below establishes the same bounded type heads in live scope.
@@ -8983,7 +8976,6 @@ struct MethodReturnReceiver<'a> {
     /// The test whose call is read: a trait factory counts only when its
     /// trait is established in scope there.
     test: &'a TestSummary,
-    reading: MethodReturnReading,
     proof: Option<&'a std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
 }
 
@@ -9812,7 +9804,7 @@ fn factory_receiver_is_owned_value(expr: &ast::Expr) -> bool {
 )]
 fn method_return_initializer_names_type(
     initializer: &ast::MethodCallExpr,
-    call: &SyntaxNode,
+    _call: &SyntaxNode,
     impl_type: &str,
     unit_struct: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
@@ -9823,12 +9815,6 @@ fn method_return_initializer_names_type(
     let Some(context) = method_return else {
         return false;
     };
-    if context.reading == MethodReturnReading::Inherent
-        && !method_return::one_type_has_the_name(impl_type, context.index)
-    {
-        return false;
-    }
-    let (initializer, unwrapped) = method_return::without_unwrap(initializer, context);
     let Some(name) = initializer.name_ref() else {
         return false;
     };
@@ -9882,14 +9868,6 @@ fn method_return_initializer_names_type(
     // of the factory method itself needs the established constructor/binding
     // evidence, so `buf.limit(8).writer()` stays unresolved for a later slice.
     let nested = None;
-    // An operand of a macro call is parsed apart from the test, so its own
-    // tree holds no binding: read its names where the call sits.
-    let root = |node: &SyntaxNode| node.ancestors().last();
-    let scope = if root(receiver.syntax()) == root(call) {
-        receiver.syntax()
-    } else {
-        call
-    };
     let mut matched_types = BTreeSet::new();
     for (_, types) in &methods {
         for ty in types {
@@ -9906,7 +9884,7 @@ fn method_return_initializer_names_type(
             );
             if scoped_receiver_names_type(
                 receiver.clone(),
-                scope,
+                receiver.syntax(),
                 ty,
                 unit_struct,
                 unit_variant,
@@ -10094,11 +10072,7 @@ fn method_return_initializer_names_type(
             return false;
         }
     }
-    let Some(returned) =
-        declared_return_type(selected, context.index, impl_type).and_then(|returned| {
-            method_return::receiver_type(returned, unwrapped, impl_type, selected, context)
-        })
-    else {
+    let Some(returned) = declared_return_type(selected, context.index, impl_type) else {
         return false;
     };
     let compact: String = returned

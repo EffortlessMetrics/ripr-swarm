@@ -31,14 +31,14 @@ Static exposure
   weakly_exposed (warning, confidence 0.92)
 
 Evidence
-  - reach yes: Related tests appear to reach build: explicit_timeout_is_kept, url_is_kept
+  - reach yes: Related tests appear to reach build: url_is_kept
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Changed behavior appears to influence call effect: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches call effect: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) } (line 22)
   - related test tests/builder.rs:4 url_is_kept uses strong exact value oracle: assert_eq!(RequestBuilder::new("http://x").build().url, "http://x"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - related test tests/builder.rs:9 explicit_timeout_is_kept misses: asserts, but not on the changed value; checked `assert_eq!(request.timeout_ms, 500)`
+  - related test tests/builder.rs:9 explicit_timeout_is_kept uses strong exact value oracle: assert_eq!(request.timeout_ms, 500); misses: no established call path to the changed code; linked by name only
   - source assertion argument value "http://x" at line 5
   - source assertion argument value 500 at line 11
 
@@ -70,14 +70,14 @@ Static exposure
   weakly_exposed (warning, confidence 0.92)
 
 Evidence
-  - reach yes: Related tests appear to reach build: explicit_timeout_is_kept, url_is_kept
+  - reach yes: Related tests appear to reach build: url_is_kept
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches constructed field: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches constructed field: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) } (line 22)
   - related test tests/builder.rs:4 url_is_kept uses strong exact value oracle: assert_eq!(RequestBuilder::new("http://x").build().url, "http://x"); misses: no assertion pins `Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }`
-  - related test tests/builder.rs:9 explicit_timeout_is_kept misses: asserts, but not on the changed value; checked `assert_eq!(request.timeout_ms, 500)`
+  - related test tests/builder.rs:9 explicit_timeout_is_kept uses strong exact value oracle: assert_eq!(request.timeout_ms, 500); misses: no established call path to the changed code; linked by name only
   - source assertion argument value "http://x" at line 5
   - source assertion argument value 500 at line 11
 
