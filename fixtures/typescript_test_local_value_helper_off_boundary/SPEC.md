@@ -14,7 +14,8 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 
 ## Then
 
-The finding is `weakly_exposed`, the same as `expect(badgeText(3)).toBe("3")` written inline: reading through the helper adds reach, not discrimination the literal input does not give.
+The finding is `reachable_unrevealed` (#20697), the same as `expect(badgeText(3)).toBe("3")` written inline: reading through the helper adds reach, not discrimination the literal input does not give. The advice asks
+for an input that makes `n > 9` hold.
 The honesty corpus independently rejects promotion to `exposed`, even if the
 golden report is regenerated.
 

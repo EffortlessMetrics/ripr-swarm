@@ -153,6 +153,7 @@ mod error_payload_guard;
 mod exact_actual_guard;
 mod export_equals;
 mod export_value_alias;
+mod expression_arm_guard;
 mod extraction_cache;
 mod fact_prefetch;
 mod fact_store;
@@ -532,7 +533,8 @@ impl PendingFactStore {
     }
 }
 pub(crate) use collapsed_observation_guard::{
-    TypeScriptChangedReturnLiteral, ts_changed_return_field, ts_changed_return_literal,
+    TypeScriptChangedReturnLiteral, ts_changed_literal_of_return, ts_changed_return_field,
+    ts_changed_return_literal,
 };
 pub(crate) use table_loop_rows::*;
 pub(crate) use table_rows::*;

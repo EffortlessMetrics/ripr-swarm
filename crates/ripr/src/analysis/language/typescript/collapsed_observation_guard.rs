@@ -313,6 +313,18 @@ fn sole_direct_return(owner: &TypeScriptOwner) -> Option<usize> {
     .then_some(return_at)
 }
 
+/// The changed literal pair of one `return <plain literal>;` line, whatever
+/// else the owner returns. Only a caller that already knows the call runs this
+/// `return`, or that keeps its verdict on a pair, may read it.
+pub(crate) fn ts_changed_literal_of_return(
+    old_line: Option<&str>,
+    new_line: &str,
+) -> Option<TypeScriptChangedReturnLiteral> {
+    let old = returned_literal(old_line?)?;
+    let new = returned_literal(new_line)?;
+    (old != new).then_some(TypeScriptChangedReturnLiteral { old, new })
+}
+
 impl TypeScriptChangedReturnLiteral {
     /// `true` when `observed` is one owner call under a projection this
     /// module computes, and the projection of the old literal differs from

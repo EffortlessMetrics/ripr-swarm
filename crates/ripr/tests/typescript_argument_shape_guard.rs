@@ -601,7 +601,7 @@ fn a_table_some_row_or_call_may_enter_keeps_credit() -> Result<(), String> {
             ),
         ),
         (
-            "a registration with a third argument is not read",
+            "one row of a registration with a third argument passes vip",
             each("  [5, false, \"base5\"],\n  [6, true, \"vip\"],", ROW_BODY)
                 .replace("\n});", "\n}, 500);"),
         ),
