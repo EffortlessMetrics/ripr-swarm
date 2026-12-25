@@ -20680,7 +20680,7 @@ fn baseline_create_from_check_baselines_a_whole_repo_artifact_and_refuses_a_scop
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("not a whole-repository run"), "{stderr}");
     assert!(
-        stderr.contains("--candidate-tree $(git rev-parse HEAD^{tree})"),
+        stderr.contains("`ripr check --candidate-tree HEAD --format json > check.json`"),
         "{stderr}"
     );
     assert!(!refused_out.exists(), "no baseline is written on refusal");
@@ -20714,6 +20714,29 @@ fn baseline_create_from_check_accepts_a_real_whole_tree_producer_artifact() -> R
         "--quiet",
     ]);
     assert_success(&check);
+    // #20658: the printed hint spells the tree `HEAD`; the artifact must bind
+    // the same tree object ID as the explicit spelling.
+    let head_check = run_ripr(&[
+        "check",
+        "--root",
+        &root_arg,
+        "--candidate-tree",
+        "HEAD",
+        "--format",
+        "json",
+        "--quiet",
+    ]);
+    assert_success(&head_check);
+    let recorded_tree = |stdout: &[u8]| -> Result<serde_json::Value, String> {
+        let value: serde_json::Value =
+            serde_json::from_slice(stdout).map_err(|e| format!("parse check JSON: {e}"))?;
+        value
+            .pointer("/analysis_outcome/outcome/identity/git_candidate_subject/candidate_tree")
+            .cloned()
+            .ok_or_else(|| "check JSON records no candidate tree".to_string())
+    };
+    assert_eq!(recorded_tree(&head_check.stdout)?, tree.as_str());
+    assert_eq!(recorded_tree(&check.stdout)?, tree.as_str());
     let artifact = workspace.join("whole-check.json");
     std::fs::write(&artifact, &check.stdout).map_err(|e| format!("write artifact: {e}"))?;
     let artifact_arg = artifact.display().to_string();
