@@ -1,9 +1,13 @@
 use assertion_inert_names_position::weight;
 
+fn four() -> u32 {
+    std::env::args().count() as u32 + 3
+}
+
 #[test]
 fn in_scrutinee() {
     match {
-        assert_eq!(weight(4), 12);
+        assert_eq!(weight(four()), 12);
         true
     } {
         _ => {}
@@ -13,7 +17,7 @@ fn in_scrutinee() {
 #[test]
 fn in_condition() {
     if {
-        assert_eq!(weight(4), 12);
+        assert_eq!(weight(four()), 12);
         true
     } {}
 }

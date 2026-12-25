@@ -3,9 +3,10 @@
 
 use super::evidence::{ClassifiedProbeEvidence, macro_rules_bodies, mentions_identifier};
 use crate::analysis::classify::{
-    OwnerPinSyntax, ProbeContext, RELATED_TESTS_RENDER_CAP, SoleChange, TwoRuns,
+    ProbeContext, RELATED_TESTS_RENDER_CAP, RelatedTestCandidateIndex, SoleChange, TwoRuns,
     relation_establishes_reach, run_both_versions,
 };
+use crate::analysis::diff::{ChangedFile, verified_base_owner};
 use crate::analysis::facts::FunctionContainer;
 use crate::analysis::mask_comments_and_strings;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
@@ -19,7 +20,8 @@ pub(super) fn decide_by_both_runs(
     context: &ProbeContext<'_>,
     evidence: &mut ClassifiedProbeEvidence,
     class: ExposureClass,
-    syntax: &OwnerPinSyntax,
+    changed_file: Option<&ChangedFile>,
+    candidates: &RelatedTestCandidateIndex,
 ) -> (ExposureClass, Option<bool>) {
     let (Some(owner), Some(old_line)) = (context.owner_fn, context.owner_sole_change.as_deref())
     else {
@@ -43,7 +45,17 @@ pub(super) fn decide_by_both_runs(
             .as_ref()
             .is_some_and(|lines| lines.iter().all(|changed| *changed == line)),
     };
-    match run_both_versions(owner, &change, &tests, context.index, syntax) {
+    let runs = run_both_versions(
+        owner,
+        &change,
+        &tests,
+        context.index,
+        candidates.owner_pin_syntax(),
+    );
+    if runs.is_none() || !is_the_base_function(owner, changed_file, candidates, context.index) {
+        return (class, None);
+    }
+    match runs {
         Some(TwoRuns::Separated(run)) if class != ExposureClass::Exposed => {
             // The assertion needs a row of its own in the report.
             let matching = |row: &RelatedTest| {
@@ -67,16 +79,45 @@ pub(super) fn decide_by_both_runs(
         }
         Some(TwoRuns::AllAgree { test })
             if class == ExposureClass::Exposed
-                && matches!(
-                    context.probe.family,
-                    ProbeFamily::Predicate | ProbeFamily::ReturnValue | ProbeFamily::CallDeletion
-                )
+                && match context.probe.family {
+                    ProbeFamily::Predicate | ProbeFamily::ReturnValue => true,
+                    // A call the new line still makes could be deleted next.
+                    ProbeFamily::CallDeletion => {
+                        let call = context.probe.expression.trim_end_matches(';').trim();
+                        !owner.body.contains(call)
+                    }
+                    _ => false,
+                }
                 && only_tests_run(owner, &tests, context.index) =>
         {
             (evidence.withhold_agreeing_runs(&test, context.probe), None)
         }
         _ => (class, None),
     }
+}
+
+/// Whether the tests ran this very function before the diff too, and not
+/// another one that a module declaration or a `cfg` put in its place.
+fn is_the_base_function(
+    owner: &FunctionSummary,
+    changed_file: Option<&ChangedFile>,
+    candidates: &RelatedTestCandidateIndex,
+    index: &RustIndex,
+) -> bool {
+    changed_file
+        .zip(index.files().get(&owner.file))
+        .and_then(|(changed, facts)| {
+            verified_base_owner(
+                facts.source.as_ref(),
+                &owner.file,
+                changed,
+                candidates.module_declarations(),
+                &owner.name,
+                owner.start_line,
+                owner.end_line,
+            )
+        })
+        .is_some_and(|base| !base.cfg_gated)
 }
 
 /// Whether nothing beside `tests` may run `owner`. A function that names it

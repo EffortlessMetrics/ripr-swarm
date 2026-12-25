@@ -21,9 +21,9 @@ result to `p`, moves it into `q` with `let q = p;`, and asserts
 
 The `return_value` finding reads `exposed`, as it did before #16551: the read
 is on a local whose value comes from the owner's result, so dropping foreign
-field reads leaves it alone. The `field_construction` finding stays
-`weakly_exposed` (the owner-result field read follows only a binding of the
-owner call itself).
+field reads leaves it alone. The `field_construction`
+finding reads `exposed` too: the test passes on the new version of the owner and
+fails on the old one (#21440).
 
 ## Must Not
 

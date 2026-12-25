@@ -10,15 +10,15 @@ Issue: #7004
 
 The diff changes `bucket` from `>` to `>=`. `compounded` binds the
 boundary call result (`let mut got = bucket(10)`), compound-assigns the
-binding (`got += 1`), then asserts exactly on the mutated name
-(`assert_eq!(got, 2)`).
+binding (`got /= 2`), then asserts exactly on the mutated name
+(`assert_eq!(got, 0)`).
 
-This case is fail-closed by design: reverting `>=` to `>` fails the
-test (`bucket(10)` returns 0, so `got` is 1, not 2), meaning the test
-would discriminate at runtime. The static pairing rule has no value
-analysis — it cannot tell a preserving shift (`+= 1`) from a
-destroying one (`*= 0`) — so any compound assignment voids the binding
-rather than risk a false `exposed`. Full dataflow stays a non-goal.
+The assignment destroys the difference: `bucket(10)` is 1 now and 0 with
+`>`, and half of either is 0, so the test passes on both versions. The
+pairing rule has no value analysis and cannot tell a preserving shift
+(`+= 1`) from this one, so any compound assignment voids the binding
+rather than risk a false `exposed`. (A preserving shift is credited by the
+run of both versions, RIPR-SPEC-0197, #21440.)
 
 These assertions are intentional analyzed fixture input, governed by the
 existing `fixtures/**` source-input policy.

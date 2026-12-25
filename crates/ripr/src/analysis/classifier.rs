@@ -854,7 +854,8 @@ fn classify_with_owner(
             &context,
             &mut evidence,
             class,
-            candidate_index.owner_pin_syntax(),
+            changed_file,
+            candidate_index,
         )
     } else {
         (class, None)

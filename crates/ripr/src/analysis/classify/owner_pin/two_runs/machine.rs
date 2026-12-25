@@ -7,6 +7,7 @@
 //! there. Whatever this file does not name, a panic and an overflow included,
 //! gives no answer.
 
+use super::nearby::one_changed;
 use super::scope::{Scope, attributes_are_inert};
 use super::value::{
     MAX_LENGTH, Record, Type, Value, arithmetic, collected, compact, enter, integer, literal,
@@ -28,6 +29,8 @@ use std::collections::BTreeSet;
 const MAX_DEPTH: usize = 64;
 /// The most expressions one run evaluates.
 const MAX_STEPS: usize = 20_000;
+/// The most inputs tried to tell two versions apart.
+const MAX_INPUTS: usize = 512;
 
 /// How a function takes the value it is called on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,8 +180,8 @@ pub(super) struct Used {
     pub(super) items: bool,
     /// Whether the test used a function or a constant beside it.
     pub(super) test_items: bool,
-    /// Whether the test ran the owner.
-    pub(super) owner: bool,
+    /// What the test ran the owner on: the receiver, then the arguments.
+    pub(super) owner_calls: Vec<Vec<Value>>,
 }
 
 /// One version of the program.
@@ -193,7 +196,18 @@ struct World<'a> {
     used: RefCell<Used>,
 }
 
-impl World<'_> {
+impl<'a> World<'a> {
+    fn new(owner: &'a Function, scope: &'a Scope, beside: &'a Scope) -> Self {
+        Self {
+            owner,
+            scope,
+            beside,
+            steps: Cell::new(0),
+            failed: RefCell::default(),
+            used: RefCell::default(),
+        }
+    }
+
     /// Runs `name`, of the struct `this` or of the owner's file.
     fn call(
         &self,
@@ -204,7 +218,10 @@ impl World<'_> {
         depth: usize,
     ) -> Option<(Option<Value>, Option<Value>)> {
         if self.owner.name == name && self.owner.this.as_deref() == this {
-            self.used.borrow_mut().owner = true;
+            self.used
+                .borrow_mut()
+                .owner_calls
+                .push(receiver.iter().chain(&arguments).cloned().collect());
             return self
                 .owner
                 .run(self, Code::Product, receiver, arguments, depth);
@@ -225,6 +242,8 @@ pub(super) struct Failed {
     /// Where it starts in the test's own text; nothing when it is in a
     /// function the test calls.
     pub(super) at: Option<usize>,
+    /// Whether it asks for one value. `x >= 12` holds for many.
+    pub(super) exact: bool,
 }
 
 /// Whose code runs.
@@ -253,21 +272,83 @@ pub(super) fn run_test(
     scope: &Scope,
     beside: &Scope,
 ) -> Option<Outcome> {
-    let world = World {
-        owner,
-        scope,
-        beside,
-        steps: Cell::new(0),
-        failed: RefCell::default(),
-        used: RefCell::default(),
-    };
+    let world = World::new(owner, scope, beside);
     let ended = Machine::new(&world, Code::Test, None).block(body, None, 0);
     let failed = world.failed.into_inner();
     if failed.is_none() && !matches!(ended, Some(Flow::Value(None))) {
         return None;
     }
     let used = world.used.into_inner();
-    used.owner.then_some(Outcome { failed, used })
+    (!used.owner_calls.is_empty()).then_some(Outcome { failed, used })
+}
+
+/// Whether some input near `calls`, which a test ran the function on, gives
+/// two results on its two versions.
+pub(super) fn versions_differ(
+    new: &Function,
+    old: &Function,
+    scope: &Scope,
+    calls: &[Vec<Value>],
+) -> bool {
+    let literals: Vec<Value> = [new, old]
+        .into_iter()
+        .flat_map(|version| version.body.syntax().descendants())
+        .filter_map(ast::Literal::cast)
+        .filter_map(|written| literal(&ast::Expr::Literal(written)))
+        .collect();
+    let beside = Scope::default();
+    let result = |version: &Function, input: &[Value]| {
+        let world = World::new(version, scope, &beside);
+        let mut arguments = input.to_vec();
+        let receiver = (version.receiver != Receiver::None && !arguments.is_empty())
+            .then(|| arguments.remove(0));
+        version
+            .run(&world, Code::Product, receiver, arguments, 0)
+            .map(|result| format!("{result:?}"))
+    };
+    calls
+        .iter()
+        .flat_map(|call| one_changed(call, &literals))
+        .take(MAX_INPUTS)
+        .any(|input| {
+            result(new, &input)
+                .zip(result(old, &input))
+                .is_some_and(|(new, old)| new != old)
+        })
+}
+
+/// Whether the assertion holds for one value of what it checks: an equality,
+/// or a condition that is no comparison (`assert!(f(1))`).
+fn asks_for_one_value(assertion: &ast::MacroCall) -> bool {
+    fn exact(condition: &ast::Expr, negated: bool) -> bool {
+        match condition {
+            ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| exact(&inner, negated)),
+            ast::Expr::PrefixExpr(not) if not.op_kind() == Some(UnaryOp::Not) => {
+                not.expr().is_some_and(|inner| exact(&inner, !negated))
+            }
+            ast::Expr::BinExpr(both) => match both.op_kind() {
+                Some(BinaryOp::LogicOp(LogicOp::And)) => {
+                    !negated
+                        && [both.lhs(), both.rhs()]
+                            .iter()
+                            .all(|side| side.as_ref().is_some_and(|side| exact(side, false)))
+                }
+                Some(BinaryOp::CmpOp(CmpOp::Eq { negated: unequal })) => negated == unequal,
+                _ => false,
+            },
+            _ => true,
+        }
+    }
+    let name = assertion
+        .path()
+        .map(|path| path.syntax().text().to_string());
+    match name.as_deref() {
+        Some("assert_eq") => true,
+        Some("assert") => macro_arguments(assertion)
+            .and_then(|arguments| arguments.into_iter().next())
+            .is_some_and(|condition| exact(&condition, false)),
+        _ => false,
+    }
 }
 
 /// The name an identifier pattern binds, by value and perhaps `mut`.
@@ -591,6 +672,7 @@ impl<'a> Machine<'a> {
                         *self.world.failed.borrow_mut() = Some(Failed {
                             text: call.syntax().text().to_string(),
                             at: (self.code == Code::Test).then_some(at),
+                            exact: asks_for_one_value(&call),
                         });
                         None
                     }

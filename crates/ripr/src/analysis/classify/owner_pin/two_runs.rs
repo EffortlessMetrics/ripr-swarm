@@ -23,11 +23,12 @@ use super::{
     source_binds_type_name, source_declares_module_named, source_type_declaration_count,
     type_declared_in_workspace, workspace_declares_trait,
 };
+use crate::analysis::classify::drop_is_plain;
 use crate::analysis::classify::related_tests::{
     assoc_entry_name::file_takes_type_from_workspace, type_is_hidden_in_test,
 };
 use crate::analysis::syntax::{parse_clean_source_file_memoized, source_declares_value_name};
-use machine::{Failed, Function, Outcome, Used, run_test};
+use machine::{Failed, Function, Outcome, Used, run_test, versions_differ};
 use ra_ap_syntax::{
     AstNode,
     ast::{self, HasAttrs, HasModuleItem, HasName},
@@ -37,6 +38,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 mod machine;
+mod nearby;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -60,7 +62,8 @@ const VALUES: &[&str] = &["Some", "None", "Ok", "Err"];
 pub(in crate::analysis) enum TwoRuns {
     /// This test passes on one version and fails on the other.
     Separated(SeparatingTest),
-    /// Every test that reaches the owner passes on both versions.
+    /// Every test that reaches the owner passes on both versions, and another
+    /// input would tell them apart.
     AllAgree { test: String },
 }
 
@@ -125,13 +128,16 @@ pub(in crate::analysis) fn run_both_versions(
     }
     let versions = format!("{}\n{old_text}", owner.body);
     let mut agreeing = 0usize;
+    let mut calls = Vec::new();
     for test in tests.iter().take(MAX_TESTS) {
         let Some((now, before)) = outcomes(test, &new, &old, &scope, index) else {
             continue;
         };
         let separating = match (now.failed, before.failed) {
             (None, None) => None,
-            (Some(failed), None) | (None, Some(failed)) => Some(failed),
+            (Some(failed), None) | (None, Some(failed)) if failed.exact => Some(failed),
+            // Noticed, but only by a check that many other values pass too.
+            (Some(_), None) | (None, Some(_)) => continue,
             // A test that fails on both versions says nothing about them.
             (Some(_), Some(_)) => continue,
         };
@@ -159,14 +165,19 @@ pub(in crate::analysis) fn run_both_versions(
                     assertion: reported_text(test, failed),
                 }));
             }
-            None => agreeing += 1,
+            None => {
+                agreeing += 1;
+                calls.extend(now.used.owner_calls);
+            }
         }
     }
-    (agreeing == tests.len()).then(|| TwoRuns::AllAgree {
-        test: tests
-            .first()
-            .map(|test| test.name.clone())
-            .unwrap_or_default(),
+    (agreeing == tests.len() && versions_differ(&new, &old, &scope, &calls)).then(|| {
+        TwoRuns::AllAgree {
+            test: tests
+                .first()
+                .map(|test| test.name.clone())
+                .unwrap_or_default(),
+        }
     })
 }
 
@@ -353,6 +364,14 @@ impl Names<'_> {
     /// Whether the names of the standard library mean the standard library's
     /// where the owner and the test use them.
     fn are_standard(&self, test: &TestSummary) -> bool {
+        // Code that runs where no call shows it.
+        if !self
+            .all(|used| &used.records)
+            .iter()
+            .all(|record| drop_is_plain(self.index, record))
+        {
+            return false;
+        }
         let Some(owner_source) = self.index.files().get(&self.owner.file) else {
             return false;
         };
@@ -372,7 +391,6 @@ impl Names<'_> {
         };
         let methods = self.all(|used| &used.methods);
         let record_methods = self.all(|used| &used.record_methods);
-        let records = self.all(|used| &used.records);
         names_are_standard(owner_text, &self.owner.file, self.index)
             && names_are_standard(test_text, &test.file, self.index)
             && !self.index.functions().iter().any(|function| {
@@ -383,15 +401,8 @@ impl Names<'_> {
                     FunctionContainer::Trait { .. } | FunctionContainer::Unknown => {
                         methods.contains(name) || record_methods.contains(name)
                     }
-                    FunctionContainer::TraitImpl {
-                        trait_path,
-                        self_ty,
-                        ..
-                    } => {
+                    FunctionContainer::TraitImpl { self_ty, .. } => {
                         record_methods.contains(name) && !self.is_another_type(self_ty, function)
-                            // Code that runs where no call shows it.
-                            || (trait_path == "Drop" || trait_path.ends_with("::Drop"))
-                                && records.contains(self_ty.as_str())
                     }
                     _ => false,
                 }

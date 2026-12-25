@@ -1,7 +1,7 @@
 use assertion_inert_names_construct::weight;
 
 fn cases() -> u32 {
-    2
+    std::env::args().count() as u32 + 1
 }
 
 #[test]

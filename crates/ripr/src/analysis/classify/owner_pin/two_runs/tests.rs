@@ -1,7 +1,7 @@
 //! What the machine answers, and what it leaves open.
 
 use super::function;
-use super::machine::{Function, run_test};
+use super::machine::{Function, run_test, versions_differ};
 use super::scope::Scope;
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::ast::HasModuleItem;
@@ -272,4 +272,68 @@ fn a_struct_the_build_or_a_type_parameter_decides_is_not_read() {
     // Without `PartialEq` nothing is known of `==`.
     let compared = "let mut c = C::default(); c.set(1); assert!(c != C::default());";
     assert_eq!(passes_in(&plain, "C", "set", compared), None);
+}
+
+/// `v + 5` and `5 + v` agree on every input, and so do tests of them; `>` and
+/// `>=` agree on the tests of 5 and 20 and differ at 10.
+#[test]
+fn a_rewrite_is_told_from_a_change_the_input_misses() {
+    let differ = |new: &str, old: &str, statements: &str| {
+        let (new, old) = (function(new)?, function(old)?);
+        let scope = Scope::default();
+        let new = Function::read(&new, None, &scope)?;
+        let old = Function::read(&old, None, &scope)?;
+        let test = function(&format!("fn t() {{ {statements} }}"))?;
+        let outcome = run_test(&test.body()?, &new, &scope, &scope)?;
+        Some(versions_differ(
+            &new,
+            &old,
+            &scope,
+            &outcome.used.owner_calls,
+        ))
+    };
+    for (new, old, call, expected) in [
+        (
+            "fn f(v: u32) -> u32 { (5 + v) / 10 * 10 }",
+            "fn f(v: u32) -> u32 { (v + 5) / 10 * 10 }",
+            "f(17)",
+            false,
+        ),
+        (
+            "fn f(v: u32) -> bool { v >= 10 }",
+            "fn f(v: u32) -> bool { v > 10 }",
+            "f(20)",
+            true,
+        ),
+        (
+            "fn f(v: u32) -> bool { !(v <= 10) }",
+            "fn f(v: u32) -> bool { v > 10 }",
+            "f(20)",
+            false,
+        ),
+        (
+            "fn f(s: &str) -> String { s.to_uppercase() }",
+            "fn f(s: &str) -> String { s.to_lowercase() }",
+            "f(\"12\")",
+            true,
+        ),
+        (
+            "fn f(s: &str) -> String { s.replace('-', \" \") }",
+            "fn f(s: &str) -> String { s.replace('-', \"\") }",
+            "f(\"ab\")",
+            true,
+        ),
+        (
+            "fn f(xs: &[i32]) -> i32 { xs.iter().sum() }",
+            "fn f(xs: &[i32]) -> i32 { xs.iter().copied().max().unwrap_or(0) }",
+            "f(&[4])",
+            true,
+        ),
+    ] {
+        assert_eq!(
+            differ(new, old, &format!("let _ = {call};")),
+            Some(expected),
+            "{new}"
+        );
+    }
 }
