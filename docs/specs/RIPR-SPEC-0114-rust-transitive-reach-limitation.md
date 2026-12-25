@@ -272,6 +272,27 @@ same limits as the other classes.
 Where the implicit-call rule of RIPR-SPEC-0240 applies, that rule keeps the
 finding.
 
+### A trait method that only trait code runs (#21495)
+
+A framework or a function that takes `dyn Trait` runs the methods of a
+project's `impl Trait for Type`; no test names them. The rule above also
+applies to these traits:
+
+- `Trait` is declared in the workspace and code outside the tests takes any
+  value of it: `dyn Trait`, `impl Trait` or a generic bound. The test holds a
+  value of `Type`, read as above, and calls something besides the function that
+  made the value. The owner may have no `self`, because the value's type
+  selects it.
+- `Trait` is any trait outside the standard library, the owner takes `self`,
+  and a test calls `.method(` with the owner's name on a value whose type is
+  not read. A test that names another type with a method of that name, or calls
+  a function that returns one, is about that type and does not count. The next
+  step says that the type is not read.
+
+Traits of the standard library other than the four above stay out: a `.clone()`
+in a test is nearly always on another value. The finding keeps its class, and
+no test is credited or related.
+
 ### Advice for a line behind a caller (#21363)
 
 When a traced witness names the limit on a finding whose related tests are

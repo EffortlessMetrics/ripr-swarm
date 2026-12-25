@@ -27,8 +27,22 @@ pub(super) struct HeldValue {
     /// The function that made the value, or `None` when the test names the
     /// type itself.
     maker: Option<String>,
+    /// Whether the test is known to hold the value. When it is not, the test
+    /// calls a method of the changed name on a value of a type not read here.
+    holds_it: bool,
     /// Whether the test also calls a method of the changed method's name.
     calls_the_name: bool,
+}
+
+impl HeldValue {
+    /// Whether the trait is not one of the four whose callers are known
+    /// (iteration and formatting).
+    pub(super) fn is_through_another_trait(&self) -> bool {
+        !matches!(
+            self.trait_name.as_str(),
+            "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" | "Display"
+        )
+    }
 }
 
 /// How a test runs a method of the trait without naming it.
@@ -38,20 +52,26 @@ enum Dispatch {
     Iteration,
     /// `to_string()` or a formatting macro.
     Formatting,
+    /// Code of this workspace that takes any value of the trait, as
+    /// `dyn Trait`, `impl Trait` or a generic bound (#21495).
+    Bound,
 }
 
 impl Dispatch {
-    fn of_trait(name: &str) -> Option<Self> {
+    fn of_trait(name: &str, index: &RustIndex) -> Option<Self> {
         match name {
             "Iterator" | "DoubleEndedIterator" | "ExactSizeIterator" => Some(Self::Iteration),
             "Display" => Some(Self::Formatting),
-            _ => None,
+            _ => taken_by_any_value(index, name).then_some(Self::Bound),
         }
     }
 
     /// Whether the test's code can run the trait at all. Every use of an
     /// iterator can; a value that is never formatted is a real gap.
-    fn possible_in(self, code: &str) -> bool {
+    ///
+    /// `hands_on` is whether the test calls anything besides the function that
+    /// made its value; a value that goes nowhere runs no code of a bound.
+    fn possible_in(self, code: &str, hands_on: bool) -> bool {
         const FORMATTERS: [&str; 7] = [
             "to_string",
             "format",
@@ -63,6 +83,7 @@ impl Dispatch {
         ];
         match self {
             Self::Iteration => true,
+            Self::Bound => hands_on,
             Self::Formatting => FORMATTERS
                 .iter()
                 .any(|name| contains_as_whole_word(code, name)),
@@ -101,11 +122,17 @@ pub(super) fn test_holding_the_value(
         return None;
     };
     let trait_name = type_name(trait_path)?;
-    let dispatch = Dispatch::of_trait(trait_name)?;
     let self_type = type_name(self_ty)?;
-    if !owner.item.has_self_param || rust_index::is_test_file(&owner.file) {
+    // A trait of the workspace may run a function without `self` on the type a
+    // test's value fixes (`T::from_part(..)`).
+    if (!owner.item.has_self_param && trait_name_is_std(trait_name))
+        || rust_index::is_test_file(&owner.file)
+    {
         return None;
     }
+    let Some(dispatch) = Dispatch::of_trait(trait_name, index) else {
+        return test_calling_the_name(index, owner, owner_file, packages, (trait_name, self_type));
+    };
     let makers = functions_returning(index, self_type);
     let own_crates = own_crate_names(index, owner_file);
     let mut imports_another = BTreeMap::new();
@@ -133,6 +160,7 @@ pub(super) fn test_holding_the_value(
                 trait_name: trait_name.to_string(),
                 self_type: self_type.to_string(),
                 maker,
+                holds_it: true,
                 calls_the_name: test.calls.iter().any(|call| call.name == owner.name),
             })
         })
@@ -144,9 +172,208 @@ pub(super) fn test_holding_the_value(
     }) {
         return None;
     }
-    holders.into_iter().min_by(|a, b| {
+    let held = holders.into_iter().min_by(|a, b| {
         (!a.calls_the_name, &a.file, a.line).cmp(&(!b.calls_the_name, &b.file, b.line))
+    });
+    if held.is_none() && dispatch == Dispatch::Bound {
+        return test_calling_the_name(index, owner, owner_file, packages, (trait_name, self_type));
+    }
+    held
+}
+
+/// A test of the owner's package that calls a method of the owner's name on a
+/// value whose type is not read here (`service.call(task)` on an
+/// `impl Service`), so the call may run the owner (#21495).
+///
+/// Not for a trait of the standard library: a `.clone()` or `.next()` is on
+/// some other value nearly always. A test that names another type with a method
+/// of that name, or calls a function that returns one, is about that type.
+fn test_calling_the_name(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    owner_file: &Path,
+    packages: &PropertyMacroMentionIndex<'_>,
+    (trait_name, self_type): (&str, &str),
+) -> Option<HeldValue> {
+    if trait_name_is_std(trait_name) || !owner.item.has_self_param {
+        return None;
+    }
+    let method_call = format!(".{}(", owner.name);
+    let mut callers: Vec<&TestFact> = index
+        .tests()
+        .iter()
+        .filter(|test| test.calls.iter().any(|call| call.name == owner.name))
+        .filter(|test| !is_ignored(test) && packages.same_known_package(owner_file, &test.file))
+        .filter(|test| {
+            let code: String = mask_comments_and_strings(&test.body)
+                .split_whitespace()
+                .collect();
+            code.contains(&method_call)
+        })
+        .collect();
+    if callers.is_empty() {
+        return None;
+    }
+    let mut others: Vec<&str> = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == owner.name)
+        .filter_map(|function| match &function.item.container {
+            FunctionContainer::TraitImpl { self_ty, .. }
+            | FunctionContainer::Inherent { self_ty } => type_name(self_ty),
+            _ => None,
+        })
+        .filter(|name| *name != self_type)
+        .collect();
+    others.sort_unstable();
+    others.dedup();
+    let other_makers: Vec<&str> = others
+        .iter()
+        .flat_map(|name| functions_returning(index, name))
+        .collect();
+    callers.retain(|test| {
+        let code = mask_comments_and_strings(&test.body);
+        !others
+            .iter()
+            .any(|name| contains_as_whole_word(&code, name))
+            && !test
+                .calls
+                .iter()
+                .any(|call| other_makers.contains(&call.name.as_str()))
+    });
+    callers
+        .into_iter()
+        .min_by(|a, b| (&a.file, a.start_line).cmp(&(&b.file, b.start_line)))
+        .map(|test| HeldValue {
+            test: test.name.clone(),
+            file: test.file.clone(),
+            line: test.start_line,
+            trait_name: trait_name.to_string(),
+            self_type: self_type.to_string(),
+            maker: None,
+            holds_it: false,
+            calls_the_name: true,
+        })
+}
+
+/// Whether the workspace declares the trait `name` and some code outside the
+/// tests takes any value of it.
+fn taken_by_any_value(index: &RustIndex, name: &str) -> bool {
+    let declaration = format!("trait {name}");
+    // Masking a file costs more than looking for a word in it, so only a file
+    // with the word is masked, and a foreign trait masks none.
+    let any_source = |word: &str, wanted: &dyn Fn(&str) -> bool| {
+        index
+            .files()
+            .iter()
+            .filter(|(path, facts)| !rust_index::is_test_file(path) && facts.source.contains(word))
+            .any(|(_, facts)| wanted(&mask_comments_and_strings(&facts.source)))
+    };
+    any_source(&declaration, &|code| {
+        contains_as_whole_word(code, &declaration)
+    }) && any_source(name, &|code| names_a_bound(code, name))
+}
+
+/// Whether masked `code` writes `name` after `dyn`, after `impl` without a
+/// `for` behind it, or in a bound (`T: Name`, `A + Name`).
+fn names_a_bound(code: &str, name: &str) -> bool {
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    code.match_indices(name).any(|(at, _)| {
+        let after = &code[at + name.len()..];
+        if after.starts_with(word) || code[..at].ends_with(word) {
+            return false;
+        }
+        // `a::b::Name` is read as `Name`.
+        let before = code[..at]
+            .trim_end_matches(|c: char| word(c) || c == ':')
+            .len();
+        if code[before..at].replace("::", "").contains(':') {
+            return true;
+        }
+        let before = code[..before].trim_end();
+        let keyword = |word_text: &str| {
+            before
+                .strip_suffix(word_text)
+                .is_some_and(|rest| !rest.ends_with(word))
+        };
+        if keyword("dyn") || before.ends_with('+') {
+            return true;
+        }
+        if keyword("impl") {
+            let item = after.split(['{', ';', ',', ')']).next().unwrap_or("");
+            return !contains_as_whole_word(item, "for");
+        }
+        before.ends_with(':') && !before.ends_with("::")
     })
+}
+
+/// Traits of the standard library that most code can call on many values.
+fn trait_name_is_std(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "Add",
+        "AddAssign",
+        "AsMut",
+        "AsRef",
+        "BitAnd",
+        "BitOr",
+        "BitXor",
+        "Borrow",
+        "BorrowMut",
+        "BufRead",
+        "Clone",
+        "Copy",
+        "Debug",
+        "Default",
+        "Deref",
+        "DerefMut",
+        "Display",
+        "Div",
+        "DivAssign",
+        "DoubleEndedIterator",
+        "Drop",
+        "Eq",
+        "Error",
+        "ExactSizeIterator",
+        "Extend",
+        "Fn",
+        "FnMut",
+        "FnOnce",
+        "From",
+        "FromIterator",
+        "FromStr",
+        "Future",
+        "Hash",
+        "Hasher",
+        "Index",
+        "IndexMut",
+        "Into",
+        "IntoFuture",
+        "IntoIterator",
+        "Iterator",
+        "Mul",
+        "MulAssign",
+        "Neg",
+        "Not",
+        "Ord",
+        "PartialEq",
+        "PartialOrd",
+        "Product",
+        "Read",
+        "Rem",
+        "RemAssign",
+        "Seek",
+        "Shl",
+        "Shr",
+        "Sub",
+        "SubAssign",
+        "Sum",
+        "ToOwned",
+        "ToString",
+        "TryFrom",
+        "TryInto",
+        "Write",
+    ];
+    NAMES.contains(&name)
 }
 
 /// Names the limit and replaces the next step, which was written for a gap.
@@ -166,7 +393,14 @@ pub(super) fn apply_limit(finding: &mut Finding, method: &str, held: &HeldValue)
         .maker
         .as_ref()
         .map_or_else(String::new, |maker| format!(" from `{maker}`"));
-    let (seen, unread) = if held.calls_the_name {
+    let (seen, unread) = if !held.holds_it {
+        (
+            format!(
+                "`{test}` ({place}) calls a `{method}` on a value whose type ripr does not read, and `{self_type}` has that method through `{trait_name}`"
+            ),
+            "ripr does not read which value that call runs on",
+        )
+    } else if held.calls_the_name {
         (
             format!(
                 "`{test}` ({place}) calls a `{method}` and has a value of type `{self_type}`{from}"
@@ -210,7 +444,12 @@ fn value_source(
         return None;
     }
     let code = mask_comments_and_strings(&test.body);
-    if !dispatch.possible_in(&code) {
+    let hands_on = test.calls.iter().any(|call| {
+        Some(&call.name) != maker.as_ref()
+            && call.name != self_type
+            && !code.contains(&format!("{}!", call.name))
+    });
+    if !dispatch.possible_in(&code, hands_on) {
         return None;
     }
     if maker.is_some() {

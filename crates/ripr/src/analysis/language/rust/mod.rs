@@ -2461,6 +2461,15 @@ fn apply_rust_trait_value_limit(
     ) else {
         return false;
     };
+    // #21495: an assertion ripr cannot read (RIPR-SPEC-0240) withholds the gap
+    // itself. This limit keeps the class, so it must not come first.
+    if held.is_through_another_trait() {
+        let mut withheld = finding.clone();
+        classify::withhold_unsupported_gap(&mut withheld);
+        if withheld.class != finding.class {
+            return false;
+        }
+    }
     trait_value_tests::apply_limit(finding, &owner.name, &held);
     true
 }

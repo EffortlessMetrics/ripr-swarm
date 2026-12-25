@@ -234,3 +234,136 @@ fn only_the_owners_own_type_counts_when_a_test_names_it() -> Result<(), String> 
     }
     Ok(())
 }
+
+/// `SERVICE` stands for a trait another crate declares, `POLICY` for one of
+/// this crate that `serve` takes as `dyn` (#21495).
+const SERVICE: &str = "use tower::Service;
+
+pub struct Steps(pub u32);
+
+pub fn steps(n: u32) -> impl Service<u32> {
+    Steps(n)
+}
+
+impl Service<u32> for Steps {
+    fn call(&mut self, task: u32) -> u32 {
+        if self.0 > 3 { task } else { 0 }
+    }
+}
+";
+const POLICY: &str = "pub trait Policy {
+    fn version(&self) -> u32;
+}
+
+pub struct Fixed(pub u32);
+
+impl Policy for Fixed {
+    fn version(&self) -> u32 {
+        if self.0 > 3 { 3 } else { self.0 }
+    }
+}
+
+pub fn serve(policy: Box<dyn Policy>) -> String {
+    render(&*policy)
+}
+
+fn render(policy: &dyn Policy) -> String {
+    format!(\"v{}\", policy.version())
+}
+";
+
+fn step_of(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .filter(|finding| {
+            finding.static_limit_kind == Some(StaticLimitKind::RustTraitDispatchUnresolved)
+        })
+        .find_map(|finding| finding.recommended_next_step.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_call_of_the_name_on_an_unread_value_is_named() -> Result<(), String> {
+    let findings = check(
+        "service",
+        SERVICE,
+        "use tower::Service;\n#[test]\nfn runs_a_step() {\n    let mut service = subject::steps(9);\n    assert_eq!(service.call(4), 4);\n}\n",
+    )?;
+    let step = step_of(&findings);
+    assert!(
+        step.contains("`runs_a_step` (tests/values.rs:")
+            && step.contains("calls a `call` on a value whose type ripr does not read"),
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_value_handed_to_code_that_takes_any_value_of_the_trait_is_named() -> Result<(), String> {
+    // Beside the code: from `tests/`, the facade limit answers first.
+    let test = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn serves_it() {\n        let policy = Box::new(Fixed(9));\n        assert_eq!(serve(policy), \"v3\");\n    }\n}\n";
+    let generic = POLICY.replace(
+        "serve(policy: Box<dyn Policy>) -> String {\n    render(&*policy)\n}\n\nfn render(policy: &dyn Policy)",
+        "serve<P: Policy>(policy: Box<P>) -> String {\n    render(&*policy)\n}\n\nfn render<P>(policy: &P)",
+    );
+    for (name, library) in [("policy_dyn", POLICY), ("policy_bound", generic.as_str())] {
+        let findings = check(name, &format!("{library}{test}"), "")?;
+        let step = step_of(&findings);
+        assert!(
+            step.contains("`serves_it` (src/lib.rs:") && step.contains("through `Policy`"),
+            "{name}: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.class.as_str() != "exposed")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_shows_no_use_of_the_trait_keeps_the_gap() -> Result<(), String> {
+    // `other` has a method of the name; the test's call is about that type.
+    let other = format!(
+        "{SERVICE}\npub struct Other;\n\nimpl Other {{\n    pub fn call(&mut self, task: u32) -> u32 {{\n        task\n    }}\n}}\n"
+    );
+    // Nothing takes any value of the trait.
+    let unused = POLICY
+        .split("\npub fn serve")
+        .next()
+        .ok_or("no library")?
+        .to_string();
+    let cloned = "pub struct Fixed(pub u32);\n\nimpl Clone for Fixed {\n    fn clone(&self) -> Self {\n        if self.0 > 3 { Fixed(3) } else { Fixed(self.0) }\n    }\n}\n";
+    for (name, library, test) in [
+        (
+            "calls_another_type",
+            other.as_str(),
+            "#[test]\nfn runs_other() {\n    let mut other = subject::Other;\n    assert_eq!(other.call(4), 4);\n}\n",
+        ),
+        (
+            "calls_nothing",
+            SERVICE,
+            "#[test]\nfn reads_the_field() {\n    assert_eq!(subject::Steps(9).0, 9);\n}\n",
+        ),
+        (
+            "value_goes_nowhere",
+            POLICY,
+            "#[test]\nfn reads_the_field() {\n    assert_eq!(subject::Fixed(9).0, 9);\n}\n",
+        ),
+        (
+            "nobody_takes_the_trait",
+            unused.as_str(),
+            "#[test]\nfn reads_the_field() {\n    let fixed = subject::Fixed(9);\n    assert_eq!(u64::from(fixed.0), 9);\n}\n",
+        ),
+        (
+            "standard_trait",
+            cloned,
+            "#[test]\nfn clones_a_text() {\n    let text = String::from(\"a\");\n    assert_eq!(text.clone(), \"a\");\n    assert_eq!(u64::from(subject::Fixed(9).0), 9);\n}\n",
+        ),
+    ] {
+        let findings = check(name, library, test)?;
+        assert!(!named(&findings), "{name}: {findings:?}");
+    }
+    Ok(())
+}
