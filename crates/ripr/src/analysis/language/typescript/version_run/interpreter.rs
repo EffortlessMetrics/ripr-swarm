@@ -53,6 +53,8 @@ pub(super) struct Run<'a> {
     owner: Option<&'a FunctionBody<'a>>,
     in_owner: bool,
     pub(super) owner_calls: Vec<Vec<Value<'a>>>,
+    /// Whether a loop statement ran. The credit reading leaves loops out.
+    pub(super) looped: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
@@ -67,6 +69,7 @@ impl<'a> Run<'a> {
             nesting: 0,
             owner: None,
             in_owner: false,
+            looped: false,
             owner_calls: Vec::new(),
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
@@ -336,6 +339,7 @@ impl<'a> Run<'a> {
                 return self.block(&block.body, inner);
             }
             Statement::ForOfStatement(each) if !each.r#await => {
+                self.looped = true;
                 let items: Vec<Value<'a>> = match self.value(&each.right, frame)? {
                     Value::Arr(items) => items.to_vec(),
                     Value::Str(letters) => letters
@@ -361,6 +365,7 @@ impl<'a> Run<'a> {
                 }
             }
             Statement::ForStatement(counted) => {
+                self.looped = true;
                 let head = self.frame(Some(frame), false, Vec::new());
                 match &counted.init {
                     Some(ForStatementInit::VariableDeclaration(declaration)) => {
@@ -388,6 +393,7 @@ impl<'a> Run<'a> {
                 }
             }
             Statement::WhileStatement(repeated) => {
+                self.looped = true;
                 while self.value(&repeated.test, frame)?.truthy() {
                     match self.statement(&repeated.body, frame)? {
                         Flow::Break => break,
