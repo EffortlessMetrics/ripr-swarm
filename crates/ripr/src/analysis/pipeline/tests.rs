@@ -8085,6 +8085,48 @@ fn preview_skipped_recovery_fits_the_bound_and_keeps_its_instruction() {
             assert!(!whole.contains('…'), "{whole}");
         }
     }
-    // The listing itself keeps its own limit where the wording leaves room.
+    // The listing itself keeps its own limit where the wording leaves room,
+    // and no room at all leaves no cut mark behind.
     assert_eq!(bounded_path_listing(&long).chars().count(), 160);
+    assert_eq!(bounded_path_listing_within(&long, 0), "");
+}
+
+/// #20741 at the pipeline: a diff whose skipped files have long paths ends
+/// normally and carries the whole recovery instruction.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn long_skipped_preview_paths_do_not_end_the_run() -> Result<(), String> {
+    let bound = crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS;
+    let long = (0..4)
+        .map(|index| format!("vendor/{}/case{index}.js", "d".repeat(90)))
+        .collect::<Vec<_>>();
+    let paths = long.iter().map(String::as_str).collect::<Vec<_>>();
+    let root = temp_root("issue-20741-long-skipped")?;
+    let diff_file = root.join("change.diff");
+    write(&diff_file, &added_file_diff(&paths))?;
+    let result = run_diff_pipeline_with_oracle_policy(
+        &excluded_path_advisory_options(&root, diff_file),
+        &OraclePolicy::default(),
+        &[LanguageId::TypeScript],
+    )
+    .map_err(|error| format!("long skipped paths must not end the run: {error}"))?;
+    let outcome = result.analysis_outcome.ok_or("outcome missing")?;
+    let limitation = outcome
+        .limitations
+        .iter()
+        .find(|limitation| limitation.kind == AnalysisLimitationKind::LanguageScopeUnsupported)
+        .ok_or("expected the skipped-scope limitation")?;
+    let recovery = &limitation.recovery.detail;
+    assert!(recovery.chars().count() <= bound, "{recovery}");
+    assert!(
+        recovery.starts_with("Not analyzed by the TypeScript/JavaScript preview adapter: vendor/"),
+        "{recovery}"
+    );
+    assert!(
+        recovery.ends_with("`[languages.typescript] handwritten_files` and re-run the analysis."),
+        "{recovery}"
+    );
+    assert_eq!(limitation.affected_items, Some(4), "{limitation:?}");
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
 }

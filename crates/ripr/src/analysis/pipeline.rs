@@ -3628,6 +3628,10 @@ fn bounded_path_listing_within(paths: &[String], max_chars: usize) -> String {
     } else {
         shown
     };
+    if max_chars == 0 {
+        // No room at all: the cut mark alone would overrun the caller's bound.
+        return String::new();
+    }
     if listed.chars().count() > max_chars {
         let kept = listed
             .chars()
