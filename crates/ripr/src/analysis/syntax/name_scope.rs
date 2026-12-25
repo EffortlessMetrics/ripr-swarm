@@ -154,7 +154,8 @@ pub(crate) enum UseBinding {
     /// `use x::other as name;`: the imported path, whose last segment is
     /// not the bound name.
     Renamed(Vec<String>),
-    /// A binding whose path the scan cannot read (`extern crate`, a leading
+    /// A binding whose path the scan cannot read (an `extern crate` with a
+    /// rename or an attribute, a leading
     /// `::`, an unreadable segment).
     Opaque,
 }
@@ -1390,6 +1391,16 @@ fn record_item(item: &ast::Item, scope: &mut NameScope) {
                 }
             }
         }
+        // #20440: a plain `extern crate demo;` at module level binds the crate
+        // the extern prelude gives that name anyway. In a block it can shadow
+        // an outer item, so it stays a binding there.
+        ast::Item::ExternCrate(item)
+            if item.rename().is_none()
+                && item.attrs().next().is_none()
+                && item.syntax().parent().is_some_and(|parent| {
+                    ast::SourceFile::can_cast(parent.kind())
+                        || ast::ItemList::can_cast(parent.kind())
+                }) => {}
         ast::Item::ExternCrate(item) => {
             let bound = match item.rename() {
                 Some(rename) => rename.name().map(|ident| unraw(ident.text())),

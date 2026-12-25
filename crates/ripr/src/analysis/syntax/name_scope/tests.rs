@@ -59,7 +59,8 @@ mod r#inner {}
 mod tests {
     use crate::b::r#render;
     use crate::r#a::{r#snap as r#draw, r#other::*};
-    extern crate r#alloc;
+    #[macro_use] extern crate r#alloc;
+    extern crate r#core;
     const r#limit: u32 = 1;
     fn r#helper() {}
     fn probe() {
@@ -67,7 +68,7 @@ mod tests {
     }
 }
 ";
-    let found = scopes(source, 8, "probe");
+    let found = scopes(source, 9, "probe");
     assert_eq!(found.scopes.len(), 3, "fn body, mod tests, file root");
     let tests = &found.scopes[1];
     assert_eq!(
@@ -80,6 +81,8 @@ mod tests {
         vec![UseBinding::Renamed(strings(&["crate", "a", "snap"]))]
     );
     assert_eq!(imports_of(tests, "alloc"), vec![UseBinding::Opaque]);
+    // #20440: a plain `extern crate` binds what the extern prelude gives.
+    assert!(imports_of(tests, "core").is_empty());
     assert_eq!(tests.globs, vec![Some(strings(&["crate", "a", "other"]))]);
     assert!(tests.defines.contains("limit") && tests.defines.contains("helper"));
     assert!(tests.value_items.contains("limit"));
