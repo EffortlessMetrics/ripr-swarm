@@ -55,6 +55,19 @@ establish runtime test adequacy, choose a gate result, or approve a merge.
 TypeScript, JavaScript, and Python remain preview surfaces within their
 published limits; an installed adapter does not imply Rust parity.
 
+VS Code Workspace Trust is enforced by the extension, not by the server. In an
+untrusted workspace the extension does not resolve, download or start a server.
+`ripr: Restart Server` and the automatic restart after a crash meet the same
+check, so no server is running to analyze the workspace or offer a command. The
+server itself has no trust input: `ripr lsp` serves any client that starts it,
+and another editor's client has to apply its own trust rule before it does. The
+extension's `untrusted start and restart perform zero resolver, process,
+watcher, or client work` test
+([workspace_trust_runtime.test.ts](../editors/vscode/test/suite/workspace_trust_runtime.test.ts))
+and `a crash retry starts no server once the workspace is not trusted` test
+([crash_recovery.test.ts](../editors/vscode/test/suite/crash_recovery.test.ts))
+check this.
+
 For the shortest install-to-first-PR walkthrough, see
 [Editor install to first PR](EDITOR_INSTALL_TO_FIRST_PR.md). For the local
 install-to-receipt loop, see

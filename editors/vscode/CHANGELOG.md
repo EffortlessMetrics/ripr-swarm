@@ -118,6 +118,8 @@ shows through its diagnostics and commands, are in the
   Install Command and the `cargo install ripr` route. Installing ripr on PATH
   is what fixes it, and the message offered only settings, diagnostics and
   retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- After a failed first analysis the status no longer says that earlier evidence is retained, because there is none. The next step now fits the repository: for example commit once, or set `ripr.baseRef` to `HEAD` when there is no `main` (#21109).
+- `ripr: Refresh Full Analysis` names `ripr: Restart Server` when the server has stopped after repeated crashes (#21109).
 - `ripr: Start Current Repair` says why it opened a related test when the spot
   has no repair to start, and names that test
   ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).

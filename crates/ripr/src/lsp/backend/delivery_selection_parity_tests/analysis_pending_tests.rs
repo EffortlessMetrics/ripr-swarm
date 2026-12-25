@@ -257,6 +257,7 @@ fn push_marker_recovery_shows_running_when_a_retry_starts_after_a_failure() {
     let failed = AnalysisPendingRecovery::AnalysisFailed {
         kind: AnalysisFailureKind::AnalysisError,
         detail: "workspace analysis failed: not a Git work tree.".to_string(),
+        next_step: None,
     };
     assert_eq!(
         Backend::push_marker_recovery(failed.clone(), true),

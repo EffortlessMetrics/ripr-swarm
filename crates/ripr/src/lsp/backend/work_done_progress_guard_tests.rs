@@ -59,9 +59,8 @@ fn refresh_failure_drops_uncovered_save_digest_before_failure_log_is_sent() -> R
         // dropped the digest before reaching it.
         let report = backend.report_refresh_failure_after(
             &request,
-            "forced failure".to_string(),
+            "forced failure".to_string().into(),
             Duration::from_millis(1),
-            AnalysisFailureKind::AnalysisError,
         );
         if tokio::time::timeout(pending, report).await.is_ok() {
             return Err("expected the failure log send to stay pending".to_string());
