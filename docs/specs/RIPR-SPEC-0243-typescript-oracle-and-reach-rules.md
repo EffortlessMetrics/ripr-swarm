@@ -2951,7 +2951,7 @@ prove its condition costs an abstention or a gap, never a credit.
    assignments. An added or deleted line of a larger edit also needs the same
    difference between its module with and without the line, and a line that
    decides something (`if`, a loop, `case`, `?:`, `&&`) keeps its own reading.
-6. **A text only the changed line can hand to a mocked method (#21212).** The
+6. **A text only the changed line can hand to a mocked method (#21389).** The
    changed or added line is one call, `receiver.method("text")` or
    `receiver.method(input || "text")` (`??` too), where `input` is read from a
    parameter. A related test always asserts

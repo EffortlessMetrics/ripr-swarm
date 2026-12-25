@@ -1,4 +1,4 @@
-# Registers the tests for a mocked method that receives a text only the changed line holds (#21212) under RIPR-SPEC-0243.
+# Registers the tests for a mocked method that receives a text only the changed line holds (#21389) under RIPR-SPEC-0243.
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [

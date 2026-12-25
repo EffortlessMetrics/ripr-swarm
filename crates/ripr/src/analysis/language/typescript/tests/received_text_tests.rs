@@ -1,5 +1,5 @@
 //! RIPR-SPEC-0243: a mocked method receives a text only the changed line
-//! holds (#21212). Every refused case was run with real Vitest: the test
+//! holds (#21389). Every refused case was run with real Vitest: the test
 //! passes on both versions, or the reader cannot rule that out.
 
 use super::*;

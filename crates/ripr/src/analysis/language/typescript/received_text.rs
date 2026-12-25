@@ -1,5 +1,5 @@
 //! RIPR-SPEC-0243, changed-line shapes: a mocked method receives a text that
-//! stands only on the changed line (#21212).
+//! stands only on the changed line (#21389).
 //!
 //! ```js
 //! useEffect(() => {

@@ -11648,7 +11648,7 @@ fn classify_resolved_owner_once(
     } else {
         (probe_shape, related_candidates)
     };
-    // #21212: a mocked method receives a text only the changed line holds.
+    // #21389: a mocked method receives a text only the changed line holds.
     let received = context
         .versions
         .as_ref()
@@ -14530,8 +14530,11 @@ fn ts_apply_post_ladder_rules(
     }
     // #18457: a changed line inside a closure the owner only hands to a call
     // that need not invoke it runs only if that callee calls it, which ripr
-    // does not establish.
-    if let Some(passed) = ts_passed_closure(context) {
+    // does not establish. An assertion that only the changed version can meet
+    // shows that it ran (#21389).
+    if !context.versions_separated
+        && let Some(passed) = ts_passed_closure(context)
+    {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
