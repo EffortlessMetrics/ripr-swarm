@@ -40,16 +40,41 @@ use super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::cancellation;
 use crate::analysis::classify::SpelledPathIdentities;
 use crate::analysis::syntax::renamed_import::{
-    Alias, drop_aliases_macro_input_may_bind, rewrite_alias_calls, spells_a_bare_call_of,
-    spells_a_renaming_import, unambiguous_aliases,
+    Alias, drop_aliases_macro_input_may_bind, reexport_aliases, rewrite_alias_calls,
+    spells_a_bare_call_of, spells_a_renaming_import, unambiguous_aliases,
 };
+use std::path::Path;
+
+mod root_reexports;
 
 pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<(), String> {
     let mut rewrites = Vec::new();
     let mut identities = SpelledPathIdentities::default();
-    for facts in index.files.values() {
+    // #20212: `pub use price as cost;` in the root library, for a test's
+    // plain `use demo::cost;`.
+    let crate_name = index.root_library_name.clone();
+    let renames = crate_name
+        .as_ref()
+        .and_then(|_| index.files.get(Path::new("src/lib.rs")))
+        .map(|facts| root_reexports::root_reexport_renames(&facts.source))
+        .unwrap_or_default();
+    let reexported = |path: &[String]| -> Option<Vec<String>> {
+        let [krate, name] = path else {
+            return None;
+        };
+        (Some(krate) == crate_name.as_ref())
+            .then(|| renames.get(name))
+            .flatten()
+            .map(|original| vec![krate.clone(), original.clone()])
+    };
+    for (file, facts) in &index.files {
         cancellation::checkpoint()?;
-        if !spells_a_renaming_import(&facts.source) {
+        let names_a_reexport = !renames.is_empty()
+            && super::super::classify::integration_test_root(index, file)
+            && renames
+                .keys()
+                .any(|name| facts.source.contains(name.as_str()));
+        if !names_a_reexport && !spells_a_renaming_import(&facts.source) {
             continue;
         }
         for &id in &facts.tests {
@@ -65,6 +90,9 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
                 continue;
             };
             let mut aliases = unambiguous_aliases(&scopes);
+            if names_a_reexport {
+                aliases.extend(reexport_aliases(&scopes, reexported));
+            }
             drop_aliases_macro_input_may_bind(&mut aliases, &test.body);
             if aliases.is_empty() {
                 continue;
