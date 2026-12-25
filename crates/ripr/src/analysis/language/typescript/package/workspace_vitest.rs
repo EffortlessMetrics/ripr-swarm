@@ -46,6 +46,10 @@ impl WorkspaceVitest {
             || manifest.contains_key("jest")
             || root.join("pnpm-workspace.yaml").exists()
             || has_config(root)
+            || scripts
+                .iter()
+                .any(|(name, script)| name != "test" && configures_test_run(script))
+            || has_config_above(root)
         {
             return None;
         }
@@ -88,9 +92,9 @@ impl WorkspaceVitest {
         let manifest = manifest_at(root, &dir)?;
         if manifest.get("scripts").is_some_and(|scripts| {
             scripts.as_object().is_none_or(|scripts| {
-                scripts
-                    .keys()
-                    .any(|name| name == "test" || name.starts_with("test:"))
+                scripts.iter().any(|(name, script)| {
+                    name == "test" || name.starts_with("test:") || configures_test_run(script)
+                })
             })
         }) || manifest.contains_key("packageManager")
             || manifest.contains_key("jest")
@@ -107,6 +111,49 @@ impl WorkspaceVitest {
 fn manifest_at(root: &Path, dir: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
     let text = read_config_capped(root, &dir.join("package.json")).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// Words that start a test run of the script's own, or point a tool at a
+/// configuration file.
+const TEST_RUN_WORDS: &[&str] = &[
+    "vitest",
+    "jest",
+    "mocha",
+    "ava",
+    "tap",
+    "tape",
+    "uvu",
+    "jasmine",
+    "karma",
+    "playwright",
+    "cypress",
+    "wdio",
+    "wtr",
+    "web-test-runner",
+    "ng",
+    "bun",
+    "deno",
+    "--test",
+    "-c",
+    "--config",
+];
+
+/// Whether a `package.json` script, under any name, may be a custom test run.
+/// Words are split at every shell or path mark, so a quoted or nested command
+/// still counts. A value that is not a string is not understood.
+fn configures_test_run(script: &serde_json::Value) -> bool {
+    script.as_str().is_none_or(|script| {
+        script
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .any(|word| TEST_RUN_WORDS.contains(&word))
+    })
+}
+
+/// Vitest also searches parent directories for a config. An unknown
+/// repository boundary refuses.
+fn has_config_above(root: &Path) -> bool {
+    crate::analysis::language::typescript::committed_snapshot::directories_above_root(root, 16)
+        .is_none_or(|above| above.iter().any(|dir| has_config(dir)))
 }
 
 fn has_config(dir: &Path) -> bool {
@@ -142,7 +189,10 @@ fn plain_path(name: &str) -> bool {
 }
 
 fn default_vitest_file(file: &Path) -> bool {
-    plain_path(&normalized_path(file))
+    let name = normalized_path(file);
+    plain_path(&name)
+        // Vitest 3 and earlier exclude these directories by default.
+        && !name.split('/').any(|part| matches!(part, "cypress" | "dist"))
         && matches!(file.extension().and_then(|x| x.to_str()), Some("ts" | "js"))
         && file
             .file_stem()

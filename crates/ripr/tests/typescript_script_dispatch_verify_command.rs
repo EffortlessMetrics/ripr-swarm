@@ -377,3 +377,133 @@ fn member_without_compatible_workspace_evidence_preserves_the_missing_command()
     }
     Ok(())
 }
+
+/// Run one member workspace after `arrange` changed it, and require that no
+/// root command is printed for the related test.
+fn assert_no_root_command(
+    label: &str,
+    test: &str,
+    arrange: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let subject = npm_workspace(test, r#"["packages/*"]"#)?;
+    arrange(&subject.0)?;
+    let output = subject.check_json()?;
+    assert!(output.contains("src/size.js"), "{label} {output}");
+    assert!(
+        !output.contains("npx --no-install vitest run"),
+        "{label} {output}"
+    );
+    Ok(())
+}
+
+fn member_manifest(root: &std::path::Path, extra: &str) -> std::io::Result<()> {
+    std::fs::write(
+        root.join("packages/a/package.json"),
+        format!(r#"{{"name":"a",{extra}}}"#),
+    )
+}
+
+fn edit_root_manifest(root: &std::path::Path, from: &str, to: &str) -> std::io::Result<()> {
+    let path = root.join("package.json");
+    let manifest = std::fs::read_to_string(&path)?;
+    assert!(manifest.contains(from), "premise: {from} in {manifest}");
+    std::fs::write(path, manifest.replacen(from, to, 1))
+}
+
+#[test]
+fn member_or_root_script_that_runs_tests_preserves_the_missing_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    for script in [
+        "vitest run -c vitest.unit.ts --environment jsdom",
+        "node_modules/.bin/jest",
+        "concurrently 'mocha' 'tsc'",
+        "node --test",
+        "custom-runner --config unit.json",
+        "custom-runner -c unit.json",
+    ] {
+        assert_no_root_command(script, MEMBER_TEST, |root| {
+            member_manifest(root, &format!(r#""scripts":{{"unit":"{script}"}}"#))
+        })?;
+    }
+    assert_no_root_command("member test:unit", MEMBER_TEST, |root| {
+        member_manifest(root, r#""scripts":{"test:unit":"node scripts/unit.js"}"#)
+    })?;
+    assert_no_root_command("root unit script", MEMBER_TEST, |root| {
+        edit_root_manifest(
+            root,
+            r#""scripts":{"#,
+            r#""scripts":{"unit":"vitest run -c unit.ts","#,
+        )
+    })?;
+    // Control: a script that runs no tests keeps the root command.
+    let subject = npm_workspace(MEMBER_TEST, r#"["packages/*"]"#)?;
+    member_manifest(&subject.0, r#""scripts":{"build":"tsc -p ."}"#)?;
+    let output = subject.check_json()?;
+    assert!(output.contains("npx --no-install vitest run"), "{output}");
+    Ok(())
+}
+
+#[test]
+fn another_direct_registration_cannot_opt_in_the_related_test()
+-> Result<(), Box<dyn std::error::Error>> {
+    let nested = "import { describe, test, expect } from 'vitest';\nimport { pad } from '../src/size.js';\ndescribe('suite', () => {\n  test('pads', () => {\n    expect(pad(30)).toBe(true);\n  });\n});\ntest('other', () => {});\n";
+    assert_no_root_command("only an unrelated top-level test", nested, |_| Ok(()))?;
+    let focused_sibling = format!("{MEMBER_TEST}test.only('other', () => {{}});\n");
+    assert_no_root_command("focused sibling", &focused_sibling, |_| Ok(()))
+}
+
+#[test]
+fn workspace_shape_outside_the_stock_npm_route_preserves_the_missing_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    assert_no_root_command("pnpm workspace file", MEMBER_TEST, |root| {
+        std::fs::write(
+            root.join("pnpm-workspace.yaml"),
+            "packages: ['packages/*']\n",
+        )
+    })?;
+    assert_no_root_command("pnpm packageManager", MEMBER_TEST, |root| {
+        edit_root_manifest(
+            root,
+            r#""private":true"#,
+            r#""private":true,"packageManager":"pnpm@9.0.0""#,
+        )
+    })?;
+    assert_no_root_command("nested workspace", MEMBER_TEST, |root| {
+        member_manifest(root, r#""workspaces":["sub/*"]"#)
+    })
+}
+
+#[test]
+fn member_under_a_default_excluded_directory_preserves_the_missing_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    for excluded in ["dist", "cypress"] {
+        assert_no_root_command(excluded, MEMBER_TEST, |root| {
+            let test_dir = root.join("packages/a/test");
+            let moved = test_dir.join(excluded);
+            std::fs::create_dir_all(&moved)?;
+            std::fs::write(
+                moved.join("size.test.js"),
+                MEMBER_TEST.replace("'../src/", "'../../src/"),
+            )?;
+            std::fs::remove_file(test_dir.join("size.test.js"))
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn config_above_the_analysis_root_preserves_the_missing_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let outer = Subject::create("vitest run", MEMBER_TEST)?;
+    let mut inner = npm_workspace(MEMBER_TEST, r#"["packages/*"]"#)?;
+    let nested = outer.0.join("workspace");
+    std::fs::rename(&inner.0, &nested)?;
+    inner.0 = nested;
+    let command = "npx --no-install vitest run packages/a/test/size.test.js";
+    let output = inner.check_json()?;
+    assert!(output.contains(command), "premise: {output}");
+    std::fs::write(outer.0.join("vite.config.ts"), "export default {};\n")?;
+    let output = inner.check_json()?;
+    assert!(!output.contains(command), "{output}");
+    Ok(())
+}
