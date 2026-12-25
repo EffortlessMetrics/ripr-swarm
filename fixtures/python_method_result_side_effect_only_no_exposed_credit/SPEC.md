@@ -7,7 +7,8 @@ Spec: RIPR-SPEC-0238
 `Ledger.add(amount)` adds to `self.total` and returns `amount`. The diff
 changes only the field write (`self.total += amount` to
 `self.total += amount * 2`). The unittest binds `added = ledger.add(3)` on a
-receiver built as `Ledger()` and asserts `self.assertEqual(3, added)`. The
+receiver built by the alternate constructor `Ledger.start()` and asserts
+`self.assertEqual(3, added)`. The
 returned value does not depend on the changed line; real `pytest` passes
 before and after the edit.
 

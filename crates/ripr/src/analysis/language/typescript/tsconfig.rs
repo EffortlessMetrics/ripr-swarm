@@ -80,7 +80,7 @@ use crate::analysis::disk_spelling::{DirNames, DiskSpelling};
 
 use serde::Deserialize;
 
-use super::bounded_read::read_config_capped;
+use super::bounded_read::{config_regular_file_present, read_config_capped};
 
 // ── Wire types for parsing ────────────────────────────────────────────────────
 
@@ -496,12 +496,15 @@ impl TsAliasMap {
         let declaring: Vec<PathBuf> = ["tsconfig.json", "jsconfig.json"]
             .iter()
             .map(|name| config_dir.join(name))
-            .filter(|path| path.is_file() && config_file_owns_paths(&self.root, path))
+            .filter(|path| {
+                config_regular_file_present(&self.root, path)
+                    && config_file_owns_paths(&self.root, path)
+            })
             .collect();
         let [config_path] = declaring.as_slice() else {
             return Err(());
         };
-        let text = read_config_capped(config_path).map_err(|_read_err| ())?;
+        let text = read_config_capped(&self.root, config_path).map_err(|_read_err| ())?;
         let mut map = parse_alias_map(&self.root, config_path, &text).map_err(|_blocker| ())?;
         map.packages = self.packages.clone();
         map.parent_digest = Some(self.cache_digest());
@@ -520,6 +523,18 @@ impl TsAliasMap {
 
     pub(crate) fn build_source_in(&self, package: &Path) -> Option<&str> {
         self.packages.build_source_in(package)
+    }
+
+    /// Resolve a `#` subpath import through the `imports` field of the
+    /// `package.json` nearest to `importer` (see `workspace_packages.rs`).
+    /// The caller gives a `paths` key that claims the specifier precedence.
+    pub(crate) fn resolve_subpath_import(
+        &self,
+        importer: &Path,
+        specifier: &str,
+    ) -> Option<PathBuf> {
+        self.packages
+            .resolve_subpath_import(&self.root, importer, specifier)
     }
 
     pub(crate) fn own_build_entry(
@@ -1046,12 +1061,12 @@ pub(crate) fn load_alias_map_with_read_error(
 ) {
     for &filename in &["tsconfig.json", "jsconfig.json"] {
         let path = root.join(filename);
-        if !path.is_file() {
+        if !config_regular_file_present(root, &path) {
             continue;
         }
         // Capped read: a read failure fail-closes the alias map; size-limit
         // outcomes are disclosed by the caller through the second slot.
-        return match read_config_capped(&path) {
+        return match read_config_capped(root, &path) {
             Ok(text) => match parse_alias_map(root, &path, &text) {
                 Ok(map) => (Some(map), None, None),
                 Err(blocker) => {
@@ -1313,7 +1328,7 @@ fn merge_chain_level(
                 .and_then(|target| extends_target_path(root, config_dir, target))
                 .ok_or(TsAliasMapBlocker::ExtendsUnsupported)
                 .and_then(|base_path| {
-                    let base_text = read_config_capped(&base_path)
+                    let base_text = read_config_capped(root, &base_path)
                         .map_err(|_read_err| TsAliasMapBlocker::ExtendsUnsupported)?;
                     merge_chain(root, &base_path, &base_text, visited, depth + 1)
                 });
@@ -1485,7 +1500,7 @@ fn parse_alias_map(
         // Any sibling this loader cannot state exactly leaves the importer's
         // project unknown, so the whole config is refused.
         let unsupported = TsAliasMapBlocker::ExtendsUnsupported;
-        let Ok(sibling_text) = read_config_capped(&sibling) else {
+        let Ok(sibling_text) = read_config_capped(root, &sibling) else {
             return Err(unsupported);
         };
         match parse_raw_tsconfig(&sibling_text) {
@@ -1790,7 +1805,7 @@ impl TsOutDirMap {
 /// absolute, root-escaping or
 /// root-identical `outDir`, or an absolute or root-escaping `rootDir`.
 pub(crate) fn load_out_dir_map(root: &Path) -> Option<TsOutDirMap> {
-    let text = read_config_capped(&root.join("tsconfig.json")).ok()?;
+    let text = read_config_capped(root, &root.join("tsconfig.json")).ok()?;
     parse_out_dir_map(&text)
 }
 
@@ -2004,13 +2019,13 @@ pub(crate) fn nested_configs_fingerprint(root: &Path, files: &[PathBuf]) -> Opti
     for dir in dirs {
         for name in ["tsconfig.json", "jsconfig.json"] {
             let path = root.join(&dir).join(name);
-            if !path.is_file() || !config_file_owns_paths(root, &path) {
+            if !config_regular_file_present(root, &path) || !config_file_owns_paths(root, &path) {
                 continue;
             }
             found = true;
             dir.hash(&mut hasher);
             name.hash(&mut hasher);
-            let Ok(text) = read_config_capped(&path) else {
+            let Ok(text) = read_config_capped(root, &path) else {
                 // Unreadable configs fail closed in the resolver; they must
                 // still move the digest away from "no config".
                 "unreadable".hash(&mut hasher);
@@ -2026,7 +2041,7 @@ pub(crate) fn nested_configs_fingerprint(root: &Path, files: &[PathBuf]) -> Opti
                 .unwrap_or_default();
             for sibling in siblings {
                 sibling.hash(&mut hasher);
-                match read_config_capped(&sibling) {
+                match read_config_capped(root, &sibling) {
                     Ok(sibling_text) => {
                         sibling_text.hash(&mut hasher);
                         hash_merged_chain(root, &sibling, &sibling_text, &mut hasher);
@@ -2083,10 +2098,10 @@ fn hash_merged_chain(
 pub(crate) fn package_config_claims(root: &Path, config_dir: &Path, specifier: &str) -> bool {
     for name in ["tsconfig.json", "jsconfig.json"] {
         let path = config_dir.join(name);
-        if !path.is_file() || !config_file_owns_paths(root, &path) {
+        if !config_regular_file_present(root, &path) || !config_file_owns_paths(root, &path) {
             continue;
         }
-        let Some(value) = read_config_capped(&path)
+        let Some(value) = read_config_capped(root, &path)
             .ok()
             .and_then(|text| strip_jsonc(&text).ok())
             .and_then(|normalized| serde_json::from_str::<serde_json::Value>(&normalized).ok())
@@ -2130,7 +2145,7 @@ pub(crate) fn config_file_owns_paths(root: &Path, path: &Path) -> bool {
 }
 
 fn config_owns_paths(root: &Path, path: &Path, follow_references: bool) -> bool {
-    let Ok(text) = read_config_capped(path) else {
+    let Ok(text) = read_config_capped(root, path) else {
         return true;
     };
     let Ok(raw) = parse_raw_tsconfig(&text) else {

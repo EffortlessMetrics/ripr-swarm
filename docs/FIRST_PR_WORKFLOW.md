@@ -121,6 +121,7 @@ finding produces no record; for Rust findings read `ripr check` and start
 `ripr repair` instead):
 
 ```bash
+mkdir -p target/ripr/reports
 ripr check --root . --format json > target/ripr/reports/check.json
 ripr reports gap-ledger \
   --check-output target/ripr/reports/check.json \
@@ -228,11 +229,11 @@ accepts a root that no-config detection selects: a TypeScript project marker
 at the root that the running RIPR binary supports, detectable TypeScript
 source below `src` or `tests`, a qualifying package one level down, or a
 `package.json` with JavaScript or TypeScript files at the root or under
-`src/`, `test/` or `tests/` (the rule is in the
+`src/`, `lib/`, `test/`, `tests/` or `__tests__/` (the rule is in the
 [language adapter contract](specs/RIPR-SPEC-0026-language-adapter-contract.md);
 a `package.json` alone is not enough). When `ripr doctor` still detects
 TypeScript or JavaScript and none of those selects the root, for example a
-`package.json` whose TypeScript files are only under `lib/`, first-pr reports
+`package.json` whose TypeScript files are only under `app/`, first-pr reports
 `typescript_project_marker_missing` and names the markers it accepts:
 `tsconfig.json`, `jsconfig.json`, `deno.json`, or `deno.jsonc` (#10713,
 #15649). A root that also looks
@@ -289,6 +290,7 @@ ledger, end in no-action; the reason says which.
 For a gap-ledger-backed task, create the focused agent packet:
 
 ```bash
+mkdir -p target/ripr/agent
 ripr agent packet \
   --root . \
   --gap-ledger target/ripr/reports/gap-decision-ledger.json \

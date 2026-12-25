@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a guard on a module constant bound to integer arithmetic no longer credits an arm no test input reaches. With `MB = 1024**2` and `GB = 1024**3`, `elif size < GB:` now reads as `elif size < 1073741824:` does, so with sizes `1`, `1024` and `1024 * 1024` an edit in the final `else` reads `weakly_exposed`. The constant must be bound once at module level to integer literals combined with `+`, `-`, `*`, `**` and parentheses; arithmetic over another name, a division or a shift keeps the previous reading (#17965).

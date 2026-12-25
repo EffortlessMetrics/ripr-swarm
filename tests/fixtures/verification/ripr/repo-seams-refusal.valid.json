@@ -1,0 +1,13 @@
+{
+  "schema_version": "0.3",
+  "scope": "repo",
+  "run_status": "refused",
+  "limitations": [
+    {
+      "category": "base_unresolvable",
+      "repair_route": "analysis/base-resolution",
+      "message": "check: base revision \"no-such\" does not resolve to a commit in ."
+    }
+  ],
+  "seams": []
+}

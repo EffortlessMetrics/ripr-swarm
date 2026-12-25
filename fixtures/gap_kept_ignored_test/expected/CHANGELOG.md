@@ -334,3 +334,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — gap_kept_ignored_test (29)
+
+Reason:
+RIPR-SPEC-0197: the repo grip withholds a pin in an #[ignore] test as check does (#19756), so repair no longer reports a check/repair evidence conflict
+
+Command:
+`cargo xtask goldens bless gap_kept_ignored_test --reason "..."`
+
+Updated:
+- `expected/human.txt`
