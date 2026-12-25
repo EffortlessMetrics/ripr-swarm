@@ -1452,6 +1452,22 @@ const RIPR_CONTRACT_TESTS_REMEDY: &str = "Rerun: cargo test -p ripr --locked --n
      or delete baseline lines that no longer offend with RIPR_PRUNE_REFUSAL_BASELINE=1 cargo test -p ripr --test refusal_next_step. \
      cli_reference_doc: regenerate docs/CLI_REFERENCE.md with RIPR_BLESS_CLI_REFERENCE=1 cargo test -p ripr --test cli_reference_doc";
 
+/// Environment switches that turn the two tests into writers: the first
+/// rewrites `docs/CLI_REFERENCE.md` when set to any value, the second deletes
+/// baseline lines when set to `1`. `precommit` does not write source files, so
+/// it refuses to run the tests under either instead of passing after a
+/// rewrite.
+const RIPR_CONTRACT_TEST_WRITE_SWITCHES: &[&str] =
+    &["RIPR_BLESS_CLI_REFERENCE", "RIPR_PRUNE_REFUSAL_BASELINE"];
+
+/// The first write switch present in the environment, if any.
+fn ripr_contract_tests_write_switch(is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
+    RIPR_CONTRACT_TEST_WRITE_SWITCHES
+        .iter()
+        .copied()
+        .find(|name| is_set(name))
+}
+
 fn is_ripr_contract_tests(command: &str) -> bool {
     command.contains("--test refusal_next_step")
 }
@@ -1501,6 +1517,18 @@ fn run_ripr_contract_tests(
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
         root,
     );
+    if let Some(switch) = ripr_contract_tests_write_switch(|name| std::env::var_os(name).is_some())
+    {
+        return fail_with_report(
+            root,
+            report,
+            PrecommitFailureKind::IncompleteEvidence,
+            command,
+            format!(
+                "the ripr contract tests were not run: {switch} is set, and under it the tests rewrite files instead of checking them. Unset {switch} and run cargo xtask precommit again"
+            ),
+        );
+    }
     println!("ripr contract tests: running because `{trigger}` is in the selected change set");
     match status("cargo", &args) {
         Ok(diagnostic) => {
@@ -3315,6 +3343,91 @@ mod tests {
                     && stdout.contains(OBSERVED),
                 format!(
                     "policy={policy}: child failed\n{stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// #19956: under an exported bless or prune switch the two tests rewrite
+    /// files and pass, so the step refuses to run and names the variable.
+    /// The switch is read from the environment, so the composition runs in a
+    /// child of this test binary.
+    #[test]
+    fn ripr_contract_tests_refuse_to_run_under_a_bless_or_prune_switch() -> Result<(), String> {
+        const CHILD_ROOT: &str = "RIPR_TEST_CONTRACT_WRITE_SWITCH_ROOT";
+        const OBSERVED: &str = "contract-test write switch refusal observed";
+        const NAME: &str = "ripr_contract_tests_refuse_to_run_under_a_bless_or_prune_switch";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = PathBuf::from(root);
+            let switch = ripr_contract_tests_write_switch(|name| std::env::var_os(name).is_some())
+                .ok_or("the child has no write switch set")?;
+            let mut cargo_tests = 0_usize;
+            let result = run_composition_in(
+                root.clone(),
+                false,
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if is_cargo(program, args, "test") {
+                        cargo_tests += 1;
+                    }
+                    if program == "cargo" {
+                        // Stand in for Cargo without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            );
+            let message = result.err().ok_or("the run passed under a write switch")?;
+            require(
+                cargo_tests == 0
+                    && message.contains(&format!("Unset {switch} and run cargo xtask precommit")),
+                format!("{switch}: cargo test calls {cargo_tests}, message {message}"),
+            )?;
+            let report = fs::read_to_string(root.join(REPORT_JSON))
+                .map_err(|error| format!("read report: {error}"))?;
+            require(
+                report.contains("\"status\": \"incomplete_evidence\"")
+                    || report.contains("\"status\":\"incomplete_evidence\""),
+                format!("{switch}: report status: {report}"),
+            )?;
+            println!("{OBSERVED}");
+            return Ok(());
+        }
+        require(
+            ripr_contract_tests_write_switch(|_| false).is_none()
+                && ripr_contract_tests_write_switch(|name| name == "RIPR_PRUNE_REFUSAL_BASELINE")
+                    == Some("RIPR_PRUNE_REFUSAL_BASELINE"),
+            "write switch detection".to_string(),
+        )?;
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        for switch in RIPR_CONTRACT_TEST_WRITE_SWITCHES {
+            let fixture = ripr_contract_fixture()?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let other = RIPR_CONTRACT_TEST_WRITE_SWITCHES
+                .iter()
+                .copied()
+                .filter(|name| name != switch)
+                .chain([repo_policy::qualification_scope::FILE_ENV])
+                .collect::<Vec<_>>();
+            let output = crate::run::capture_bytes_in_dir_with_timeout(
+                &executable,
+                &[NAME, "--nocapture"].map(str::to_string),
+                Path::new("."),
+                &[(CHILD_ROOT, &root.display().to_string()), (switch, "0")],
+                &other,
+                std::time::Duration::from_secs(120),
+                "precommit contract-test write switch control",
+            )?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            require(
+                !output.timed_out
+                    && output.status.is_some_and(|status| status.success())
+                    && stdout.contains(OBSERVED),
+                format!(
+                    "{switch}: child failed\n{stdout}\n{}",
                     String::from_utf8_lossy(&output.stderr)
                 ),
             )?;

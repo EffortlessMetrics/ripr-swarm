@@ -175,7 +175,7 @@ using it as evidence. An empty or failed selector is not proof that nothing
 needs testing.
 
 On a host with less than 24 GiB of memory and more than one CPU, local
-`precommit` runs its Clippy and `covered_by` Cargo children with
+`precommit` runs its Clippy, `covered_by` and contract-test Cargo children with
 `CARGO_BUILD_JOBS=1` and says so; set `CARGO_BUILD_JOBS` yourself to override.
 In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
 limit at the default job count and once at two jobs (#13705).
