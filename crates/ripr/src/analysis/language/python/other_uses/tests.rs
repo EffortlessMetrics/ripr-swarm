@@ -16,6 +16,9 @@ fn a_function_handed_on_is_used_otherwise() {
         "from lib import f\n\ndef make():\n    def inner(n):\n        return f(n)\n    return inner\n",
         "from lib import f\n\ndef make():\n    return lambda n: f(n)\n",
         "from lib import f\nLOW = f(0)\n",
+        "from lib import f\n\nclass Box:\n    def low(self):\n        return f(0)\n",
+        "import pkg.core\n\nCALLS = [pkg.core.f]\n",
+        "import pkg.core\nLOW = pkg.core.f(0)\n",
         "from lib import f\n\n@f\ndef run():\n    pass\n",
         "from lib import f\n\ndef test_low():\n    assert f(0)\n",
         "def broken(:\n    f\n",
@@ -33,7 +36,6 @@ fn a_plain_import_or_call_is_followed() {
         "from lib import f\n__all__ = [\"f\"]\n",
         "from lib import f\n\ndef run(n):\n    return f(n - 1)\n",
         "import core\n\ndef run(n):\n    return core.f(n)\n",
-        "from lib import f\n\nclass Box:\n    def low(self):\n        return f(0)\n",
         "# f\n\nclass Box:\n    def low(self):\n        return self.f\n",
         "def run(f):\n    return map(f, [1])\n",
     ] {
@@ -42,6 +44,36 @@ fn a_plain_import_or_call_is_followed() {
             "{source}"
         );
     }
+}
+
+#[test]
+fn a_test_file_that_holds_the_function_may_call_it_by_another_name() {
+    let import = "import pytest\nfrom lib import f\n\n\n";
+    for (source, wanted) in [
+        (
+            "@pytest.mark.parametrize(\"g\", [f])\ndef test_f(g):\n    assert g(0) == 1\n",
+            true,
+        ),
+        ("G = f\n\n\ndef test_f():\n    assert G(0) == 1\n", true),
+        (
+            "def test_f():\n    for g in (f,):\n        assert g(0) == 1\n",
+            true,
+        ),
+        ("def test_f():\n    assert f(0) == 1\n", false),
+    ] {
+        let file = Path::new("tests/test_f.py");
+        let source = format!("{import}{source}");
+        let tests = extract_tests(file, &source);
+        assert_eq!(
+            used_otherwise(file, &source, "f", &tests),
+            wanted,
+            "{source}"
+        );
+    }
+    // Another file's own `f`.
+    let own = "def test_g():\n    f = 3\n    assert f == 3\n";
+    let file = Path::new("tests/test_g.py");
+    assert!(!used_otherwise(file, own, "f", &extract_tests(file, own)));
 }
 
 #[test]

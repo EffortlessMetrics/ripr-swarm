@@ -2246,9 +2246,12 @@ rule above.
 The calls of the tests are taken for every call only when no file of the
 workspace uses the function in a way the caller walk does not follow. Such a use
 is the function as a value (`REG = {"f": f}`, `map(f, ns)`, `def run(n, fn=f)`), an
-import under another name, a call at import time, in a decorated function or
-property, or in a nested function or `lambda`, and a test method that pytest does
-not collect in its own file, which a subclass elsewhere may inherit.
+import under another name, a call at import time, in a class body or one of its
+methods, in a decorated function, or in a nested function or `lambda`. In a test
+file it is the function as a value (`parametrize("g", [f])`, `G = f`) and a test
+method that pytest does not collect in its own file, which a subclass elsewhere may
+inherit. A function fetched by its name as text (`getattr(core, "f")`,
+`globals()["f"]`) is not seen.
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the

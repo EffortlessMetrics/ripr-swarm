@@ -75,11 +75,17 @@ fn used_otherwise(file: &Path, source: &str, name: &str, tests: &[PythonTest]) -
             _ => false,
         };
     });
-    found || !test_file && module.body.iter().any(|stmt| escapes(stmt, name))
+    found
+        || if test_file {
+            held_in_test_file(&module.body, name)
+        } else {
+            module.body.iter().any(|stmt| escapes(stmt, name))
+        }
 }
 
 /// Whether a statement outside a function, or a function's own line, uses
-/// `name`, or a body does more than call it.
+/// `name`, or a body does more than call it. A use inside a class is one: the
+/// walk does not follow `C().go(n)` to the method that calls the function.
 fn escapes(stmt: &Stmt, name: &str) -> bool {
     let runs = |stmt: &Stmt| names(std::slice::from_ref(stmt), name).spelled > 0;
     let function = |function: &Stmt, args: &ast::Arguments, body: &[Stmt], decorated: bool| {
@@ -103,11 +109,6 @@ fn escapes(stmt: &Stmt, name: &str) -> bool {
         }
         Stmt::AsyncFunctionDef(def) => {
             function(stmt, &def.args, &def.body, !def.decorator_list.is_empty())
-        }
-        Stmt::ClassDef(class) => {
-            let mut head = class.clone();
-            head.body.clear();
-            runs(&Stmt::ClassDef(head)) || class.body.iter().any(|stmt| escapes(stmt, name))
         }
         Stmt::If(branch) => {
             let mut head = branch.clone();
@@ -139,8 +140,8 @@ fn escapes(stmt: &Stmt, name: &str) -> bool {
 
 #[derive(Default)]
 struct Uses {
-    /// Every read of the name, bare or as an attribute of a bare name
-    /// (`core.f`).
+    /// Every read of the name, bare or as an attribute of a dotted name
+    /// (`core.f`, `pkg.core.f`).
     spelled: usize,
     /// The reads that are the function of a call.
     called: usize,
@@ -149,13 +150,43 @@ struct Uses {
     nested: bool,
 }
 
+/// `pkg` of `pkg.core`.
+fn dotted_root(expression: &Expr) -> Option<&str> {
+    match expression {
+        Expr::Name(name) => Some(name.id.as_str()),
+        Expr::Attribute(attribute) => dotted_root(&attribute.value),
+        _ => None,
+    }
+}
+
+/// Whether a test file holds the function as a value (`parametrize("g", [f])`,
+/// `G = f`), so a test may call it by a name no row spells. Without an import
+/// the name is the file's own.
+fn held_in_test_file(body: &[Stmt], name: &str) -> bool {
+    let uses = names(body, name);
+    if uses.spelled == uses.called {
+        return false;
+    }
+    let mut may_be_it = false;
+    visit_statements(body, &mut |stmt| {
+        may_be_it |= match stmt {
+            Stmt::Import(_) => true,
+            Stmt::ImportFrom(import) => import
+                .names
+                .iter()
+                .any(|alias| matches!(alias.name.as_str(), "*") || alias.name.as_str() == name),
+            _ => false,
+        };
+    });
+    may_be_it
+}
+
 fn names(body: &[Stmt], name: &str) -> Uses {
     let is_name = |expression: &Expr| match expression {
         Expr::Name(read) => read.id.as_str() == name,
         Expr::Attribute(read) => {
             read.attr.as_str() == name
-                && matches!(read.value.as_ref(), Expr::Name(module)
-                    if !matches!(module.id.as_str(), "self" | "cls"))
+                && dotted_root(&read.value).is_some_and(|root| !matches!(root, "self" | "cls"))
         }
         _ => false,
     };
