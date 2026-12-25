@@ -1115,7 +1115,8 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
                         warning["kind"] == "pilot_found_no_code_to_analyze"
                             && warning["message"]
                                 .as_str()
-                                .is_some_and(|message| message.contains(reason))
+                                .map(|message| message.replace('`', ""))
+                                .is_some_and(|message| message.contains(&reason.replace('`', "")))
                     })),
                 "{name}: {status:#}"
             );

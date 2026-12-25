@@ -1959,7 +1959,7 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
     let change = context.current_change?;
     let repository_scope = if no_rust_source(context)
         || rust_excluded(context).is_some()
-        || rust_unanalyzed(context)
+        || rust_not_analyzed(context).is_some()
     {
         "no repository-wide ranking"
     } else if language_scope_is_partial(context) {
@@ -1975,8 +1975,10 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
         if change.is_changed() && rust_label && no_rust_source(context) {
             "change-first (no Rust code here for pilot to rank; the languages below are checked with `ripr check`)"
             .to_string()
-        } else if change.is_changed() && rust_label && rust_unanalyzed(context) {
-            "change-first (pilot has no library or program source here to rank)".to_string()
+        } else if change.is_changed() && rust_label && rust_not_analyzed(context).is_some() {
+            // Also true beside an unreadable path or an incomplete scope,
+            // which disclose their own cause.
+            "change-first (pilot analyzed no Rust code to rank)".to_string()
         } else if change.is_changed() {
             match change.base() {
                 Some(base) if code => {

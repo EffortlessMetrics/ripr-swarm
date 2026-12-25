@@ -151,6 +151,11 @@ pub(crate) struct RustNotAnalyzed {
     pub(crate) skipped_by_name_only: bool,
 }
 
+/// A repository path on one line, with control characters spelled out.
+fn visible_path(path: &str) -> String {
+    crate::terminal_text::terminal_safe_inline(crate::terminal_text::prose_path_text(path))
+}
+
 impl RustNotAnalyzed {
     /// `None` when Rust is off or the inventory analyzed something.
     pub(crate) fn from_inventory(
@@ -189,14 +194,12 @@ impl RustNotAnalyzed {
     }
 
     pub(crate) fn reason(&self) -> String {
-        self.reason_with(|path| {
-            crate::terminal_text::terminal_safe_inline(crate::terminal_text::prose_path_text(path))
-        })
+        self.reason_with(visible_path)
     }
 
     /// The reason for Markdown: repository paths are code spans.
     pub(crate) fn markdown_reason(&self) -> String {
-        self.reason_with(crate::output::markdown::code_span)
+        self.reason_with(|path| crate::output::markdown::code_span(&visible_path(path)))
     }
 
     fn reason_with(&self, spell_path: impl Fn(&str) -> String) -> String {

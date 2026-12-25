@@ -7635,7 +7635,12 @@ fn rust_not_analyzed_names_only_skipped_source() -> Result<(), String> {
     assert!(mixed.reason().ends_with("src/c.rs and 1 more"));
     let raw = build(&["src/d\u{1b}.rs"], &[])?;
     assert_eq!(raw.generated_files, ["src/d\u{1b}.rs"]);
-    assert!(!raw.reason().contains('\u{1b}'), "{}", raw.reason());
+    for text in [raw.reason(), raw.markdown_reason()] {
+        assert!(
+            !text.contains('\u{1b}') && text.contains("\\u{1b}"),
+            "{text}"
+        );
+    }
     let markup = build(&["src/<img>/schema.rs"], &[])?;
     assert!(
         markup
@@ -7714,6 +7719,21 @@ fn rust_not_analyzed_verdict_yields_to_other_explanations() -> Result<(), String
     let mut scope_context = context;
     scope_context.current_change = Some(&change);
     assert_eq!(marked(scope_context), (false, false), "incomplete scope");
+
+    // Those causes own the verdict, but the scope line still must not say Rust
+    // code was ranked, nor that there is none.
+    let plain_change = changed("src/pricing.rs", 12);
+    unreadable_context.current_change = Some(&plain_change);
+    for (label, other) in [
+        ("incomplete scope", scope_context),
+        ("unreadable", unreadable_context),
+    ] {
+        let terminal = render_pilot_terminal(&[], other);
+        assert!(
+            terminal.contains("scope: change-first (pilot analyzed no Rust code to rank)"),
+            "{label}: {terminal}"
+        );
+    }
 
     let python = python_first_use();
     let mut python_context = context;

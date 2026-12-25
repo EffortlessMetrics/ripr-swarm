@@ -2564,7 +2564,7 @@ fn legacy_next_command(
                 artifact: PILOT_SUMMARY_ARTIFACT.to_string(),
                 message: format!(
                     "the last `ripr pilot` run: {} {} To rerun: `{}`",
-                    not_analyzed.verdict(),
+                    not_analyzed.markdown_verdict(),
                     not_analyzed.next_step(),
                     pilot_select_command(root_display)
                 ),
