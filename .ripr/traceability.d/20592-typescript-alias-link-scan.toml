@@ -1,0 +1,7 @@
+# One read of each file answers for every skipped alias link (#20592).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/discovery/tests.rs::a_text_ruled_out_without_a_parse_reaches_no_alias",
+  "crates/ripr/src/analysis/language/typescript/discovery/tests.rs::discovery_counts_only_the_aliases_imported_through",
+]

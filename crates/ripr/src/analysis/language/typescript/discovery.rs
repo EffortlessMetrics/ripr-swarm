@@ -1,6 +1,7 @@
 //! Workspace discovery for the TypeScript preview adapter.
 
 use super::*;
+use rayon::prelude::*;
 
 const TEST_FILE_STEM_SUFFIXES: &[&str] =
     &[".test", "-test", "_test", ".spec", ".test-d", ".spec-d"];
@@ -419,10 +420,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
     LAST_WALK_TOTAL_ENTRIES.set(total_entries);
     out.sort();
     if !alias_links.is_empty() {
-        skipped_links += alias_links
-            .iter()
-            .filter(|alias| any_file_imports_through(root, &out, alias))
-            .count();
+        skipped_links += aliases_imported_through(root, &out, &alias_links);
     }
     WorkspaceScan {
         files: out,
@@ -436,7 +434,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
 /// bigger file cannot be shown free of one, so it counts as traversing.
 const ALIAS_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-/// `true` when an indexed file may name a path through the alias link.
+/// How many of `aliases` an indexed file may name a path through.
 ///
 /// A parsed file counts when one of its string or template literals is a
 /// relative specifier (`./x`, `../x`) that resolves, lexically from the
@@ -451,30 +449,120 @@ const ALIAS_IMPORT_SCAN_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// `/<name>` match or any character escape, the others always count. Decoded
 /// literal values are used, so `'../al\u0069as/lib'` and `'..\u002falias/lib'`
 /// match.
-fn any_file_imports_through(root: &Path, files: &[PathBuf], alias: &Path) -> bool {
-    let Some(name) = alias.file_name().and_then(|name| name.to_str()) else {
-        return true;
-    };
-    let needle = format!("/{name}");
-    let alias_parts = path_parts(alias);
-    files.iter().any(|file| {
+///
+/// Every indexed file is read once for all the links, on the workers, and one
+/// that cannot spell a link's name is ruled out without a parse
+/// ([`may_spell_alias`]): the scan used to parse the whole workspace once per
+/// link on one thread, half of a warm check on Next.js (#20592).
+fn aliases_imported_through(root: &Path, files: &[PathBuf], aliases: &[PathBuf]) -> usize {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Alias {
+        name: String,
+        needle: String,
+        parts: Vec<String>,
+        path: PathBuf,
+        reached: AtomicBool,
+    }
+    let (named, unnamed): (Vec<_>, Vec<_>) = aliases
+        .iter()
+        .partition(|alias| alias.file_name().and_then(|name| name.to_str()).is_some());
+    let named: Vec<Alias> = named
+        .into_iter()
+        .filter_map(|alias| {
+            let name = alias.file_name()?.to_str()?;
+            Some(Alias {
+                name: name.to_string(),
+                needle: format!("/{name}"),
+                parts: path_parts(alias),
+                path: path_parts(alias).iter().collect(),
+                reached: AtomicBool::new(false),
+            })
+        })
+        .collect();
+    // A link whose name is not UTF-8 cannot be ruled out, so it always counts.
+    let unnamed = unnamed.len();
+    let overlay = crate::analysis::committed_source::current_overlay();
+    let read = |file: &Path| {
         let full = root.join(file);
-        let Ok(metadata) = std::fs::metadata(&full) else {
-            return true;
-        };
+        let metadata = std::fs::metadata(&full).ok()?;
         if metadata.len() > ALIAS_IMPORT_SCAN_MAX_BYTES {
-            return true;
+            return None;
         }
-        let Some(text) = super::read_source_text(&full) else {
-            return true;
+        super::read_source_text(&full).map(super::bounded_read::normalize_crlf)
+    };
+    files.par_iter().for_each(|file| {
+        let open = || {
+            named
+                .iter()
+                .filter(|alias| !alias.reached.load(Ordering::Relaxed))
         };
-        literal_reaches_alias(
-            &super::bounded_read::normalize_crlf(text),
-            file,
-            &needle,
-            &alias_parts,
-        )
-    })
+        if open().next().is_none() {
+            return;
+        }
+        crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+            let text = read(file);
+            for alias in open() {
+                let reaches = text.as_deref().is_none_or(|text| {
+                    (file.starts_with(&alias.path) || may_spell_alias(text, &alias.name))
+                        && literal_reaches_alias(text, file, &alias.needle, &alias.parts)
+                });
+                if reaches {
+                    alias.reached.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    });
+    unnamed
+        + named
+            .iter()
+            .filter(|alias| alias.reached.load(Ordering::Relaxed))
+            .count()
+}
+
+/// `false` only when no literal of `text`, decoded, can hold `name`.
+///
+/// A link is reached through a literal that spells the link's name, or by a
+/// file already beneath the link. A decoded literal differs from the source
+/// text by its escapes: a character escape (`\u0069`) can spell any character,
+/// and any other backslash drops out, with the line break after it. `\8` and
+/// `\9` leave a tagged template with no decoded value, which counts as
+/// reaching the link. A JSX entity (`&#105;`) can spell any character too; the
+/// parser leaves it undecoded today, and such a text is parsed regardless. So a
+/// text without any of these that does not hold `name` once its backslashes
+/// and the breaks after them are gone cannot reach the link, and
+/// [`literal_reaches_alias`] would say so.
+fn may_spell_alias(text: &str, name: &str) -> bool {
+    if text.contains(name)
+        || name.contains('\\')
+        || has_character_escape(text)
+        || text.contains("\\8")
+        || text.contains("\\9")
+    {
+        return true;
+    }
+    let entity = text.match_indices('&').any(|(start, _)| {
+        text[start + 1..]
+            .chars()
+            .next()
+            .is_some_and(|next| next == '#' || next.is_ascii_alphabetic())
+    });
+    if entity {
+        return true;
+    }
+    let mut pieces = text.split('\\');
+    let mut spelled = pieces.next().unwrap_or("").to_string();
+    if spelled.len() == text.len() {
+        return false;
+    }
+    for piece in pieces {
+        spelled.push_str(
+            piece
+                .strip_prefix("\r\n")
+                .or_else(|| piece.strip_prefix(['\r', '\n', '\u{2028}', '\u{2029}']))
+                .unwrap_or(piece),
+        );
+    }
+    spelled.contains(name)
 }
 
 /// Normal components of a root-relative path as strings.
@@ -508,7 +596,7 @@ fn resolve_relative_specifier(file: &Path, value: &str) -> Option<Vec<String>> {
 }
 
 /// Whether one decoded literal value reaches the alias (see
-/// [`any_file_imports_through`]).
+/// [`aliases_imported_through`]).
 fn value_reaches_alias(value: &str, file: &Path, needle: &str, alias_parts: &[String]) -> bool {
     if value.starts_with('/') {
         return names_alias_component(value, needle);
