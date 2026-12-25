@@ -1430,6 +1430,34 @@ fn a_raised_error_kept_in_a_local_and_compared_pins_the_error() -> Result<(), St
     Ok(())
 }
 
+/// #20586: the expected value may change with the error, or the comparison
+/// never runs.
+#[test]
+fn a_caught_error_compared_with_a_value_that_follows_it_pins_nothing() -> Result<(), String> {
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == \"'{}'\".format(\"empty\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == str(KeyError(\"empty\"))\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    expected = str(KeyError(\"empty\"))\n    assert str(exc.value) == expected\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert exc.value.args[0] == Message.EMPTY.value\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    log(\"raised\")\n    assert str(exc.value) == \"'empty'\"\n",
+    ] {
+        assert_eq!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    for body in [
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) == parse_message(\"\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    expected = parse_message(\"\")\n    assert str(exc.value) == expected\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    with pytest.raises(KeyError) as other:\n        parse(\"\")\n    assert str(exc.value) == str(other.value)\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    pytest.skip(\"later\")\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    pytest.xfail(\"later\")\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    return\n    assert str(exc.value) == \"'empty'\"\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    str = lambda error: \"'empty'\"\n    assert str(exc.value) == \"'empty'\"\n",
+        "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaises(KeyError) as cm:\n            parse(\"\")\n        self.skipTest(\"later\")\n        self.assertEqual(str(cm.exception), \"'empty'\")\n",
+    ] {
+        assert_ne!(message_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
+
 const QUOTE: &str = "FREE_SHIPPING_CENTS = 5000\n\n\ndef shipping_fee(subtotal_cents):\n    \"\"\"Orders at or above the threshold ship free.\"\"\"\n    if subtotal_cents >= FREE_SHIPPING_CENTS:\n        return 0\n    return 499\n\n\ndef handling_fee(subtotal_cents):\n    return subtotal_cents // 100\n\n\ndef quote(subtotal_cents):\n    return {\"total_cents\": subtotal_cents}\n";
 const QUOTE_OLD_SHIPPING: &str =
     "    return {\"total_cents\": subtotal_cents + shipping_fee(subtotal_cents)}";

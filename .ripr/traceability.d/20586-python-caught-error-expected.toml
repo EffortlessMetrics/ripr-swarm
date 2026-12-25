@@ -1,0 +1,17 @@
+# RIPR-SPEC-0238 rule 14: an expected value that follows the error (#20586).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_caught_error_compared_with_a_value_that_follows_it_pins_nothing",
+]
+fixtures = [
+  "fixtures/python_caught_message_built_expected_control",
+  "fixtures/python_caught_message_second_call_expected",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_caught_message_built_expected_control",
+  "fixtures/python_caught_message_second_call_expected",
+]

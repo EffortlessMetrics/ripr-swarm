@@ -1856,7 +1856,13 @@ the rule; ripr still reports only what the static shape shows.
     `name.args` or a literal index of it. The bounds on `N` apply to `name`
     too, the other operand is a literal, and only such assignments and
     assertions that call nothing but pure builtins stand between the `with`
-    and the comparison. The joined comparison text omits its failure message. A comparison inside the `with` body
+    and the comparison. The other operand must not follow the error
+    (#20586): a call of a plain function, which may call the owner again,
+    another caught error (`str(other.value)`), or a name assigned from one of
+    these after the `with` promotes nothing. A class, a method such as
+    `.format(...)` and a pure builtin may build it. `return`, `pytest.skip`,
+    `pytest.xfail`, `pytest.exit`, `self.skipTest` and a rebound `str` or
+    `repr` end the search. A name assigned before the `with` is not followed. The joined comparison text omits its failure message. A comparison inside the `with` body
     does not count: it runs only when nothing is raised. Rule 1 applies
     to that comparison first: a tautology does not promote. The value
     assertion keeps its own table row. The promoted item, its `with`

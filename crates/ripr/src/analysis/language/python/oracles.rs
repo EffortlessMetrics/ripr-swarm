@@ -643,7 +643,12 @@ fn bound_exception_comparison(
     let mut locals: Vec<ErrorLocal<'_>> = Vec::new();
     // A local is read only while nothing else has run since the `with`.
     let mut only_reads = true;
+    // Names that hold a value the code under test may have produced again.
+    let mut produced: Vec<&str> = Vec::new();
     for stmt in after {
+        if ends_test_early(stmt) || rebinds_text_builtin(stmt) {
+            return None;
+        }
         let local = error_local(stmt, bound, field, source);
         only_reads &= local.is_some() || only_compares(stmt);
         // In an `and` chain an earlier operand runs before the equality, so a
@@ -666,7 +671,11 @@ fn bound_exception_comparison(
                         let independent = !mentions_name(source, other, bound)
                             && !locals
                                 .iter()
-                                .any(|local| mentions_name(source, other, local.name));
+                                .any(|local| mentions_name(source, other, local.name))
+                            && !may_follow_the_error(other, field)
+                            && !produced
+                                .iter()
+                                .any(|name| mentions_name(source, other, name));
                         return independent
                             .then(|| text_for_range(source, read.range()).trim().to_string());
                     }
@@ -687,6 +696,12 @@ fn bound_exception_comparison(
                 }
             }
         }
+        if let Stmt::Assign(assign) = stmt
+            && let [Expr::Name(target)] = assign.targets.as_slice()
+            && may_follow_the_error(&assign.value, field)
+        {
+            produced.push(target.id.as_str());
+        }
         if let Some(local) = local {
             locals.retain(|known| known.name != local.name);
             locals.push(local);
@@ -695,6 +710,56 @@ fn bound_exception_comparison(
         }
     }
     None
+}
+
+/// Whether an expected value may change together with the raised error
+/// (#20586): it reads another caught error (`str(other.value)`), or calls a
+/// plain function, which may call the owner again. A class, a method such as
+/// `.format(...)` and a pure builtin only build the expected text.
+fn may_follow_the_error(expr: &Expr, field: &str) -> bool {
+    let lower = |name: &str| !name.starts_with(|ch: char| ch.is_ascii_uppercase());
+    let mut follows = false;
+    super::module_constants::walk_expr(expr, &mut |expr| {
+        follows |= match expr {
+            Expr::Call(call) => matches!(call.func.as_ref(), Expr::Name(callee)
+                if lower(callee.id.as_str()) && !PURE_BUILTINS.contains(&callee.id.as_str())),
+            Expr::Attribute(attribute) => {
+                attribute.attr.as_str() == field
+                    && matches!(attribute.value.as_ref(), Expr::Name(name) if lower(name.id.as_str()))
+            }
+            _ => false,
+        };
+    });
+    follows
+}
+
+/// Builtins that compute a value from their arguments alone, and gettext's
+/// usual name.
+const PURE_BUILTINS: &[&str] = &[
+    "_", "bool", "dict", "float", "int", "len", "list", "repr", "sorted", "str", "tuple", "type",
+];
+
+/// `pytest.skip(...)`, `pytest.xfail(...)`, `self.skipTest(...)`: the
+/// statements after it never run, and the test does not fail.
+fn ends_test_early(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return(_) => true,
+        Stmt::Expr(expr_stmt) => matches!(expr_stmt.value.as_ref(), Expr::Call(call)
+        if expr_full_name(call.func.as_ref()).is_some_and(|name| {
+            matches!(
+                name.as_str(),
+                "pytest.skip" | "pytest.xfail" | "pytest.exit" | "skip" | "xfail"
+            ) || name == "self.skipTest"
+        })),
+        _ => false,
+    }
+}
+
+/// `str = ...` or `repr = ...`: the read of the error is no longer Python's.
+fn rebinds_text_builtin(stmt: &Stmt) -> bool {
+    matches!(stmt, Stmt::Assign(assign) if assign.targets.iter().any(|target| {
+        target_rooted_at(target, "str") || target_rooted_at(target, "repr")
+    }))
 }
 
 /// A local that holds a value-preserving read of the raised error.
