@@ -39,7 +39,7 @@ function trustedRuntime(
       compatibilityResult: compatibleLspEvidence
     }),
     createLanguageClient,
-    createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+    createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
     readFile: async () => undefined,
     runRipr: async () => '',
     writeClipboard: async () => undefined,

@@ -63,7 +63,7 @@ function harness() {
         }
       };
     },
-    createFileSystemWatcher: () => ({} as vscode.FileSystemWatcher),
+    createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
     readFile: async () => undefined,
     runRipr: async () => { throw new Error('controller tests must not execute a server'); },
     writeClipboard: async () => { throw new Error('quarantined targets must not copy'); },

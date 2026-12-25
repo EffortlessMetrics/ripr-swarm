@@ -118,7 +118,7 @@ function makeHarness(roots: string[], folders: vscode.WorkspaceFolder[]): FakeRu
         stop: async () => undefined
       };
     },
-    createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+    createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
     readFile: async () => undefined,
     runRipr: async () => {
       throw new Error('multi-root picker tests must not run ripr');

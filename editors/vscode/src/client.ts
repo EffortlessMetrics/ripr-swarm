@@ -944,12 +944,6 @@ export class RiprClientController {
           }
         }
       },
-      synchronize: {
-        configurationSection: 'ripr',
-        fileEvents: this.runtime.createFileSystemWatcher(
-          new vscode.RelativePattern(this.workspaceRoot, '**/{Cargo.toml,ripr.toml}')
-        )
-      },
       errorHandler: {
         error: (_error, _message, count) => {
           if (count !== undefined && count <= 3) {
@@ -972,6 +966,13 @@ export class RiprClientController {
       this.output.appendLine('ripr server start aborted: stop() ran during setup.');
       return;
     }
+    // vscode-languageclient only detaches its listeners from a watcher passed
+    // in synchronize.fileEvents; it never disposes the watcher. Each client
+    // therefore owns its watcher and releases it with its registrations (#2977).
+    const fileWatcher = this.runtime.createFileSystemWatcher(
+      new vscode.RelativePattern(workspaceRoot, '**/{Cargo.toml,ripr.toml}')
+    );
+    clientOptions.synchronize = { configurationSection: 'ripr', fileEvents: fileWatcher };
     const client = this.runtime.createLanguageClient(
       serverOptions,
       clientOptions,
@@ -985,7 +986,8 @@ export class RiprClientController {
     this.notificationDisposables.set(client, [
       client.onNotification('ripr/analysisStatus', (params) => this.handleAnalysisStatus(params)),
       client.onNotification('window/logMessage', (params) => this.handleServerLog(params)),
-      ...(stateListener ? [stateListener] : [])
+      ...(stateListener ? [stateListener] : []),
+      fileWatcher
     ]);
     try {
       await client.start();

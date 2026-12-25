@@ -257,7 +257,7 @@ suite('Show Status command (#5319)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,
@@ -341,7 +341,7 @@ suite('Show Status command (#5319)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async () => '',
       writeClipboard: async () => undefined,
