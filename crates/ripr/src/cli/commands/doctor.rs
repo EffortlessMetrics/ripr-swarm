@@ -505,7 +505,11 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    &listed_languages(detected, nested_cargo_manifest),
+                    &listed_languages(
+                        detected,
+                        nested_cargo_manifest,
+                        loaded.is_some_and(|config| config.source_text().is_none()),
+                    ),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -529,12 +533,20 @@ impl DoctorEnvironment {
 /// the root and the scan named another language (#17341). `ripr check`
 /// analyzes that nested Rust under the default enablement, so a line naming
 /// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
-/// contradicts itself. An empty scan keeps its own line (#15195), which names
-/// the configured languages instead. Only the listing changes: scope, probes
+/// contradicts itself. The same holds for an empty scan without a `ripr.toml`
+/// (#21034); with one, the line names the configured languages instead (#15195).
+/// Only the listing changes: scope, probes
 /// and tips keep reading the shallow scan.
-fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+fn listed_languages(
+    detected: &[LanguageId],
+    nested_cargo_manifest: bool,
+    built_in_config: bool,
+) -> Vec<LanguageId> {
     let mut listed = detected.to_vec();
-    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+    if nested_cargo_manifest
+        && (built_in_config || !listed.is_empty())
+        && !listed.contains(&LanguageId::Rust)
+    {
         // Rust first, matching `detect_languages` order.
         listed.insert(0, LanguageId::Rust);
     }
