@@ -1,0 +1,62 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_arrow_class_field_owner/input
+config: <cwd>/fixtures/typescript_arrow_class_field_owner/input/ripr.toml
+
+Summary: 2 changed behaviors checked: 1 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+
+Changed file(s) by language: typescript = 2
+
+Analysis outcome: limitations below (analysis incomplete)
+  The 2 finding(s) below cover only the analyzed scope; behavior outside it has no finding.
+  Limitation: some files were not fully analyzed during language analysis; file: src/swapped.ts; affected items: 1; arrow-function class field at src/swapped.ts:3; recovery: retry — ripr cannot trace into this arrow-function class field, so the changed line has no static finding. Run the tests that cover it to check the change.
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  File: src/cart.ts:10
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Changed behavior: if (total >= 20) {
+  Missing check (1 of 2): Related test reaches `points` but the strongest extracted oracle is
+    `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or
+    a `toThrow` form with an exact payload (string, object, or class reference)
+  Related test: tests/cart.test.ts:10 Cart counts points
+  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
+    check `total == 20`; no actionable repair packet is emitted until verify, receipt, and
+    edit-boundary fields are available
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    - reach yes: 1 related test(s) found for owner `points`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_arrow_class_field_owner/input --diff <cwd>/fixtures/typescript_arrow_class_field_owner/diff.patch --mode fast probe:src_cart.ts:typescript_preview:5709b7b0
+  ripr context --root <cwd>/fixtures/typescript_arrow_class_field_owner/input --diff <cwd>/fixtures/typescript_arrow_class_field_owner/diff.patch --mode fast --at probe:src_cart.ts:typescript_preview:5709b7b0
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+
+Hidden:
+  1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
+    - src/cart.ts:3 (exposed); kind: predicate; reason: Related test reaches `fee` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check.
+  Hidden classes:
+    exposed = tests appear to notice the change
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 2 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
