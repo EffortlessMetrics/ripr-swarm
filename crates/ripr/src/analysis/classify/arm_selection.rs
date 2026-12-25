@@ -1717,9 +1717,12 @@ impl ArmSelector {
                     .or_insert_with(|| flattened_use_paths(&facts.source));
                 if self.bare_scrutinee_type.is_some() && !self.test_scopes.contains_key(file) {
                     let is_owner_file = file == self.owner_file;
-                    let scopes = TestFileScopes::read(&facts.source, is_owner_file, |depth| {
-                        mounted_modules(index, file, depth, &mut parent_cache)
-                    });
+                    let macro_binds =
+                        |name: &str| workspace_names::macro_may_bind_constant(index, name);
+                    let scopes =
+                        TestFileScopes::read(&facts.source, is_owner_file, &macro_binds, |depth| {
+                            mounted_modules(index, file, depth, &mut parent_cache)
+                        });
                     self.test_scopes.insert(file.to_path_buf(), scopes);
                 }
                 if facts.source.contains("const") || facts.source.contains("static") {

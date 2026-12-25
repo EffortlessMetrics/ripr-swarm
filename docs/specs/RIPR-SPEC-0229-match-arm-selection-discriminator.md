@@ -578,7 +578,8 @@ implies but does not spell out:
   Beta: Kind = Kind::Alpha` instead. A CamelCase path segment is read as a
   type unless the workspace index gives that name to a module (#20056):
   a `mod Consts` declaration, or a rename such as `use crate::other as Stuff`
-  or `extern crate other as Stuff`. That holds for a glob, for a named import,
+  or `extern crate other as Stuff` (a renamed enum with a lowercase name stays
+  an enum). That holds for a glob, for a named import,
   for the qualifier of an input (`ns::Kind::Beta`), and for an import in the
   owner's file that may make an arm's name a constant. The answer is by name
   alone: a workspace with both `enum Kind` and `mod Kind` reads neither as the
@@ -587,8 +588,7 @@ implies but does not spell out:
 - the module `super` names can bind the input's name too (#19659). A test
   file whose file-root `use super::*` provably names a parent module reads that
   module's own `use` items and `const`/`static` items; a test module inline in
-  the owner's file reads the module enclosing the innermost module holding the
-  glob. The parent is established only when the workspace index records every
+  any file reads the module enclosing the innermost module holding the glob. The parent is established only when the workspace index records every
   provenance edge of the test file as a resolved `mod` edge (`#[path]`
   included), and the scope that holds that `mod` declaration is the parent:
   when it sits inside an inline module (`pub mod outer { mod tests; }`), the

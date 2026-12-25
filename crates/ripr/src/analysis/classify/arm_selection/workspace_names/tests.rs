@@ -1,9 +1,14 @@
-use super::{MacroBody, collect_macros, collect_modules};
+use super::{MacroBody, collect_macros, collect_modules, declares, resolve_renames};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn modules(source: &str) -> (Vec<String>, Vec<(String, String)>) {
     let (mut modules, mut renames) = (BTreeSet::new(), Vec::new());
     collect_modules(source, &mut modules, &mut renames);
+    resolve_renames(&mut modules, &renames, |keyword, name| {
+        declares(source, keyword, name)
+    });
+    // Left over: a CamelCase target no source here declares.
+    renames.retain(|(target, _)| super::starts_uppercase(target) && !modules.contains(target));
     (modules.into_iter().collect(), renames)
 }
 
@@ -22,6 +27,17 @@ fn only_a_module_declaration_or_rename_names_a_module() {
         // A cast names a type, not a module.
         ("fn f(n: u8) -> Wide { n as Wide }", vec![]),
         ("use crate::other as stuff;", vec![]),
+        // The whole identifier counts, not its ASCII start.
+        ("mod Kindé {}", vec!["Kindé"]),
+        ("fn f() { émod Kind }", vec![]),
+        // An enum with a lowercase name stays one under its new name, unless
+        // a module shares the name.
+        ("enum kind { A } pub use kind as Kind;", vec![]),
+        (
+            "enum kind { A } mod kind {} use kind as Kind;",
+            vec!["Kind"],
+        ),
+        ("// enum other\nuse crate::other as Stuff;", vec!["Stuff"]),
     ] {
         assert_eq!(
             modules(source),

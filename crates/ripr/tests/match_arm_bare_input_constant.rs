@@ -1560,6 +1560,60 @@ fn an_arm_named_by_a_type_spelled_modules_constant_is_not_ruled_out() -> Result<
     Ok(())
 }
 
+/// #20056: the test module sits inline in a file that is not the owner's, so
+/// the module `super` names is that file's root. Its own items bind the
+/// constant there too: through another file's macro, or an import.
+#[test]
+fn an_inline_test_module_in_another_file_sees_its_parents_constant() -> Result<(), String> {
+    let lib = "#[macro_use]\nmod mac;\nmod b;\npub mod consts;\npub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -13,1 +13,1 @@\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n";
+    let mac = "macro_rules! d {\n    () => {\n        const Beta: crate::Kind = crate::Kind::Alpha;\n    };\n}\nmacro_rules! helper {\n    () => {\n        pub fn helper() {}\n    };\n}\n";
+    let classes = |items: &str, value: u32| {
+        let b = format!(
+            "use crate::pick;\n{items}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn picks() {{\n        assert_eq!(pick(Beta), {value});\n    }}\n}}\n"
+        );
+        changed_arm_classes_with(
+            lib,
+            diff,
+            13,
+            "",
+            &[
+                ("src/mac.rs", mac),
+                ("src/b.rs", &b),
+                ("src/consts.rs", CONSTS_FILE),
+            ],
+        )
+    };
+    for items in ["d!();", "use crate::consts::Beta;", "use crate::consts::*;"] {
+        assert_not_exposed(items, &classes(items, 1)?)?;
+    }
+    for items in ["use crate::Kind::*;", "use crate::Kind::Beta;\nhelper!();"] {
+        assert_exposed(items, &classes(items, 7)?)?;
+    }
+    Ok(())
+}
+
+/// Controls for #20056: `mod Kindé` is not a module named `Kind`, and an enum
+/// with a lowercase name keeps its reading when a `use` renames it.
+#[test]
+fn a_longer_module_name_or_a_renamed_enum_keeps_the_enum_reading() -> Result<(), String> {
+    let outside = "#[test]\nfn picks() {\n    assert_eq!(demo::pick(demo::Kind::Beta), 7);\n}\n";
+    let classes = module_named_classes(
+        "pub mod ns;\n",
+        "Kind::Alpha",
+        "",
+        outside,
+        "pub mod Kindé {}\n",
+    )?;
+    assert_exposed("module named Kindé", &classes)?;
+    let lib = "pub enum kind {\n    Alpha,\n    Beta,\n}\npub use kind as Kind;\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,1 +9,1 @@\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n";
+    assert_exposed(
+        "renamed lowercase enum",
+        &changed_arm_classes_with(lib, diff, 9, outside, &[])?,
+    )
+}
+
 /// Controls for #20056: the enum's own globs and imports keep their reading
 /// beside a module of another CamelCase name, a comment that spells
 /// `mod Kind`, and a re-export of the enum under a new name.

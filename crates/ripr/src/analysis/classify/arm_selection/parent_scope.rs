@@ -335,6 +335,7 @@ impl TestFileScopes {
     pub(super) fn read(
         source: &str,
         is_owner_file: bool,
+        workspace_macro_binds: &dyn Fn(&str) -> bool,
         mut parent_modules: impl FnMut(usize) -> Option<Vec<ParentModule>>,
     ) -> Self {
         let mut facts = Self::default();
@@ -373,19 +374,15 @@ impl TestFileScopes {
             {
                 facts.mounted_parents.push(parent);
             }
-            if is_owner_file
-                && super_depth(paths) == Some(1)
+            if super_depth(paths) == Some(1)
                 && let Some(module) = holder
                     .parent()
                     .filter(|node| ast::Module::can_cast(node.kind()))
                 && let Some(enclosing) = module.parent()
             {
-                // The variants of an owner's file that invokes an item macro
-                // are not known (`declared_enum_variants`), so no bare name is
-                // read through one of another file's macros here.
                 facts.inline_parents.push(InlineParent {
                     range: range_of(&module),
-                    parent: ParentModule::of_scope(&enclosing, &|_| false),
+                    parent: ParentModule::of_scope(&enclosing, workspace_macro_binds),
                 });
             }
         }

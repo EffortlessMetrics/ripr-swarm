@@ -42,25 +42,55 @@ pub(super) fn uppercase_modules(index: &RustIndex) -> Arc<BTreeSet<String>> {
                 for facts in index.files().values() {
                     collect_modules(&facts.source, &mut modules, &mut renames);
                 }
-                // `use Consts as Stuff;` names a module only once `Consts` does.
-                loop {
-                    let before = modules.len();
-                    for (target, alias) in &renames {
-                        if modules.contains(target) {
-                            modules.insert(alias.clone());
-                        }
-                    }
-                    if modules.len() == before {
-                        break;
-                    }
-                }
+                resolve_renames(&mut modules, &renames, |keyword, name| {
+                    index
+                        .files()
+                        .values()
+                        .any(|facts| declares(&facts.source, keyword, name))
+                });
                 Arc::new(modules)
             }),
     )
 }
 
-fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+/// Adds each new name that `renames` gives a module. `declared` answers
+/// whether the workspace declares an item of that keyword and name.
+fn resolve_renames(
+    modules: &mut BTreeSet<String>,
+    renames: &[(String, String)],
+    declared: impl Fn(&str, &str) -> bool,
+) {
+    // A lowercase item renamed to CamelCase is a module or crate, or an item
+    // (`fn`, a primitive) that no `use` path can go through. The exception is
+    // an enum with a lowercase name (`pub use kind as Kind;`).
+    for (target, alias) in renames {
+        if !starts_uppercase(target) && (declared("mod", target) || !declared("enum", target)) {
+            modules.insert(alias.clone());
+        }
+    }
+    // `use Consts as Stuff;` names a module only once `Consts` does.
+    loop {
+        let before = modules.len();
+        for (target, alias) in renames {
+            if modules.contains(target) {
+                modules.insert(alias.clone());
+            }
+        }
+        if modules.len() == before {
+            break;
+        }
+    }
+}
+
+/// Whether `source` declares an item of this kind and name, outside comments
+/// and strings.
+fn declares(source: &str, keyword: &str, name: &str) -> bool {
+    let spells = |text: &str| names_after(text, keyword).any(|(_, found)| found == name);
+    spells(source) && spells(&mask_comments_and_strings(source))
+}
+
+fn is_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 fn starts_uppercase(name: &str) -> bool {
@@ -70,15 +100,14 @@ fn starts_uppercase(name: &str) -> bool {
 /// The name after `keyword` at each place `text` spells it as a word.
 fn names_after<'a>(text: &'a str, keyword: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
     text.match_indices(keyword).filter_map(move |(at, _)| {
-        if text[..at].bytes().next_back().is_some_and(is_ident_byte) {
+        if text[..at].chars().next_back().is_some_and(is_ident_char) {
             return None;
         }
         let rest = text[at + keyword.len()..].strip_prefix(char::is_whitespace)?;
         let rest = rest.trim_start();
         let rest = rest.strip_prefix("r#").unwrap_or(rest);
         let end = rest
-            .bytes()
-            .position(|byte| !is_ident_byte(byte))
+            .find(|ch: char| !is_ident_char(ch))
             .unwrap_or(rest.len());
         Some((at, &rest[..end]))
     })
@@ -113,14 +142,7 @@ fn collect_modules(
         };
         let path = import.path.strip_suffix("::self").unwrap_or(&import.path);
         let target = plain(path.rsplit("::").next().unwrap_or(""));
-        let alias = plain(&alias).to_string();
-        // A lowercase item renamed to CamelCase is a module here, or an item
-        // (`fn`, a primitive) that no `use` path can go through.
-        if starts_uppercase(target) {
-            renames.push((target.to_string(), alias));
-        } else {
-            modules.insert(alias);
-        }
+        renames.push((target.to_string(), plain(&alias).to_string()));
     }
     for (at, name) in names_after(&masked, "as") {
         let statement = masked[..at].rsplit([';', '}']).next().unwrap_or("");
