@@ -723,6 +723,17 @@ test that may notice the change (#9440):
   `else` block of a `let ... else` (not its initializer), in an owner whose
   every other `return`, `?`, `break` or `continue` outside closures is inside
   an `else` block too.
+- **propagated error** (#20932): an `error_path` or `return_value` probe whose
+  changed line is in the arguments of `callee(..)?`, where `callee` is a free
+  function and that `?` is the only one in the owner. The pin is an exact
+  `assert_eq!` of the owner's whole call with an `Err(..)` whose variant the
+  one indexed `callee` names and the owner does not. No other call in the owner
+  may produce the error: not a second call of `callee` (`parse(a)?` before the
+  changed `parse(b)?` can return first), not a workspace function that names
+  the variant or returns a `Result`, and not a macro ripr does not know. ripr
+  does not follow the changed arguments into that error. An edit beside the call
+  (`Ok(check(x)? / 2)` to `Ok(check(x)? >> 1)`) runs only after a success, so
+  the gap stays. An `Ok(..)` pin, an error the owner builds itself, and an empty or zero input keep the gap.
 
 `pinned_shape::withhold_pinned_shape_gap` withholds a `weakly_exposed` finding
 with no `static_limit_kind` under `rust_pinned_shape_unresolved` when the
