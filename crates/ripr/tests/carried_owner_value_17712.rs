@@ -1181,7 +1181,8 @@ fn a_folded_value_that_still_shows_the_change_is_credited() -> Result<(), String
     assert_rows(&WRAPPED, true, rows)
 }
 
-/// The fold hides the difference (`m_`), the expected value moves with the
+/// The fold hides the difference or the test fails on both versions (`m_`), the
+/// expected value moves with the
 /// change by a route the operand text does not show (`e_`), the call is a
 /// rival's (`r_`), or the method is not the standard one (`t_`).
 #[test]
@@ -1200,6 +1201,12 @@ fn a_folded_value_that_does_not_show_the_change_is_refused() -> Result<(), Strin
             WRAPPER,
             SUPER,
             "let _ = w(100);\n        assert_eq!(w(50).min(95), 50);",
+        ),
+        (
+            "m_neither",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(w(100).min(95), 80);",
         ),
         (
             "m_both",

@@ -230,6 +230,11 @@ fn what_is_not_read_hides_nothing() -> Result<(), String> {
         "type u8 = u16; assert_eq!(discount(100) as u8, 90);"
     )?);
     assert!(!keeps(&[], "assert_eq!((discount(input()), 7), (90, 7));")?);
+    // A value one version gives, and one neither does.
+    for (wanted, shown) in [("90", true), ("95", true), ("80", false), ("80 + 10", true)] {
+        let body = format!("assert_eq!(discount(100).min(95), {wanted});");
+        assert_eq!(keeps(&[], &body)?, shown, "{body}");
+    }
     Ok(())
 }
 

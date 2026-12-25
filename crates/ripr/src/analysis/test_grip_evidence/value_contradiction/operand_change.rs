@@ -79,7 +79,8 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
 /// a `discount(100)` that moves from 100 to 90.
 ///
 /// Not the negation of [`asserted_operand_hides_change`]: an operand that is
-/// not read, or whose call has no value here, answers `false` to both.
+/// not read, or whose call has no value here, answers `false` to both, and so
+/// does one compared with a value neither version gives.
 pub(in crate::analysis) fn asserted_operand_keeps_change(
     owner: &FunctionSummary,
     forwarders: &[&FunctionSummary],
@@ -137,11 +138,11 @@ fn read_asserted_operand(
     // A bare local stays a name here, so its binding is read by the rule
     // every other local follows.
     let operands = invisibility_operands(oracle_text, reading.test_body);
-    let mut holding = operands
+    let (holding, expected): (Vec<&str>, Vec<&str>) = operands
         .iter()
         .map(|operand| operand.binding.as_deref().unwrap_or(&operand.text))
-        .filter(|operand| reading.may_hold_call(operand, 0));
-    let (Some(operand), None) = (holding.next(), holding.next()) else {
+        .partition(|operand| reading.may_hold_call(operand, 0));
+    let [operand] = holding.as_slice() else {
         return None;
     };
     let current = owner.body.as_str();
@@ -156,6 +157,16 @@ fn read_asserted_operand(
     } else {
         let (changed, unchanged) = reading.on_both(&operand)?;
         if changed == unchanged || !changed.is_evaluated() || !unchanged.is_evaluated() {
+            return None;
+        }
+        // `assert_eq!(owner(10) as u8, 2)` fails on both versions when they
+        // give 1 and 0. An expected value that is not read is not judged.
+        let versions = [changed.untyped(), unchanged.untyped()];
+        if expected
+            .iter()
+            .filter_map(|text| reading.on_both(&parse_operand(text)?))
+            .any(|(wanted, _)| !versions.contains(&wanted.untyped()))
+        {
             return None;
         }
         AssertedOperand::Keeps
@@ -349,6 +360,22 @@ enum Operand {
 }
 
 impl Operand {
+    /// The value without its integer types: `1` is what `owner(10) as u8` is
+    /// compared with.
+    fn untyped(&self) -> Self {
+        match self {
+            Self::Int { value, .. } => Self::Int {
+                value: *value,
+                ty: None,
+            },
+            Self::Maybe(payload) => {
+                Self::Maybe(payload.as_ref().map(|value| Box::new(value.untyped())))
+            }
+            Self::List(elements) => Self::List(elements.iter().map(Self::untyped).collect()),
+            Self::Bool(_) | Self::Text(_) | Self::Constant(_) | Self::Unread(_) => self.clone(),
+        }
+    }
+
     /// Whether the value is known, rather than one the call is only assumed to
     /// return.
     fn is_evaluated(&self) -> bool {
