@@ -68,6 +68,9 @@ fn class_of(lib: &str, imports: &str, body: &str) -> Result<ExposureClass, Strin
     if lib.contains("mod fixtures;") {
         write("src/fixtures.rs", "pub struct Meter(pub u32);\n")?;
     }
+    if lib.contains("mod renames;") {
+        write("src/renames.rs", "pub use crate::Dial as Option;\n")?;
+    }
     write(
         "tests/api.rs",
         &format!("{imports}\n#[test]\nfn parses_then_doubles() {{\n    {body}\n}}\n"),
@@ -109,6 +112,9 @@ fn an_unwrapped_fallible_constructor_types_the_receiver() -> Result<(), String> 
     let alias = "pub type Result<T> = std::result::Result<T, std::num::ParseIntError>;";
     let expect = "let meter = Meter::parse(\"2\").expect(\"digits\");
     assert_eq!(meter.doubled(), 4);";
+    let reassigned = "let mut meter = Meter::parse(\"2\").unwrap();
+    meter = Meter { n: meter.n };
+    assert_eq!(meter.doubled(), 4);";
     let question = "let meter = Meter::parse(\"2\")?;
     assert_eq!(meter.doubled(), 4);
     Ok::<(), std::num::ParseIntError>(()).unwrap();";
@@ -118,6 +124,8 @@ fn an_unwrapped_fallible_constructor_types_the_receiver() -> Result<(), String> 
         ("local alias", library(alias_ctor, alias), BOUND),
         ("expect", library(OPTION_CTOR, ""), expect),
         ("question mark", library(result_ctor, ""), question),
+        // An assignment cannot change the binding's type.
+        ("reassigned", library(OPTION_CTOR, ""), reassigned),
     ] {
         let class = class_of(&lib, "use meters::Meter;", body)?;
         if class != ExposureClass::Exposed {
@@ -139,22 +147,6 @@ fn an_inline_unwrapped_receiver_is_reached() -> Result<(), String> {
     match class {
         ExposureClass::WeaklyExposed => Ok(()),
         other => Err(format!("expected weakly_exposed, got {other:?}")),
-    }
-}
-
-/// A same-named test helper type elsewhere does not make `Meter::parse`
-/// ambiguous: the constructor and the method share the file that declares
-/// `Meter`.
-#[test]
-fn a_namesake_without_the_constructor_keeps_the_receiver_typed() -> Result<(), String> {
-    let class = class_of(
-        &library(OPTION_CTOR, "pub mod fixtures;"),
-        "use meters::Meter;",
-        BOUND,
-    )?;
-    match class {
-        ExposureClass::Exposed => Ok(()),
-        other => Err(format!("expected exposed, got {other:?}")),
     }
 }
 
@@ -207,9 +199,30 @@ pub trait Parse: Sized {
     }
 }
 impl Parse for other::Meter {}";
-    let reassigned = "let mut meter = Meter::parse(\"2\").unwrap();
-    meter = Meter { n: 2 };
-    assert_eq!(meter.doubled(), 4);";
+    // The inherent `parse` is not visible to the test; the trait's runs.
+    let hidden_ctor = "pub(crate) fn parse(_: &str) -> Option<Self> {
+        None
+    }";
+    let trait_answers = "pub trait Parse: Sized {
+    fn parse(_: &str) -> Option<Dial>;
+}
+impl Parse for Meter {
+    fn parse(_: &str) -> Option<Dial> {
+        Some(Dial { n: 2 })
+    }
+}";
+    // A macro writes the alias: no parsed item carries it.
+    let macro_alias = "macro_rules! declare {
+    () => {
+        pub type Result<T> = std::result::Result<Dial, T>;
+    };
+}
+declare!();";
+    // Another file renames a type to `Option`.
+    let renamed_option = "pub mod renames;";
+    let aliased_type = "pub mod renames {
+    pub use crate::Dial as Meter;
+}";
     let shadowed = "let meter = Meter::parse(\"2\").unwrap();
     let meter = Dial { n: meter.n };
     assert_eq!(meter.doubled(), 4);";
@@ -248,7 +261,36 @@ impl Parse for other::Meter {}";
             plain,
             BOUND,
         ),
-        ("reassigned", library(OPTION_CTOR, ""), plain, reassigned),
+        (
+            "a namesake type elsewhere",
+            library(OPTION_CTOR, "pub mod fixtures;"),
+            plain,
+            BOUND,
+        ),
+        (
+            "trait answers the path",
+            library(hidden_ctor, &with_dial(trait_answers)),
+            "use meters::{Meter, Parse};",
+            BOUND,
+        ),
+        (
+            "macro-declared alias",
+            library(dial_alias_ctor, &with_dial(macro_alias)),
+            plain,
+            BOUND,
+        ),
+        (
+            "renamed wrapper",
+            library(OPTION_CTOR, &with_dial(renamed_option)),
+            plain,
+            BOUND,
+        ),
+        (
+            "type renamed in the library",
+            library(OPTION_CTOR, &with_dial(aliased_type)),
+            plain,
+            BOUND,
+        ),
         ("shadowed", library(OPTION_CTOR, dial), both, shadowed),
         ("mapped", library(OPTION_CTOR, dial), both, mapped),
         ("not unwrapped", library(OPTION_CTOR, ""), plain, wrapped),

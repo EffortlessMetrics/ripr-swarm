@@ -3,16 +3,15 @@
 //! The type comes from the constructor's declared return type, `Option<Self>`
 //! or `Result<Self, _>`, never from its spelling. Everything unread refuses.
 
-use super::super::owner_pin::file_renames_to;
+use super::super::owner_pin::{file_renames_to, whole_word_offsets};
 use super::{
-    FunctionContainer, FunctionSummary, RustIndex, base_type_name, declared_return_type,
-    impl_trait_name_from_path,
+    FunctionContainer, RustIndex, base_type_name, declared_return_type, impl_trait_name_from_path,
 };
+use crate::analysis::extract::mask_comments_and_strings;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, ast,
     ast::{HasArgList, HasGenericArgs, HasName},
 };
-use std::path::Path;
 
 /// Travels through the shared `factory` probe as a prefix of its type
 /// argument, the way `ANNOTATION_REQUEST` does. A type spelling never starts
@@ -57,38 +56,10 @@ pub(super) fn unwrapped_constructor_call(expression: &ast::Expr) -> Option<(Stri
     ))
 }
 
-/// Whether `name` is assigned again after `binding` and before `call`.
-pub(super) fn reassigned_between(
-    list: &SyntaxNode,
-    binding: &SyntaxNode,
-    call: &SyntaxNode,
-    name: &str,
-) -> bool {
-    list.descendants()
-        .filter_map(ast::BinExpr::cast)
-        .filter(|assignment| {
-            let start = assignment.syntax().text_range().start();
-            start >= binding.text_range().end() && start < call.text_range().start()
-        })
-        .any(|assignment| {
-            matches!(
-                assignment.op_kind(),
-                Some(ast::BinaryOp::Assignment { op: None })
-            ) && assignment
-                .lhs()
-                .is_some_and(|lhs| lhs.syntax().text().to_string().trim() == name)
-        })
-}
-
 /// Whether `ty` declares exactly one inherent associated fn `name` whose
 /// return type is `Option<Self>` or `Result<Self, _>` of the standard library,
 /// and `ty::name` can name no other function.
-pub(super) fn returns_wrapped_own_type(
-    index: &RustIndex,
-    ty: &str,
-    name: &str,
-    owner: Option<&FunctionSummary>,
-) -> bool {
+pub(super) fn returns_wrapped_own_type(index: &RustIndex, ty: &str, name: &str) -> bool {
     let mut declarations = index.functions().iter().filter(|function| {
         function.name == name
             && matches!(&function.item.container,
@@ -101,7 +72,7 @@ pub(super) fn returns_wrapped_own_type(
         || !super::super::owner_pin::inherent_factory_declaration_is_authoritative(
             function, ty, index,
         )
-        || !names_one_type(index, ty, function, owner)
+        || !names_one_type(index, ty, name)
     {
         return false;
     }
@@ -123,7 +94,7 @@ pub(super) fn returns_wrapped_own_type(
         _ => return false,
     };
     let standard = match path.qualifier() {
-        None => bare_wrapper_is_standard(index, &function.file, &wrapper),
+        None => bare_wrapper_is_standard(index, &wrapper),
         Some(qualifier) => {
             let qualifier: String = qualifier
                 .syntax()
@@ -152,68 +123,93 @@ pub(super) fn returns_wrapped_own_type(
     success == "Self" || success == ty
 }
 
-/// Whether `ty::constructor` builds the type the probed method belongs to.
-/// One declaration of `ty` in the workspace settles it. With several (a test
-/// helper `struct Version(..)` beside the library's), the constructor and the
-/// method must sit in one file that declares `ty` once, nothing may alias or
-/// rename a type to `ty`, and no trait may supply `name` to another of them.
-fn names_one_type(
-    index: &RustIndex,
-    ty: &str,
-    constructor: &FunctionSummary,
-    owner: Option<&FunctionSummary>,
-) -> bool {
-    match super::super::owner_pin::workspace_type_name_count(ty, index) {
-        0 => false,
-        1 => true,
-        _ => {
-            owner.is_some_and(|owner| owner.file == constructor.file)
-                && index.files().get(&constructor.file).is_some_and(|facts| {
-                    super::super::owner_pin::source_type_declaration_count(&facts.source, ty) == 1
-                })
-                && !super::super::owner_pin::workspace_type_alias_declared(ty, index)
-                && !index.functions().iter().any(|function| {
-                    function.name == constructor.name
-                        && match &function.item.container {
-                            FunctionContainer::TraitImpl { trait_path, .. } => {
-                                // `From::from` returns the bare type, which
-                                // does not unwrap.
-                                impl_trait_name_from_path(trait_path) != "From"
-                            }
-                            FunctionContainer::Trait { .. } | FunctionContainer::Unknown => true,
-                            _ => false,
-                        }
-                })
-        }
-    }
+/// Whether `ty::name` can only be the one inherent constructor: the
+/// workspace declares one type named `ty`, nothing aliases or renames a type
+/// to `ty`, and no trait supplies an associated fn `name` (a trait's `name`
+/// answers the path wherever the inherent one is not visible to the test).
+fn names_one_type(index: &RustIndex, ty: &str, name: &str) -> bool {
+    super::super::owner_pin::workspace_type_name_count(ty, index) == 1
+        && !super::super::owner_pin::workspace_type_alias_declared(ty, index)
+        && !index.functions().iter().any(|function| {
+            function.name == name
+                && match &function.item.container {
+                    // `From::from` returns the bare type, which does not
+                    // unwrap.
+                    FunctionContainer::TraitImpl { trait_path, .. } => {
+                        impl_trait_name_from_path(trait_path) != "From"
+                    }
+                    FunctionContainer::Trait { .. } | FunctionContainer::Unknown => true,
+                    _ => false,
+                }
+        })
 }
 
-/// Whether a bare `Option`/`Result` in `owner_file` keeps the standard
-/// meaning of its first type argument: the file renames nothing to it, and
-/// every workspace declaration of the name is an alias passing its first
-/// parameter to `std`'s or `core`'s type.
-fn bare_wrapper_is_standard(index: &RustIndex, owner_file: &Path, wrapper: &str) -> bool {
-    let Some(facts) = index.files().get(owner_file) else {
-        return false;
-    };
-    if file_renames_to(&facts.source, wrapper) {
-        return false;
-    }
-    if super::super::owner_pin::workspace_type_name_count(wrapper, index) == 0 {
-        return true;
-    }
+/// Whether a bare `Option`/`Result` keeps the standard meaning of its first
+/// type argument everywhere in the workspace: no file renames anything to it,
+/// none declares a struct, enum or union of that name, and every `type` item
+/// of that name is a parsed alias passing its first parameter to `std`'s or
+/// `core`'s type. A declaration written inside a macro is text the parser
+/// never sees as an item, so the textual and parsed counts must agree.
+fn bare_wrapper_is_standard(index: &RustIndex, wrapper: &str) -> bool {
     index
         .call_identity_memos
         .memo_flag(format!("standard_wrapper:{wrapper}"), || {
             index.files().iter().all(|(path, facts)| {
-                !facts.source.contains(wrapper)
+                if !facts.source.contains(wrapper) {
+                    return true;
+                }
+                if file_renames_to(&facts.source, wrapper) {
+                    return false;
+                }
+                let masked = mask_comments_and_strings(&facts.source);
+                if ["struct", "enum", "union"]
+                    .iter()
+                    .any(|keyword| textual_declarations(&masked, keyword, wrapper) > 0)
+                {
+                    return false;
+                }
+                let aliases = textual_declarations(&masked, "type", wrapper);
+                aliases == 0
                     || index
                         .source_syntax
                         .get(index, path)
                         .and_then(|snapshot| snapshot.tree())
-                        .is_some_and(|tree| declarations_pass_through(tree.syntax(), wrapper))
+                        .is_some_and(|tree| {
+                            parsed_alias_count(tree.syntax(), wrapper) == aliases
+                                && declarations_pass_through(tree.syntax(), wrapper)
+                        })
             })
         })
+}
+
+/// How often `masked` (comments and strings blanked) writes `keyword name`,
+/// inside macros included.
+fn textual_declarations(masked: &str, keyword: &str, name: &str) -> usize {
+    whole_word_offsets(masked, keyword)
+        .into_iter()
+        .filter(|offset| {
+            let before = masked.get(..*offset).unwrap_or("");
+            let rest = masked
+                .get(offset + keyword.len()..)
+                .unwrap_or("")
+                .trim_start();
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
+            !before.ends_with("r#")
+                && rest.strip_prefix(name).is_some_and(|after| {
+                    !after
+                        .chars()
+                        .next()
+                        .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                })
+        })
+        .count()
+}
+
+fn parsed_alias_count(root: &SyntaxNode, wrapper: &str) -> usize {
+    root.descendants()
+        .filter_map(ast::TypeAlias::cast)
+        .filter(|alias| alias.name().is_some_and(|name| name.text() == wrapper))
+        .count()
 }
 
 fn declarations_pass_through(root: &SyntaxNode, wrapper: &str) -> bool {

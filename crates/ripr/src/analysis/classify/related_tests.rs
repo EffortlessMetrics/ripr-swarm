@@ -8323,7 +8323,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             // `Ty` to nothing else.
             if let Some(ty) = ty.strip_prefix(unwrapped_constructor::REQUEST_PREFIX) {
                 return !root_rebinding::file_respells_type(index, &test.file, ty, test)
-                    && unwrapped_constructor::returns_wrapped_own_type(index, ty, name, owner);
+                    && unwrapped_constructor::returns_wrapped_own_type(index, ty, name);
             }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
@@ -11030,13 +11030,9 @@ fn visible_receiver_binding_names_type(
                         && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
                 return binding.initializer().is_some_and(|initializer| {
+                    // An assignment cannot change the binding's type.
                     if unwrapped_constructor_names_type(&initializer, call, impl_type, factory) {
-                        return !unwrapped_constructor::reassigned_between(
-                            list.syntax(),
-                            binding.syntax(),
-                            call,
-                            name,
-                        );
+                        return true;
                     }
                     if let ast::Expr::MethodCallExpr(method_call) = &initializer
                         && method_return_initializer_names_type(
