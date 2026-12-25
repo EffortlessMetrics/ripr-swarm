@@ -38,6 +38,11 @@ pub(super) fn spend_letters(letters: usize) -> Option<()> {
     spend(letters / LETTERS)
 }
 
+/// A search by name among `members`, which are kept in a list.
+pub(super) fn spend_names(members: usize) -> Option<()> {
+    spend(1 + members / 4)
+}
+
 /// Whether the reading could do all it asked for. A comparison that ran out
 /// has no answer, so the caller asks this before it uses one.
 pub(super) fn is_left() -> bool {
