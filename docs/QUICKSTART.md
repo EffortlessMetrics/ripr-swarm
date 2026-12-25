@@ -269,7 +269,13 @@ ripr check --format human-full
 ripr check --format json
 ```
 
-If `check` offers a finding but no `ripr repair` start, run
+For a coding agent, use `--format agent` for the short report, or
+`--format json-terse` for the same findings as `json` in a shorter form. On one
+real edit with two findings, `json` was 39 kB, `json-terse` 18 kB and `agent`
+under 1 kB. Both shorter forms can leave out an available `ripr repair` command,
+so look for it in the default output or in `json`.
+
+If the default `check` output offers a finding but no `ripr repair` start, run
 `ripr pilot --root .`: it ranks the whole repository differently and may name a
 supported repair that `check` did not.
 
@@ -483,11 +489,11 @@ unavailable-adapter guidance, not the Rust repair sequence.
 
 ### Python first hour (preview)
 
-Python analysis is `preview`: its evidence is advisory, not Rust-grade. No
+Python analysis is `preview`: its evidence is advisory. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
 has a Python marker (`pyproject.toml`, `setup.py`, `setup.cfg`,
 `requirements.txt`, `pytest.ini`, `tox.ini`, or `noxfile.py`) or Python source
-at the root or under `src/` or `tests/`. Work from a Python repository on a branch whose
+at the root or under `src/`, `tests/` or `test/`. Work from a Python repository on a branch whose
 change is committed: the repair start below refuses an uncommitted production
 change, and `check` prints the `git commit` to run when it sees one.
 To try it first on a small project with a known gap, use the
@@ -518,10 +524,10 @@ then a `ripr receipt write` command. Either route can move the same gap to
 `exposed`.
 
 If the preview is not enabled (no marker and no regular, non-generated Python
-source file at the root or under `src/` or `tests/`; a symlink does not count), `check` skips Python files and prints:
+source file at the root or under `src/`, `tests/` or `test/`; a symlink does not count), `check` skips Python files and prints:
 
 ```text
-Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
+Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 
 To enable, add to ripr.toml:
 
@@ -548,7 +554,7 @@ below.
 
 ### TypeScript first hour (preview)
 
-TypeScript analysis is `preview`: its evidence is advisory, not Rust-grade. No
+TypeScript analysis is `preview`: its evidence is advisory. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
 has a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (or TypeScript source under `src/` or
 `tests/`), or a package one level down or under `packages/*`, `apps/*`, `libs/*`

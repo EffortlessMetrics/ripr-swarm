@@ -152,8 +152,9 @@ agent's instruction file, and creates a `ripr.toml` when none exists (see the
 Or run `ripr check`, then run the follow-up commands it
 prints exactly as printed; their IDs belong to that run. When an eligible
 repair exists, `ripr check` prints the `ripr repair` command.
-Add `--format json` for machine-readable results. Repair-attempt file rules,
-card handoff and exit codes are in the
+Add `--format json` for machine-readable results, or `--format json-terse` for
+the same findings in a shorter form. The shorter form leaves out the `ripr repair`
+command; take it from the default output or `json`. Repair-attempt file rules, card handoff and exit codes are in the
 [agent repair details](docs/QUICKSTART.md#agent-repair-details),
 [exit codes](docs/EXIT_CODES.md) and the
 [LLM operator guide](docs/LLM_OPERATOR_GUIDE.md).
@@ -191,7 +192,7 @@ a promise that every surface is available from the published package.
 
 With no `ripr.toml`, or one without a `[languages] enabled` list, ripr analyzes
 Rust, enables Python preview when it finds
-a Python project marker or a regular (not symlinked, not generated) Python source file at the root or under `src/` or `tests/`, and enables
+a Python project marker or a regular (not symlinked, not generated) Python source file at the root or under `src/`, `tests/` or `test/`, and enables
 the TypeScript/JavaScript preview when it finds a root `tsconfig.json`,
 `jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or
 `tests/`, or a root `package.json` with JavaScript or TypeScript source. Once

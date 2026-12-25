@@ -1,0 +1,10 @@
+diff --git a/src/config.py b/src/config.py
+--- a/src/config.py
++++ b/src/config.py
+@@ -8,5 +8,5 @@
+     def __post_init__(self):
+         if self.retries < 0:
+-            raise ValueError("retries must be non-negative")
++            raise ValueError("retries must be positive")
+ 
+     __post_init__ = lambda self: None
