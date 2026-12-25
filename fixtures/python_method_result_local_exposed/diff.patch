@@ -1,0 +1,12 @@
+diff --git a/src/queue.py b/src/queue.py
+--- a/src/queue.py
++++ b/src/queue.py
+@@ -11,7 +11,7 @@ class Queue(Generic[T]):
+         self.items.append(item)
+ 
+     def expire(self, now, ttl=3):
+-        if now < ttl:
++        if now <= ttl:
+             return []
+         expired = list(self.items)
+         self.items = []

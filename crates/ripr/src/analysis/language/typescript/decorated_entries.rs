@@ -119,6 +119,7 @@ pub(crate) fn assign_decorated_entries(
                     closure: false,
                     callback_factory: None,
                     commonjs_whole: false,
+                    exported_class: None,
                     decorated: Some(TypeScriptDecoratedMethod {
                         class_name: class_name.clone(),
                         default_export: *default_export,

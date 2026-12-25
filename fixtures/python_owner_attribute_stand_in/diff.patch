@@ -1,0 +1,7 @@
+diff --git a/src/m.py b/src/m.py
+--- a/src/m.py
++++ b/src/m.py
+@@ -1,2 +1,2 @@
+ def price(n):
+-    return n * 3
++    return n * 4
