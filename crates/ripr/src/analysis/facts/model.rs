@@ -1228,8 +1228,9 @@ pub struct LetBindingFact {
     /// `value` for `let Config { score: value } = ..`).
     pub name: String,
     /// Byte offset in the stored function body immediately after this `let`
-    /// statement's closing `;`. Zero means a legacy fact: callers fall back to
-    /// `line`-only shadow rules.
+    /// statement's closing `;`. Zero means a legacy fact, or a renaming `use`
+    /// inside a macro argument, which holds from its block's first line
+    /// (#20180): callers fall back to `line`-only shadow rules.
     #[serde(default)]
     pub shadow_after_offset: u32,
 }
