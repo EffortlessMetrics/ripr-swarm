@@ -95,7 +95,8 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         issue: 18347,
         old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
         new: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
-    },    // #11619: the error-path Missing check and Hidden-list reason name what
+    },
+    // #11619: the error-path Missing check and Hidden-list reason name what
     // a test asserts. The TypeScript and Python advice lines it also rewords
     // wrap or are cut at a different point, so an exact-text entry cannot
     // carry them; those goldens are rare and re-bless directly.
