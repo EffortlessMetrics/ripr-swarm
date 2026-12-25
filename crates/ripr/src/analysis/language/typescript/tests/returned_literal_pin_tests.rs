@@ -28,7 +28,16 @@ fn a_return_replaced_by_a_literal_is_located() {
         Some(ReturnedLiteralPin {
             new_value: ArmConstant::Boolean(true),
             new_text: "true".to_string(),
-            old_regexes: vec!["SCRIPT_RE".to_string()],
+            old_reads: super::pure_reads::Reads::default(),
+            clause_edit: false,
+        })
+        .map(|pin| ReturnedLiteralPin {
+            old_reads: super::pure_reads::effect_free_parameter_read(
+                &owner(OWNER_TEXT),
+                "!!protocol && SCRIPT_RE.test(protocol)",
+            )
+            .unwrap_or_default(),
+            ..pin
         })
     );
 }
@@ -774,7 +783,6 @@ fn an_old_expression_that_may_do_more_than_read_is_refused() {
     let owner = owner(OWNER_TEXT);
     for old in [
         "  return seen.delete(protocol);",
-        "  return check(protocol);",
         "  return (last = protocol) !== '';",
         "  return protocol++ > 0;",
         "  return new Set(protocol).size > 0;",
@@ -865,6 +873,439 @@ fn an_owner_a_test_may_know_by_another_name_keeps_the_verdict() -> Result<(), St
         assert_eq!(
             names_the_literal(&finding),
             expected,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// is-what's shape: the owner calls a function of another module, and one
+/// test checks many functions of the package.
+const KIND_OLD: &str = "  return isPlain(value) && Object.keys(value).length > 0";
+const KIND_SOURCE: &str = "import type { Plain } from './plain.js'\nimport { isPlain } from './plain.js'\n\nexport function isScript(value: unknown): value is Plain {\n  return true\n}\n";
+const PLAIN_SOURCE: &str = "import { kind } from './kind.js'\n\nexport type Plain = { [key in string]: unknown }\n\nexport function isPlain(value: unknown): value is Plain {\n  if (kind(value) !== 'Object') return false\n  const proto = Object.getPrototypeOf(value)\n  return !!proto && proto.constructor === Object && proto === Object.prototype\n}\n";
+const KIND: &str = "export function kind(value: unknown): string {\n  return Object.prototype.toString.call(value).slice(8, -1)\n}\n";
+const KIND_TEST: &str = "import { expect, test } from 'vitest'\n\nimport {\n  isPlain,\n  // isBlob,\n  isScript,\n} from '../src/index'\n\ntest('basic true tests', () => {\n  expect(isPlain({})).toEqual(true)\n  expect(isScript({ 0: '' })).toEqual(true)\n  expect(isScript({ '': '' })).toEqual(true)\n})\n\ntest('classes', () => {\n  function Old() {}\n  Old.prototype.constructor = Old\n  const special = {}\n  Object.setPrototypeOf(special, { toDate: function () { return 1 } })\n  expect(isPlain(new Old())).toEqual(false)\n  expect(isPlain(special)).toEqual(false)\n})\n";
+
+fn package_edit(
+    label: &str,
+    old: &str,
+    source: &str,
+    test: &str,
+    plain: &str,
+    kind: &str,
+) -> Result<Finding, String> {
+    finding_beside(
+        label,
+        source,
+        test,
+        vec![one_line(5, old, "  return true")],
+        &[("src/plain.ts", plain), ("src/kind.ts", kind)],
+    )
+}
+
+fn package_edit_of(label: &str, plain: &str, kind: &str, test: &str) -> Result<Finding, String> {
+    package_edit(label, KIND_OLD, KIND_SOURCE, test, plain, kind)
+}
+
+/// is-what `isFullObject` and `isPromise`: the suite passes on both versions.
+#[test]
+fn a_call_that_only_reads_and_checks_of_other_functions_are_read() -> Result<(), String> {
+    let finding = package_edit_of("pin-pure-call", PLAIN_SOURCE, KIND, KIND_TEST)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(names_the_literal(&finding), "{:?}", finding.missing);
+
+    let arrow = "export const isPlain = (value: unknown) => typeof value === 'object'\n";
+    let finding = package_edit_of("pin-pure-arrow", arrow, KIND, KIND_TEST)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+
+    // A row that expects the other result tells the versions apart.
+    let finding = package_edit_of(
+        "pin-pure-call-false",
+        PLAIN_SOURCE,
+        KIND,
+        &KIND_TEST.replace(
+            "  expect(isPlain({})).toEqual(true)\n",
+            "  expect(isPlain({})).toEqual(true)\n  expect(isScript({})).toEqual(false)\n",
+        ),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// A called function that may do more than read could be what another check
+/// of the test sees.
+#[test]
+fn a_call_that_may_do_more_than_read_keeps_exposed() -> Result<(), String> {
+    let body = |body: &str| {
+        format!(
+            "let seen = 0\nexport const count = () => seen\nexport function isPlain(value: unknown) {{\n{body}\n}}\n"
+        )
+    };
+    for (label, plain, kind) in [
+        ("pin-callee-writes", body("  seen += 1\n  return true"), KIND.to_string()),
+        ("pin-callee-inline-write", body("  return (seen = 1) === 1"), KIND.to_string()),
+        ("pin-callee-throws", body("  if (!value) throw new Error('x')\n  return true"), KIND.to_string()),
+        ("pin-callee-unknown-call", body("  return record(value)"), KIND.to_string()),
+        ("pin-callee-default", "export function isPlain(value: unknown, n = next()) {\n  return !!value\n}\n".to_string(), KIND.to_string()),
+        ("pin-callee-async", "export async function isPlain(value: unknown) {\n  return !!value\n}\n".to_string(), KIND.to_string()),
+        ("pin-callee-let", "export let isPlain = (value: unknown) => !!value\n".to_string(), KIND.to_string()),
+        ("pin-callee-reassigned", "export function isPlain(value: unknown) {\n  return !!value\n}\nisPlain = other\n".to_string(), KIND.to_string()),
+        ("pin-callee-reexported", "export { isPlain } from './kind.js'\n".to_string(), "export function isPlain(value: unknown) {\n  return !!value\n}\n".to_string()),
+        (
+            "pin-callee-destructured",
+            "export function isPlain(value: unknown) {\n  return !!value\n}\n({ isPlain } = other)\n".to_string(),
+            KIND.to_string(),
+        ),
+        (
+            "pin-callee-array-write",
+            "export function isPlain(value: unknown) {\n  return !!value\n}\n;[isPlain] = others\n".to_string(),
+            KIND.to_string(),
+        ),
+        ("pin-callee-param-call", "export function isPlain(kind: any) {\n  return kind(1)\n}\n".to_string(), KIND.to_string()),
+        ("pin-callee-own-object", "import { Object } from './kind.js'\nexport function isPlain(value: unknown) {\n  return Object.keys(value).length > 0\n}\n".to_string(), KIND.to_string()),
+        ("pin-callee-patched-object", "Object.keys = record\nexport function isPlain(value: unknown) {\n  return Object.keys(value).length > 0\n}\n".to_string(), KIND.to_string()),
+        ("pin-second-hop-writes", PLAIN_SOURCE.to_string(), "let seen = 0\nexport function kind(value: unknown) {\n  seen++\n  return 'Object'\n}\n".to_string()),
+        ("pin-callee-g-regex", "const RE = /a/g\nexport function isPlain(value: string) {\n  return RE.test(value)\n}\n".to_string(), KIND.to_string()),
+        ("pin-callee-recursive", "export function isPlain(value: any) {\n  return isPlain(value.next)\n}\n".to_string(), KIND.to_string()),
+    ] {
+        let finding = package_edit_of(label, &plain, &kind, KIND_TEST)?;
+        assert!(
+            !names_the_literal(&finding),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // A package function, a missing file, and an import under another name.
+    for (label, import) in [
+        ("pin-callee-package", "import { isPlain } from 'plain'"),
+        // Not declared in the module at all.
+        (
+            "pin-callee-undeclared",
+            "import { other } from './plain.js'",
+        ),
+        ("pin-callee-missing", "import { isPlain } from './gone.js'"),
+        (
+            "pin-callee-renamed",
+            "import { other as isPlain } from './plain.js'",
+        ),
+        (
+            "pin-callee-default-import",
+            "import isPlain from './plain.js'",
+        ),
+    ] {
+        let source = KIND_SOURCE.replace("import { isPlain } from './plain.js'", import);
+        let finding = package_edit(label, KIND_OLD, &source, KIND_TEST, PLAIN_SOURCE, KIND)?;
+        assert!(
+            !names_the_literal(&finding),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// A called function the same diff changes was not read before the edit.
+#[test]
+fn a_called_function_the_diff_changes_keeps_exposed() -> Result<(), String> {
+    let mut changed = vec![one_line(5, KIND_OLD, "  return true")];
+    changed.push(ChangedFile {
+        path: PathBuf::from("src/kind.ts"),
+        ..one_line(
+            2,
+            "  return tick(value)",
+            "  return Object.prototype.toString.call(value).slice(8, -1)",
+        )
+    });
+    let finding = finding_beside(
+        "pin-callee-changed",
+        KIND_SOURCE,
+        KIND_TEST,
+        changed,
+        &[("src/plain.ts", PLAIN_SOURCE), ("src/kind.ts", KIND)],
+    )?;
+    assert!(!names_the_literal(&finding), "{:?}", finding.missing);
+    Ok(())
+}
+
+/// The other checks and prototype lines of the file may only be skipped when
+/// they cannot see the replaced expression run.
+#[test]
+fn a_test_file_that_may_watch_the_call_keeps_exposed() -> Result<(), String> {
+    let beside = |line: &str| {
+        KIND_TEST.replace(
+            "  expect(isPlain({})).toEqual(true)\n",
+            &format!("  {line}\n  expect(isPlain({{}})).toEqual(true)\n"),
+        )
+    };
+    for (label, test) in [
+        (
+            "pin-call-count",
+            beside("expect(isPlain).toHaveBeenCalledTimes(1)"),
+        ),
+        (
+            "pin-call-count-member",
+            beside("expect(isPlain.callCount).toEqual(1)"),
+        ),
+        (
+            "pin-owner-in-expected",
+            beside("expect(true).toEqual(isScript({}))"),
+        ),
+        (
+            "pin-owner-in-template",
+            beside("expect(`${isScript({})}`).toEqual('false')"),
+        ),
+        (
+            "pin-owner-in-transform",
+            beside("expect([isScript({})]).toEqual([false])"),
+        ),
+        (
+            "pin-owner-local",
+            beside("const seen = isScript({})\n  expect(seen).toEqual(false)"),
+        ),
+        (
+            "pin-builtin-prototype",
+            beside("RegExp.prototype.constructor = 1 as any"),
+        ),
+        (
+            "pin-builtin-prototype-method",
+            beside("String.prototype.slice = () => { n += 1; return '' }"),
+        ),
+        (
+            "pin-set-builtin-prototype",
+            beside("Object.setPrototypeOf(Array, {})"),
+        ),
+        (
+            "pin-param-prototype",
+            beside("function wrap(special: any) { Object.setPrototypeOf(special, {}) }"),
+        ),
+        (
+            "pin-patched-keys",
+            beside("Object.keys = () => { n += 1; return [] }"),
+        ),
+        (
+            "pin-patched-quoted-keys",
+            beside("Object['keys'] = () => { n += 1; return [] }"),
+        ),
+        (
+            "pin-patched-global",
+            beside("globalThis.Object = {} as any"),
+        ),
+    ] {
+        let finding = package_edit_of(label, PLAIN_SOURCE, KIND, &test)?;
+        assert!(
+            !names_the_literal(&finding),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// A barrel names the module's path as well as the owner when the file is
+/// called after its export.
+#[test]
+fn a_module_named_after_its_export_is_read_through_the_barrel() -> Result<(), String> {
+    for (label, barrel, class) in [
+        (
+            "pin-named-module",
+            "export { isScript } from './isScript.js'\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "pin-named-module-star",
+            "export * from './isScript.js'\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "pin-named-module-renamed",
+            "export { isScript } from './isScript.js'\nexport { isScript as check } from './isScript.js'\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        for (path, text) in [
+            ("src/isScript.ts", KIND_SOURCE),
+            ("src/plain.ts", PLAIN_SOURCE),
+            ("src/kind.ts", KIND),
+            ("src/index.ts", barrel),
+            (
+                "tests/script.test.ts",
+                "import { expect, test } from 'vitest'\nimport { isScript } from '../src/index'\n\ntest('basic', () => {\n  expect(isScript({ a: 1 })).toEqual(true)\n})\n",
+            ),
+        ] {
+            ts_write_file(&root.join(path), text)?;
+        }
+        let changed = ChangedFile {
+            path: PathBuf::from("src/isScript.ts"),
+            ..one_line(5, KIND_OLD, "  return true")
+        };
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed],
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let finding = result?
+            .findings
+            .into_iter()
+            .find(|finding| finding.probe.location.line == 5)
+            .ok_or_else(|| format!("{label}: expected a finding"))?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+fn settled(old: &str, new: &str) -> Option<bool> {
+    let owner = TypeScriptOwner {
+        params: vec!["a".to_string(), "b".to_string(), "c".to_string()],
+        ..owner(OWNER_TEXT)
+    };
+    super::returned_clause_guard::settled_result(&owner, old, new).map(|(kept, _)| kept)
+}
+
+/// The one result an edit cannot change where the old condition gave it,
+/// worked out from the two texts.
+#[test]
+fn an_edited_clause_settles_the_result_it_cannot_change() {
+    for (old, new, kept) in [
+        // Every clause of a true conjunction held; every clause of a false
+        // disjunction did not.
+        ("a > 0 && b > 0", "a > 0 || b > 0", Some(true)),
+        ("a > 0 || b > 0", "a > 0 && b > 0", Some(false)),
+        ("a > 0 && b > 0", "a > 0 && true", Some(true)),
+        ("a > 0 && b > 0", "true && b > 0", Some(true)),
+        ("a > 0 || b > 0", "a > 0 || false", Some(false)),
+        ("!!a && b > 0", "!!a || b > 0", Some(true)),
+        ("isPlain(a) && b > 0", "isPlain(a) || b > 0", Some(true)),
+        (
+            "a > 0 && (b > 0 && c > 0)",
+            "a > 0 && (b > 0 || c > 0)",
+            Some(true),
+        ),
+        ("!(a > 0 || b > 0)", "!(a > 0 && b > 0)", Some(true)),
+        // One comparison relaxed or tightened.
+        ("a > 0", "a >= 0", Some(true)),
+        ("a <= 0", "a < 0", Some(false)),
+        ("a === b", "a == b", Some(true)),
+        ("a !== b", "a != b", Some(false)),
+        ("a > 0 && b > 0", "a > 0 && b >= 0", Some(true)),
+        // The new clause was not known, or decides against the old result.
+        ("a > 0 && b > 0", "a > 0 && c > 0", None),
+        ("a > 0 && b > 0", "c > 0 || a > 0", None),
+        ("a > 0 && b > 0", "a > 0 && false", None),
+        ("a > 0", "a > 1", None),
+        ("a > 0", "a < 0", None),
+        ("a > 0", "!(a > 0)", None),
+        // `===` holding says nothing about `>=` (`undefined >= undefined`).
+        ("a === b", "a >= b", None),
+        // The kept clause is an object or a string, not `true` itself.
+        ("a && b > 0", "a || b > 0", None),
+        ("a.has(b) && b > 0", "a.has(b) || b > 0", None),
+        ("a ?? b > 0", "a > 0", None),
+        // Both results are settled: the edit changes nothing.
+        ("a > 0 && b > 0", "b > 0 && a > 0", None),
+        ("a > 0", "(a > 0)", None),
+        // An effect on either side.
+        ("a > 0 && b > 0", "a > 0 || (b = 1) > 0", None),
+        ("a > 0 && b++ > 0", "a > 0 || b > 0", None),
+    ] {
+        assert_eq!(settled(old, new), kept, "{old} -> {new}");
+    }
+}
+
+fn clause_edit(label: &str, new: &str, test: &str, plain: &str) -> Result<Finding, String> {
+    let new = format!("  return {new}");
+    finding_beside(
+        label,
+        &KIND_SOURCE.replace("  return true", &new),
+        test,
+        vec![one_line(5, KIND_OLD, &new)],
+        &[("src/plain.ts", plain), ("src/kind.ts", KIND)],
+    )
+}
+
+fn names_the_kept_result(finding: &Finding) -> bool {
+    finding
+        .missing
+        .iter()
+        .any(|line| line.contains("gives `true` wherever the replaced one did"))
+}
+
+/// is-what `isFullObject` clause mutants and the `&&` to `||` shape of ufo
+/// mutant 589: every check expects `true`.
+#[test]
+fn a_relaxed_clause_no_check_can_tell_is_not_exposed() -> Result<(), String> {
+    for (label, new) in [
+        (
+            "clause-or",
+            "isPlain(value) || Object.keys(value).length > 0",
+        ),
+        ("clause-true", "isPlain(value) && true"),
+        (
+            "clause-boundary",
+            "isPlain(value) && Object.keys(value).length >= 0",
+        ),
+    ] {
+        let finding = clause_edit(label, new, KIND_TEST, PLAIN_SOURCE)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}"
+        );
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("repair_packet_ready: true")),
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    let finding = clause_edit(
+        "clause-text",
+        "isPlain(value) || Object.keys(value).length > 0",
+        KIND_TEST,
+        PLAIN_SOURCE,
+    )?;
+    assert!(names_the_kept_result(&finding), "{:?}", finding.missing);
+    assert_eq!(
+        finding.recommended_next_step.as_deref(),
+        Some(crate::domain::RETURNED_CLAUSE_NEXT_STEP)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_relaxed_clause_a_check_may_tell_keeps_its_verdict() -> Result<(), String> {
+    let or = "isPlain(value) || Object.keys(value).length > 0";
+    // A check that expects `false`.
+    let mixed = KIND_TEST.replace(
+        "  expect(isPlain({})).toEqual(true)\n",
+        "  expect(isScript({})).toEqual(false)\n",
+    );
+    let finding = clause_edit("clause-false-check", or, &mixed, PLAIN_SOURCE)?;
+    assert!(!names_the_kept_result(&finding), "{:?}", finding.missing);
+    // A called function that may return something other than a boolean: the
+    // relaxed form can return it, where the checks expect `true`.
+    for (label, plain) in [
+        (
+            "clause-callee-value",
+            "export function isPlain(value: any) {\n  return value.kind\n}\n",
+        ),
+        (
+            "clause-callee-fallthrough",
+            "export function isPlain(value: any) {\n  if (!value) return false\n}\n",
+        ),
+        (
+            "clause-callee-nested-value",
+            "import { kind } from './kind.js'\nexport function isPlain(value: any) {\n  return kind(value)\n}\n",
+        ),
+    ] {
+        let finding = clause_edit(label, or, KIND_TEST, plain)?;
+        assert!(
+            !names_the_kept_result(&finding),
             "{label}: {:?}",
             finding.missing
         );

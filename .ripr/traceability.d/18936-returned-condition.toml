@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_call_that_only_reads_and_checks_of_other_functions_are_read",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_call_that_may_do_more_than_read_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_called_function_the_diff_changes_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_test_file_that_may_watch_the_call_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_module_named_after_its_export_is_read_through_the_barrel",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::an_edited_clause_settles_the_result_it_cannot_change",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_relaxed_clause_no_check_can_tell_is_not_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_relaxed_clause_a_check_may_tell_keeps_its_verdict",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/pure_reads.rs",
+  "crates/ripr/src/analysis/language/typescript/returned_clause_guard.rs",
+]

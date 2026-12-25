@@ -35,9 +35,11 @@
 //! so the rule applies only to an old expression that reads a parameter.
 
 use super::literal_arm_return_guard::{owner_returns, returned_literal_text, scalar_constant};
+use super::pure_reads::{
+    CalleeModules, READING_METHODS, Reads, effect_free_parameter_read, only_reads_whole,
+    replaces_a_static_read,
+};
 use super::*;
-use oxc_ast::ast::{CallExpression, ChainElement};
-use oxc_syntax::operator::UnaryOperator;
 
 /// The changed return: the literal it yields after the edit.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,9 +47,12 @@ pub(crate) struct ReturnedLiteralPin {
     pub(crate) new_value: ArmConstant,
     /// The literal as written on the head side (`true`, `'guest'`).
     pub(crate) new_text: String,
-    /// Names the replaced expression calls `.test(...)` on; each must be a
-    /// plain module regex.
-    pub(crate) old_regexes: Vec<String>,
+    /// What the replaced expression reads through a name the module must
+    /// answer for: a `.test(...)` regex, a called function, a global.
+    pub(crate) old_reads: Reads,
+    /// The new return is another condition, not a literal: `new_text` is
+    /// then the result the edit cannot change where it held.
+    pub(crate) clause_edit: bool,
 }
 
 /// `Some` when the changed line `line` is a one-line `return <scalar
@@ -82,25 +87,65 @@ pub(crate) fn returned_literal_pin(
     // one of the owner's parameters. A constant (`return NaN;` to `return
     // 0;`) gave every call another value, so an assertion expecting the new
     // literal failed before the edit and does tell the versions apart.
-    let old_regexes = effect_free_parameter_read(owner, old_text)?;
+    let old_reads = effect_free_parameter_read(owner, old_text)?;
+    only_return_on(owner, line, line_text, Some(&new_value))?;
+    Some(ReturnedLiteralPin {
+        new_value,
+        new_text: new_text.to_string(),
+        old_reads,
+        clause_edit: false,
+    })
+}
+
+/// `Some` when the changed line replaced one returned condition by another
+/// that keeps one boolean result wherever the old one gave it
+/// ([`super::returned_clause_guard`]): `a && b` to `a || b` keeps `true`.
+/// [`ts_returned_literal_already_expected`] reads it like a return of that
+/// boolean.
+pub(crate) fn returned_clause_pin(
+    owner: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) -> Option<ReturnedLiteralPin> {
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) {
+        return None;
+    }
+    let new_text = returned_literal_text(line_text)?;
+    let old_text = returned_literal_text(old_line_text?)?;
+    let (kept, old_reads) =
+        super::returned_clause_guard::settled_result(owner, old_text, new_text)?;
+    only_return_on(owner, line, line_text, None)?;
+    Some(ReturnedLiteralPin {
+        new_value: ArmConstant::Boolean(kept),
+        new_text: kept.to_string(),
+        old_reads,
+        clause_edit: true,
+    })
+}
+
+/// `Some` when `line` holds one return of the owner itself, with the scalar
+/// value `value` (`None` for any other expression). A nested callback's
+/// `return true` is that callback's result, and a generator or concise arrow
+/// is refused.
+fn only_return_on(
+    owner: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    value: Option<&ArmConstant>,
+) -> Option<()> {
     let source = owner.source_text.as_deref()?;
     let changed = line.checked_sub(owner.source_start_line())?;
     if source.lines().nth(changed).map(str::trim) != Some(line_text.trim()) {
         return None;
     }
-    // The return must be the owner's own: a nested callback's `return true`
-    // is that callback's result, and a generator or concise arrow is refused.
     let (returns, _) = owner_returns(&owner.file, source)?;
     let mut on_line = returns.iter().filter(|(at, _)| *at == changed);
-    let (_, value) = on_line.next()?;
-    if on_line.next().is_some() || value.as_ref() != Some(&new_value) {
-        return None;
-    }
-    Some(ReturnedLiteralPin {
-        new_value,
-        new_text: new_text.to_string(),
-        old_regexes,
-    })
+    let (_, found) = on_line.next()?;
+    (on_line.next().is_none() && found.as_ref() == value).then_some(())
 }
 
 /// `true` when every assertion the related tests make on the owner expects
@@ -138,10 +183,17 @@ pub(crate) fn ts_returned_literal_already_expected(
         || module.contains(&format!("module.exports = {}", owner.name))
         || !owner_named_once_in_code(owner, &module)
         || quotes_the_name(&module, &owner.name)
-        || !change
-            .old_regexes
-            .iter()
-            .all(|name| module_regex_const(&module, name))
+        || !only_reads_whole(
+            &change.old_reads,
+            &owner.file,
+            &module,
+            &CalleeModules {
+                sources,
+                changed_paths,
+                alias_map,
+                root,
+            },
+        )
     {
         return false;
     }
@@ -189,6 +241,12 @@ pub(crate) fn ts_returned_literal_already_expected(
         };
         file.names.extend(names.iter().copied());
         for assertion in &candidate.test.assertions {
+            // An assertion that never names the owner checks something else:
+            // no other source names the owner, the file names it only in the
+            // judged checks, and the replaced expression has no effect.
+            if !names_the_owner(assertion, &names, owner, &receivers) {
+                continue;
+            }
             // A truthiness or other weak check may still separate the literal
             // from the old result (`toBeFalsy()` against `return true`).
             if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
@@ -228,6 +286,28 @@ pub(crate) fn ts_returned_literal_already_expected(
         && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
+/// Whether the observed expression of `assertion` spells a name the test
+/// calls the owner by, or is unreadable. A local bound to an owner call does
+/// not, but its binding line is a mention outside the judged checks.
+fn names_the_owner(
+    assertion: &TypeScriptAssertion,
+    names: &[&str],
+    owner: &TypeScriptOwner,
+    receivers: &[String],
+) -> bool {
+    assertion
+        .observed_expression
+        .as_deref()
+        .is_none_or(|observed| {
+            names
+                .iter()
+                .copied()
+                .chain([owner.name.as_str()])
+                .chain(receivers.iter().map(String::as_str))
+                .any(|name| super::classifier::word_occurrences(observed, name) > 0)
+        })
+}
+
 /// The analysed snapshot of `file`, decoded and with LF line ends.
 fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
@@ -237,117 +317,7 @@ fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
         .map(super::bounded_read::normalize_crlf)
 }
 
-/// Methods that only read their receiver and arguments.
-const READING_METHODS: [&str; 12] = [
-    "startsWith",
-    "endsWith",
-    "includes",
-    "indexOf",
-    "has",
-    "trim",
-    "toLowerCase",
-    "toUpperCase",
-    "slice",
-    "charAt",
-    "isArray",
-    "isInteger",
-];
-
-/// `Some` when evaluating `text` only computes a value and reads at least one
-/// of the owner's parameters: names, literals, member reads, operators, the
-/// [`READING_METHODS`] and `.test(...)` on a regex. The names `.test` is
-/// called on are returned for the caller to check against the module. Any
-/// other call may write state another check reads.
-fn effect_free_parameter_read(owner: &TypeScriptOwner, text: &str) -> Option<Vec<String>> {
-    let params = owner.params.clone();
-    super::parse::parse_on_worker(&owner.file, text, move |file, text, allocator| {
-        let expression = oxc_parser::Parser::new(allocator, text, super::source_type_for(file))
-            .parse_expression()
-            .ok()?;
-        let mut names = Vec::new();
-        let mut regexes = Vec::new();
-        (only_reads(&expression, &mut names, &mut regexes)
-            && names.iter().any(|name| params.contains(name)))
-        .then_some(regexes)
-    })
-    .ok()?
-}
-
-fn only_reads(
-    expression: &Expression<'_>,
-    names: &mut Vec<String>,
-    regexes: &mut Vec<String>,
-) -> bool {
-    match expression {
-        Expression::Identifier(name) => {
-            names.push(name.name.to_string());
-            true
-        }
-        Expression::BooleanLiteral(_)
-        | Expression::NullLiteral(_)
-        | Expression::NumericLiteral(_)
-        | Expression::StringLiteral(_) => true,
-        Expression::StaticMemberExpression(member) => only_reads(&member.object, names, regexes),
-        Expression::ParenthesizedExpression(inner) => only_reads(&inner.expression, names, regexes),
-        Expression::TSAsExpression(inner) => only_reads(&inner.expression, names, regexes),
-        Expression::TSNonNullExpression(inner) => only_reads(&inner.expression, names, regexes),
-        Expression::UnaryExpression(unary) => {
-            !matches!(unary.operator, UnaryOperator::Delete)
-                && only_reads(&unary.argument, names, regexes)
-        }
-        Expression::BinaryExpression(binary) => {
-            only_reads(&binary.left, names, regexes) && only_reads(&binary.right, names, regexes)
-        }
-        Expression::LogicalExpression(logical) => {
-            only_reads(&logical.left, names, regexes) && only_reads(&logical.right, names, regexes)
-        }
-        Expression::ConditionalExpression(choice) => {
-            only_reads(&choice.test, names, regexes)
-                && only_reads(&choice.consequent, names, regexes)
-                && only_reads(&choice.alternate, names, regexes)
-        }
-        Expression::ChainExpression(chain) => match &chain.expression {
-            ChainElement::CallExpression(call) => only_reading_call(call, names, regexes),
-            ChainElement::StaticMemberExpression(member) => {
-                only_reads(&member.object, names, regexes)
-            }
-            _ => false,
-        },
-        Expression::CallExpression(call) => only_reading_call(call, names, regexes),
-        _ => false,
-    }
-}
-
-fn only_reading_call(
-    call: &CallExpression<'_>,
-    names: &mut Vec<String>,
-    regexes: &mut Vec<String>,
-) -> bool {
-    let Expression::StaticMemberExpression(callee) = &call.callee else {
-        return false;
-    };
-    let method = callee.property.name.as_str();
-    let receiver = if method == "test" {
-        match &callee.object {
-            Expression::Identifier(name) => {
-                regexes.push(name.name.to_string());
-                true
-            }
-            Expression::RegExpLiteral(_) => true,
-            _ => false,
-        }
-    } else {
-        READING_METHODS.contains(&method) && only_reads(&callee.object, names, regexes)
-    };
-    receiver
-        && call.arguments.iter().all(|argument| {
-            argument
-                .as_expression()
-                .is_some_and(|argument| only_reads(argument, names, regexes))
-        })
-}
-
-fn is_word(c: char) -> bool {
+pub(super) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
@@ -364,7 +334,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 /// a `<ident>.test(` call: a parameter, a destructured binding, a catch
 /// binding or a re-export of the same name can shadow or alias the regex, and
 /// none of them is followed by `.test(`.
-fn module_regex_const(module_source: &str, ident: &str) -> bool {
+pub(super) fn module_regex_const(module_source: &str, ident: &str) -> bool {
     if ident.is_empty() || !words(ident).any(|word| word == ident) {
         return false;
     }
@@ -491,19 +461,39 @@ fn loads_an_undiscovered_path(text: &str) -> bool {
             })
     })
 }
-/// Mentions of `name` inside `export { .. } from ..` lists that keep the name.
+/// Mentions of `name` in plain re-exports: a member of an `export { .. }
+/// from ..` list that keeps the name, and the path of that list or of an
+/// `export * from ..` (`./isPromise.js` for a file named after its export).
 fn plain_reexport_mentions(text: &str, name: &str) -> usize {
-    text.split("export {")
+    let in_path = |after: &str| {
+        let Some(rest) = after.trim_start().strip_prefix("from") else {
+            return 0;
+        };
+        let rest = rest.trim_start();
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+            return 0;
+        };
+        rest.get(1..)
+            .and_then(|rest| rest.split_once(quote))
+            .map_or(0, |(path, _)| {
+                super::classifier::word_occurrences(path, name)
+            })
+    };
+    let lists: usize = text
+        .split("export {")
         .skip(1)
         .filter_map(|rest| rest.split_once('}'))
         .filter(|(_, after)| after.trim_start().starts_with("from"))
-        .map(|(members, _)| {
-            members
-                .split(',')
-                .filter(|member| member.trim() == name)
-                .count()
+        .map(|(members, after)| {
+            in_path(after)
+                + members
+                    .split(',')
+                    .filter(|member| member.trim() == name)
+                    .count()
         })
-        .sum()
+        .sum();
+    let stars: usize = text.split("export *").skip(1).map(in_path).sum();
+    lists + stars
 }
 
 /// One test file and the assertions judged in it.
@@ -533,13 +523,17 @@ const UNREAD_CHECK_WORDS: [&str; 9] = [
 /// Substrings of code that can count, replace or intercept what the replaced
 /// expression did (a mock, spy or stub, a patched prototype, a proxy, a
 /// coercion hook), or load the owner's module again.
-const REPLACING_WORDS: [&str; 14] = [
+const REPLACING_WORDS: [&str; 17] = [
     "mock",
     "spy",
     "stub",
     "vi.fn",
     "jest.fn",
-    "prototype",
+    // `toHaveBeenCalledTimes`, `fn.calledOnce`, `fn.callCount`, `fn.calls`.
+    "called",
+    "callcount",
+    ".calls",
+    "__proto__",
     "defineproperty",
     "__define",
     "proxy",
@@ -576,14 +570,17 @@ fn owner_named_only_in_checks(
         return false;
     }
     let lowered = masked.to_ascii_lowercase();
-    if REPLACING_WORDS.iter().any(|word| lowered.contains(word)) || defines_a_read(&source, &masked)
+    if REPLACING_WORDS.iter().any(|word| lowered.contains(word))
+        || patches_a_prototype(&masked)
+        || replaces_a_static_read(&masked)
+        || defines_a_read(&source, &masked)
     {
         return false;
     }
     let mut names = file.names.clone();
     names.sort_unstable();
     names.dedup();
-    let Some(imports) = import_lines(&source, file.test, &owner.name, &names) else {
+    let Some(imports) = import_lines(&source, &masked, file.test, &owner.name, &names) else {
         return false;
     };
     // Code outside the imports may load the module again, or reach it through
@@ -652,6 +649,97 @@ fn owner_named_only_in_checks(
     }) && mentions.iter().sum::<usize>() == regions.len()
 }
 
+/// `true` when `code` spells `prototype` other than to finish a class it
+/// declares itself: `Local.prototype.constructor = ..` for a `class` or
+/// `function` of the file, or `Object.setPrototypeOf(local, ..)` for a local
+/// that starts as an object literal. Neither reaches a built-in; a method the
+/// new prototype brings along is [`defines_a_read`]'s to refuse.
+fn patches_a_prototype(code: &str) -> bool {
+    let lowered = code.to_ascii_lowercase();
+    if lowered.len() != code.len() {
+        return true;
+    }
+    lowered.match_indices("prototype").any(|(at, word)| {
+        let (Some(before), Some(after)) = (code.get(..at), code.get(at + word.len()..)) else {
+            return true;
+        };
+        let finishes_a_class = before.strip_suffix('.').is_some_and(|before| {
+            let name = last_word(before);
+            let receiver = before.strip_suffix(name).unwrap_or(before);
+            after
+                .strip_prefix(".constructor")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+                && !receiver.trim_end().ends_with('.')
+                && binds_only(code, name, |keyword, _| {
+                    matches!(keyword, "class" | "function")
+                })
+        });
+        let sets_a_local = before.ends_with("Object.set")
+            && after.strip_prefix("Of(").is_some_and(|rest| {
+                let name = rest.split(|c: char| !is_word(c)).next().unwrap_or("");
+                rest.get(name.len()..)
+                    .is_some_and(|rest| rest.trim_start().starts_with(','))
+                    && binds_only(code, name, |keyword, rest| {
+                        keyword == "const"
+                            && rest
+                                .trim_start()
+                                .strip_prefix('=')
+                                .is_some_and(|rest| rest.trim_start().starts_with('{'))
+                    })
+            });
+        !finishes_a_class && !sets_a_local
+    })
+}
+
+fn last_word(text: &str) -> &str {
+    text.rsplit(|c: char| !is_word(c)).next().unwrap_or("")
+}
+
+/// Whether `name` is declared in `code`, every declaration of it satisfies
+/// `kept` (its keyword and what follows the name), and nothing assigns it or
+/// takes it as a parameter, which could make it another object.
+fn binds_only(code: &str, name: &str, kept: impl Fn(&str, &str) -> bool) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let mut declared = false;
+    for (at, _) in code.match_indices(name) {
+        let (Some(before), Some(after)) = (code.get(..at), code.get(at + name.len()..)) else {
+            return false;
+        };
+        if before.chars().next_back().is_some_and(is_word)
+            || after.chars().next().is_some_and(is_word)
+        {
+            continue;
+        }
+        let keyword = last_word(before.trim_end());
+        if matches!(
+            keyword,
+            "const" | "let" | "var" | "class" | "function" | "import" | "as"
+        ) {
+            if !kept(keyword, after) {
+                return false;
+            }
+            declared = true;
+            continue;
+        }
+        let next = after.trim_start();
+        // `name = ..`, `(name) => ..`, `(name) {`, `name: ..`, `{ name }`.
+        if (next.starts_with('=') && !next.starts_with("==") && !before.ends_with('.'))
+            || next.starts_with(':')
+            || next.starts_with("=>")
+            || next.strip_prefix(')').is_some_and(|rest| {
+                let rest = rest.trim_start();
+                rest.starts_with("=>") || rest.starts_with('{')
+            })
+            || before.trim_end().ends_with('{')
+        {
+            return false;
+        }
+    }
+    declared
+}
+
 /// `true` when `code` may define what the replaced expression ran: a getter,
 /// or its own version of one of the listed methods (`{ has() { .. } }`). Such
 /// a definition can record that it was read.
@@ -674,7 +762,10 @@ fn defines_a_read(source: &str, code: &str) -> bool {
 }
 
 /// What follows each word-bounded mention of `name` in `text`.
-fn text_after_mentions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+pub(super) fn text_after_mentions<'a>(
+    text: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> {
     text.match_indices(name).filter_map(move |(at, _)| {
         let rest = text.get(at + name.len()..)?;
         (!text.get(..at)?.chars().next_back().is_some_and(is_word)
@@ -688,13 +779,14 @@ fn text_after_mentions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item =
 /// renames the owner to a local the judged tests do not call it by.
 fn import_lines(
     source: &str,
+    masked: &str,
     test: &TypeScriptTest,
     owner_name: &str,
     names: &[&str],
 ) -> Option<Vec<bool>> {
     let mut marks = Vec::new();
     let mut open: Option<String> = None;
-    for line in source.lines() {
+    for (line, code) in source.lines().zip(masked.lines()) {
         let starts = open.is_none()
             && line.strip_prefix("import").is_some_and(|rest| {
                 rest.starts_with(|ch: char| ch.is_whitespace() || ch == '{' || ch == '*')
@@ -718,7 +810,8 @@ fn import_lines(
         marks.push(true);
         let mut statement = open.take().unwrap_or_default();
         statement.push(' ');
-        statement.push_str(line.trim());
+        // A commented-out name inside the braces (`// isBlob,`) is no code.
+        statement.push_str(code.trim());
         if side_effect_import(&statement) {
             continue;
         }
@@ -792,8 +885,24 @@ pub(crate) fn ts_returned_literal_already_expected_missing(
     owner_name: &str,
     change: &ReturnedLiteralPin,
 ) -> String {
+    if change.clause_edit {
+        return format!(
+            "Every related exact assertion on `{owner_name}` already expects `{kept}`, and the changed return gives `{kept}` wherever the replaced one did, so a test that passed before the edit still passes after it. Add a case where only the replaced return gives `{other}`, and expect `{other}`.",
+            kept = change.new_text,
+            other = change.new_value != ArmConstant::Boolean(true),
+        );
+    }
     format!(
         "Every related exact assertion on `{owner_name}` already expects `{literal}`, which the changed `return {literal}` yields for any input, so a test that passed before the edit still passes after it. Add a case where the replaced expression gives another result, and expect that result.",
         literal = change.new_text
     )
+}
+
+/// The next step that goes with [`ts_returned_literal_already_expected_missing`].
+pub(crate) fn returned_literal_next_step(change: &ReturnedLiteralPin) -> &'static str {
+    if change.clause_edit {
+        crate::domain::RETURNED_CLAUSE_NEXT_STEP
+    } else {
+        crate::domain::RETURNED_LITERAL_NEXT_STEP
+    }
 }

@@ -267,6 +267,7 @@ mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
+mod pure_reads;
 mod rebound_export_names;
 #[cfg(test)]
 mod rejection_equality_tests;
@@ -278,6 +279,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
 mod returned_option_guard;

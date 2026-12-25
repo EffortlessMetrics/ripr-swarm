@@ -5757,7 +5757,8 @@ keys); do not take the next number.
     any name);
   - any other TypeScript or JavaScript source ripr reads that spells the
     owner's name, a string or comment included, outside an `export { owner }
-    from` list that keeps the name: a wrapper a test may reach the owner
+    from` list that keeps the name and the path of that list or of an
+    `export * from` (`./isPromise.js`): a wrapper a test may reach the owner
     through, a helper, a test ripr did not relate;
   - a source that loads a path ripr does not read (a pruned directory such as
     `build`, a generated file), behind an alias or not: a wrapper may sit there;
@@ -5765,22 +5766,50 @@ keys); do not take the next number.
     sources were not all read, a configured `excluded_file_patterns` included;
   - a replaced expression that may do more than compute its value. It may
     hold names, literals, member reads, operators, `.test(...)` on a regex
-    literal or on a module `const` regex without `g` or `y`, and the methods
+    literal or on a module `const` regex without `g` or `y`, the methods
     `startsWith`, `endsWith`, `includes`, `indexOf`, `has`, `trim`,
-    `toLowerCase`, `toUpperCase`, `slice`, `charAt`, `isArray` and
-    `isInteger`;
+    `toLowerCase`, `toUpperCase`, `slice` and `charAt`, the global calls
+    `Array.isArray`, `Number.isInteger`, `Number.isNaN`, `Number.isFinite`,
+    `Object.keys`, `Object.getPrototypeOf` and
+    `Object.prototype.toString.call`, and a call of a function whose body
+    holds nothing else. That function must be declared once in the owner's
+    module, or be a named import (under its own name) from one workspace
+    source the diff leaves alone; its body may hold only `const` locals, `if`
+    and `return`, and its own calls are followed the same way. A package
+    function, a re-exported, renamed, default, `async`, generator, reassigned
+    or recursive one, a default or rest parameter, a `throw` or a write
+    refuses, as does a module that rebinds the global;
   - a related test's file whose code holds `try`, `catch`, `fail`,
     `fails`, `failing`, `expectFailure`, `resolves`, `rejects` or `extend`: a caught
     or expected failure passes when the comparison fails, and a promise
     modifier rejects a plain literal;
-  - a related test's file that uses a mock, spy, stub, patched prototype,
-    proxy or coercion hook, defines a getter or its own version of one of
+  - a related test's file that uses a mock, spy, stub, call count, proxy or
+    coercion hook, replaces one of those global calls, spells `prototype`
+    other than in `Local.prototype.constructor = ..` for a class or function
+    the file declares or `Object.setPrototypeOf(local, ..)` for a `const`
+    object literal, defines a getter or its own version of one of
     those methods, spells a `\u` escape, loads a module outside its
     import lines (`importActual` included), or uses a namespace object other than as `S.member`;
   - a non-direct relation, a truthiness or other non-exact assertion, a
     negated, dynamic, mock or error expected side, a member or transform of
     the result, and any assertion expecting another value (`0` and `-0` are
     different values).
+
+  An assertion that does not name the owner is not judged: the file names the
+  owner only in the judged checks and the replaced expression has no effect,
+  so nothing else in the test can see the edit (is-what's `Basic true tests`
+  checks many functions in one test).
+
+  The same reading covers a returned condition changed in one clause. The old
+  result is taken as given: a `true` conjunction had only truthy clauses, a
+  `false` disjunction only falsy ones. When those values alone settle the new
+  condition at the same boolean, an assertion expecting that boolean cannot
+  tell the versions apart: `a && b` to `a || b` or `a && true`, and `n > 0` to
+  `n >= 0`, keep every `true`. Both conditions must only read, the result must
+  be `true` or `false` itself (a called function must return nothing else),
+  and a clause the old result does not settle refuses. An edit that settles
+  both results changes nothing and keeps its reading, and so does a line any
+  other rule already speaks about.
 
   Known limits: a source that reaches the owner without spelling its name (a
   computed key, `Object.values` of the module in another file), a getter or
@@ -5809,11 +5838,19 @@ keys); do not take the next number.
   `an_owner_a_test_may_know_by_another_name_keeps_the_verdict`,
   `a_check_and_an_import_over_several_lines_are_read`,
   `a_rule_that_names_the_input_keeps_its_text`,
-  `an_owner_named_again_in_its_module_keeps_exposed` and
-  `a_string_literal_every_assertion_expects_is_not_exposed`. Not covered:
-  an edit whose alternate result needs value evaluation (`&&` to `||`, a
-  changed `join` separator no tested input contains twice) keeps its
-  existing reading.
+  `an_owner_named_again_in_its_module_keeps_exposed`,
+  `a_string_literal_every_assertion_expects_is_not_exposed`,
+  `a_call_that_only_reads_and_checks_of_other_functions_are_read`,
+  `a_call_that_may_do_more_than_read_keeps_exposed`,
+  `a_called_function_the_diff_changes_keeps_exposed`,
+  `a_test_file_that_may_watch_the_call_keeps_exposed`,
+  `a_module_named_after_its_export_is_read_through_the_barrel`,
+  `an_edited_clause_settles_the_result_it_cannot_change`,
+  `a_relaxed_clause_no_check_can_tell_is_not_exposed` and
+  `a_relaxed_clause_a_check_may_tell_keeps_its_verdict`. Not covered:
+  an edit whose result needs the value of a tested input (a clause edit when
+  the checks expect both results, a changed `join` separator no tested input
+  contains twice) keeps its existing reading.
 - #15393: an edit that changes only one default parameter value of the owner
   (on a one-line signature or its own parameter line) is not observed when
   every call of every direct, aliased or barrel-followed related test passes
@@ -6202,6 +6239,9 @@ keys); do not take the next number.
   reads the changed literal return and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
   `observation_confirmed` when every one of them already expects the literal.
+  `pure_reads.rs` beside it decides whether an expression, and every function
+  it calls, only computes a value, and `returned_clause_guard.rs` works out
+  the result a changed condition keeps.
 - #17759: `crates/ripr/src/analysis/language/typescript/collapsed_ternary_guard.rs`
   reads the collapsed conditional; `ts_return_change_witnessed` and
   `ts_collapsed_arm_witnessed` in `classifier.rs` evaluate observed literal

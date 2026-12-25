@@ -12237,14 +12237,12 @@ fn classify_resolved_owner_once(
     });
     // #18936: a return replaced by a literal every related assertion on the
     // owner already expects; an assertion that held before holds after.
-    let returned_literal_expected = (strong_oracle_present
+    let return_pin_applies = strong_oracle_present
         && context.single_line_replacement
         && !context.cross_module_fan_in_limited
         && pin_facts.is_empty()
-        && lookup_change.is_none())
-    .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
-    .flatten()
-    .filter(|change| {
+        && lookup_change.is_none();
+    let already_expected = |change: &ReturnedLiteralPin| {
         ts_returned_literal_already_expected(
             change,
             owner,
@@ -12254,7 +12252,11 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
         )
-    });
+    };
+    let returned_literal_expected = return_pin_applies
+        .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
+        .flatten()
+        .filter(already_expected);
     let returned_expression_unexercised = strong_oracle_present
         && !shape_has_its_own_rule
         && ts_returned_expression_unexercised(
@@ -12824,9 +12826,17 @@ fn classify_resolved_owner_once(
     // rule above that names the exact input to add (a collapsed conditional, a
     // dropped operand, an unentered arm) keeps its own text, still without a
     // discriminator every assertion already checks.
-    let literal_already_expected = returned_literal_expected.is_some();
-    let returned_literal_expected = returned_literal_expected
-        .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
+    let still_exposed = matches!(verdict.class, ExposureClass::Exposed);
+    let mut literal_already_expected = returned_literal_expected.is_some();
+    let mut returned_literal_expected =
+        returned_literal_expected.filter(|_| !ladder_exposed || still_exposed);
+    // A changed clause of the returned condition is read last: only when no
+    // other rule had anything to say about the line.
+    if ladder_exposed && still_exposed && return_pin_applies && !literal_already_expected {
+        returned_literal_expected =
+            returned_clause_pin(owner, line, line_text, old_line_text).filter(already_expected);
+        literal_already_expected = returned_literal_expected.is_some();
+    }
     if ladder_exposed && let Some(change) = &returned_literal_expected {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.observe_state = StageState::Weak;
@@ -13670,7 +13680,13 @@ fn classify_resolved_owner_once(
     {
         step
     } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
-        crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
+        returned_literal_expected
+            .as_ref()
+            .map_or(
+                crate::domain::RETURNED_LITERAL_NEXT_STEP,
+                returned_literal_next_step,
+            )
+            .to_string()
     } else {
         match &class {
         ExposureClass::Exposed => {
