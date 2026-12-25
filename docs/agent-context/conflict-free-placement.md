@@ -1,0 +1,73 @@
+# Placing a change so independent PRs do not conflict
+
+Use this when a change adds a test, a helper, a table row, a spec rule or a
+bookkeeping entry. A conflict with `main` costs a merge of `main`, a review of
+the new head and another qualification run, and it removes a queued entry
+from the merge queue.
+
+The measurement behind these rules is in
+[#20594](https://github.com/EffortlessMetrics/ripr-swarm/issues/20594): of the
+1,030 pull requests merged between 2026-12-10 and 2026-12-24, 456 had to
+resolve at least one conflicting merge of `main`. About four in ten of the
+conflicting hunks in Rust files were two pull requests inserting at the same
+place, with nothing changed underneath.
+
+GitHub's server-side merge ignores `.gitattributes` merge drivers, so
+`merge=union` does not help
+([#19099](https://github.com/EffortlessMetrics/ripr-swarm/issues/19099)).
+
+## Do not insert where everyone inserts
+
+- Do not add a test, a helper, a constant or a table row at the end of a
+  shared file or list. Put it next to the item it is most closely related to:
+  a test beside the other tests of the same function, a row beside the rows
+  for the same construct. Two pull requests then conflict only when they
+  touch the same neighbourhood, which is a real interaction.
+- Declare a new module under the module that uses it, and a new module's
+  tests in `<module>/tests.rs`, not in a language root's module list
+  ([#19099](https://github.com/EffortlessMetrics/ripr-swarm/issues/19099)).
+- In a spec, give a new rule its own paragraph or subsection. Extending an
+  existing sentence re-wraps the paragraph, and every other pull request that
+  edits that paragraph then conflicts on all of its lines.
+- Before adding a parameter to a function that many open pull requests call
+  or extend, look for the argument struct it already takes and add a field
+  there. Each pull request that appends a positional argument to the same
+  signature conflicts with every other one at every call site.
+
+## Entries that have their own file
+
+Write each of these as a new file. Do not add to the shared file beside it.
+
+| entry | where it goes | shared file to leave alone |
+|---|---|---|
+| reason for a golden bless | written by `cargo xtask goldens bless` to `fixtures/<name>/expected/bless-log/` | `fixtures/<name>/expected/CHANGELOG.md` |
+| changelog entry | `changelog.d/<issue>-<slug>.md` | `CHANGELOG.md` |
+| honesty-corpus case | `fixtures/evidence-promotion-honesty-corpus/cases/<issue>-<slug>.json` | the `cases` array of `corpus.json` |
+| traceability entry | `.ripr/traceability.d/` | `.ripr/traceability.toml` |
+| process-spawn allowance | `policy/process_allowlist.d/` | `policy/process_allowlist.txt` |
+| Python repair-card pin | `fixtures/<name>/repair_cards.toml` | none |
+
+When a merge of `main` conflicts in a legacy
+`fixtures/<name>/expected/CHANGELOG.md`, take `main`'s side of that file and
+of that fixture's blessed outputs, then run the bless again. The steps are in
+[fixtures/README.md](../../fixtures/README.md).
+
+## Numbers that do not need to move
+
+- `PYTHON_FILE_FACT_SCHEMA_VERSION` and `TYPESCRIPT_FILE_FACT_SCHEMA_VERSION`
+  stay as they are when a fact field is added, renamed or retyped. An entry is
+  served only to a build with the same build identity. The comment on each
+  constant says what does need a new number.
+- A seam-cache generation (`CACHE_SCHEMA_VERSION` and its sharded twin) still
+  moves, one pull request at a time: take the next number from current `main`
+  right before requesting qualification, and enqueue as soon as the result is
+  green.
+
+## Before enqueueing
+
+- When two of your own pull requests touch the same file, test-merge them
+  (`git merge-tree --write-tree <head A> <head B>`). If they conflict, enqueue
+  one and hold the other until it lands.
+- A wording change that re-blesses many goldens goes stale when `main` adds a
+  fixture printing the old wording. Search the merged head for the old text
+  before every enqueue.
