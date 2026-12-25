@@ -909,6 +909,10 @@ const LONG_LINE_REGRESSIONS: &[(&str, &str, usize, &str)] = &[(
 /// each one ran in seconds once fixed and in minutes before.
 const REGRESSION_DEADLINE: Duration = Duration::from_mins(1);
 
+/// For a case whose growth another test holds and which took over half of
+/// [`REGRESSION_DEADLINE`] on a busy hosted runner: this only ends a hang.
+const HANG_DEADLINE: Duration = Duration::from_mins(5);
+
 const REGRESSION_OLD_LET: &str = "    let a = amount;";
 const REGRESSION_NEW_INITIALIZER: &str = "amount + u64::from(years)";
 
@@ -1055,10 +1059,13 @@ fn else_if_chain_regression_finishes_within_the_deadline() -> Result<(), String>
 /// comment-and-string lexer re-read the body for every match of a name, so
 /// the check took 16 seconds in a release build and minutes in a debug build.
 ///
-/// The diff changes the assignment on line 2 alone. The case must finish in
-/// time with the answer the analysis exists to give: the change is reported
-/// as `exposed` through the test that calls the owner. A refusal, or a run
-/// that skipped the owner's body, would finish in time without that finding.
+/// The lexer's growth is held by `resumed_scan_stays_linear_on_a_long_line`,
+/// which leaves a slow runner far more room than this whole check can.
+///
+/// The diff changes the assignment on line 2 alone. The case must finish with
+/// the answer the analysis exists to give: the change is reported as
+/// `exposed` through the test that calls the owner. A refusal, or a run that
+/// skipped the owner's body, would finish without that finding.
 #[cfg(feature = "lang-python")]
 #[test]
 fn python_long_line_regression_finishes_within_the_deadline() -> Result<(), String> {
@@ -1083,7 +1090,7 @@ fn python_long_line_regression_finishes_within_the_deadline() -> Result<(), Stri
     let artifact = workspace.root.join("artifact.json");
     workspace
         .check_within(
-            REGRESSION_DEADLINE,
+            HANG_DEADLINE,
             &[
                 "--write-artifact".to_string(),
                 artifact.display().to_string(),
@@ -1130,7 +1137,6 @@ fn python_long_line_regression_finishes_within_the_deadline() -> Result<(), Stri
 #[test]
 fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), String> {
     const TESTS: usize = 1_000;
-    const DEADLINE: Duration = Duration::from_mins(5);
     let mut source = String::from(
         "pub fn price(amount: u64, years: u32) -> u64 {\n    if years > 3 { amount - 10 } else { amount }\n}\n\n#[cfg(test)]\nmod t {\n    use super::*;\n",
     );
@@ -1150,7 +1156,7 @@ fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), Str
     let artifact = workspace.root.join("artifact.json");
     workspace
         .check_within(
-            DEADLINE,
+            HANG_DEADLINE,
             &[
                 "--write-artifact".to_string(),
                 artifact.display().to_string(),
