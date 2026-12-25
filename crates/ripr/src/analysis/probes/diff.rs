@@ -2543,7 +2543,8 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
         }
         found
     };
-    let mut names: Vec<String> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut judged = std::collections::BTreeSet::<&str>::new();
     let bytes = masked.as_bytes();
     let mut at = 0usize;
     while at < bytes.len() {
@@ -2565,22 +2566,24 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
                 Some(b'(' | b'[' | b'{')
             )
             && !KEYWORDS_BEFORE_NOT.contains(&name)
+            // The answer is the same for every invocation of one name, and
+            // asking about a familiar macro reads the whole file, so a test
+            // file with thousands of `vec!` calls asks once (#11613).
+            && judged.insert(name)
             && (!TOKEN_MACROS.contains(&name)
                 && !POSITION_MACROS.contains(&name)
                 && !SPACING_NEUTRAL_MACROS.contains(&name)
                 || defined.iter().any(|local| local == name)
                 || (SPACING_NEUTRAL_MACROS.contains(&name)
                     && may_rebind_standard_macro(&masked, name)))
-            && !names.iter().any(|seen| seen == name)
         {
-            names.push(name.to_string());
+            names.push(name);
         }
     }
     if names.is_empty() {
         return std::collections::BTreeSet::new();
     }
-    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    macro_invocation_lines(source, &name_refs)
+    macro_invocation_lines(source, &names)
 }
 
 /// 1-based lines of `source` inside a position-observing macro invocation
@@ -2643,6 +2646,12 @@ const KEYWORDS_BEFORE_NOT: [&str; 13] = [
     "await",
 ];
 
+/// Whole-file reads [`may_rebind_standard_macro`] did on this thread.
+#[cfg(test)]
+thread_local! {
+    static REBIND_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether `name` (a spacing-neutral standard macro name) may be bound to a
 /// different macro in this file, which fails closed to a custom macro:
 /// a qualified invocation whose root is not `std`/`core`/`alloc`
@@ -2651,6 +2660,8 @@ const KEYWORDS_BEFORE_NOT: [&str; 13] = [
 /// A name read as a variable or function also fails closed, which only keeps
 /// probes (#16960 review).
 fn may_rebind_standard_macro(masked: &str, name: &str) -> bool {
+    #[cfg(test)]
+    REBIND_SCANS.with(|scans| scans.set(scans.get() + 1));
     let bytes = masked.as_bytes();
     for (at, _) in masked.match_indices(name) {
         let before_ok = masked[..at]
