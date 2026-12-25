@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
 //! Which row the stage names, for every shape of tie (#13453).
 
 use super::*;
