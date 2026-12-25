@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: after a test checks every part of a result exactly, a change inside a closure the function passes on no longer reads as a gap that asks for the same test again. ripr now says that it cannot tell, and what to check, also when the test calls a method (`set.nth(1)`) or takes the result apart with `let (before, at) = ..`. A part the test drops or never checks keeps the gap (#21258).

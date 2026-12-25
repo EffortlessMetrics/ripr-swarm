@@ -8,6 +8,11 @@
 //! - **closure tail**: the tail holds a closure the call runs (a spawned
 //!   thread, a returned closure the test applies, an adaptor chain the test or
 //!   the owner collects);
+//! - **closure local**: the changed statement binds the result of a call that
+//!   takes a closure, and the owner's tail reads that binding
+//!   (`let (a, b) = self.split_by(|x| ..); (a.0, b)`);
+//! - **returned tuple**: the changed line is in the tuple the owner returns,
+//!   and the test checks its parts one by one after taking it apart;
 //! - **returned receiver**: the changed statement is a method call on a value
 //!   the owner then returns (`v.sort_by_key(..); v`);
 //! - **let-else exit**: the changed line is the early exit of a `let ... else`,
@@ -33,7 +38,10 @@ use crate::analysis::syntax::loop_accumulator::{loop_accumulator_at, loop_range_
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::test_grip_evidence::text_calls;
 use crate::domain::*;
-use ra_ap_syntax::{AstNode, SyntaxNode, WalkEvent, ast, ast::HasLoopBody};
+use ra_ap_syntax::{
+    AstNode, SyntaxNode, WalkEvent, ast,
+    ast::{HasLoopBody, HasName},
+};
 use std::ops::Range;
 
 const LIMIT: StaticLimitKind = StaticLimitKind::RustPinnedShapeUnresolved;
@@ -44,6 +52,8 @@ const FIRST_UNRESOLVED_EDGE: &str =
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
     ClosureTail,
+    ClosureLocal,
+    ReturnedTuple,
     ReturnedReceiver,
     LetElseExit,
     AccumulatedLocal,
@@ -54,6 +64,12 @@ impl Shape {
         match self {
             Shape::ClosureTail => {
                 "the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does"
+            }
+            Shape::ClosureLocal => {
+                "the changed statement passes a closure to a call whose result the owner returns, and ripr does not map the pinned input to what the closure does"
+            }
+            Shape::ReturnedTuple => {
+                "the changed code builds the parts of that result, and ripr does not match each part the test checks to the code that builds it"
             }
             Shape::ReturnedReceiver => {
                 "the changed statement acts on the value the call returns, and ripr does not follow that effect into the pinned value"
@@ -149,7 +165,13 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
             // A call term's value is a function ripr may not read, so a related
             // direct test that does not credit it never reports a gap (the
             // pin check below is for the plain term).
-            (call_term || pins_owner_exactly(test, &owner.name, shape, walked)).then(|| {
+            (call_term
+                || pins_owner_exactly(test, &owner.name, shape, walked)
+                || (matches!(
+                    shape,
+                    Shape::ClosureTail | Shape::ClosureLocal | Shape::ReturnedTuple
+                ) && bound_result::pins_bound_result(test, &owner.name)))
+            .then(|| {
                 format!(
                     "`{}` ({}:{})",
                     related.name,
@@ -585,25 +607,31 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
             if let Some(shape) = let_else_exit(&list, &overlaps) {
                 return Some(shape);
             }
+            if closure_local(&list, block.syntax(), &overlaps) {
+                return Some(Shape::ClosureLocal);
+            }
             // Past a let-else exit the rest of the arm is the closure tail.
             let tail = list.tail_expr()?;
-            // RIPR-SPEC-0265 reads the slice-parameter adaptor tail itself:
-            // it credits a non-empty literal input and keeps the gap for an
-            // empty one, so this rule leaves that shape to it.
-            // A closure bound by `let` in the tail block may never be called.
-            let on_closure_line = tail.syntax().descendants().any(|node| {
-                ast::ClosureExpr::can_cast(node.kind())
-                    && overlaps(&node)
-                    && !node.ancestors().any(|up| ast::LetStmt::can_cast(up.kind()))
-            });
-            (on_closure_line
-                && adaptor_tail_of(body).is_none()
+            if matches!(tail, ast::Expr::TupleExpr(_))
+                && overlaps(tail.syntax())
                 && !has_other_exit(block.syntax())
-                && closure_tail_runs_unconditionally(tail.syntax()))
-            .then_some(Shape::ClosureTail)
+                && !tail
+                    .syntax()
+                    .descendants()
+                    .any(|node| ast::ClosureExpr::can_cast(node.kind()))
+            {
+                return Some(Shape::ReturnedTuple);
+            }
+            closure_tail(&tail, body, block.syntax(), &overlaps).then_some(Shape::ClosureTail)
         }
         ProbeFamily::CallDeletion | ProbeFamily::SideEffect => {
+            if closure_local(&list, block.syntax(), &overlaps) {
+                return Some(Shape::ClosureLocal);
+            }
             let tail = list.tail_expr()?;
+            if closure_tail(&tail, body, block.syntax(), &overlaps) {
+                return Some(Shape::ClosureTail);
+            }
             let returned = path_ident(&tail)?;
             let statements: Vec<ast::Stmt> = list.statements().collect();
             let at = statements.iter().position(|statement| {
@@ -639,6 +667,93 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
         }
         _ => None,
     }
+}
+
+/// Whether the changed line overlaps a closure that the owner's tail runs on
+/// every input.
+///
+/// RIPR-SPEC-0265 reads the slice-parameter adaptor tail itself: it credits a
+/// non-empty literal input and keeps the gap for an empty one, so this rule
+/// leaves that shape to it. A closure bound by `let` in the tail block may
+/// never be called.
+fn closure_tail(
+    tail: &ast::Expr,
+    body: &str,
+    block: &SyntaxNode,
+    overlaps: &impl Fn(&SyntaxNode) -> bool,
+) -> bool {
+    let on_closure_line = tail.syntax().descendants().any(|node| {
+        ast::ClosureExpr::can_cast(node.kind())
+            && overlaps(&node)
+            && !node.ancestors().any(|up| ast::LetStmt::can_cast(up.kind()))
+    });
+    on_closure_line
+        && adaptor_tail_of(body).is_none()
+        && !has_other_exit(block)
+        && closure_tail_runs_unconditionally(tail.syntax())
+}
+
+/// Whether the changed line sits in `let <names> = <call taking a closure>;`,
+/// the owner's tail reads one of those names, no later statement rebinds or
+/// assigns them, and the closure is passed on every input.
+fn closure_local(
+    list: &ast::StmtList,
+    block: &SyntaxNode,
+    overlaps: &impl Fn(&SyntaxNode) -> bool,
+) -> bool {
+    let statements: Vec<ast::Stmt> = list.statements().collect();
+    let Some((at, ast::Stmt::LetStmt(binding))) = statements
+        .iter()
+        .enumerate()
+        .find(|(_, statement)| overlaps(statement.syntax()))
+    else {
+        return false;
+    };
+    let (Some(pattern), Some(initializer), None, Some(tail)) = (
+        binding.pat(),
+        binding.initializer(),
+        binding.let_else(),
+        list.tail_expr(),
+    ) else {
+        return false;
+    };
+    // A closure bound to a name is not passed to anything here.
+    if matches!(initializer, ast::Expr::ClosureExpr(_)) {
+        return false;
+    }
+    let names = bound_names(pattern.syntax());
+    let reads = |node: &SyntaxNode| {
+        node.descendants().any(|child| {
+            ast::Expr::cast(child)
+                .and_then(|expr| path_ident(&expr))
+                .is_some_and(|name| names.contains(&name))
+        })
+    };
+    let replaced = statements[at + 1..].iter().any(|statement| {
+        statement.syntax().descendants().any(|node| {
+            ast::IdentPat::cast(node.clone())
+                .and_then(|pat| pat.name())
+                .is_some_and(|name| names.contains(&name.text().to_string()))
+                || ast::BinExpr::cast(node).is_some_and(|bin| {
+                    matches!(bin.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+                        && bin.lhs().is_some_and(|lhs| reads(lhs.syntax()))
+                })
+        })
+    });
+    !replaced
+        && reads(tail.syntax())
+        && !has_other_exit(block)
+        && closure_tail_runs_unconditionally(initializer.syntax())
+}
+
+/// Every name a pattern binds.
+fn bound_names(pattern: &SyntaxNode) -> Vec<String> {
+    pattern
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter_map(|pat| pat.name())
+        .map(|name| name.text().to_string())
+        .collect()
 }
 
 /// `let ... else { .. return value; }` whose `else` block holds the changed
@@ -875,6 +990,8 @@ fn walk_outside_closures(root: &SyntaxNode, visit: &mut impl FnMut(&SyntaxNode))
         }
     }
 }
+
+mod bound_result;
 
 #[cfg(test)]
 mod tests;

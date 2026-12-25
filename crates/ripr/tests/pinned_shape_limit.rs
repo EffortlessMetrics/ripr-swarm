@@ -686,3 +686,188 @@ fn an_equality_that_may_not_run_does_not_withhold() -> Result<(), String> {
     assert_eq!(limit(&finding), None);
     Ok(())
 }
+
+/// A set whose `nth` binds the result of a call that takes a closure, and a
+/// test with `body` on `[5, 1, 4, 2, 3]`.
+fn nth_of_a_set(body: &str) -> String {
+    format!(
+        "pub struct Set(pub Vec<i32>);
+impl Set {{
+    pub fn nth(&mut self, index: usize) -> (Vec<i32>, i32) {{
+        let (before, at) = self
+            .split(index, |a, b| a.cmp(b));
+        (before, at)
+    }}
+    pub fn smallest(&mut self) -> i32 {{
+        self.lead(|a, b| a.cmp(b))
+    }}
+    fn lead(&mut self, order: impl FnMut(&i32, &i32) -> std::cmp::Ordering) -> i32 {{
+        self.0.sort_by(order);
+        self.0[0]
+    }}
+    fn split(
+        &mut self,
+        index: usize,
+        order: impl FnMut(&i32, &i32) -> std::cmp::Ordering,
+    ) -> (Vec<i32>, i32) {{
+        self.0.sort_by(order);
+        (self.0[..index].to_vec(), self.0[index])
+    }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    #[test]
+    fn pinned() {{
+        {body}
+    }}
+}}
+"
+    )
+}
+
+fn nth(body: &str) -> Result<Finding, String> {
+    finding(
+        &nth_of_a_set(body),
+        5,
+        "            .split(index, |a, b| b.cmp(a));",
+        "            .split(index, |a, b| a.cmp(b));",
+        ProbeFamily::CallDeletion,
+    )
+}
+
+fn smallest(body: &str) -> Result<Finding, String> {
+    finding(
+        &nth_of_a_set(body),
+        9,
+        "        self.lead(|a, b| b.cmp(a))",
+        "        self.lead(|a, b| a.cmp(b))",
+        ProbeFamily::ReturnValue,
+    )
+}
+
+const SET: &str = "let mut set = Set(vec![5, 1, 4, 2, 3]);";
+
+#[test]
+fn a_result_taken_apart_with_let_and_checked_part_by_part_is_not_a_gap() -> Result<(), String> {
+    for checks in [
+        "let (before, at) = set.nth(1); assert_eq!(at, 2); assert_eq!(before, [1]);",
+        "let (before, at) = set.nth(1); assert_eq!(2, at); assert_eq!(before.len(), 1);",
+        "let found = set.nth(1); assert_eq!(found, (vec![1], 2));",
+        "assert_eq!(set.nth(1), (vec![1], 2));",
+    ] {
+        let finding = nth(&format!("{SET} {checks}"))?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{checks}");
+        assert_eq!(
+            limit(&finding),
+            Some("rust_pinned_shape_unresolved"),
+            "{checks}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_call_pin_through_a_closure_argument_is_not_a_gap() -> Result<(), String> {
+    for check in [
+        "assert_eq!(set.smallest(), 1);",
+        "let least = set.smallest(); assert_eq!(least, 1);",
+    ] {
+        let finding = smallest(&format!("{SET} {check}"))?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{check}");
+        assert_eq!(
+            limit(&finding),
+            Some("rust_pinned_shape_unresolved"),
+            "{check}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_result_taken_apart_and_checked_in_part_keeps_the_gap() -> Result<(), String> {
+    for body in [
+        // One part is dropped, or bound and never checked: the change may show
+        // only there.
+        "let (_, at) = set.nth(1); assert_eq!(at, 2);",
+        "let (before, at) = set.nth(1); assert_eq!(at, 2); drop(before);",
+        // No part is checked whole.
+        "let (before, at) = set.nth(1); assert_eq!(before.len(), 1); assert_eq!(at.signum(), 1);",
+        // The checked name is no longer the call's result.
+        "let (before, at) = set.nth(1); let at = at - at + 2; assert_eq!(at, 2); assert_eq!(before, [1]);",
+        // The check may not run.
+        "let (before, at) = set.nth(1); if at > 9 { assert_eq!(at, 2); } assert_eq!(before.len(), 1);",
+    ] {
+        let finding = nth(&format!("{SET} {body}"))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert_eq!(limit(&finding), None, "{body}");
+    }
+    // Sorting an empty set never runs the closure.
+    let finding = nth("let mut set = Set(vec![]); assert_eq!(set.nth(1), (vec![], 0));")?;
+    assert_ne!(limit(&finding), Some("rust_pinned_shape_unresolved"));
+    Ok(())
+}
+
+#[test]
+fn a_returned_tuple_checked_part_by_part_is_not_a_gap() -> Result<(), String> {
+    let pair = |checks: &str| {
+        finding(
+            &owner_with_test(
+                "pub fn pair(v: &[i32], n: usize) -> (i32, i32) {\n    (v[0] + 1, v[n])\n}",
+                "",
+                checks,
+            ),
+            2,
+            "    (v[0] + 1, v[0])",
+            "    (v[0] + 1, v[n])",
+            ProbeFamily::ReturnValue,
+        )
+    };
+    let split = pair("let (a, b) = pair(&[3, 5], 1); assert_eq!(a, 4); assert_eq!(b, 5);")?;
+    assert_eq!(split.class, ExposureClass::StaticUnknown);
+    assert_eq!(limit(&split), Some("rust_pinned_shape_unresolved"));
+    // Only the unchanged part is checked.
+    for checks in [
+        "let (a, _) = pair(&[3, 5], 1); assert_eq!(a, 4);",
+        "let (a, b) = pair(&[3, 5], 1); assert_eq!(a, 4); drop(b);",
+    ] {
+        let partial = pair(checks)?;
+        assert_eq!(partial.class, ExposureClass::WeaklyExposed, "{checks}");
+        assert_eq!(limit(&partial), None, "{checks}");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_probe_of_a_pinned_closure_line_reads_alike() -> Result<(), String> {
+    let lib = |body: &str| {
+        format!(
+            "{}\n\npub fn by(x: u32, f: impl Fn(u32) -> u32) -> u32 {{\n    f(x)\n}}\n",
+            owner_with_test(
+                "pub fn next(x: u32) -> u32 {\n    by(x, |a| a + 1)\n}",
+                "",
+                body
+            )
+        )
+    };
+    for family in [ProbeFamily::ReturnValue, ProbeFamily::CallDeletion] {
+        let read = |body: &str| {
+            finding(
+                &lib(body),
+                2,
+                "    by(x, |a| a + 2)",
+                "    by(x, |a| a + 1)",
+                family.clone(),
+            )
+        };
+        assert_eq!(
+            limit(&read("assert_eq!(next(4), 5);")?),
+            Some("rust_pinned_shape_unresolved"),
+            "{family:?}"
+        );
+        assert_eq!(limit(&read("assert!(next(4) > 0);")?), None, "{family:?}");
+    }
+    Ok(())
+}

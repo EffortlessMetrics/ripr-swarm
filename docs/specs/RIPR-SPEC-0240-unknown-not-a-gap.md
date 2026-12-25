@@ -698,8 +698,9 @@ shapes fall outside that reading, and each left a certain `weakly_exposed`
 claim ("no assertion text references this probe's changed expression") on a
 test that may notice the change (#9440):
 
-- **closure tail**: a `return_value` probe whose changed line overlaps the
-  owner's tail expression, where that tail holds a closure and nothing outside
+- **closure tail**: a `return_value` probe (and, since #21258, the
+  `call_deletion` or `side_effect` probe of the same line) whose changed line
+  overlaps the owner's tail expression, where that tail holds a closure and nothing outside
   closures branches, loops, short-circuits or applies an argument only on some
   inputs. `Option` / `Result` combinators (`map`, `and_then`, `then`, ...) are
   such inputs; `map` and `filter` count as unconditional only on a receiver
@@ -712,6 +713,15 @@ test that may notice the change (#9440):
   the test applies, and an adaptor chain the owner or the test collects are
   this shape. The owner has no `return`, `?`, `break` or `continue` outside
   closures.
+- **closure local** (#21258): a `return_value`, `call_deletion` or
+  `side_effect` probe whose changed line is in a `let` without an `else`,
+  where the initializer holds a closure under the closure-tail conditions, the
+  owner's tail reads a name that `let` binds, and no later statement rebinds or
+  assigns one of those names
+  (`let (fst, at) = self.split_by(|x| ..); (fst, at.0)`).
+- **returned tuple** (#21258): a `return_value` probe whose changed line is in
+  the tuple the owner returns, where the tuple holds no closure and the owner
+  has no other exit. Only the part-by-part pin below withholds it.
 - **returned receiver**: a `call_deletion` or `side_effect` probe whose
   changed statement is a method call on `x`, in an owner whose tail is exactly
   `x` (`v.sort_by_key(..); v.truncate(2); v`).
@@ -731,6 +741,15 @@ exact-value `assert_eq!` with one operand that is the owner's call itself
 call) and the other not naming the owner. A call on an empty or zero input
 (`[]`, `vec![]`, `""`, `None`, `::new()`, a bare `0`) is not such a pin: the
 closure or exit may not run, so the gap stays. One matching test suffices.
+For the two closure shapes and the returned tuple the pin may also go through a receiver or a `let`
+(#21258). The call is `owner(..)`, `Path::owner(..)` or `local.owner(..)`, where
+a top-level `let` earlier in the test builds the local from an input that is not
+empty or zero. It is either a whole operand, or the initializer of a top-level
+`let` that binds one name or a tuple of names. Then every bound name must be the
+root of an operand of a later exact `assert_eq!`, at least one of them whole
+(`at`, `*at`). A dropped part (`_`), a part no assertion reads, a rebound name
+or a test that may leave early keeps the gap, because the change may show only
+in the part the test does not check.
 The rule runs after the framework-oracle rule and before
 `withhold_unsupported_gap`, writes the finding the same way, and credits
 nothing.
@@ -1512,6 +1531,11 @@ test is not read as an oracle.
   keep the gap: `Option::map`, another exit, a non-exact, non-isolated,
   ignored or `#[should_panic]` pin, the RIPR-SPEC-0265 empty slice, an effect
   on a value the owner does not return, and an `if` guard exit.
+  `a_result_taken_apart_with_let_and_checked_part_by_part_is_not_a_gap`,
+  `a_returned_tuple_checked_part_by_part_is_not_a_gap`,
+  `a_method_call_pin_through_a_closure_argument_is_not_a_gap` and
+  `a_result_taken_apart_and_checked_in_part_keeps_the_gap` pin the bound and
+  receiver forms (#21258).
 - Every runtime control in `owner_pin_execution` and `match_arm_*` keeps its
   class. The one control that changes, an unresolved `#[macro_use]` whose test
   catches the mutant at runtime, moves from a false gap to `static_unknown`.
