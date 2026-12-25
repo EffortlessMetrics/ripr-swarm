@@ -966,9 +966,7 @@ const SCALE_NEW: &str =
 
 /// The `ripr check` summary counts for `FACTOR` 3 to 5 under a test `body`.
 fn scale_check(body: &str) -> Result<String, String> {
-    let test = format!(
-        "#[allow(unused_imports)]\nuse fx::{{FACTOR, scale}};\n\n#[test]\nfn scales() {{\n    {body}\n}}\n"
-    );
+    let test = format!("use fx::{{FACTOR, scale}};\n\n#[test]\nfn scales() {{\n    {body}\n}}\n");
     let repo = Repo::create(SCALE_OLD, SCALE_NEW, &test)?;
     Ok(text(&repo.ripr(&[
         "check",
