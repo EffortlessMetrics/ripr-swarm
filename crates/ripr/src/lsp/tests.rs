@@ -1232,6 +1232,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
 
     // Call the pure code_lens_response directly to verify the handler→helper path.
@@ -11103,8 +11104,9 @@ fn diagnostic_severity_tracks_static_exposure_class() {
 /// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
 /// `reachable_unrevealed` finding at the same effective level as the human
 /// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
-/// Base-side evidence is lowered the same way. Reach `yes` (from
-/// `sample_finding`) is the control that keeps Warning.
+/// Base-side evidence goes one step further, to Hint: it asks for no change, so
+/// it must not stand above a current finding in the Problems list (#21212).
+/// Reach `yes` (from `sample_finding`) is the control that keeps Warning.
 #[test]
 fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
     use crate::domain::{Confidence, StageEvidence, StageState};
@@ -11144,7 +11146,7 @@ fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
         base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
         assert_eq!(
             diagnostic_for_finding(root, &base_side).severity,
-            Some(DiagnosticSeverity::INFORMATION),
+            Some(DiagnosticSeverity::HINT),
             "{class:?}: base-side evidence"
         );
     }
@@ -12138,6 +12140,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     backend
         .refresh_plan(WorkspaceDiagnostics {
@@ -18105,6 +18108,7 @@ fn sample_analysis_snapshot(
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     }
 }
 
@@ -18969,6 +18973,67 @@ fn finding_projection_emits_one_limited_diagnostic_for_mixed_canonical_group() -
             .and_then(|data| data["canonical_limitation"].as_str()),
         Some("mixed_static_classes")
     );
+    Ok(())
+}
+
+/// #21212: two findings of different classes on one removed line are still
+/// only about removed code, so their row stays out of the Problems list. A
+/// current finding in the group keeps the row in it, whichever comes first.
+#[test]
+fn a_mixed_group_is_a_hint_only_when_every_finding_is_about_removed_code() -> Result<(), String> {
+    let base = crate::domain::SourceCurrentness::BaseDeleted;
+    let current = sample_finding().source_currentness;
+    assert!(base.is_base_side() && !current.is_base_side());
+    for (first_side, second_side, second_class, expected) in [
+        (
+            &base,
+            &base,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::HINT,
+        ),
+        (
+            &base,
+            &current,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::INFORMATION,
+        ),
+        (
+            &current,
+            &base,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::INFORMATION,
+        ),
+        (
+            &base,
+            &base,
+            sample_finding().class,
+            DiagnosticSeverity::HINT,
+        ),
+    ] {
+        let mut first = sample_finding();
+        first.canonical_gap = Some(sample_canonical_gap());
+        first.source_currentness = *first_side;
+        let mut second = first.clone();
+        second.id = "probe:pricing:89:predicate".to_string();
+        second.probe.id = ProbeId(second.id.clone());
+        second.probe.location.line = 89;
+        second.class = second_class.clone();
+        second.source_currentness = *second_side;
+        let grouped = finding_diagnostics_by_uri(
+            Path::new("/workspace"),
+            &[first, second],
+            LspAnalysisConfig::default().repo_config().severity(),
+            true,
+            None,
+        )?;
+        let rows = grouped.values().flatten().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "the fixture must form one group");
+        assert_eq!(
+            rows[0].severity,
+            Some(expected),
+            "{first_side:?} + {second_side:?} ({second_class:?})"
+        );
+    }
     Ok(())
 }
 
@@ -26189,6 +26254,7 @@ fn quarantine_workspace_diagnostics(
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -27233,6 +27299,7 @@ fn partition_workspace_diagnostics(
         untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -27600,6 +27667,7 @@ fn disabled_language_workspace_diagnostics(
         untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     Ok(WorkspaceDiagnostics {
         snapshot,
@@ -28014,6 +28082,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
         untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     backend
         .refresh_plan(WorkspaceDiagnostics {
