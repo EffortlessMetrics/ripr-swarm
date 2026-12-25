@@ -48,6 +48,7 @@ mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
+mod converting_exit;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
@@ -514,6 +515,10 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// Crate-local sites keyed by the recognized target root that holds
     /// them: they make a name ambiguous only for tests in that crate.
     crate_macro_bindings: SyncMemo<Option<CrateMacroBindings>>,
+    /// #16197: core-prelude names that only a macro-expanded site makes
+    /// ambiguous workspace-wide, with the files holding it (see
+    /// [`OwnerPinSyntax::expansion_names_for`]).
+    expansion_macro_bindings: SyncMemo<Option<ExpansionMacroBindings>>,
     /// #8255: the workspace-wide sites the single trusted-macro ambiguity
     /// pass retained, completed on demand, so naming a refusal never
     /// rescans the workspace per (name, test root).
@@ -750,9 +755,38 @@ pub(in crate::analysis) struct WithheldMacroBindings {
     /// that composes one of them (`#[path]`, `include!`) puts its macros in
     /// another crate, which [`Self::widen_composed`] undoes.
     confined_binaries: BTreeSet<PathBuf>,
+    /// #16197: workspace-wide withheld sites that bind a core-prelude name
+    /// only through a macro expansion ([`expansion_prelude_site`]). They
+    /// stay out of `trusted`/`sites` and reach a test only as
+    /// [`OwnerPinSyntax::expansion_reaches`] allows.
+    expansion: ExpansionMacroBindings,
+    /// The first such site per (name, holding file, own-file reach), for
+    /// disclosure.
+    expansion_sites: BTreeMap<(String, PathBuf, bool), MacroBindingSite>,
 }
 
 impl WithheldMacroBindings {
+    /// Record one workspace-wide withheld site: an expansion-only
+    /// core-prelude site goes to `expansion` (#16197), anything else
+    /// refuses `name` for every test as before.
+    fn absorb_workspace_site(&mut self, name: String, path: PathBuf, site: MacroBindingSite) {
+        if expansion_prelude_site(&name, &site) {
+            let own_file = expansion_reaches_own_file(&site);
+            self.expansion
+                .entry(name.clone())
+                .or_default()
+                .insert((path.clone(), own_file));
+            self.expansion_sites
+                .entry((name, path, own_file))
+                .or_insert(site);
+            return;
+        }
+        self.any_name |= site.kind.binds_every_trusted_name();
+        self.glob_any_name |= site.kind.binds_any_name();
+        self.trusted.insert(name.clone());
+        self.sites.entry(name).or_insert((path, site));
+    }
+
     /// Fold one withheld file in. Returns `true` once nothing further can
     /// change the result, so the caller can stop reading.
     #[cfg(test)]
@@ -812,12 +846,7 @@ impl WithheldMacroBindings {
                     .or_insert_with(|| (path.to_path_buf(), site));
                 continue;
             }
-            self.any_name |= site.kind.binds_every_trusted_name();
-            self.glob_any_name |= site.kind.binds_any_name();
-            self.trusted.insert(name.clone());
-            self.sites
-                .entry(name)
-                .or_insert_with(|| (path.to_path_buf(), site));
+            self.absorb_workspace_site(name, path.to_path_buf(), site);
         }
         self.any_name
     }
@@ -844,10 +873,7 @@ impl WithheldMacroBindings {
                 else {
                     continue;
                 };
-                self.any_name |= site.kind.binds_every_trusted_name();
-                self.glob_any_name |= site.kind.binds_any_name();
-                self.trusted.insert(name.clone());
-                self.sites.entry(name).or_insert((path, site));
+                self.absorb_workspace_site(name, path, site);
             }
         }
         self.root_any_name = false;
@@ -882,10 +908,7 @@ impl WithheldMacroBindings {
                 else {
                     continue;
                 };
-                self.any_name |= site.kind.binds_every_trusted_name();
-                self.glob_any_name |= site.kind.binds_any_name();
-                self.trusted.insert(name.clone());
-                self.sites.entry(name).or_insert((path, site));
+                self.absorb_workspace_site(name, path, site);
             }
         }
         self.any_name
@@ -1222,6 +1245,16 @@ impl OwnerPinSyntax {
         index: &RustIndex,
         matches_context: bool,
     ) -> Option<AssertionRefusal> {
+        // Match-arm equalities share the repository grip's binding rule. Keep
+        // the execution rules for plain `assert!` and other families separate.
+        if family == ProbeFamily::MatchArm
+            && matches!(
+                Self::assertion_macro_name(&assertion.text).as_deref(),
+                Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
+            )
+        {
+            return self.rebound_assertion_macro_refusal(test, assertion, index);
+        }
         let refusal = if matches_context {
             self.context_refusal(test, assertion, index, true)
         } else {
@@ -1346,6 +1379,7 @@ impl OwnerPinSyntax {
             Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne") => matches!(
                 family,
                 ProbeFamily::ReturnValue
+                    | ProbeFamily::MatchArm
                     | ProbeFamily::FieldConstruction
                     | ProbeFamily::ErrorPath
                     | ProbeFamily::Predicate
@@ -1465,15 +1499,13 @@ impl OwnerPinSyntax {
     /// extracted strength is not evidence. A site that only may rebind the
     /// name (a foreign glob, an unresolved `#[macro_use]`) is not counted
     /// here. Withholds only; it never grants credit.
-    pub(in crate::analysis) fn assertion_macro_rebound(
+    pub(in crate::analysis) fn rebound_assertion_macro_refusal(
         &self,
         test: &TestSummary,
         assertion: &OracleFact,
         index: &RustIndex,
-    ) -> bool {
-        let Some(path) = outer_macro_path(&assertion.text) else {
-            return false;
-        };
+    ) -> Option<AssertionRefusal> {
+        let path = outer_macro_path(&assertion.text)?;
         let name = path.strip_prefix("r#").unwrap_or(&path);
         // The memoized whole-index binding question answers the common
         // workspace that binds none of these names without the per-test site
@@ -1484,11 +1516,19 @@ impl OwnerPinSyntax {
         // not rebind this assertion; the lookup then still reads every other
         // covering or workspace site.
         let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion.line);
-        ADMITTED_ASSERTION_MACROS.contains(&name)
-            && super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
-            && self
-                .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
-                .is_some_and(|(_, site)| rebinds(&site))
+        if !ADMITTED_ASSERTION_MACROS.contains(&name)
+            || !super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
+        {
+            return None;
+        }
+        let site = self
+            .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
+            .filter(|(_, site)| rebinds(site))?;
+        Some(AssertionRefusal::MacroBinding {
+            name: name.to_owned(),
+            site: Some(site),
+            placement_include: None,
+        })
     }
 
     /// The outer assertion's identity, shared by admission and its refusal note.
@@ -1593,6 +1633,7 @@ impl OwnerPinSyntax {
         let workspace = self
             .workspace_macro_site_in(name, test_roots.as_ref(), Some(&test.file), index)
             .or_else(|| self.withheld.sites.get(name).cloned())
+            .or_else(|| self.withheld_expansion_site(name, &test.file, index))
             .or_else(|| {
                 self.withheld
                     .root_sites
@@ -1643,6 +1684,7 @@ impl OwnerPinSyntax {
         };
         self.workspace_macro_site_in_mode(name, roots.as_ref(), Some(&test.file), index, true)
             .or_else(|| self.withheld.sites.get(name).cloned())
+            .or_else(|| self.withheld_expansion_site(name, &test.file, index))
             .or_else(|| {
                 self.withheld
                     .root_sites
@@ -1720,39 +1762,31 @@ impl OwnerPinSyntax {
     /// An unresolved macro-use declaration may bind every assertion name.
     /// For an invisible-change reading only, follow declarations to indexed
     /// module files whose binding sites this same scan examines (#17911).
+    ///
+    /// #16197: a site that binds a name only through a macro expansion counts
+    /// only when it reaches one of `related_tests`, as it does for the pin.
     pub(in crate::analysis) fn input_assertion_rebinding(
         &self,
         index: &RustIndex,
+        related_tests: &[&TestSummary],
     ) -> super::infection::InputAssertionRebinding {
-        *index
-            .call_identity_memos
-            .input_assertion_rebinding
-            .get_or_init(|| {
-                // The invisible-change reading also reads nested literal `matches!` (#15414).
-                let names = [
-                    "assert",
-                    "debug_assert",
-                    "assert_eq",
-                    "assert_ne",
-                    "matches",
-                ];
-                let possible = super::activation::macro_names_rebound(index, &names);
-                let resolved = |path: &Path, line: usize, declaration: &str| {
-                    module_declaration_resolved(
-                        self.resolved_module_declarations(index),
-                        index,
-                        path,
-                        line,
-                        declaration,
-                    )
-                };
-                let after_module_resolution =
-                    possible && super::activation::rebound_scan(index, &names, &resolved);
-                super::infection::InputAssertionRebinding {
-                    possible,
-                    after_module_resolution,
-                }
-            })
+        // The invisible-change reading also reads nested literal `matches!` (#15414).
+        let names = [
+            "assert",
+            "debug_assert",
+            "assert_eq",
+            "assert_ne",
+            "matches",
+        ];
+        let reaches = |resolve| {
+            super::activation::names_rebound_sites(index, &names, resolve)
+                .reach_any(index, related_tests.iter().copied())
+        };
+        let possible = reaches(false);
+        super::infection::InputAssertionRebinding {
+            possible,
+            after_module_resolution: possible && reaches(true),
+        }
     }
 
     /// Every out-of-line `mod name;` the module composition resolved to an
@@ -1761,16 +1795,8 @@ impl OwnerPinSyntax {
         &self,
         index: &RustIndex,
     ) -> &BTreeSet<(PathBuf, usize, String)> {
-        self.resolved_modules.get_or_init(|| {
-            index
-                .execution_module_parents
-                .as_ref()
-                .into_iter()
-                .flat_map(|parents| parents.values())
-                .flatten()
-                .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
-                .collect()
-        })
+        self.resolved_modules
+            .get_or_init(|| resolved_module_edges(index))
     }
 
     pub(in crate::analysis) fn admits(
@@ -2142,6 +2168,18 @@ impl OwnerPinSyntax {
         let own_package = unplaced
             .then(|| self.own_package_ambiguities(test, index))
             .flatten();
+        // RIPR-SPEC-0352 reads an indexed expansion site as any other: one
+        // outside the test's own package is the doubt the limit names. A
+        // withheld file still refuses.
+        let expansion_ambiguous = if own_package.is_some() {
+            self.withheld_expansion_site(name, &test.file, index)
+                .is_some()
+        } else {
+            self.trusted_macro_ambiguities(index);
+            self.expansion_names_for(test, index)
+                .iter()
+                .any(|candidate| candidate == name)
+        };
         self.targeted_source_provenance_is_admitted_skipping(test, index, skip_module_child)
             && !match own_package {
                 // RIPR-SPEC-0352: with placement unavailable, a site in
@@ -2167,6 +2205,7 @@ impl OwnerPinSyntax {
                 .crate_names_for(test, index)
                 .iter()
                 .any(|candidate| candidate == name)
+            && !expansion_ambiguous
             && !self
                 .module_names_for(test, index)
                 .iter()
@@ -2309,9 +2348,17 @@ impl OwnerPinSyntax {
         let mut ambiguous = self.ambiguous_macro_bindings.borrow_mut();
         ambiguous
             .get_or_insert_with(|| {
-                let (mut global, scoped, by_root, retained) =
+                let (mut global, scoped, by_root, retained, expansion) =
                     trusted_macro_sites_in(index, self.target_roots(index), &module_resolved);
                 *self.scoped_macro_bindings.borrow_mut() = Some(scoped);
+                let mut expansion = expansion;
+                for (name, files) in &self.withheld.expansion {
+                    expansion
+                        .entry(name.clone())
+                        .or_default()
+                        .extend(files.iter().cloned());
+                }
+                *self.expansion_macro_bindings.borrow_mut() = Some(expansion);
                 #[cfg(test)]
                 {
                     *self.workspace_scan_passes.borrow_mut() += 1;
@@ -2401,6 +2448,14 @@ impl OwnerPinSyntax {
         }
         for (root, names) in &retained.by_root {
             if test_roots.is_none_or(|roots| roots.contains(root))
+                && let Some(rank) = names.get(name)
+            {
+                merge_macro_site_rank(&mut rebinding, &mut may_rebind, rank);
+                keep_earliest_site(&mut field_blocking, rank.field_blocking.as_ref());
+            }
+        }
+        for ((file, own_file), names) in &retained.expansion {
+            if self.expansion_reaches(file, *own_file, test_file, index)
                 && let Some(rank) = names.get(name)
             {
                 merge_macro_site_rank(&mut rebinding, &mut may_rebind, rank);
@@ -2726,6 +2781,7 @@ impl OwnerPinSyntax {
         }
         ambiguous.extend(self.scoped_names_for(test, line, index));
         ambiguous.extend(self.crate_names_for(test, index));
+        ambiguous.extend(self.expansion_names_for(test, index));
         ambiguous.extend(self.module_names_for(test, index));
         Ok(ambiguous)
     }
@@ -3133,6 +3189,7 @@ impl OwnerPinSyntax {
                 && !withheld.root_any_name
                 && !withheld.trusted.contains("matches")
                 && !withheld.sites.contains_key("matches")
+                && !withheld.expansion.contains_key("matches")
                 && !withheld
                     .by_root
                     .values()
@@ -3333,6 +3390,11 @@ impl OwnerPinSyntax {
 
 type ScopedMacroBindings = BTreeMap<PathBuf, Vec<(String, MacroBindingSite)>>;
 type CrateMacroBindings = BTreeMap<PathBuf, BTreeSet<String>>;
+/// #16197: per core-prelude name, the files holding a macro-expanded site
+/// ([`expansion_prelude_site`]) that would otherwise make it ambiguous for
+/// every test, each with whether the site may rebind the name for a test in
+/// its own file.
+type ExpansionMacroBindings = BTreeMap<String, BTreeSet<(PathBuf, bool)>>;
 /// Keyed by trusted name and the test's recognized root.
 type TestFileMacroSites = BTreeMap<(String, PathBuf), Vec<(String, MacroBindingSite)>>;
 
@@ -3353,6 +3415,11 @@ struct WorkspaceMacroSiteIndex {
     /// ancestry is established: they reach only that file's own tests and
     /// the tests of modules declared beneath it.
     by_module: BTreeMap<PathBuf, ModuleLocalBinding>,
+    /// #16197: per holding file (and whether the site may reach a test in
+    /// that file), the macro-expanded core-prelude sites that would
+    /// otherwise be global. They reach a test only as
+    /// [`OwnerPinSyntax::expansion_reaches`] allows.
+    expansion: BTreeMap<(PathBuf, bool), BTreeMap<String, MacroSiteRank>>,
     /// Whether every indexed file contributed. The ambiguity pass stops
     /// after the likely files once every trusted name is already ambiguous
     /// — later files cannot change an admission, but an earlier file's
@@ -3813,6 +3880,12 @@ struct TargetRoots {
     /// Every indexed `<package>/src` directory, for the `tests/`, `benches/`,
     /// `examples/` and `build.rs` roots beside one.
     src_dirs: BTreeSet<PathBuf>,
+    /// #18314: some file may mount a module the module index cannot read (a
+    /// `mod name;` spelled in any macro body, so more lexical `mod name;` than
+    /// parsed declarations, a `cfg_attr(.., path = ..)` or an inner
+    /// `#![path]`), so no undeclared file is known to be unmountable. A
+    /// workspace-wide fallback, not per file.
+    unreadable_mounts: bool,
     /// Per-file answers, so repeated admissions do not recompute them.
     memo: SyncMemo<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
     /// #10191: all contexts must be non-importable binary crates before
@@ -4037,30 +4110,36 @@ fn root_is_unimportable_target(index: &RustIndex, root: &Path) -> bool {
 /// Whether source text may hold an out-of-line `mod name;`, read lexically
 /// so a declaration inside a macro body counts too.
 fn source_may_declare_file_module(source: &str) -> bool {
+    lexical_file_module_count(source) > 0
+}
+
+/// How many `mod name;` spellings `source` holds lexically (comments and
+/// strings masked), whether or not the module index parsed them. A name
+/// spelled `$name`, `$ name` or `r#name` counts.
+fn lexical_file_module_count(source: &str) -> usize {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, "mod")
         .into_iter()
-        .any(|offset| {
+        .filter(|offset| {
             masked.get(offset + "mod".len()..).is_some_and(|rest| {
-                rest.trim_start()
-                    .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '#')
+                let rest = rest.trim_start();
+                // A macro metavariable may put trivia between `$` and its
+                // name (`mod $ module;`), which Rust accepts; a nested
+                // macro's `$$` escape counts too.
+                let rest = rest.trim_start_matches(|ch: char| ch == '$' || ch.is_whitespace());
+                rest.trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '#')
                     .trim_start()
                     .starts_with(';')
             })
         })
+        .count()
 }
 
 impl TargetRoots {
     fn new(index: &RustIndex) -> Self {
         // A lexical-fallback file records no module declarations, so its
         // children get no edge either.
-        let src_dirs: BTreeSet<PathBuf> = index
-            .files()
-            .iter()
-            .flat_map(|(path, _)| path.ancestors().skip(1))
-            .filter(|directory| directory.file_name().is_some_and(|name| name == "src"))
-            .map(Path::to_path_buf)
-            .collect();
+        let src_dirs = package_src_dirs(index);
         let mut tainted = BTreeSet::new();
         let mut include_reaches_workspace = false;
         let mut workspace_include = None;
@@ -4084,7 +4163,25 @@ impl TargetRoots {
                         .iter()
                         .any(|declaration| declaration.path_target == ModulePathTarget::Unknown)
             });
+        // #18314 review: an `include!` the include pass could not place (one
+        // nested in an inline module or fn body, a dynamic path) and a
+        // parsed `mod` whose child the index does not hold both reach files
+        // without a module edge, so neither lets a file read as an orphan.
+        let unreadable_mounts = !index.include_limitations.is_empty()
+            || index.unresolved_module_declaration
+            || index.files().iter().any(|(_, facts)| {
+                let masked = mask_comments_and_strings(&facts.source);
+                let compact: String = masked.chars().filter(|ch| !ch.is_whitespace()).collect();
+                compact.contains("#![path")
+                || cfg_attr_may_introduce_path(&compact)
+                // A `mod name;` the module index did not parse sits inside a
+                // macro body (`cfg_if! { .. }`, an external `items! { .. }`,
+                // `macro_rules!`): its edge is unknown, so the file it mounts
+                // looks orphaned.
+                || lexical_file_module_count(&facts.source) > facts.module_declarations.len()
+            });
         Self {
+            unreadable_mounts,
             disabled: include_reaches_workspace || non_include_disabled,
             non_include_disabled,
             workspace_include,
@@ -4185,8 +4282,42 @@ impl TargetRoots {
     }
 
     fn may_belong(&self, file: &Path, root: &Path, index: &RustIndex) -> bool {
-        self.roots(file, index)
-            .is_none_or(|roots| roots.contains(root))
+        self.roots(file, index).map_or_else(
+            || !self.is_unmountable_orphan(file, index),
+            |roots| roots.contains(root),
+        )
+    }
+
+    /// #18314: whether `file`, under a crate `src/` tree, is mounted by no
+    /// `mod` declaration or `#[path]` and is not a Cargo target root, so no
+    /// crate compiles it and it cannot define or rebind an owner. Fail
+    /// closed: every unresolved include, unresolvable `#[path]`, unindexed
+    /// mount, lexical fallback and unreadable mount spelling answers no,
+    /// as does an `include!` fragment or parent (the module composition
+    /// answers no context for them) and a file without a readable package
+    /// manifest.
+    fn is_unmountable_orphan(&self, file: &Path, index: &RustIndex) -> bool {
+        if self.disabled
+            || self.unreadable_mounts
+            || self.is_mounted(file)
+            || !file
+                .ancestors()
+                .skip(1)
+                .any(|dir| self.src_dirs.contains(dir))
+        {
+            return false;
+        }
+        index.execution_context(file).is_some_and(|context| {
+            context.edges.is_empty()
+                && context.roots.len() == 1
+                && context.roots.contains(file)
+                && !recognized_target_root(file, &self.src_dirs)
+                // Without a readable package manifest the two target-root
+                // answers below are "no" by default, not by reading.
+                && index.member_crates.has_readable_package_manifest(file)
+                && !index.member_crates.is_custom_lib_path_root(file)
+                && !index.member_crates.is_declared_target_entry(file)
+        })
     }
 
     /// #11123: whether `file` composes, through established module edges,
@@ -4328,6 +4459,54 @@ impl OwnerPinSyntax {
                 .collect(),
             None => by_root.values().flatten().cloned().collect(),
         }
+    }
+
+    /// #16197: the first withheld expansion-only site that reaches a test in
+    /// `test_file` for `name`, for disclosure.
+    fn withheld_expansion_site(
+        &self,
+        name: &str,
+        test_file: &Path,
+        index: &RustIndex,
+    ) -> Option<(PathBuf, MacroBindingSite)> {
+        self.withheld
+            .expansion_sites
+            .iter()
+            .find(|((site_name, path, own_file), _)| {
+                site_name == name && self.expansion_reaches(path, *own_file, Some(test_file), index)
+            })
+            .map(|((_, path, _), site)| (path.clone(), site.clone()))
+    }
+
+    /// #16197: core-prelude names a macro-expanded site makes ambiguous for
+    /// `test` ([`Self::expansion_reaches`]).
+    fn expansion_names_for(&self, test: &TestSummary, index: &RustIndex) -> Vec<String> {
+        let included = self.expansion_macro_bindings.borrow();
+        let Some(included) = included.as_ref().filter(|included| !included.is_empty()) else {
+            return Vec::new();
+        };
+        included
+            .iter()
+            .filter(|(_, files)| {
+                files.iter().any(|(file, own_file)| {
+                    self.expansion_reaches(file, *own_file, Some(&test.file), index)
+                })
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// [`expansion_site_reaches`], where a site read with no test file stays
+    /// reached.
+    fn expansion_reaches(
+        &self,
+        holding: &Path,
+        own_file: bool,
+        test_file: Option<&Path>,
+        index: &RustIndex,
+    ) -> bool {
+        test_file
+            .is_none_or(|test_file| expansion_site_reaches(holding, own_file, test_file, index))
     }
 
     /// Trusted names a private file-level foreign glob makes ambiguous for
@@ -5328,8 +5507,10 @@ fn trusted_macro_sites_in(
     ScopedMacroBindings,
     CrateMacroBindings,
     WorkspaceMacroSiteIndex,
+    ExpansionMacroBindings,
 ) {
     let mut global = BTreeSet::new();
+    let mut expansion = ExpansionMacroBindings::new();
     let mut scoped = ScopedMacroBindings::new();
     // A crate-local site in a recognized target root other than the test's
     // (a bench's `#[macro_use] extern crate bencher;`) is kept per root.
@@ -5350,6 +5531,7 @@ fn trusted_macro_sites_in(
         &mut scoped,
         &mut by_root,
         &mut retained,
+        &mut expansion,
         roots,
         index,
     );
@@ -5360,12 +5542,13 @@ fn trusted_macro_sites_in(
             &mut scoped,
             &mut by_root,
             &mut retained,
+            &mut expansion,
             roots,
             index,
         );
         retained.complete = true;
     }
-    (global, scoped, by_root, retained)
+    (global, scoped, by_root, retained, expansion)
 }
 
 /// One indexed file ready for the trusted-macro site scan: its path, source
@@ -5486,6 +5669,128 @@ fn scan_macro_sites(
     scanned
 }
 
+/// The whole-index rebound scan with each out-of-line module declaration the
+/// composition resolved read in its own indexed file (#17911).
+pub(super) fn rebound_scan_through_modules(
+    index: &RustIndex,
+    names: &[&str],
+) -> super::activation::ReboundSites {
+    let resolved = resolved_module_edges(index);
+    super::activation::rebound_scan(index, names, &|path, line, declaration| {
+        module_declaration_resolved(&resolved, index, path, line, declaration)
+    })
+}
+
+/// Every out-of-line `mod name;` the module composition resolved to an
+/// indexed file, keyed by declaring file, line and declaration text.
+fn resolved_module_edges(index: &RustIndex) -> BTreeSet<(PathBuf, usize, String)> {
+    index
+        .execution_module_parents
+        .as_ref()
+        .into_iter()
+        .flat_map(|parents| parents.values())
+        .flatten()
+        .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
+        .collect()
+}
+
+/// #16197: whether a macro-expanded site in `holding`
+/// ([`binds_through_expansion`]) may rebind a prelude macro for a test in
+/// `test_file`.
+///
+/// A name a macro expansion defines or imports cannot shadow the prelude for
+/// a call outside that expansion: rustc refuses the bare call as ambiguous
+/// (E0659, "macro-expanded name vs less macro-expanded name from outer
+/// scope"). So the only tests such a site can silently rebind are those
+/// compiled inside the expansion: the macro call's own tokens, or files the
+/// expansion mounts. Two readings rule that out:
+///
+/// 1. for an item-position `include!` (`own_file == false`), the test sits in
+///    the including file, which its own include cannot mount (rustc stops at
+///    the recursion limit). A macro whose arguments may hold the test itself
+///    has no such exception, and neither reading clears it;
+/// 2. the test file is another file, compiled through an ordinary module path
+///    from a library root whose unit tests `cargo test` runs. That copy is
+///    compiled outside every expansion, so it keeps the standard macro and
+///    stays a running discriminator, whatever else the site mounts.
+///
+/// Any other test stays reached. The pin's trust and the readings that hold
+/// a pin back ask this one question, so they never disagree about a site.
+pub(super) fn expansion_site_reaches(
+    holding: &Path,
+    own_file: bool,
+    test_file: &Path,
+    index: &RustIndex,
+) -> bool {
+    if holding == test_file {
+        // An ordinary compile of the test's own file still runs the macro, so
+        // reading 2 cannot clear a site that may hold the test.
+        return own_file;
+    }
+    !ordinarily_tested(test_file, index)
+}
+
+/// #16197: whether `file` is compiled through established module edges from a
+/// library root whose unit tests `cargo test` runs
+/// (`MemberCrates::library_root_runs_unit_tests`), and composition did not
+/// withhold it as compiled only into skipped targets.
+fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
+    if index.cargo_test_skipped_files.contains(file) {
+        return false;
+    }
+    let memos = &index.call_identity_memos;
+    if let Some(known) = memos.ordinarily_tested.borrow().get(file) {
+        return *known;
+    }
+    let src_dirs = memos.src_dirs.get_or_init(|| package_src_dirs(index));
+    let tested = target_context_roots(file, index, src_dirs).is_some_and(|roots| {
+        roots
+            .iter()
+            .any(|root| index.member_crates.library_root_runs_unit_tests(root))
+    });
+    memos
+        .ordinarily_tested
+        .borrow_mut()
+        .insert(file.to_path_buf(), tested);
+    tested
+}
+
+/// Every indexed `<package>/src` directory.
+fn package_src_dirs(index: &RustIndex) -> BTreeSet<PathBuf> {
+    index
+        .files()
+        .iter()
+        .flat_map(|(path, _)| path.ancestors().skip(1))
+        .filter(|directory| directory.file_name().is_some_and(|name| name == "src"))
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// #16197: whether `site` binds the core-prelude macro `name` only through
+/// a macro expansion ripr does not read: an unread item-position `include!`
+/// (the spliced text is an expansion of `include!`) or a macro whose
+/// arguments mention the name. Such a site is routed by
+/// [`OwnerPinSyntax::expansion_reaches`] instead of reaching every test.
+fn expansion_prelude_site(name: &str, site: &MacroBindingSite) -> bool {
+    binds_through_expansion(site) && crate::analysis::syntax::CORE_PRELUDE_MACROS.contains(&name)
+}
+
+/// Whether `site` binds its name only through a macro expansion ripr does
+/// not read ([`expansion_prelude_site`]).
+pub(super) fn binds_through_expansion(site: &MacroBindingSite) -> bool {
+    matches!(
+        site.kind,
+        MacroBindingKind::Included | MacroBindingKind::MacroArgument(_)
+    )
+}
+
+/// Whether an [`expansion_prelude_site`] may rebind its name for a test in
+/// its own file: a macro's arguments may hold the test itself, an
+/// `include!` cannot mount its own file.
+pub(super) fn expansion_reaches_own_file(site: &MacroBindingSite) -> bool {
+    !matches!(site.kind, MacroBindingKind::Included)
+}
+
 /// Both initial absorption and deferred completion exclude every scoped site.
 fn retain_macro_sites(
     sites: &[(PathBuf, String, usize, MacroBindingSite)],
@@ -5517,6 +5822,14 @@ fn retain_macro_sites(
                     .or_default()
                     .absorb(path, *position, site);
             }
+        } else if expansion_prelude_site(name, site) {
+            retained
+                .expansion
+                .entry((path.clone(), expansion_reaches_own_file(site)))
+                .or_default()
+                .entry(name.clone())
+                .or_default()
+                .absorb(path, *position, site);
         } else {
             retained
                 .global
@@ -5616,6 +5929,7 @@ fn absorb_macro_sites(
     scoped: &mut ScopedMacroBindings,
     by_root: &mut CrateMacroBindings,
     retained: &mut WorkspaceMacroSiteIndex,
+    expansion: &mut ExpansionMacroBindings,
     roots: &TargetRoots,
     index: &RustIndex,
 ) {
@@ -5638,6 +5952,11 @@ fn absorb_macro_sites(
             for root in contexts {
                 by_root.entry(root).or_default().insert(name.clone());
             }
+        } else if expansion_prelude_site(name, site) {
+            expansion
+                .entry(name.clone())
+                .or_default()
+                .insert((path.clone(), expansion_reaches_own_file(site)));
         } else {
             global.insert(name.clone());
         }
@@ -5842,6 +6161,9 @@ enum ReturnPathGate {
     /// ([`error_enum_admits_variant_pin`]), so an associated constant
     /// (`Type::NO_EQUALS`) never passes for a sibling.
     ErrVariant {
+        /// #15274: the remaining exits that end in `map_err`, `ok_or` or
+        /// `ok_or_else` ([`converting_exit`]).
+        converters: Vec<converting_exit::ConvertedExit>,
         qualifier: String,
         variant: String,
         siblings: Vec<String>,
@@ -6598,8 +6920,9 @@ impl OwnerReturnPin {
             return if owner.name == "clone" {
                 Self::establish_clone_field(probe, owner, index)
             } else {
-                Self::establish_whole_value_field(probe, owner, index)
-                    .or_else(|| Self::establish_err_variant_field(probe, owner, index))
+                Self::establish_whole_value_field(probe, owner, index).or_else(|| {
+                    Self::establish_err_variant_field(probe, owner, index, owner_file_changed_lines)
+                })
             };
         }
         if !owner.item.has_body {
@@ -6805,6 +7128,7 @@ impl OwnerReturnPin {
                 workspace_enum_declares_variant(qualifier, variant, index)
             }) {
                 Some((qualifier, variant)) => ReturnPathGate::ErrVariant {
+                    converters: Vec::new(),
                     qualifier,
                     variant,
                     siblings: Vec::new(),
@@ -6815,12 +7139,19 @@ impl OwnerReturnPin {
             other => other,
         };
         if let ReturnPathGate::ErrVariant {
+            converters,
             qualifier,
             variant,
             siblings,
             ..
         } = &path
-            && !error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
+            && (!error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
+                || !converting_exit::exits_established(
+                    converters,
+                    owner,
+                    owner_file_changed_lines,
+                    index,
+                ))
         {
             return None;
         }
@@ -7267,6 +7598,7 @@ impl OwnerReturnPin {
         probe: &Probe,
         owner: &FunctionSummary,
         index: &RustIndex,
+        owner_file_changed_lines: Option<&[usize]>,
     ) -> Option<Self> {
         if !owner.item.has_body
             || index
@@ -7305,12 +7637,24 @@ impl OwnerReturnPin {
         if !names_field {
             return None;
         }
-        let siblings = match return_path_gate_from(&owner.body, statement, None, changed_line)? {
-            ReturnPathGate::Head("Err") => Vec::new(),
-            ReturnPathGate::ErrVariant { siblings, .. } => siblings,
-            _ => return None,
-        };
-        if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index) {
+        let (siblings, converters) =
+            match return_path_gate_from(&owner.body, statement, None, changed_line)? {
+                ReturnPathGate::Head("Err") => (Vec::new(), Vec::new()),
+                ReturnPathGate::ErrVariant {
+                    siblings,
+                    converters,
+                    ..
+                } => (siblings, converters),
+                _ => return None,
+            };
+        if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index)
+            || !converting_exit::exits_established(
+                &converters,
+                owner,
+                owner_file_changed_lines,
+                index,
+            )
+        {
             return None;
         }
         let path = ReturnPathGate::ErrVariant {
@@ -7318,6 +7662,7 @@ impl OwnerReturnPin {
             qualifier,
             variant,
             siblings,
+            converters,
         };
         if path.prelude_names().iter().any(|name| {
             index
@@ -11773,13 +12118,16 @@ fn return_path_gate_from(
     if changed.is_empty() {
         return None;
     }
-    let spans_changed_line = |start: usize, end: usize| {
+    // The body lines an exit's own text sits on, counted from the first.
+    let exit_lines = |start: usize, end: usize| {
         let line_of = |offset: usize| body[..open + 1 + offset].matches('\n').count();
         let text = &inner_text[start..end];
         let first = start + (text.len() - text.trim_start().len());
         let last = start + text.trim_end().len();
-        (line_of(first)..=line_of(last)).contains(&changed_line)
+        line_of(first)..=line_of(last)
     };
+    let spans_changed_line =
+        |start: usize, end: usize| exit_lines(start, end).contains(&changed_line);
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
     // Comments between the last statement and the tail (`// SAFETY: ..`
     // before an `unsafe` block) are not part of the tail, so the tail is
@@ -11820,7 +12168,9 @@ fn return_path_gate_from(
             return None;
         }
         return early_return_gate(body, inner, inner_text, changed, &spans_changed_line)
-            .or_else(|| err_variant_gate(body, inner, inner_text, changed, &spans_changed_line))
+            .or_else(|| {
+                err_variant_gate(body, inner, inner_text, changed, changed_line, &exit_lines)
+            })
             .or_else(|| {
                 scalar_early_return_gate(body, inner, inner_text, changed, &spans_changed_line)
             });
@@ -12134,12 +12484,15 @@ fn err_variant_gate(
     inner: &str,
     inner_text: &str,
     changed: &str,
-    spans_changed_line: &dyn Fn(usize, usize) -> bool,
+    changed_line: usize,
+    exit_lines: &dyn Fn(usize, usize) -> std::ops::RangeInclusive<usize>,
 ) -> Option<ReturnPathGate> {
     // #18602: rustfmt spells a long exit over several lines
     // (`Err(\n    E::V(8),\n)`); every exit and the changed value are read
     // in their one-line form, so the trailing comma does not hide a variant.
     let one_line = super::text::one_line_call_text;
+    let spans_changed_line =
+        |start: usize, end: usize| exit_lines(start, end).contains(&changed_line);
     let changed = one_line(changed);
     let changed = changed.as_str();
     constructor_call_span(changed, "Err")?;
@@ -12153,13 +12506,39 @@ fn err_variant_gate(
     // `Some` when `value` is an exit that cannot build the changed variant,
     // `None` when it may.
     let siblings = std::cell::RefCell::new(BTreeSet::new());
-    let other_exit = |value: &str| {
+    let converters = std::cell::RefCell::new(Vec::new());
+    let other_exit = |value: &str, (start, end): (usize, usize)| {
+        // On one line a `//` hides the code of the lines below it (`Err(E::A)
+        // // note` over `.or(retry())`), so the exit must read the same with
+        // its comments blanked first.
+        let text = inner_text[start..end].trim();
+        let Some(code) = super::arm_selection::without_comments(text) else {
+            return false;
+        };
+        let code = one_line(&code);
         if constructor_call_span(value, "Ok").is_some() {
-            return true;
+            return constructor_call_span(code.trim(), "Ok").is_some();
         }
-        match error_variant_key(value) {
-            Some((q, v)) if q == qualifier && v != variant => {
+        if let Some((q, v)) = error_variant_key(value) {
+            let agrees = q == qualifier
+                && v != variant
+                && error_variant_key(code.trim()).is_some_and(|key| key == (q, v.clone()));
+            if agrees {
                 siblings.borrow_mut().insert(v);
+            }
+            return agrees;
+        }
+        // #15274: `x.map_err(|_| Type::Sibling)` builds `Ok(..)` or that one
+        // sibling, so it is read as the `Err(Type::Sibling)` it converts to.
+        match converting_exit::converted_variant(text) {
+            Some((receiver, (q, v))) if q == qualifier && v != variant => {
+                siblings.borrow_mut().insert(v);
+                converters
+                    .borrow_mut()
+                    .push(converting_exit::ConvertedExit {
+                        receiver,
+                        lines: exit_lines(start, end),
+                    });
                 true
             }
             _ => false,
@@ -12171,7 +12550,7 @@ fn err_variant_gate(
         let value_end = value_start + inner[value_start..].find(';')?;
         let value = one_line(&inner_text[value_start..value_end]);
         let value = value.trim();
-        if other_exit(value) {
+        if other_exit(value, (value_start, value_end)) {
             continue;
         }
         if value != changed || !spans_changed_line(offset, value_end) {
@@ -12180,7 +12559,8 @@ fn err_variant_gate(
         changed_returns += 1;
     }
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
-    let tail = one_line(&inner_text[after_semicolon.max(after_brace)..]);
+    let tail_span = (after_semicolon.max(after_brace), inner_text.len());
+    let tail = one_line(&inner_text[tail_span.0..]);
     // #15274: the changed `Err(Type::Variant ..)` is one arm of the owner's
     // tail `if C1 { A } else if C2 { B } .. else { Z }`, and no `return`
     // builds it. Every other arm must then be an exit that cannot build the
@@ -12192,7 +12572,7 @@ fn err_variant_gate(
         let mut changed_arms = 0usize;
         for span in arms {
             let value = arm(span);
-            if other_exit(value.trim()) {
+            if other_exit(value.trim(), span) {
                 continue;
             }
             if value != changed || !spans_changed_line(span.0, span.1) {
@@ -12203,7 +12583,7 @@ fn err_variant_gate(
         (changed_arms == 1).then_some(())
     };
     let exits_agree = match changed_returns {
-        1 => other_exit(tail.trim()),
+        1 => other_exit(tail.trim(), tail_span),
         0 => tail_arm().is_some(),
         _ => false,
     };
@@ -12212,6 +12592,7 @@ fn err_variant_gate(
         qualifier,
         variant,
         siblings: siblings.into_inner().into_iter().collect(),
+        converters: converters.into_inner(),
     })
 }
 
@@ -12425,14 +12806,7 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
         .call_identity_memos
         .owner_macro_binding_sites
         .get_or_init(|| {
-            let resolved: BTreeSet<(PathBuf, usize, String)> = index
-                .execution_module_parents
-                .as_ref()
-                .into_iter()
-                .flat_map(|parents| parents.values())
-                .flatten()
-                .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
-                .collect();
+            let resolved = resolved_module_edges(index);
             let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
                 index.files().iter().collect();
             map_scans(&files, |(file, facts)| {
@@ -14454,10 +14828,17 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
     let src_dirs = BTreeSet::new();
     let mut library = Vec::new();
     let mut public_uses = Vec::new();
+    // #18314: built only when a file without a placed root appears.
+    let placement = OnceCell::new();
     for (path, facts) in index.files().iter() {
         let root = target_root(path, index, &src_dirs);
         if path.starts_with(source_dir) {
             match root.as_deref() {
+                // An undeclared file no `mod` or `#[path]` mounts is compiled
+                // into no crate, so it exports nothing (#18314).
+                None if placement
+                    .get_or_init(|| TargetRoots::new(index))
+                    .is_unmountable_orphan(path, index) => {}
                 None => return always,
                 Some(root) if root == owner_root => {
                     let masked = mask_comments_and_strings(&facts.source);

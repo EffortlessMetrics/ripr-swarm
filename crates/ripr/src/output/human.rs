@@ -611,7 +611,7 @@ pub(crate) fn render_full_with_config_and_navigation(
             &output.root,
             JsonPointerWording::CheckFlag,
             shared_sections,
-            output.source_value_files(finding),
+            shown_value_files(&output.value_origins, finding).as_deref(),
             sections::FindingBlockStyle {
                 plain_repair_card_wording: false,
                 full_record_command: None,
@@ -1735,7 +1735,7 @@ pub(super) fn wrap_human_prose(
 /// Three wordings per the producer-owned completion state:
 ///
 /// - enabled and completed — the preview adapter ran; the empty/partial result
-///   is advisory and may be incomplete, not Rust-grade clean.
+///   is advisory and may be incomplete, not an all-clear.
 /// - enabled but failed — the files were routed but not analyzed to adapter
 ///   completion; the typed `language_runs` status is disclosed.
 /// - not enabled — the files were detected but not analyzed because the
@@ -1756,9 +1756,9 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
         if advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages) {
             // The empty-result caveat only applies when there is no finding.
             let caveat = if output.findings.is_empty() {
-                "An empty result here is NOT a clean Rust-grade result."
+                "An empty result here is not an all-clear."
             } else {
-                "Treat its findings as advisory, not Rust-grade."
+                "Treat its findings as advisory."
             };
             out.push_str(&format!(
                 "\nNote: {} {} analyzed under preview support — preview evidence is advisory and may be incomplete. {caveat}\n",
@@ -1769,12 +1769,12 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
             // edit cannot enable it (config load rejects it), so name the
             // real prerequisites instead of the TOML block.
             out.push_str(&format!(
-                "\nNote: this diff contains {} {}. The {} adapter is not compiled into this ripr binary, so these files were not analyzed — this is NOT a clean Rust-grade result. {recovery}.\n",
+                "\nNote: this diff contains {} {}. The {} adapter is not compiled into this ripr binary, so these files were not analyzed — this is not an all-clear. {recovery}.\n",
                 advisory.file_count, file_label, language,
             ));
         } else if !advisory.enabled {
             out.push_str(&format!(
-                "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.\n",
+                "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.\n",
                 advisory.file_count, file_label, language,
             ));
             if snippet_count == 1 {
@@ -1803,14 +1803,14 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
                 "were"
             };
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter did not complete successfully ({}), so {} {} {verb} not analyzed — this is NOT a clean Rust-grade result.\n",
+                "\nNote: the {language} preview adapter did not complete successfully ({}), so {} {} {verb} not analyzed — this is not an all-clear.\n",
                 run.status.as_str(), advisory.file_count, file_label,
             ));
         } else {
             // Enabled with routed files and no failed run, but no dispatch
             // evidence in the completeness view: never claim the adapter ran.
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter was enabled but ripr has no completion evidence that the {file_label} were analyzed, so this is NOT a clean Rust-grade result.\n"
+                "\nNote: the {language} preview adapter was enabled but ripr has no completion evidence that the {file_label} were analyzed, so this is not an all-clear.\n"
             ));
         }
     }
@@ -2067,7 +2067,7 @@ pub(crate) fn render_finding_with_context_command_and_files(
     config: &RiprConfig,
     commands: ExplainCommands<'_>,
     root: &Path,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
 ) -> String {
     let context_command = commands.context;
     // #7476: explain reuses check's evidence window, but rejects the
@@ -2188,6 +2188,7 @@ mod evidence_lines;
 /// The glossary rewrite of internal reason phrases, for app-built refusals
 /// that quote a classifier reason in default human text.
 pub(crate) use evidence_lines::plain_internal_wording;
+pub(crate) use evidence_lines::shown_value_files;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;
