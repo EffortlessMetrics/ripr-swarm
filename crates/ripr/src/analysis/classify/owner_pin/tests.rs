@@ -3494,10 +3494,13 @@ fn text_declared_constants_read_macro_items_and_skip_non_declarations() {
     for text in [
         "extern { static X: u32; } const fn f() -> u32 { 1 }",
         "fn f(p: *const u8, s: &'static str) -> u8 { 0 }",
-        "static ÉTAT: u32 = 1;",
     ] {
         assert!(text_declared_constants(text).is_empty(), "{text}");
     }
+    assert_eq!(
+        text_declared_constants("static ÉTAT: u32 = 1;"),
+        vec![("ÉTAT".to_string(), ": u32 = 1".to_string())]
+    );
 }
 
 #[test]
@@ -16154,7 +16157,8 @@ fn index_operand_reads_a_non_ascii_indexed_place() {
     assert!(index_operand("größe["));
     assert!(index_operand("values["));
     assert!(!index_operand("return ["));
-    assert!(!index_operand("grö ["));
+    assert_eq!(index_operand("grö ["), index_operand("gro ["));
+    assert!(!index_operand("→ ["));
 }
 
 /// #13703: a file read proves the roots of only the rooted spellings the

@@ -2323,7 +2323,7 @@ fn leading_operand_end(text: &str) -> usize {
 }
 
 fn is_operand_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'
+    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'
 }
 
 fn is_simple_operand(operand: &str) -> bool {
@@ -3126,7 +3126,9 @@ fn is_bare_name(text: &str) -> bool {
             part.chars()
                 .next()
                 .is_some_and(|first| first.is_alphabetic() || first == '_')
-                && part.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                && part
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         })
         && !matches!(text, "True" | "False" | "None")
 }
@@ -3845,7 +3847,7 @@ pub(super) fn unresolved_loop_list_boundary(
                     .is_none_or(|extra| extra.name != iterator_name)
                 && iterator_name
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
                 && iterator.trim() == format!("{iterator_name} = iter({})", parameter.name)
                 && try_line.trim() == "try:"
                 && initial.trim() == format!("{right} = next({iterator_name})")

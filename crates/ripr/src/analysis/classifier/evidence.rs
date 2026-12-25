@@ -4628,7 +4628,7 @@ fn call_names_function(
         match (&callee_type, segments.last()) {
             (Some(ty), Some(last)) => *last == ty.as_str() || (*last == "Self" && same_impl()),
             (None, Some(last)) => {
-                last.starts_with(|c: char| c.is_ascii_lowercase())
+                last.starts_with(crate::analysis::starts_value_name)
                     && segments
                         .first()
                         .is_some_and(|root| !FOREIGN_PATH_ROOTS.contains(root))
@@ -4643,22 +4643,26 @@ fn call_name_prefixes<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = 
     text.match_indices(name).filter_map(move |(at, _)| {
         let before = &text[..at];
         let after = text[at + name.len()..].trim_start();
-        let word_start = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let word_start =
+            !before.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_');
         let called = after.starts_with('(') || after.starts_with("::<");
         (word_start && called).then(|| before.trim_end())
     })
 }
 
 fn ends_with_word(text: &str, word: &str) -> bool {
-    text.strip_suffix(word)
-        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    text.strip_suffix(word).is_some_and(|rest| {
+        !rest.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+    })
 }
 
 fn receiver_is_self(receiver: &str) -> bool {
     receiver
         .trim_end()
         .strip_suffix("self")
-        .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'))
+        .is_some_and(|rest| {
+            !rest.ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '.')
+        })
 }
 
 /// The `::`-separated identifier segments ending at the end of `path`, with
@@ -4674,7 +4678,7 @@ fn trailing_path_segments(path: &str) -> Vec<&str> {
     let start = path
         .char_indices()
         .rev()
-        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == ':'))
+        .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_' || *c == ':'))
         .map_or(0, |(at, c)| at + c.len_utf8());
     path[start..]
         .split("::")
@@ -4927,7 +4931,7 @@ fn sole_forwarding_wrapper<'a>(
     // wrapper parameter reaches the owner.
     let closed_integer = |argument: &str| {
         argument.chars().all(|character| {
-            character.is_ascii_alphanumeric()
+            crate::analysis::is_name_letter(character)
                 || matches!(
                     character,
                     '_' | ' ' | '+' | '-' | '*' | '/' | '%' | '(' | ')'
@@ -4951,7 +4955,7 @@ fn sole_forwarding_wrapper<'a>(
 
 /// The identifier-or-number tokens of `text`.
 fn identifier_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| !token.is_empty())
 }
 
@@ -5037,7 +5041,7 @@ fn inlined_owner<'a>(
         };
         let mut token_after_dot = false;
         for character in text.chars() {
-            if character.is_ascii_alphanumeric() || character == '_' {
+            if crate::analysis::is_name_letter(character) || character == '_' {
                 if token.is_empty() {
                     token_after_dot = previous == Some('.');
                 }
@@ -5107,7 +5111,7 @@ fn names_stay_in_their_readers(
                 let trimmed = line.trim_start();
                 (trimmed.starts_with("use ") || trimmed.starts_with("pub use "))
                     && !trimmed
-                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .split(|c: char| !crate::analysis::is_name_letter(c) && c != '_')
                         .any(|t| t == "as")
                     && !trimmed.contains('{')
                     && !trimmed.contains('}')
@@ -5150,7 +5154,7 @@ fn plain_parameter_names(function: &str) -> Option<Vec<String>> {
                 && pattern != "_"
                 && pattern
                     .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 && !pattern.starts_with(|ch: char| ch.is_ascii_digit()))
             .then(|| pattern.to_string())
         })
@@ -5270,7 +5274,8 @@ fn identifier_spellings<'t>(
     text: &'t str,
     name: &'t str,
 ) -> impl Iterator<Item = (usize, usize)> + 't {
-    let part = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+    let part =
+        |ch: Option<char>| ch.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     text.match_indices(name).filter_map(move |(at, _)| {
         let end = at + name.len();
         (!part(text[..at].chars().next_back()) && !part(text[end..].chars().next()))
@@ -5285,7 +5290,7 @@ fn mentions_identifier(text: &str, name: &str) -> bool {
         return false;
     }
     mask_comments_and_strings(text)
-        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .any(|token| token == name)
 }
 
@@ -5353,12 +5358,17 @@ pub(in crate::analysis) fn assertion_text_with_local_initializers(
     let bytes = masked.as_bytes();
     let mut start = 0;
     while start < bytes.len() {
-        if !(bytes[start].is_ascii_alphabetic() || bytes[start] == b'_') {
+        if !((bytes[start].is_ascii_alphabetic() || !bytes[start].is_ascii())
+            || bytes[start] == b'_')
+        {
             start += 1;
             continue;
         }
         let mut end = start;
-        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        while end < bytes.len()
+            && ((bytes[end].is_ascii_alphanumeric() || !bytes[end].is_ascii())
+                || bytes[end] == b'_')
+        {
             end += 1;
         }
         let word = &masked[start..end];
@@ -5369,7 +5379,7 @@ pub(in crate::analysis) fn assertion_text_with_local_initializers(
         let reads_local = !after.starts_with(['(', '!', ':'])
             && !before.ends_with('.')
             && !before.ends_with("::")
-            && word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+            && word.starts_with(|c: char| c.is_alphabetic() || c == '_');
         if reads_local
             && seen.insert(word.to_string())
             && let Some(value) = expected_operand_value(index, test, word, owner)
@@ -5402,7 +5412,9 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
         || masked.lines().any(|line| {
             !line.starts_with(char::is_whitespace)
                 && line
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == ':'))
+                    .split(|ch: char| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
+                    })
                     .next()
                     .is_some_and(|head| {
                         !head.is_empty()
@@ -5415,7 +5427,7 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
         return true;
     }
     let words: Vec<(usize, &str)> = masked
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .scan(0usize, |offset, word| {
             let start = *offset;
             *offset += word.len() + 1;
@@ -5447,7 +5459,7 @@ fn file_may_rebind_primitive_type(source: &str) -> bool {
                     .is_some_and(|line| !line.starts_with(char::is_whitespace));
                 (statement.contains('*') && top_level)
                     || statement
-                        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|part| PRIMITIVES.contains(&part))
             }
             _ => false,
@@ -5476,7 +5488,7 @@ fn top_level_constant(source: &str, name: &str) -> Option<(String, String)> {
     let mut declared_type = None;
     for line in masked.lines() {
         let words: Vec<&str> = line
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .filter(|word| !word.is_empty())
             .collect();
         if !words.contains(&name) {

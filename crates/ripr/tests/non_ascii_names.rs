@@ -1,0 +1,136 @@
+//! #21281: a name's spelling does not change a verdict. Each case renames one
+//! name of a fixture everywhere, once with an ASCII letter and once with a
+//! non-ASCII one, and both have to read the same.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Fixture, renamed name. Each of these read differently before #21281.
+const CASES: &[(&str, &str)] = &[
+    ("err_selected_payload_coincident", "check"),
+    ("owner_result_rebound_index_write", "amount"),
+    ("rust_lossy_post_operation_pin", "scale"),
+    ("return_value_helper_guard_unentered", "api"),
+    ("invisible_change_tuple_agreeing_component", "pair"),
+    ("rust_deref_receiver_inline_owner", "limit"),
+    ("call_wrapped_clamp_separating_input_exposed", "level"),
+    ("typescript_effect_unrelated_state_assertion", "audit"),
+    ("typescript_guard_skipped_beside_test_constants", "total"),
+    ("typescript_replace_all_one_match", "slug"),
+    ("javascript_commonjs_untaken_branch", "price"),
+    ("javascript_catch_json_parse_valid_input", "safeParse"),
+    ("python_truthiness_swap_no_exposed_credit", "pick"),
+    ("typescript_each_rows_leave_guard_unmet", "tier"),
+    ("typescript_for_of_empty_array_argument", "sum"),
+    (
+        "typescript_join_separator_multi_element_row_exposed",
+        "joinWords",
+    ),
+    ("typescript_spy_other_method_call_record", "process"),
+];
+
+/// A precomposed letter, a decomposed one (`e` and U+0301) and a letter
+/// without case.
+const LETTERS: &[&str] = &["\u{e9}", "e\u{301}", "日"];
+
+fn renamed(text: &str, from: &str, to: &str) -> String {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        let after = &rest[at + from.len()..];
+        let whole = !rest[..at].ends_with(is_word) && !after.starts_with(is_word);
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { to } else { from });
+        rest = after;
+    }
+    out + rest
+}
+
+fn copy_renamed(source: &Path, target: &Path, from: &str, to: &str) -> Result<(), String> {
+    fs::create_dir_all(target).map_err(|error| error.to_string())?;
+    for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let name = path.file_name().ok_or("a directory entry has a name")?;
+        let copy = target.join(name);
+        if path.is_dir() {
+            if name != "target" {
+                copy_renamed(&path, &copy, from, to)?;
+            }
+            continue;
+        }
+        let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        fs::write(copy, renamed(&text, from, to)).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// The class and line of every finding for `fixture` with `from` named `to`.
+fn classes(fixture: &str, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(fixture);
+    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = dir.path().join("repo");
+    copy_renamed(&fixture.join("input"), &root, from, to)?;
+    let diff = fs::read_to_string(fixture.join("diff.patch")).map_err(|error| error.to_string())?;
+    let patch = dir.path().join("diff.patch");
+    fs::write(&patch, renamed(&diff, from, to)).map_err(|error| error.to_string())?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--format", "json", "--root"])
+        .arg(&root)
+        .arg("--diff")
+        .arg(&patch)
+        .output()
+        .map_err(|error| error.to_string())?;
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&output.stderr)))?;
+    let findings = report["findings"].as_array().ok_or("a findings array")?;
+    let mut classes: Vec<String> = findings
+        .iter()
+        .map(|finding| format!("{} {}", finding["probe"]["line"], finding["classification"]))
+        .collect();
+    classes.sort();
+    Ok(classes)
+}
+
+/// Where `fixture` reads differently once `name` holds a non-ASCII letter.
+fn differences((fixture, name): &(&str, &str)) -> Result<Vec<String>, String> {
+    let expected = classes(fixture, name, &format!("{name}z"))?;
+    if expected.is_empty() {
+        return Err(format!("{fixture} has no finding"));
+    }
+    let mut wrong = Vec::new();
+    for letter in LETTERS {
+        for spelled in [format!("{name}{letter}"), format!("{letter}{name}")] {
+            let found = classes(fixture, name, &spelled)?;
+            if found != expected {
+                wrong.push(format!("{fixture} {spelled}: {found:?}, not {expected:?}"));
+            }
+        }
+    }
+    Ok(wrong)
+}
+
+#[test]
+fn a_non_ascii_letter_in_a_name_keeps_the_verdict() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for cases in CASES.chunks(4) {
+        let results = std::thread::scope(|scope| {
+            let runs: Vec<_> = cases
+                .iter()
+                .map(|case| scope.spawn(|| differences(case)))
+                .collect();
+            runs.into_iter()
+                .map(|run| {
+                    run.join()
+                        .unwrap_or_else(|_panic| Err("a case panicked".to_string()))
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })?;
+        wrong.extend(results.into_iter().flatten());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}

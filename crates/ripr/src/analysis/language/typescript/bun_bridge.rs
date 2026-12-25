@@ -1111,7 +1111,7 @@ pub(crate) fn source_line_at_offset(body_text: &str, idx: usize) -> String {
     let mut line = body_text[line_start..line_end].trim().to_string();
     const MAX_FACT_TEXT: usize = 160;
     if line.len() > MAX_FACT_TEXT {
-        line.truncate(MAX_FACT_TEXT);
+        line.truncate(line.floor_char_boundary(MAX_FACT_TEXT));
         line.push_str("...");
     }
     line

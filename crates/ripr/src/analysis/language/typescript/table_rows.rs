@@ -587,9 +587,7 @@ fn substituted_case_assertions(
     bindings: &TypeScriptAssertionBindings,
     returns_to_runner: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
-    // A non-ASCII identifier could abut a parameter name the ASCII
-    // scanner would then substitute inside it: fail closed.
-    if !body.is_ascii() {
+    if has_unicode_space(body) {
         return None;
     }
     if params
@@ -757,9 +755,6 @@ pub(crate) fn for_table_row_assertions(
                 else {
                     return None;
                 };
-                if !ident.name.is_ascii() {
-                    return None;
-                }
                 names.push(ident.name.to_string());
             }
             let rows = literal_array_rows(table, source)?;
@@ -781,8 +776,7 @@ pub(crate) fn for_table_row_assertions(
         }
         oxc_ast::ast::BindingPattern::BindingIdentifier(ident) => {
             let name = ident.name.as_str();
-            if !name.is_ascii()
-                || local_identifier_declared_in_test_body(body, name)
+            if local_identifier_declared_in_test_body(body, name)
                 || callback_writes_row(callback, |p| p == name)
             {
                 return None;
@@ -1058,10 +1052,6 @@ fn plain_callback_parameters(
         if param.initializer.is_some() {
             return None;
         }
-        // The substitution scanner reads ASCII identifiers only.
-        if !ident.name.is_ascii() {
-            return None;
-        }
         names.push(ident.name.to_string());
     }
     Some((
@@ -1072,6 +1062,14 @@ fn plain_callback_parameters(
 }
 
 const BINDING_KEYWORDS: [&str; 6] = ["const", "let", "var", "catch", "function", "class"];
+
+/// Whether `body` holds a space outside ASCII (`U+00A0`, `U+2028`, a byte
+/// order mark). The row scanners read every byte outside ASCII as part of a
+/// name, so such a space would hide the parameter beside it: fail closed.
+pub(crate) fn has_unicode_space(body: &str) -> bool {
+    body.chars()
+        .any(|ch| !ch.is_ascii() && (ch.is_whitespace() || ch == '\u{feff}'))
+}
 
 /// The body with every read of a parameter replaced by its row cell, or
 /// `None` when any occurrence is not a plain read (see the module docs).
@@ -1216,7 +1214,7 @@ pub(crate) fn plain_read_with(
     }
     let previous_word = before
         .trim_end_matches(['(', '[', ' ', '\t', '\n', '\r', ','])
-        .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+        .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'))
         .next()
         .unwrap_or_default();
     if BINDING_KEYWORDS.contains(&previous_word) {
@@ -1259,14 +1257,18 @@ pub(crate) fn plain_read_with(
 /// a parameter list of identifiers and commas that an `=>` follows.
 fn arrow_parameter_list_follows(after: &str) -> bool {
     let rest = after.trim_start_matches(|ch: char| {
-        ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == ',' || ch.is_whitespace()
+        crate::analysis::is_name_letter(ch)
+            || ch == '_'
+            || ch == '$'
+            || ch == ','
+            || ch.is_whitespace()
     });
     rest.strip_prefix(')')
         .is_some_and(|rest| rest.trim_start().starts_with("=>"))
 }
 
 fn is_identifier_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$'
+    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
 }
 
 fn is_identifier_part(byte: u8) -> bool {
@@ -1321,7 +1323,7 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
             return None;
         }
         let body = registration.get(body_span)?;
-        if !body.is_ascii()
+        if has_unicode_space(body)
             || params
                 .iter()
                 .any(|param| local_identifier_declared_in_test_body(body, param))

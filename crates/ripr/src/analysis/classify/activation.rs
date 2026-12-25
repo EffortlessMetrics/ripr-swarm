@@ -12334,9 +12334,9 @@ fn top_level_pattern(argument: &str) -> &str {
 /// `self` or path roots.
 fn pattern_bindings(pattern: &str) -> Vec<String> {
     pattern
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|word| {
-            word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
                 && !matches!(*word, "_" | "ref" | "mut" | "self" | "crate" | "super")
         })
         .map(str::to_string)

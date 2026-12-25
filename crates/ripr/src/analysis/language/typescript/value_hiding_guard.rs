@@ -113,5 +113,5 @@ pub(crate) fn is_plain_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
-        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
 }

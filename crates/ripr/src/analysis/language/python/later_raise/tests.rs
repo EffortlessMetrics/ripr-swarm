@@ -149,3 +149,12 @@ fn an_unpacking_target_can_raise() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+/// #17514: the character in front of a callee can be wider than one byte.
+#[test]
+fn a_call_is_read_after_a_wide_character() {
+    for text in ["“load(x)", "→load(x)", "\u{3000}load(x)"] {
+        assert!(super::line_can_raise(text), "{text}");
+    }
+    assert!(!super::line_can_raise("→return (x)"));
+}

@@ -608,7 +608,7 @@ fn is_line_terminator(c: char) -> bool {
 /// `text` with every comment replaced by spaces, newlines kept, so offsets
 /// into the result are offsets into `text`. `None` for an unterminated
 /// string or block comment.
-fn blank_comments(text: &str) -> Option<String> {
+pub(super) fn blank_comments(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
