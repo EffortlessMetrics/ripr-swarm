@@ -6514,6 +6514,8 @@ spec = "docs/specs/RIPR-SPEC-0047-editor-gap-projection.md"
 tests = [
   "crates/ripr/src/lsp/diagnostics.rs::tests::append_gap_record_diagnostics_reads_default_ledger",
   "crates/ripr/src/lsp/diagnostics.rs::tests::append_gap_record_diagnostics_fails_closed_for_invalid_artifacts",
+  "editors/vscode/test/suite/extension.test.ts::openRelatedTest accepts module test files only when TypeScript is enabled",
+  "editors/vscode/test/suite/extension.test.ts::openRelatedTest rejects stale, disabled, non-workspace, and unsupported targets",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -6521,6 +6523,8 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/lsp/diagnostics.rs",
+  "crates/ripr/src/lsp/actions.rs",
+  "editors/vscode/src/client.ts",
   "xtask/src/main.rs",
 ]
 outputs = [
