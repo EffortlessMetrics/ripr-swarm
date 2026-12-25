@@ -5043,7 +5043,10 @@ fn names_a_path_outside_root(root: &Path) -> bool {
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(_) => true,
-            Ok(_) => std::fs::read(&path)
+            // A regular file only (a symlink to one is followed, as Cargo
+            // does): a FIFO here blocked `ripr pilot` forever on `open` (#20305).
+            // Anything else, or a file past the read limit, fails closed.
+            Ok(_) => crate::bounded_input::read_repository_file_bytes(&path)
                 .ok()
                 .and_then(|bytes| parse_toml_bytes(&bytes))
                 .is_none_or(|table| {

@@ -28,6 +28,8 @@ mod perl;
 mod python;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod read_limit_disclosure;
+pub(crate) mod registered_edge_evidence;
+pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
 mod router;
 mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
@@ -37,6 +39,12 @@ pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape}
 mod typescript;
 #[cfg(all(test, feature = "lang-typescript"))]
 pub(crate) use typescript::committed_snapshot_strengths;
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::{
+    BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE, BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
+    TypeScriptBunBridgeConfidence, TypeScriptBunBridgeHint,
+    build_registered_edge_evidence_line_for_profile,
+};
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
     NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,
