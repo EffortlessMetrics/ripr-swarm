@@ -1176,47 +1176,50 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, root: &Path, finding: 
 /// The record's verify and receipt commands as the hover may show them
 /// (#4001): safe payloads bound to `root`, or withheld. The receipt records
 /// that the verify command ran, so it is withheld with it.
+/// They follow the rule for the first-useful-action report's commands. A
+/// command without `--root` is workspace-relative by producer contract and is
+/// shown as recorded.
 fn ts_repair_packet_commands(
     root: &Path,
     record: &GapRecord,
-) -> (Option<RecordedCommand>, Option<RecordedCommand>) {
+) -> (Option<FirstActionCommand>, Option<FirstActionCommand>) {
     let nested = record
         .verify_cwd
         .as_deref()
         .filter(|cwd| !cwd.trim().is_empty());
     let verify = record.verification_commands.first().map(|recorded| {
-        match (RecordedCommand::bind(root, recorded), nested) {
+        match (FirstActionCommand::bind(root, recorded), nested) {
             // #18019: a nested package's command runs from its package
             // directory, named under the workspace root. A directory that
             // does not resolve inside the workspace withholds the command.
-            (RecordedCommand::Bound(command), Some(cwd)) => {
+            (FirstActionCommand::Bound(command), Some(cwd)) => {
                 crate::output::markdown::verify_command_clipboard_for_record(
                     root,
                     &serde_json::json!({ "verify_cwd": cwd }),
                     &command,
                 )
-                .map_or(RecordedCommand::Withheld, RecordedCommand::Bound)
+                .map_or(FirstActionCommand::Withheld, FirstActionCommand::Bound)
             }
             (command, _) => command,
         }
     });
     let receipt = record.receipt_command.as_ref().map(|recorded| {
-        if verify == Some(RecordedCommand::Withheld) {
-            return RecordedCommand::Withheld;
+        if verify == Some(FirstActionCommand::Withheld) {
+            return FirstActionCommand::Withheld;
         }
         if nested.is_none() {
-            return RecordedCommand::bind(root, recorded);
+            return FirstActionCommand::bind(root, recorded);
         }
         // The receipt quotes the producer's `(cd -- <dir> && ...)` wrapper,
         // whose `&&` the payload check refuses even as quoted data. The
         // wrapper is renderer-owned, so check the same receipt without it.
         let mut unwrapped = record.clone();
         unwrapped.verify_cwd = None;
-        match RecordedCommand::bind(root, &preview_receipt_write_command(&unwrapped)) {
-            RecordedCommand::Bound(_) if *recorded == preview_receipt_write_command(record) => {
-                RecordedCommand::Bound(recorded.clone())
+        match FirstActionCommand::bind(root, &preview_receipt_write_command(&unwrapped)) {
+            FirstActionCommand::Bound(_) if *recorded == preview_receipt_write_command(record) => {
+                FirstActionCommand::Bound(recorded.clone())
             }
-            _ => RecordedCommand::Withheld,
+            _ => FirstActionCommand::Withheld,
         }
     });
     (verify, receipt)
@@ -1793,24 +1796,23 @@ struct FirstUsefulActionHover {
     missing_discriminator: Option<String>,
     target: Option<String>,
     related_test: Option<String>,
-    verify_command: Option<RecordedCommand>,
-    receipt_command: Option<RecordedCommand>,
+    verify_command: Option<FirstActionCommand>,
+    receipt_command: Option<FirstActionCommand>,
 }
 
-/// A command a report or repair record carries, as the hover may show it
-/// (#4001). Producers record portable `--root .` commands; a command copied
-/// from the editor runs wherever it is pasted, so it is shown only once it
-/// names the selected workspace root. A command without `--root` is
-/// workspace-relative by producer contract and is shown as recorded.
+/// A command the first-useful-action report recorded, as the hover may show
+/// it (#4001). The report is a repository file and records portable
+/// `--root .` commands; a command copied from the editor runs wherever it is
+/// pasted, so it is shown only once it names the selected workspace root.
 #[derive(Debug, Clone, Eq, PartialEq)]
-enum RecordedCommand {
+enum FirstActionCommand {
     /// Safe payload, bound to the selected workspace root.
     Bound(String),
     /// Recorded, but not a safe payload or not bindable to this root.
     Withheld,
 }
 
-impl RecordedCommand {
+impl FirstActionCommand {
     fn bind(root: &Path, recorded: &str) -> Self {
         super::gap_artifacts::command_payload_is_safe(root, recorded)
             .then(|| super::gap_artifacts::bind_portable_command(root, recorded))
@@ -1877,11 +1879,11 @@ fn first_useful_action_for_seam(root: &Path, seam_id: &str) -> Option<FirstUsefu
         verify_command: commands
             .and_then(|commands| commands.get("verify"))
             .and_then(string_value)
-            .map(|recorded| RecordedCommand::bind(root, recorded)),
+            .map(|recorded| FirstActionCommand::bind(root, recorded)),
         receipt_command: commands
             .and_then(|commands| commands.get("receipt"))
             .and_then(string_value)
-            .map(|recorded| RecordedCommand::bind(root, recorded)),
+            .map(|recorded| FirstActionCommand::bind(root, recorded)),
     })
 }
 
