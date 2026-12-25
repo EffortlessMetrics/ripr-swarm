@@ -13,7 +13,8 @@
 //! ([`bounded_input`]) and, under [`analysis`], the run-scoped input
 //! boundary, exact-spelling path checks, path globs, line-ending
 //! normalization, the language path router, the command-word tokenizer, the
-//! read-limit disclosure and the parse work counters. They sit here so an adapter can compile below the facade
+//! read-limit disclosure and the parse work counters; and under [`config`], the
+//! per-language settings and path predicates the preview adapters read. They sit here so an adapter can compile below the facade
 //! (#14199); the facade keeps their crate-private paths.
 //!
 //! # Depend on `ripr`, not on this crate

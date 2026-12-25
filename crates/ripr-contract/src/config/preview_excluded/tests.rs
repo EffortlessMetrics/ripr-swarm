@@ -1,4 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "config"))]
 use super::*;
 
 #[test]
