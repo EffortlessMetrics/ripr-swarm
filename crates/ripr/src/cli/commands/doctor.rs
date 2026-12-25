@@ -1518,12 +1518,16 @@ fn doctor_start_here_lines(
                 .to_string(),
         );
         match &recommendation {
-            Ok(_) => {
+            Ok(command) => {
                 // The missing-root recommendation is a recovery action, not a
                 // runnable command (#5252 item 3): sending the reader to "run"
                 // it would prescribe the failure doctor just diagnosed.
                 let fallback = if first == output::doctor::DoctorFirstCommand::NoAnalyzableSource {
                     output::doctor::SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE
+                } else if command.is_empty()
+                    && first == output::doctor::DoctorFirstCommand::NoDefaultBase
+                {
+                    output::doctor::SAFE_NEXT_ACTION_REPAIR_BASE_LINE
                 } else {
                     output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE
                 };
@@ -1582,14 +1586,8 @@ fn doctor_start_here_lines(
         // #5259: the recommended line above already names the commit-first
         // repair; the advisory `git_head` check line carries the same state.
         output::doctor::DoctorFirstCommand::UnbornHead => {}
-        // The advisory `git_default_base` line carries the reason and repair;
-        // say what the placeholder stands for and how to read local edits.
-        output::doctor::DoctorFirstCommand::NoDefaultBase => {
-            lines.push(
-                "- Base note: replace `REF` with the branch or commit this work started from; `--base HEAD` reads uncommitted tracked edits."
-                    .to_string(),
-            );
-        }
+        // The recommendation carries its own base note, on both screens.
+        output::doctor::DoctorFirstCommand::NoDefaultBase => {}
     }
     // A detected preview language that is not enabled is skipped by `ripr
     // check`, so in a TypeScript-only repository the recommended command is a

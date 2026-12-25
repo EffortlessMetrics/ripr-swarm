@@ -1,0 +1,11 @@
+# Registers the runnable first command for a repository with no default base
+# (#17363 item 10) under RIPR-SPEC-0007's doctor contract.
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = [
+  "crates/ripr/tests/doctor_single_branch_base.rs::one_commit_is_said_plainly_and_reads_an_uncommitted_edit",
+  "crates/ripr/tests/doctor_single_branch_base.rs::two_commits_compare_the_last_commit",
+  "crates/ripr/tests/doctor_single_branch_base.rs::a_branch_with_work_of_its_own_names_the_other_branch",
+  "crates/ripr/tests/doctor_single_branch_base.rs::a_branch_that_contains_head_is_not_recommended",
+  "crates/ripr/tests/doctor_single_branch_base.rs::a_shallow_clone_names_the_fetch_instead_of_a_command",
+]
