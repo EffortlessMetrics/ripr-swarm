@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/tests/rust_tail_after_earlier_exit.rs::an_integer_guard_the_call_takes_withholds_credit_from_the_changed_tail",
   "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_call_that_reaches_the_changed_tail_keeps_its_credit",
   "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_guard_the_arguments_do_not_decide_keeps_the_reading",
+  "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_guard_that_calls_the_owner_again_through_a_helper_keeps_its_credit",
 ]
 code = [
   "crates/ripr/src/analysis/classify/activation/earlier_exit.rs",

@@ -57,8 +57,12 @@
 //! leaves the subset keeps the row. Recorded limits, both keeping the row: a
 //! site in a guard that short-circuit skips still counts, and a call back
 //! that a helper never takes for these inputs still counts. An owner whose
-//! body never names itself reads as before, even when it re-enters only
-//! through another function.
+//! body never names itself reads as before for boundary rows, even when it
+//! re-enters only through another function. The tail reading (#20277) reads
+//! such an owner as re-entrant when another function in its file names it,
+//! since a call to that helper may run the changed line (`if n < 0 { return
+//! h(); }` with `fn h() { few(10) }`); a call back through another file is
+//! a recorded limit there.
 
 use super::ParameterValue;
 use crate::analysis::facts::FunctionSummary;
@@ -160,6 +164,9 @@ pub(super) struct EarlierExit<'a> {
     /// Every place in the body that could re-enter a re-entrant owner, read
     /// only once a row could be withdrawn. Empty for any other owner.
     reentry: OnceCell<Vec<SyntaxNode>>,
+    /// Whether a same-file function that names the owner makes it re-entrant
+    /// even when its own body does not (the tail reading, #20277 review).
+    helpers_reenter: bool,
     /// `(parameter, declared type)` for each parameter a row may decide a
     /// condition with.
     typed: Vec<(String, String)>,
@@ -271,6 +278,7 @@ impl<'a> EarlierExit<'a> {
             name,
             file_source,
             reentry: OnceCell::new(),
+            helpers_reenter: matches!(targets, Targets::Line),
             typed,
             comparisons,
             positional,
@@ -318,21 +326,30 @@ impl<'a> EarlierExit<'a> {
                 .all(|site| self.leaves_before(site, inputs))
     }
 
-    /// The places a self-naming owner could call itself again from; empty
-    /// for an owner whose body never names itself, which reads as before.
+    /// The places a re-entrant owner could call itself again from; empty
+    /// for an owner that is not re-entrant, which reads as before.
     fn reentry_sites(&self) -> &[SyntaxNode] {
         self.reentry.get_or_init(|| {
             let mentions = mentions(&self.name, &self.body);
-            if mentions.is_empty() {
+            let file = self
+                .file_source
+                .and_then(parse_clean_source_file_memoized)
+                .map(|parsed| parsed.tree());
+            // For the tail reading, an owner that never names itself can
+            // still be called again through a same-file helper that names it
+            // (`if n < 0 { return h(); }` with `fn h() { few(10) }`), so it is
+            // re-entrant too. The boundary-row reading keeps #19487's choice.
+            if mentions.is_empty()
+                && !(self.helpers_reenter
+                    && file
+                        .as_ref()
+                        .is_some_and(|file| named_by_another_function(&self.name, file)))
+            {
                 return Vec::new();
             }
             // Without the whole file nothing else in it can be read, so the
             // whole body stands as one site and no row is withdrawn.
-            let Some(file) = self
-                .file_source
-                .and_then(parse_clean_source_file_memoized)
-                .map(|parsed| parsed.tree())
-            else {
+            let Some(file) = file else {
                 return vec![self.body.syntax().clone()];
             };
             let Some(function) = self.body.syntax().parent().and_then(ast::Fn::cast) else {
@@ -1195,6 +1212,22 @@ fn primitive(expr: &ast::Expr, primitives: &BTreeSet<String>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether a function in `file` other than one named `name` spells `name` in
+/// its body other than as a binding it declares (`let fee = ..`), so that
+/// calling it may call the owner again.
+fn named_by_another_function(name: &str, file: &SourceFile) -> bool {
+    file.syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.name().is_none_or(|own| own.text() != name))
+        .filter_map(|function| function.body())
+        .any(|body| {
+            mentions(name, &body)
+                .iter()
+                .any(|node| node.kind() != SyntaxKind::NAME)
+        })
 }
 
 /// Every token in `body` that spells the owner's name, as the node holding

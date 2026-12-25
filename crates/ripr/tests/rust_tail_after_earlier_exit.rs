@@ -212,3 +212,40 @@ fn a_guard_the_arguments_do_not_decide_keeps_the_reading() -> Result<(), String>
     }
     Ok(())
 }
+
+/// #20277 review: a taken guard that calls the owner again through a
+/// same-file helper (`return h();` with `fn h() { few(10) }`) does run the
+/// changed line, so the pin keeps its credit, even though the owner's own
+/// body never names itself.
+#[test]
+fn a_guard_that_calls_the_owner_again_through_a_helper_keeps_its_credit() -> Result<(), String> {
+    let head = "#[derive(Debug, PartialEq)]\npub enum E {\n    A,\n    B,\n}\n\nfn h() -> Result<i32, E> {\n    few(10)\n}\n\npub fn few(n: i32) -> Result<i32, E> {\n    if n < 0 {\n        return h();\n    }\n    Err(E::B)\n}\n";
+    let found = findings(
+        &head.replace("Err(E::B)\n}", "Err(E::A)\n}"),
+        head,
+        "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(few(-1), Err(E::B));\n}\n",
+        &[15],
+    )?;
+    if !found.iter().any(|(_, _, class)| class == "exposed") {
+        return Err(format!(
+            "few(-1) runs the changed line through h: {found:?}"
+        ));
+    }
+    // The `&str` guard of the issue, taken into a helper that parses again.
+    let helper = "\nfn h() -> Result<u32, E> {\n    parse(\"x\")\n}\n";
+    let found = findings(
+        &format!("{}{helper}", parse_old()),
+        &format!(
+            "{}{helper}",
+            parse_new().replace("return Err(E::Invalid(0));", "return h();")
+        ),
+        "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(parse(\"-1\"), Err(E::Other));\n}\n",
+        TAIL_LINES,
+    )?;
+    if !found.iter().any(|(_, _, class)| class == "exposed") {
+        return Err(format!(
+            "parse(\"-1\") reaches the tail through h: {found:?}"
+        ));
+    }
+    Ok(())
+}
