@@ -716,3 +716,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_cross_language_bridge_limit (42)
+
+Reason:
+RIPR-SPEC-0319: the mocked_module text no longer claims the changed code is mocked (#21410)
+
+Command:
+`cargo xtask goldens bless ts_cross_language_bridge_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
