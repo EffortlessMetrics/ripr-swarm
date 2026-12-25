@@ -8,7 +8,8 @@
 
 use super::body_owner::Declared;
 use super::{
-    BTreeMap, Operand, OperandFiles, Reading, Scope, Version, parse_clean_source_file_memoized,
+    BTreeMap, Operand, OperandFiles, Reading, Scope, Version, count_name_tokens,
+    parse_clean_source_file_memoized,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use ra_ap_syntax::{
@@ -31,8 +32,10 @@ impl Constants {
         test: &TestSummary,
         files: OperandFiles<'_>,
     ) -> Self {
-        let in_owner = |name: &str| owner.body.contains(name) || baseline.contains(name);
-        let in_test = |name: &str| test.body.contains(name);
+        let in_owner = |name: &str| {
+            count_name_tokens(&owner.body, name) + count_name_tokens(baseline, name) > 0
+        };
+        let in_test = |name: &str| count_name_tokens(&test.body, name) > 0;
         let mut read = Self::default();
         if let Some((source, changed)) = files.owner_source.zip(files.owner_file_changed_lines)
             && let Some(parse) = parse_clean_source_file_memoized(source)

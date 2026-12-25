@@ -8,7 +8,9 @@
 
 use super::body_owner::Body;
 use super::constants::{has_one_meaning, path_of, touches};
-use super::{BTreeMap, Operand, Reading, Version, parse_clean_source_file_memoized};
+use super::{
+    BTreeMap, Operand, Reading, Version, count_name_tokens, parse_clean_source_file_memoized,
+};
 use ra_ap_syntax::{
     AstNode, ast,
     ast::{HasAttrs, HasGenericParams, HasName},
@@ -130,11 +132,11 @@ impl Reading<'_> {
         let path = callee.syntax().text().to_string();
         let functions = self.calls.file.as_ref()?;
         if names.contains_key(&path)
-            || self
-                .calls
-                .other_test
-                .as_ref()
-                .is_some_and(|test| path.rsplit("::").next().is_none_or(|of| test.contains(of)))
+            || self.calls.other_test.as_ref().is_some_and(|test| {
+                path.rsplit("::")
+                    .next()
+                    .is_none_or(|of| count_name_tokens(test, of) > 0)
+            })
         {
             return None;
         }
