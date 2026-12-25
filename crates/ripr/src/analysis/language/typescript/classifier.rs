@@ -14473,6 +14473,14 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
+    // #20694: an edit whose only effect is a member of the owner's result
+    // that no related test with an exact assertion names.
+    if let Some(scope) = ts_unread_returned_member(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![scope.missing(&context.owner.name)];
+        return;
+    }
     // A value seam only: an error message, a mock payload or a state write
     // is observed by matchers the fold cannot read, and demoting it would
     // ask for a repair the test does not need.
@@ -14966,6 +14974,118 @@ fn ts_passed_closure(
         context.line,
         context.line_text,
     )
+}
+
+/// #20694: where the changed line's effect stays, when the owner only returns
+/// it and every related test that could witness it demonstrably leaves it
+/// unread (`returned_member_effect`). A test whose use of the owner's result
+/// cannot be read keeps the verdict.
+fn ts_unread_returned_member(
+    context: &TsPostLadderContext<'_>,
+) -> Option<super::returned_member_effect::EffectScope> {
+    use super::returned_member_effect::{
+        ChangedText, EffectScope, OwnerPlace, effect_scopes, may_observe_teardown, tested_members,
+    };
+    let owner = context.owner;
+    let root = context.workspace_root?;
+    let read = |file: &Path| {
+        super::read_source_text(&root.join(file)).map(super::bounded_read::normalize_crlf)
+    };
+    if owner.owner_kind == OwnerKind::Method {
+        return None;
+    }
+    let witnesses: Vec<_> = context
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.relation.uses_oracle()
+                && candidate.test.assertions.iter().any(|assertion| {
+                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                        || matches!(
+                            assertion.oracle_kind,
+                            OracleKind::MockExpectation | OracleKind::Snapshot
+                        )
+                })
+        })
+        .collect();
+    if witnesses.is_empty() {
+        return None;
+    }
+    let source = read(&owner.file)?;
+    let scopes = effect_scopes(
+        OwnerPlace {
+            file: &owner.file,
+            source: &source,
+            start_line: owner.start_line,
+            end_line: owner.end_line,
+            imports: &owner.imports,
+        },
+        ChangedText {
+            line: context.line,
+            text: context.line_text,
+            old: context.old_line_text,
+        },
+    );
+    let unread_by = |scope: &EffectScope, candidate: &TypeScriptRelatedCandidate<'_>| {
+        let test = candidate.test;
+        let Some(test_source) = read(&test.file) else {
+            return false;
+        };
+        let mut owner_names = vec![owner.name.as_str()];
+        owner_names.extend(import_alias_owner_locals(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        ));
+        owner_names.extend(default_import_owner_locals(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        ));
+        let (keys, renders) = match scope {
+            EffectScope::Teardown { .. } => {
+                return !may_observe_teardown(&test_source)
+                    && test.imports_in_file.iter().all(|import| {
+                        super::returned_member_effect::is_test_library(&import.source)
+                            || owner_names.contains(&import.local.as_str())
+                    });
+            }
+            EffectScope::ReturnedClosure { keys, .. } => (keys, false),
+            EffectScope::ReturnedValue { keys, renders, .. } => (keys, *renders),
+        };
+        let Some(members) = tested_members(&test.file, &test.body_text, &owner_names) else {
+            return false;
+        };
+        // Another owner instance, built by a helper or a setup hook, could
+        // run the closure or read the value where this test cannot be seen to.
+        let reaches_other_code = members.outer_names.iter().any(|name| {
+            test.scope_bindings
+                .iter()
+                .any(|binding| binding.name == *name)
+                || test.imports_in_file.iter().any(|import| {
+                    import.local == *name
+                        && !super::returned_member_effect::is_test_library(&import.source)
+                })
+        });
+        let steady = !renders
+            || (members.steady_renders
+                && !members.outer_names.contains("console")
+                && !test
+                    .mocks_in_file
+                    .iter()
+                    .any(|mock| mock.specifier.contains("react")));
+        keys.is_disjoint(&members.keys)
+            && !reaches_other_code
+            && steady
+            && !super::returned_member_effect::setup_hook_names(&test_source, &owner_names)
+    };
+    scopes.into_iter().find(|scope| {
+        witnesses
+            .iter()
+            .all(|candidate| unread_by(scope, candidate))
+    })
 }
 
 /// RIPR-SPEC-0246 rule 6: `true` only when the changed line is located in a
