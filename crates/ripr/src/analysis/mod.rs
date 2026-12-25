@@ -974,9 +974,15 @@ pub enum AnalysisMode {
 pub(crate) enum DisclosureProbes {
     /// Run the probes and populate the disclosure fields (CLI, MCP, tests).
     Run,
-    /// Skip the probes; the disclosure fields stay empty. Only honest for
-    /// consumers that render neither field.
-    Skip,
+    /// Run no probe worker (#7716). The analyzed-revisions field stays empty,
+    /// and the untracked routed files are named only when the analysis scope
+    /// came back empty (#20388): an empty scope did no analysis work, so the
+    /// one `git status` call is not on a latency path that matters, and it is
+    /// the case where a consumer otherwise tells the user to change the base
+    /// while the unread input is an untracked file. Only honest for a
+    /// consumer that renders no revisions and renders the untracked naming
+    /// for an empty scope only.
+    UntrackedOnEmptyScope,
 }
 
 #[derive(Clone, Debug)]
