@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_guarded_field_retained (2)
+
+Reason:
+RIPR-SPEC-0028: refresh this PR's fixture on current main.
+
+Command:
+`cargo xtask goldens bless python_guarded_field_retained --reason "..."`
+
+Updated:
+- `expected/human.txt`

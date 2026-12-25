@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"struct_field","text":"self.last = \"fault\"","line":7}
       ],
-      "evidence": ["owner: Recorder.note", "owner_kind: method", "missing_discriminator: self.last == \"fault\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_route.py", "suggested_test_name: test_it", "suggested_test_node_id: tests/test_route.py::test_it", "suggested_verify_command: python -m pytest tests/test_route.py::test_it", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_it)", "test_verify_command: python -m pytest tests/test_route.py::test_it (test_it)", "related_test_relation: syntactic_call (test_it)", "test_oracle: exact_value strong (test_it)", "test_oracle_shape: field_assertion (test_it)"],
+      "evidence": ["owner: Recorder.note", "owner_kind: method", "missing_discriminator: self.last == \"fault\"", "test_framework: pytest (test_it)", "test_verify_command: python -m pytest tests/test_route.py::test_it (test_it)", "related_test_relation: syntactic_call (test_it)", "test_oracle: exact_value strong (test_it)", "test_oracle_shape: field_assertion (test_it)"],
       "missing": ["A strong Python oracle reaches `note`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
       },
@@ -95,49 +95,11 @@
           "oracle": "assert rec.last == \"error\""
         }
       ],
-      "repair_placement": {
-        "suggested_test_file": "tests/test_route.py",
-        "suggested_test_name": "test_it",
-        "suggested_test_node_id": "tests/test_route.py::test_it",
-        "verify_command": "python -m pytest tests/test_route.py::test_it",
-        "verify_command_confidence": "high"
-       },
-      "python_repair_card": {
-        "card_version": "python_repair_card.v1",
-        "source": "check_python_preview",
-        "canonical_gap_id": "gap:python:shop/route.py:Recorder.note:field_value:field_construction:self.last=fault",
-        "language": "python",
-        "language_status": "preview",
-        "authority_boundary": "preview_advisory_only",
-        "repair_action": "strengthen_existing_test",
-        "changed_owner": "Recorder.note",
-        "changed_behavior": "field_value changed at shop/route.py:7: `self.last = \"fault\"`",
-        "current_test_evidence": "tests/test_route.py:3 test_it currently has oracle_strength=strong, oracle_kind=exact_value: assert rec.last == \"error\"",
-        "missing_discriminator": "self.last == \"fault\"",
-        "recommended_test_shape": "Strengthen the existing pytest object field assertion for `self.last == \"fault\"`.",
-        "suggested_assertion": "Assert the observed instance field directly, e.g. `assert <instance>.last == \"fault\"`.",
-        "suggested_location": {
-          "test_file": "tests/test_route.py",
-          "test_name": "test_it",
-          "pytest_node_id": "tests/test_route.py::test_it"
-         },
-        "verify": {
-          "command": "python -m pytest tests/test_route.py::test_it",
-          "confidence": "high"
-         },
-        "receipt": {
-          "command": null,
-          "status": "unavailable_until_python_gap_ledger",
-          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
-         },
-        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
-        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "Python preview: strengthen the existing related test with a field/object assertion for the missing check `self.last == \"fault\"`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with a field/object assertion for the missing check `self.last == \"fault\"`.",
+      "recommended_next_step": "Python preview: ripr cannot tie the related test's call to the changed class; add a test that calls `Recorder.note` on its own class with a field/object assertion for the missing check `self.last == \"fault\"`.",
+      "suggested_next_action": "Python preview: ripr cannot tie the related test's call to the changed class; add a test that calls `Recorder.note` on its own class with a field/object assertion for the missing check `self.last == \"fault\"`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "method",
@@ -159,5 +121,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"shop/route.py","digest":"sha256:e98da083af46f12daed36a62aaf78bfc600734b7abed6b0b2fa1977199ab5c29"},{"path":"tests/test_route.py","digest":"sha256:2dae8aa11b9aaac3a0ef4fba00cab511b271c542e020b7a1f4f7e5c62401acaf"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"shop/route.py","digest":"sha256:e98da083af46f12daed36a62aaf78bfc600734b7abed6b0b2fa1977199ab5c29"}]}
 }

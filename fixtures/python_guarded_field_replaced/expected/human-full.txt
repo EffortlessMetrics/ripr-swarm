@@ -52,33 +52,7 @@ Weakness
   - missing discriminator self.last == "fault": changed Python field/object value at line 7 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with a field/object assertion for the missing check `self.last == "fault"`
-
-Python repair card (preview/advisory)
-  card version: python_repair_card.v1
-  canonical gap: gap:python:shop/route.py:Recorder.note:field_value:field_construction:self.last=fault
-  authority: preview_advisory_only (python/preview)
-  repair action: strengthen_existing_test
-  changed owner: Recorder.note
-  changed behavior: field_value changed at shop/route.py:7: `self.last = "fault"`
-  current test evidence: tests/test_route.py:3 test_it currently has oracle_strength=strong, oracle_kind=exact_value: assert rec.last == "error"
-  missing discriminator: self.last == "fault"
-  recommended test shape: Strengthen the existing pytest object field assertion for `self.last == "fault"`.
-  suggested assertion: Assert the observed instance field directly, e.g. `assert <instance>.last == "fault"`.
-  suggested file: tests/test_route.py
-  suggested test: test_it
-  pytest node: tests/test_route.py::test_it
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_guarded_field_replaced/input && python -m pytest tests/test_route.py::test_it) (high)
-  receipt: unavailable_until_python_gap_ledger
-  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
-  stop conditions:
-    - Stop if imports, fixtures, or test setup cannot call the changed owner.
-    - Stop if the expected value for the missing discriminator is ambiguous.
-    - Stop if adding the test appears to require a production-code edit.
-  limits:
-    - Syntax-first Python preview evidence only.
-    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
-    - Verify success alone is not a gap-closure receipt.
+  Python preview: ripr cannot tie the related test's call to the changed class; add a test that calls `Recorder.note` on its own class with a field/object assertion for the missing check `self.last == "fault"`
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_guarded_field_replaced/input --diff <cwd>/fixtures/python_guarded_field_replaced/diff.patch --mode fast probe:shop_route.py:python_preview:52d3f321
