@@ -1386,6 +1386,11 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6 +6 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
     for (tail, imports, exposed) in [
         ("", "", true),
+        (
+            "use std::{error::Error as Shield, fmt};\nimpl Shield for Quota {}\n",
+            "use std::error::Error;",
+            true,
+        ),
         ("", "use external::Other;", true),
         ("", "use external::Cmp;", false),
         ("", "use external::Cmp as _;", false),
@@ -1461,6 +1466,19 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
             ("src/ext.rs", ""),
             Some(&sorted(&plain)),
             false,
+        ),
+        // `ext` hands on the whole crate, trait and all.
+        (
+            format!("{owner}mod ext;\npub use ext::*;\n"),
+            ("src/ext.rs", "pub use external::*;\n"),
+            Some(plain.as_str()),
+            false,
+        ),
+        (
+            format!("{owner}mod ext;\npub use ext::*;\n"),
+            ("src/ext.rs", "pub use std::fmt::*;\n"),
+            Some(plain.as_str()),
+            true,
         ),
     ] {
         let mut files = vec![("src/lib.rs", source.as_str()), other];

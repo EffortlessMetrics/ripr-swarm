@@ -254,21 +254,24 @@ impl ReceiverSides {
         }
         // What a glob import of the workspace's own hands on.
         workspace_glob
-            && index
-                .files()
-                .values()
-                .filter(|facts| traits.iter().any(|name| facts.source.contains(name)))
-                .any(|facts| {
-                    uses_of(&facts.source).is_none_or(|(modules, uses)| {
-                        uses.iter()
-                            .filter(|import| private_too || import.visibility().is_some())
-                            .any(|import| {
-                                names_one(import)
-                                    || has_glob(import)
-                                        && origin_of_import(import, &modules) == Origin::Unknown
-                            })
+            && index.files().values().any(|facts| {
+                let named = traits.iter().any(|name| facts.source.contains(name));
+                // A file may hand on a whole crate without naming the trait.
+                if !named && !(facts.source.contains("pub") && facts.source.contains("::*")) {
+                    return false;
+                }
+                uses_of(&facts.source).is_none_or(|(modules, uses)| {
+                    uses.iter().any(|import| {
+                        let public = import.visibility().is_some();
+                        let foreign_glob = || {
+                            has_glob(import)
+                                && origin_of_import(import, &modules) == Origin::Unknown
+                        };
+                        (public || private_too) && names_one(import)
+                            || (public || private_too && named) && foreign_glob()
                     })
                 })
+            })
     }
 
     /// Whether the two versions give `test_body` the same receiver, the same
@@ -724,13 +727,39 @@ impl<'a> SideReader<'a> {
     ) -> bool {
         self.concerns_type(block)
             && match self.origin_of(implemented, name) {
-                Origin::Standard if name == "Iterator" => ITERATOR_TESTS.contains(&self.owner),
-                Origin::Standard => !STANDARD_TRAITS.contains(&name),
+                Origin::Standard => {
+                    self.originals_of(implemented, name)
+                        .iter()
+                        .any(|name| match *name {
+                            "Iterator" => ITERATOR_TESTS.contains(&self.owner),
+                            name => !STANDARD_TRAITS.contains(&name),
+                        })
+                }
                 Origin::Workspace => {
-                    !self.local_traits.contains(name) && self.may_declare_the_owner(name)
+                    !self.local_traits.contains(name)
+                        && self
+                            .originals_of(implemented, name)
+                            .iter()
+                            .any(|name| self.may_declare_the_owner(name))
                 }
                 Origin::Unknown => true,
             }
+    }
+
+    /// The names the trait has where the file imports it from, `Error` for
+    /// `use std::error::Error as StdError;`.
+    fn originals_of<'n>(&'n self, implemented: &ast::Type, name: &'n str) -> Vec<&'n str> {
+        let originals: Vec<_> = self
+            .original_names
+            .iter()
+            .filter(|(bound, _)| bound == name && !is_qualified(implemented))
+            .map(|(_, original)| original.as_str())
+            .collect();
+        if originals.is_empty() {
+            vec![name]
+        } else {
+            originals
+        }
     }
 
     fn read_impl(&mut self, block: &ast::Impl) {
