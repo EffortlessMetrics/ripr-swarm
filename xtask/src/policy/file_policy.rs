@@ -637,6 +637,27 @@ fn partition_resolved_in_source(
     (to_list, resolved)
 }
 
+const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
+
+/// The override that makes a covered_by child build the ordinary `ripr` lib
+/// tests. A partial lib-test build (#17707) would list only some areas'
+/// tests, so a caller's non-empty selection is replaced by the empty value,
+/// which is the ordinary build.
+///
+/// A caller that selected nothing gets no override. `crates/ripr/build.rs`
+/// declares `rerun-if-env-changed` for the variable, and Cargo tells an unset
+/// variable from an empty one. Setting the empty value in a child of a caller
+/// that left it unset recompiled `ripr` in the child, and again in the next
+/// Cargo command that ran without it: about seven minutes of each hosted
+/// gates job.
+fn ordinary_lib_test_build_env(
+    exported: Option<&std::ffi::OsStr>,
+) -> Option<(&'static str, &'static str)> {
+    exported
+        .is_some_and(|value| !value.is_empty())
+        .then_some((LIB_TEST_AREAS_ENV, ""))
+}
+
 fn validate_test_covered_by_recorded(
     path: &str,
     commands: &[FilePolicyTestCommand],
@@ -651,7 +672,10 @@ fn validate_test_covered_by_recorded(
             std::fs::read_to_string(path).ok()
         })
     };
-    let envs_for = |args: &[String]| covered_by_child_envs(jobs, args, &source_bytes);
+    let exported_areas = std::env::var_os(LIB_TEST_AREAS_ENV);
+    let envs_for = |args: &[String]| {
+        covered_by_child_envs(jobs, args, &source_bytes, exported_areas.as_deref())
+    };
     validate_test_covered_by_resolved_with(
         path,
         commands,
@@ -695,18 +719,18 @@ fn validate_test_covered_by_recorded(
 /// small integration tests beside one large library is not held to one job
 /// (RIPR-SPEC-0280 Rule 8, #14201); every other child keeps the cap. Without
 /// `jobs` (hosted `ci-policy`, standalone `check-file-policy`) no job count
-/// is imposed for any argv.
+/// is imposed for any argv. `exported_areas` is the caller's lib-test area
+/// selection, which [`ordinary_lib_test_build_env`] replaces only when set.
 fn covered_by_child_envs(
     jobs: Option<&crate::cargo_job_cap::JobEnvs>,
     args: &[String],
     source_bytes: &dyn Fn(&str) -> Option<u64>,
+    exported_areas: Option<&std::ffi::OsStr>,
 ) -> Vec<(&'static str, &'static str)> {
     let mut envs = jobs
         .map(|jobs| jobs.for_cargo_args(args, source_bytes).to_vec())
         .unwrap_or_default();
-    // A partial lib-test build (#17707) would list only some areas' tests;
-    // an empty value is the ordinary build, whatever the caller exported.
-    envs.push(("RIPR_LIB_TEST_AREAS", ""));
+    envs.extend(ordinary_lib_test_build_env(exported_areas));
     envs
 }
 
@@ -1249,6 +1273,28 @@ fn validate_test_covered_by_with(
 
 #[cfg(test)]
 mod tests {
+    /// An unset or empty selection reaches the covered_by child unchanged, so
+    /// the child and the Cargo commands around it agree on the variable that
+    /// `crates/ripr/build.rs` tracks and none of them recompiles `ripr`. Only
+    /// a caller's partial selection is replaced, by the ordinary empty value.
+    #[test]
+    fn covered_by_child_overrides_only_a_partial_lib_test_selection() {
+        use std::ffi::OsStr;
+        assert_eq!(super::ordinary_lib_test_build_env(None), None);
+        assert_eq!(
+            super::ordinary_lib_test_build_env(Some(OsStr::new(""))),
+            None
+        );
+        assert_eq!(
+            super::ordinary_lib_test_build_env(Some(OsStr::new("lsp"))),
+            Some(("RIPR_LIB_TEST_AREAS", ""))
+        );
+        // The override exists only because the build script tracks this name.
+        let build_script = include_str!("../../../crates/ripr/build.rs");
+        assert!(build_script.contains("const LIB_TEST_AREAS_ENV: &str = \"RIPR_LIB_TEST_AREAS\";"));
+        assert!(build_script.contains("cargo:rerun-if-env-changed={LIB_TEST_AREAS_ENV}"));
+    }
+
     /// #13705: a skipped enumeration publishes one row that cannot be read as
     /// an enumerated selector, and an enumerated run publishes none of it.
     #[test]
@@ -1786,6 +1832,9 @@ mod tests {
         let small_host = crate::cargo_job_cap::job_envs(false, Some(15 << 30), Some(4));
         let explicit = crate::cargo_job_cap::job_envs(true, Some(15 << 30), Some(4));
         let small_source = |_: &str| Some(1_u64);
+        // The caller exported a partial lib-test selection, so every child
+        // gets the override beside its job count.
+        let lsp = Some(std::ffi::OsStr::new("lsp"));
         let large_source = |source: &str| {
             Some(if source == "crates/ripr/tests/two.rs" {
                 crate::cargo_job_cap::SMALL_TEST_SOURCE_BYTES + 1
@@ -1822,14 +1871,14 @@ mod tests {
         ])?;
 
         assert_eq!(
-            super::covered_by_child_envs(Some(&small_host), &tests_only, &small_source),
+            super::covered_by_child_envs(Some(&small_host), &tests_only, &small_source, lsp),
             [("CARGO_BUILD_JOBS", "4"), AREAS]
         );
         // The selector's own build and listing get the same environment as
         // the combined build that prepared them.
         for spawn in super::enumeration_spawns(&argv("test -p ripr --test one alpha -- --list")) {
             assert_eq!(
-                super::covered_by_child_envs(Some(&small_host), &spawn.args, &small_source),
+                super::covered_by_child_envs(Some(&small_host), &spawn.args, &small_source, lsp),
                 [("CARGO_BUILD_JOBS", "4"), AREAS],
                 "{:?}",
                 spawn.args
@@ -1837,21 +1886,21 @@ mod tests {
         }
         for capped in [&with_lib, &xtask, &xtask_tests] {
             assert_eq!(
-                super::covered_by_child_envs(Some(&small_host), capped, &small_source),
+                super::covered_by_child_envs(Some(&small_host), capped, &small_source, lsp),
                 [("CARGO_BUILD_JOBS", "1"), AREAS],
                 "{capped:?}"
             );
         }
         for spawn in super::enumeration_spawns(&argv("test -p ripr --lib alpha -- --list")) {
             assert_eq!(
-                super::covered_by_child_envs(Some(&small_host), &spawn.args, &small_source),
+                super::covered_by_child_envs(Some(&small_host), &spawn.args, &small_source, lsp),
                 [("CARGO_BUILD_JOBS", "1"), AREAS],
                 "{:?}",
                 spawn.args
             );
         }
         assert_eq!(
-            super::covered_by_child_envs(Some(&small_host), &tests_only, &large_source),
+            super::covered_by_child_envs(Some(&small_host), &tests_only, &large_source, lsp),
             [("CARGO_BUILD_JOBS", "1"), AREAS],
             "one large test source keeps the cap"
         );
@@ -1860,15 +1909,20 @@ mod tests {
         for jobs in [Some(&explicit), None] {
             for args in [&tests_only, &with_lib, &xtask] {
                 assert_eq!(
-                    super::covered_by_child_envs(jobs, args, &small_source),
+                    super::covered_by_child_envs(jobs, args, &small_source, lsp),
                     [AREAS],
                     "{args:?}"
                 );
             }
         }
+        // A caller that selected no area gets the job count alone (#20303).
+        assert_eq!(
+            super::covered_by_child_envs(Some(&small_host), &tests_only, &small_source, None),
+            [("CARGO_BUILD_JOBS", "4")]
+        );
+        assert!(super::covered_by_child_envs(None, &tests_only, &small_source, None).is_empty());
         Ok(())
     }
-
     #[test]
     fn successful_combined_preparation_replaces_only_member_builds() -> Result<(), String> {
         let commands = [

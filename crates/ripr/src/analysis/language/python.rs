@@ -306,6 +306,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 mod approx_band;
 mod approx_behind_name;
 mod arm_activation;
+mod body_guard;
 mod bool_oracle;
 mod boundary;
 mod call_chain;
@@ -385,6 +386,7 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod export_list;
 mod forwarded_param;
 mod generated_machine;
 mod hypothesis;
@@ -2631,7 +2633,7 @@ impl PythonAdapter {
             // and reading the pair as an edit reported the comment text as the
             // changed behavior (#15913). Its lines pair with nothing, so the
             // removed line keeps its own base-side record.
-            let (old_docstring_ranges, old_import_ranges, old_owners) = old_source
+            let (mut old_docstring_ranges, old_import_ranges, old_owners) = old_source
                 .as_deref()
                 .map(|source| {
                     let old_facts = extract_source_facts(&changed.path, source);
@@ -2642,20 +2644,43 @@ impl PythonAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // An `__all__` edit that only lists more names is as quiet as a
+            // docstring on both sides (#20256).
+            let (new_export_ranges, old_export_ranges) = export_list::quiet_export_lines(
+                &changed.path,
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                old_source.as_deref(),
+            );
+            let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
+            let new_docstring_ranges = new_docstring_ranges.as_slice();
+            old_docstring_ranges.extend(old_export_ranges.iter().cloned());
+            let old_docstring_ranges = old_docstring_ranges;
             let import_ranges = import_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let mut counterparts = changed.aligned_counterparts();
+            // A quiet export line carries no rewrite, as an import does not.
+            let added_quiet = [import_ranges, &new_export_ranges].concat();
+            let removed_quiet = [&old_import_ranges[..], &old_export_ranges].concat();
             no_behavior::unpair_runs_without_code(
                 changed,
                 string_line_ranges.as_deref(),
                 no_behavior::ImportLines {
-                    added: import_ranges,
-                    removed: &old_import_ranges,
+                    added: &added_quiet,
+                    removed: &removed_quiet,
                 },
                 &mut counterparts,
             );
+            // Code that a quiet export line stands on was deleted, not
+            // edited, so it keeps its own base-side record (#20256).
+            counterparts.retain(|added, removed| {
+                line_is_in_ranges(*added, &new_export_ranges)
+                    == line_is_in_ranges(removed.line, &old_export_ranges)
+            });
             let counterparts = counterparts;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
@@ -3261,6 +3286,8 @@ mod receiver_attribute_call_tests;
 #[cfg(test)]
 mod same_class_caller_reach_tests;
 
+#[cfg(test)]
+mod body_guard_tests;
 #[cfg(test)]
 mod computed_argument_tests;
 #[cfg(test)]
