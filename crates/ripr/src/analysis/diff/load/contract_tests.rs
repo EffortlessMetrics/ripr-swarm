@@ -147,10 +147,9 @@ fn source(changed: bool) -> String {
         .collect()
 }
 
-/// Commit two repository paths that only canonical side prefixes keep
-/// distinct: `b/identity.rs` is literally the token the parser strips from a
-/// `+++` marker, so a diff that drops or re-letters the side prefix collapses
-/// that real `b/` directory component onto the sibling `identity.rs` (#4086).
+/// Commit two repository paths where one is literally the other behind a side
+/// prefix: without canonical prefixes `+++ b/identity.rs` names the `b/` file
+/// with the same bytes a prefixed patch uses for `identity.rs` (#4086, #20919).
 fn commit_colliding_identity_paths(repo: &Repo) -> io::Result<()> {
     fs::create_dir_all(repo.root.join("b"))?;
     fs::write(
@@ -350,14 +349,11 @@ fn worktree_loader_keeps_staged_and_unstaged_source_edits() -> io::Result<()> {
 #[test]
 fn loaders_pin_canonical_side_prefixes_against_ambient_diff_config() -> io::Result<()> {
     // #4086 acceptance: `diff.mnemonicPrefix` (and its `diff.noprefix`
-    // sibling) must not change parsed file identity. The parser strips a
-    // fixed `a/`/`b/` side prefix, so either setting rewrites identity:
-    // `diff.noprefix` drops the prefixes, after which the parser's `b/` strip
-    // eats a real `b/` directory component and `b/identity.rs` collapses onto
-    // `identity.rs`; `diff.mnemonicPrefix` re-labels the sides `c/`/`w/`.
-    // Since #15103 the parser reads that mnemonic pair as the canonical one,
-    // so its raw control keeps parsed identity and the pin is shown by the
-    // boundary spelling alone. Both are demonstrated on every loader.
+    // sibling) must not change parsed file identity or the patch ripr hands
+    // on, so every loader pins the `a/`/`b/` side prefixes. The parser reads
+    // both hostile spellings of these files back to the same identity, the
+    // mnemonic pair since #15103 and a prefix-free `b/` directory since
+    // #20919, so each raw control shows the pin by its boundary spelling.
     //
     // `diff.mnemonicPrefix` only rewrites the base-tree-to-worktree
     // comparison that `load_worktree_diff` issues. It does not touch the
@@ -371,27 +367,23 @@ fn loaders_pin_canonical_side_prefixes_against_ambient_diff_config() -> io::Resu
         PathBuf::from("src/lib.rs"),
     ];
 
-    for (setting, value, mutated_boundary, raw_loses_identity) in [
+    for (setting, value, mutated_boundary) in [
         (
             "diff.noprefix",
             "true",
             "diff --git identity.rs identity.rs",
-            true,
         ),
         (
             "diff.mnemonicPrefix",
             "true",
             "diff --git c/identity.rs w/identity.rs",
-            false,
         ),
     ] {
         repo.config(setting, value)?;
 
         // The unpinned control is the exact argv shape the worktree loader
-        // issues. Assert the divergence directly, by parsing the control with
-        // the same production parser and requiring it to lose identity: a
-        // control that merely mentions both paths, or that survives intact,
-        // would leave every assertion below vacuous.
+        // issues. It must present the hostile boundary, or every assertion
+        // below is vacuous, and the parser must still read both files.
         let raw = git(&repo.root, &["diff", &repo.base])?;
         assert!(
             raw.contains(mutated_boundary),
@@ -407,9 +399,8 @@ fn loaders_pin_canonical_side_prefixes_against_ambient_diff_config() -> io::Resu
             .collect();
         raw_paths.sort();
         assert_eq!(
-            raw_paths != canonical_paths,
-            raw_loses_identity,
-            "{setting} raw control parsed to an unexpected identity: {raw_paths:?}"
+            raw_paths, canonical_paths,
+            "{setting} raw control parsed to an unexpected identity"
         );
 
         let [committed, range, worktree] = repo.patches()?;

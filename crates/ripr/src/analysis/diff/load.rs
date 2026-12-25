@@ -3746,9 +3746,9 @@ fn run_git_diff_once(
     // changes, textconv can invent source coordinates, and ambient context
     // can expand a one-line edit into a full-file payload (#3850). Git's
     // source/destination prefixes are also parser identity syntax: ambient
-    // diff.noprefix can remove them, so a real path such as b/identity.rs
-    // can collapse onto identity.rs after the parser strips the expected b/
-    // side prefix (#4086). (diff.mnemonicPrefix only rewrites worktree/index
+    // diff.noprefix can remove them, and the parser can only tell a real
+    // b/ directory from a side prefix where the section gives evidence
+    // (#4086, #20919). (diff.mnemonicPrefix only rewrites worktree/index
     // comparisons, never the <base>...HEAD range form issued here.) Append canonical
     // side prefixes after caller extras so neither repository config nor a
     // conflicting presentation extra can change file identity.

@@ -65,6 +65,26 @@ pub(super) fn parse_new_path_marker(raw: &str) -> Option<PathBuf> {
     confine_to_relative_path(&path)
 }
 
+/// A path token taken as written, with no side prefix stripped.
+pub(super) fn parse_unstripped_path(token: &str) -> Option<PathBuf> {
+    confine_to_relative_path(&parse_diff_path_token(token)?)
+}
+
+/// #20919: the path of a `---`/`+++` pair that names one `a/` or `b/` path on
+/// both sides. A prefixed patch spells the old side `a/...` and the new side
+/// `b/...`, so such a pair was written without prefixes and the directory is
+/// part of the path.
+pub(super) fn parse_one_name_marker_pair(old: &str, new: &str) -> Option<PathBuf> {
+    let old = old.strip_prefix("--- ")?;
+    let new = new.strip_prefix("+++ ")?;
+    let path = parse_diff_path_token(new)?;
+    let under_side_name = path.as_path().starts_with("a") || path.as_path().starts_with("b");
+    if parse_diff_path_token(old)? != path || !under_side_name {
+        return None;
+    }
+    confine_to_relative_path(&path)
+}
+
 pub(super) fn is_dev_null_new_path_marker(raw: &str) -> bool {
     raw.strip_prefix("+++ ")
         .and_then(parse_diff_path_token)
