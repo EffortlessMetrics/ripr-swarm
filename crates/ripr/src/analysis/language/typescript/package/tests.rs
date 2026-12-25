@@ -1098,6 +1098,8 @@ fn verify_command_normalizes_backslash_separators() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_hostile_filename_is_shell_quoted() {
     // Security: a file name containing shell metacharacters is legal on
@@ -1113,6 +1115,8 @@ fn verify_command_hostile_filename_is_shell_quoted() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_filename_with_space_is_shell_quoted() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
@@ -1123,6 +1127,8 @@ fn verify_command_filename_with_space_is_shell_quoted() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_filename_with_single_quote_is_escaped() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
@@ -1132,6 +1138,75 @@ fn verify_command_filename_with_single_quote_is_escaped() {
         Some("npx --no-install jest --coverage=false 'tests/o'\\''brien.test.ts'".to_string()),
         "embedded single quote must be escaped POSIX-style"
     );
+}
+
+#[test]
+fn verify_command_quotes_the_test_path_for_the_host_shell() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for file in [
+        "src/routes/+page.test.ts",
+        "app/(auth)/login.test.ts",
+        "packages/@scope/x.test.ts",
+        "src/my tests/a.test.ts",
+        "tests/a&b.test.ts",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), true),
+            Some(format!("npx --no-install vitest run \"{file}\"")),
+            "cmd.exe passes single quotes through: {file}"
+        );
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn verify_command_keeps_an_apostrophe_literal_in_the_windows_form() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    let file = Path::new("tests/o'brien.test.ts");
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, true),
+        Some("npx --no-install vitest run \"tests/o'brien.test.ts\"".to_string())
+    );
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, false),
+        Some("npx --no-install vitest run 'tests/o'\\''brien.test.ts'".to_string())
+    );
+}
+
+#[test]
+fn verify_command_is_withheld_on_windows_for_a_path_double_quotes_would_expand() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for file in [
+        "tests/x$(evil-cmd).test.ts",
+        "tests/a`b.test.ts",
+        "tests/%PATH%.test.ts",
+        "tests/a\u{201d};calc;\u{201c}.test.ts",
+        "tests/a\u{201e}b.test.ts",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), true),
+            None,
+            "{file}"
+        );
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn verify_command_plain_filename_stays_unquoted_on_both_hosts() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for windows in [false, true] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new("tests/math.test.ts"), windows),
+            Some("npx --no-install vitest run tests/math.test.ts".to_string())
+        );
+    }
 }
 
 #[test]
@@ -1557,6 +1632,95 @@ fn a_missing_test_script_cannot_take_a_file() {
         r#"{"scripts":{"test":"uvu tests"}}"#
     ));
     assert!(!manifest_test_script_cannot_forward_file("not json"));
+}
+
+// ── Unrecognised runner (#16962) ───────────────────────────────────────────
+
+#[test]
+fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
+    let cases: [(&str, Option<&str>); 24] = [
+        (r#"{"devDependencies":{"qunit":"^2"}}"#, Some("qunit")),
+        // The `playwright` script word does not hide component testing.
+        (
+            r#"{"scripts":{"test":"playwright test -c playwright-ct.config.ts"},"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
+            Some("@playwright/experimental-ct-react"),
+        ),
+        (
+            r#"{"scripts":{"test":"playwright test"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"scripts":{"test":"c8 zora tests"}}"#, Some("zora")),
+        (
+            r#"{"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
+            Some("@playwright/experimental-ct-react"),
+        ),
+        (
+            r#"{"scripts":{"test":"node_modules/.bin/qunit t/*.js"}}"#,
+            Some("qunit"),
+        ),
+        // Runners ripr already models never downgrade.
+        (r#"{"devDependencies":{"uvu":"^0.5.0","qunit":"1"}}"#, None),
+        (
+            r#"{"scripts":{"test":"c8 uvu tests"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"devDependencies":{"tape":"5","zora":"1"}}"#, None),
+        (
+            r#"{"devDependencies":{"@playwright/test":"1","qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"devDependencies":{"cypress":"13","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"jasmine":"5","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"tap":"18","qunit":"1"}}"#, None),
+        (
+            r#"{"devDependencies":{"@tapjs/core":"1","qunit":"1"}}"#,
+            None,
+        ),
+        // A recognised runner beside it may own the reaching tests.
+        (r#"{"devDependencies":{"qunit":"1","jest":"29"}}"#, None),
+        (
+            r#"{"scripts":{"test":"node --test"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        // `@types/node` is typings, not a runner, and must not hide a
+        // recognised runner named only by the test script (or add one).
+        (
+            r#"{"devDependencies":{"qunit":"1","@types/node":"20"}}"#,
+            Some("qunit"),
+        ),
+        (
+            r#"{"scripts":{"test":"vitest run"},"devDependencies":{"@types/node":"20","qunit":"1"}}"#,
+            None,
+        ),
+        (
+            r#"{"devDependencies":{"@vitest/coverage-v8":"1","qunit":"1"}}"#,
+            None,
+        ),
+        (
+            r#"{"devDependencies":{"@jest/globals":"29","zora":"1"}}"#,
+            None,
+        ),
+        // Plain Vite builds the app; it is not runner evidence (#16962
+        // review), while a Vitest dependency beside it still is.
+        (
+            r#"{"scripts":{"test":"qunit"},"devDependencies":{"qunit":"2","vite":"5"}}"#,
+            Some("qunit"),
+        ),
+        (
+            r#"{"devDependencies":{"qunit":"2","vite":"5","vitest":"1"}}"#,
+            None,
+        ),
+        // Free text is not evidence.
+        (r#"{"description":"qunit tests"}"#, None),
+        ("not json", None),
+    ];
+    for (manifest, expected) in cases {
+        assert_eq!(
+            unrecognized_runner_in_manifest(manifest).as_deref(),
+            expected,
+            "{manifest}"
+        );
+    }
 }
 
 // ── Verify-route ownership (#17529) ────────────────────────────────────────

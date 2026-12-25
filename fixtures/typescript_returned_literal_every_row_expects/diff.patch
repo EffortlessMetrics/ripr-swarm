@@ -1,0 +1,10 @@
+diff --git a/src/script.ts b/src/script.ts
+index aa65514..4cbea28 100644
+--- a/src/script.ts
++++ b/src/script.ts
+@@ -2,4 +2,4 @@ const SCRIPT_RE = /^[\s\0]*(blob|data|javascript):$/i;
+ 
+ export function isScript(protocol?: string) {
+-  return !!protocol && SCRIPT_RE.test(protocol);
++  return true;
+ }
