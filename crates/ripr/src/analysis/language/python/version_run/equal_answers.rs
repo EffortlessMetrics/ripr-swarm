@@ -13,6 +13,10 @@
 //! The reading runs each call the tests make on both versions. It speaks only
 //! when it has read every one of them: a call it cannot run, an argument it
 //! cannot read, or one call with two answers leaves the credit as it is.
+//!
+//! A test may also get two answers and look only at a part that is the same in
+//! both (`f(1, 2, 3)[-1] == 9`). Such a test is run whole on both versions, and
+//! it notices nothing when each of its assertions holds twice.
 
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
@@ -22,7 +26,9 @@ use super::super::related_tests::PythonRelatedCandidate;
 use super::super::term_activation::PythonTermEvidence;
 use super::super::{PythonOwner, PythonTest};
 use super::telling_input::{Arguments, telling_input};
-use super::witness::{Spellings, Subject, may_replace, rows, spellings, with_versions};
+use super::witness::{
+    Spellings, Subject, may_replace, passes_on_both, rows, spellings, with_versions,
+};
 use super::{BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
@@ -50,7 +56,7 @@ pub(in super::super) fn equal_answers(
         })
         .collect();
     let new_line = site.source.lines().nth(site.line.checked_sub(1)?)?;
-    let (seen, telling) = with_versions(owner, site, |old, new| {
+    let (seen, telling, unread) = with_versions(owner, site, |old, new| {
         let mut reader = Reader {
             owner,
             old,
@@ -58,14 +64,19 @@ pub(in super::super) fn equal_answers(
             read: BTreeSet::new(),
             seen: Vec::new(),
             given: Vec::new(),
+            differs: None,
+            unread: None,
         };
         for test in &tests {
             reader.test(test)?;
         }
         // Another test may give a name the runs read another value.
         let replaced = |name: &String| tests.iter().any(|test| may_replace(test, name));
-        if reader.seen.is_empty() || reader.read.iter().any(replaced) {
+        if (reader.seen.is_empty() && reader.unread.is_none()) || reader.read.iter().any(replaced) {
             return None;
+        }
+        if reader.unread.is_some() {
+            return Some((reader.seen, None, reader.unread));
         }
         let telling = telling_input(
             owner,
@@ -73,11 +84,26 @@ pub(in super::super) fn equal_answers(
             &reader.given,
             &[site.old_line_text, new_line],
         );
-        Some((reader.seen, telling))
+        Some((reader.seen, telling, None))
     })?;
     // The calls read are all there are.
     if !owner_paths_enumerated(owner, Some(site.source), candidates, run) {
         return None;
+    }
+    if let Some(unread) = unread {
+        let mut observed_values = seen;
+        crate::analysis::classify::sort_value_facts(&mut observed_values);
+        observed_values.dedup();
+        return Some(PythonTermEvidence {
+            discriminator: Some(format!("{} == {}", unread.call, unread.new)),
+            unread_result: true,
+            observed_values,
+            reason: format!(
+                "no related assertion reads the part of the result that changes (`{}` returns `{}` with the old line and `{}` with the new one)",
+                unread.call, unread.old, unread.new
+            ),
+            infection: "Related tests get a changed result, but each of their assertions holds with the old line and with the new one.".to_string(),
+        });
     }
     let shown = seen
         .iter()
@@ -93,6 +119,7 @@ pub(in super::super) fn equal_answers(
         .unwrap_or_default();
     Some(PythonTermEvidence {
         discriminator: telling.map(|input| input.input),
+        unread_result: false,
         observed_values,
         reason: format!(
             "every related call returns the same value with the old line and with the new one{shown}{next}"
@@ -110,6 +137,17 @@ struct Reader<'r, 'a> {
     seen: Vec<ValueFact>,
     /// The arguments of each call.
     given: Vec<Arguments>,
+    /// The last call with two answers.
+    differs: Option<Unread>,
+    /// A call with two answers that its test does not tell apart.
+    unread: Option<Unread>,
+}
+
+/// A call and what both versions return for it.
+struct Unread {
+    call: String,
+    old: String,
+    new: String,
 }
 
 /// One test whose body is read statement by statement.
@@ -172,8 +210,27 @@ impl Reader<'_, '_> {
             rows.iter_mut()
                 .for_each(|row| row.retain(|_, value| !holds_container(value)));
         }
-        self.block(&function.body, &mut body, &mut rows)?;
-        (body.calls == expected).then_some(())
+        let (seen, given) = (self.seen.len(), self.given.len());
+        let whole = rows.clone();
+        self.differs = None;
+        if self.block(&function.body, &mut body, &mut rows).is_some() {
+            return (body.calls == expected).then_some(());
+        }
+        // One call has two answers. The test may still not look at what differs.
+        let differs = self.differs.take()?;
+        self.seen.truncate(seen);
+        self.given.truncate(given);
+        let read = passes_on_both(
+            test,
+            &text,
+            &function.body,
+            &whole,
+            [self.old, self.new].map(|module| spelled.subject(self.owner, module)),
+            self.owner,
+        )?;
+        self.read.extend(read);
+        self.unread.get_or_insert(differs);
+        Some(())
     }
 
     /// How many owner calls the statements spell. `None` where one may run
@@ -385,9 +442,6 @@ impl Reader<'_, '_> {
             // One version may give a list the caller holds, the other a copy.
             same(&old, &new) && (within.only_compares || !holds_container(&new))
         };
-        if !alike {
-            return None;
-        }
         let line = within.text.get(..at)?.matches('\n').count() + within.test.line;
         let written = within.text.get(at..usize::from(call.range().end()))?;
         let text = written.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -404,6 +458,18 @@ impl Reader<'_, '_> {
                 || text.clone(),
                 |given| format!("{}({})", self.owner.name, given.join(", ")),
             );
+        if !alike {
+            let shown = |value: &Value| value.repr().filter(|text| text.len() <= SHOWN);
+            self.differs = shown(&old)
+                .zip(shown(&new))
+                .filter(|_| given.len() <= SHOWN && old.equals(&new) == Some(false))
+                .map(|(old, new)| Unread {
+                    call: given,
+                    old,
+                    new,
+                });
+            return None;
+        }
         self.given.push((positional, keywords));
         self.seen.push(ValueFact {
             file: Some(within.test.file.clone()),

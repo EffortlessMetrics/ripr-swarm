@@ -250,6 +250,14 @@ const BODIES: &[(&str, &str)] = &[
         "2",
     ),
     // Lists and dicts the function owns.
+    (
+        "items = [1, 2, 3]\nitems.pop()\nlast = items.pop()\nreturn (items, last)",
+        "([1], 2)",
+    ),
+    (
+        "items = [1, 2, 3]\nitems.pop(0)\nreturn items[::-1]",
+        "[3, 2]",
+    ),
     ("items = [1]\nitems += [2]\nreturn items", "[1, 2]"),
     ("items = [1]\nitems.append(2)\nreturn items", "[1, 2]"),
     (
@@ -312,7 +320,8 @@ const UNREAD_BODIES: &[&str] = &[
     "rows = [[1]]\nrows[0].append(2)\nreturn rows",
     "SHARED.append(2)\nreturn SHARED",
     "items = SHARED\nitems += [2]\nreturn items",
-    "items = [1]\nitems.pop()\nreturn items",
+    "items = []\nitems.pop()\nreturn items",
+    "items = [1]\nother = items\nitems.pop()\nreturn other",
     "try:\n    return 1\nexcept ValueError:\n    return 2",
     "if LIMIT > 9:\n    late = 1\nreturn late",
     "LIMIT = LIMIT + 1\nreturn LIMIT",

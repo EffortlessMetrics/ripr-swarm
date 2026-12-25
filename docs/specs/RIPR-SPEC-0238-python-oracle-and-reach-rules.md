@@ -3293,6 +3293,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     but compare. The tests are
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
 
+39. **A test that reads only what both versions share is not credited**
+    (#20639). A related call may return two different values while the test
+    looks at a part that is the same in both: `f(1, 2, 3)[-1] == 9` after
+    `xs = [a, b, c]` and `xs.append(9)`, `len(f(x)) == 2`, or
+    `round(f(1), 2) == 0.33`. ripr then runs such a test whole on both versions.
+    When every statement was read and every assertion holds both times, the
+    test counts as one that notices nothing, and rule 38 decides with it. The
+    message shows both results of one call and asks for an assertion on the
+    whole result. One assertion that fails on either version, or one statement
+    that is not read, keeps the class as it was.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only

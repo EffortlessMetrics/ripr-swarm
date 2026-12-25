@@ -268,6 +268,7 @@ fn in_test(
         let watch = |module| {
             let mut watcher = Watcher {
                 run: Run::new(&nothing, Some(spelled.subject(owner, module))),
+                any_condition: false,
                 unittest: test.framework == PythonFramework::Unittest,
                 body_text: &body_text,
                 owner,
@@ -314,6 +315,45 @@ fn in_test(
                     })
             })
     })
+}
+
+/// Whether a test, run whole on both versions, passes each time: every
+/// statement was read and every assertion holds on both. An assertion that
+/// holds on neither says nothing about the edit. Gives the names the runs read.
+pub(super) fn passes_on_both(
+    test: &PythonTest,
+    text: &str,
+    body: &[Stmt],
+    rows: &[Names],
+    subjects: [Subject<'_, '_>; 2],
+    owner: &PythonOwner,
+) -> Option<BTreeSet<String>> {
+    let nothing = Module::read("", &[]);
+    let mut read = BTreeSet::new();
+    for row in rows {
+        for subject in subjects {
+            let mut watcher = Watcher {
+                run: Run::new(&nothing, Some(subject)),
+                any_condition: true,
+                unittest: test.framework == PythonFramework::Unittest,
+                body_text: text,
+                owner,
+                file: &test.file,
+                unread: BTreeSet::new(),
+                seen: Vec::new(),
+            };
+            watcher.block(body, &mut row.clone())?;
+            if !watcher.unread.is_empty() {
+                return None;
+            }
+            let holds = |seen: &Option<Seen>| seen.as_ref().and_then(passes) == Some(true);
+            if !watcher.seen.iter().all(holds) {
+                return None;
+            }
+            read.append(&mut watcher.run.read);
+        }
+    }
+    Some(read)
 }
 
 /// What an import of the owner gives its alias.
@@ -384,6 +424,8 @@ struct Seen {
 
 struct Watcher<'m, 'a, 't> {
     run: Run<'m, 'a>,
+    /// Reads any condition by its truth, not only those that state a value.
+    any_condition: bool,
     unittest: bool,
     body_text: &'t str,
     owner: &'t PythonOwner,
@@ -536,6 +578,10 @@ impl Watcher<'_, '_, '_> {
     /// The sides of `a == b` and `a is b`, or a boolean result and the one
     /// that passes.
     fn condition(&mut self, test: &Expr, names: &Names) -> Option<Sides> {
+        if self.any_condition {
+            let holds = self.value(test, names)?.truth();
+            return Some((Check::Identical, Value::Bool(holds), Value::Bool(true)));
+        }
         match test {
             Expr::Compare(compare) => {
                 let ([op], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
@@ -562,6 +608,10 @@ impl Watcher<'_, '_, '_> {
 
     /// A call or a local that gives `True` or `False`.
     fn boolean(&mut self, of: &Expr, names: &Names, passes: bool) -> Option<Sides> {
+        if self.any_condition {
+            let holds = self.value(of, names)?.truth();
+            return Some((Check::Identical, Value::Bool(holds), Value::Bool(passes)));
+        }
         if !matches!(of, Expr::Call(_) | Expr::Name(_)) {
             return None;
         }
@@ -605,6 +655,15 @@ impl Watcher<'_, '_, '_> {
     }
 }
 
+/// Whether the assertion holds.
+fn passes(seen: &Seen) -> Option<bool> {
+    let op = match seen.check {
+        Check::Equal => ast::CmpOp::Eq,
+        Check::Identical => ast::CmpOp::Is,
+    };
+    builtins::compare(&op, &seen.left, &seen.right)
+}
+
 type Shown = (usize, Option<String>, Option<String>);
 
 /// The assertion's line and both observed values, when it passes on exactly
@@ -613,13 +672,6 @@ fn separated(before: &Seen, after: &Seen) -> Option<Shown> {
     if before.line != after.line || before.check != after.check {
         return None;
     }
-    let passes = |seen: &Seen| {
-        let op = match seen.check {
-            Check::Equal => ast::CmpOp::Eq,
-            Check::Identical => ast::CmpOp::Is,
-        };
-        builtins::compare(&op, &seen.left, &seen.right)
-    };
     if passes(before)? == passes(after)? {
         return None;
     }

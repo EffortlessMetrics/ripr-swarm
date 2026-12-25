@@ -331,3 +331,73 @@ fn an_edit_that_changes_no_result_asks_for_no_test() -> Result<(), String> {
     }
     Ok(())
 }
+
+const TRIPLE: &str = "def f(a, b, c):\n    xs = [a, b, EDIT]\n    xs.append(9)\n    return xs\n";
+const TAKEN: &str = "def f(a, b, c):\n    xs = [a, b, EDIT]\n    xs.pop()\n    return xs\n";
+const TURNED: &str = "def f(a, b, c):\n    xs = [a, b, EDIT]\n    return xs[::-1]\n";
+const PAIR: &str = "def f(n):\n    return [n, EDIT]\n";
+
+/// pytest passes on both versions of each (#20639).
+const PART_READ: &[(&str, &str, &str, &str)] = &[
+    (TRIPLE, "c", "c + 1", "assert f(1, 2, 3)[-1] == 9"),
+    (TAKEN, "c", "c + 1", "assert f(1, 2, 3)[-1] == 2"),
+    (TURNED, "c", "c + 1", "assert f(1, 2, 3)[-1] == 1"),
+    (PAIR, "n + 1", "n + 2", "r = f(1)\nassert r[0] == 1"),
+    (
+        PAIR,
+        "n + 1",
+        "n + 2",
+        "assert f(1)[0] == 1 and f(1)[1] > 0",
+    ),
+    (
+        RETURN,
+        "n / 3",
+        "n / 3.001",
+        "assert round(f(1), 2) == 0.33",
+    ),
+];
+
+/// pytest passes on the old version only.
+const PART_TOLD: &[(&str, &str, &str, &str)] = &[
+    (TRIPLE, "c", "c + 1", "assert f(1, 2, 3)[2] == 3"),
+    (TRIPLE, "c", "c + 1", "assert f(1, 2, 3) == [1, 2, 3, 9]"),
+    (TURNED, "c", "c + 1", "assert f(1, 2, 3)[0] == 3"),
+    (
+        PAIR,
+        "n + 1",
+        "n + 2",
+        "assert len(f(1)) == 2\nassert f(1) == [1, 2]",
+    ),
+    (
+        RETURN,
+        "[n, 1]",
+        "[n]",
+        "x = f(1)[1]\nassert f(1)[0] == 1\nassert f(1) == [1, x]",
+    ),
+    // It holds on neither version, so it says nothing about the edit.
+    (TRIPLE, "c", "c + 1", "assert f(1, 2, 3) == [0]"),
+];
+
+#[test]
+fn a_part_that_both_versions_share_earns_no_credit() -> Result<(), String> {
+    assert_eq!(
+        other_than(ExposureClass::WeaklyExposed, PART_READ)?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        other_than(ExposureClass::Exposed, PART_TOLD)?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unread_part_asks_for_the_whole_result() -> Result<(), String> {
+    let finding = finding(TRIPLE, "c", "c + 1", &test_of("assert f(1, 2, 3)[-1] == 9"))?;
+    let missing = finding.missing.join("\n");
+    assert!(
+        missing.contains("Assert the whole result: `f(1, 2, 3) == [1, 2, 4, 9]`."),
+        "{missing}"
+    );
+    Ok(())
+}

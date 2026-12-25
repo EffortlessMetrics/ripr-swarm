@@ -386,7 +386,11 @@ impl<'m, 'a> Run<'m, 'a> {
                         self.store(place, None, &assign.value, names, locals)?;
                         continue;
                     }
-                    let value = self.local_value(&assign.value, names, locals)?;
+                    let value = if growing::pops(&assign.value) {
+                        self.pop(&assign.value, names, locals)?
+                    } else {
+                        self.local_value(&assign.value, names, locals)?
+                    };
                     for target in &assign.targets {
                         bind(target, value.clone(), names)?;
                     }

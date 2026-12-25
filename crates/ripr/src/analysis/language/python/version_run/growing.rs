@@ -255,6 +255,11 @@ fn is_new(value: &Expr) -> bool {
     }
 }
 
+/// Whether the statement's value is taken out of a list by `pop`.
+pub(super) fn pops(expression: &Expr) -> bool {
+    matches!(grown_by(expression), Some((_, "pop", _)))
+}
+
 /// The local, the method and the arguments of `found.append(x)`.
 fn grown_by(expression: &Expr) -> Option<(&str, &str, &[Expr])> {
     let Expr::Call(call) = expression else {
@@ -287,6 +292,7 @@ impl Run<'_, '_> {
                 Value::Str(text) => letters(&text),
                 _ => return None,
             },
+            ("pop", _) => return self.pop(expression, names, locals).map(|_| ()),
             ("sort", []) => {
                 let held = self.own(name, names, locals)?.clone();
                 let sorted = builtins::function("sorted", &[held])?;
@@ -307,6 +313,32 @@ impl Run<'_, '_> {
         };
         items.extend(given);
         (items.len() <= MAX_SIZE).then_some(())
+    }
+
+    /// `found.pop()` or `found.pop(at)`: the item it takes out.
+    pub(super) fn pop(
+        &mut self,
+        expression: &Expr,
+        names: &mut Names,
+        locals: &Locals,
+    ) -> Option<Value> {
+        let (name, "pop", arguments) = grown_by(expression)? else {
+            return None;
+        };
+        let at = match arguments {
+            [] => -1,
+            [at] => match self.local_value(at, names, locals)? {
+                Value::Int(at) => at,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let Value::List(items) = self.own(name, names, locals)? else {
+            return None;
+        };
+        let length = i128::try_from(items.len()).ok()?;
+        let at = usize::try_from(if at < 0 { at + length } else { at }).ok()?;
+        (at < items.len()).then(|| items.remove(at))
     }
 
     /// `found += items` for a list `found`.

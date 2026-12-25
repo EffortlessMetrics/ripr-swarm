@@ -3065,6 +3065,10 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Weak,
             vec![match &term.discriminator {
+                Some(discriminator) if term.unread_result => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Assert the whole result: `{discriminator}`.",
+                    owner.name, term.reason,
+                ),
                 Some(discriminator) => format!(
                     "A strong Python oracle reaches `{}`, but {}. Add a test input where `{discriminator}`.",
                     owner.name, term.reason,
