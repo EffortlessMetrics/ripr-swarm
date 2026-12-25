@@ -1397,6 +1397,13 @@ fn custody_normalizes_spellings_splits_refusals_and_discloses_gaps() -> Result<(
     }
     // Non-Rust item: prepares, and says custody was not checked.
     let mut session = build("app/pricing.py", "tests/checkout.rs", &both)?;
+    // A refresh records at commit which files have no digest to compare.
+    let snapshot = session
+        .last_good
+        .as_mut()
+        .and_then(Arc::get_mut)
+        .ok_or("fixture snapshot must be uniquely owned")?;
+    super::record_uncompared_sources(&dir, snapshot);
     let packet = prepare(&mut session).map_err(|failure| failure.detail)?;
     let notes = packet["limitations"].to_string();
     if !notes.contains("source custody is not checked for `app/pricing.py`") {
