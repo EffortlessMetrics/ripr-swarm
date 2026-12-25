@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_line_never_reached.rs|Command::new|1|typescript-preview|#21282: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove a line every exact test returns before earns no exact credit while a line an exact test may reach keeps it; no shell, network, or user-repository mutation.
