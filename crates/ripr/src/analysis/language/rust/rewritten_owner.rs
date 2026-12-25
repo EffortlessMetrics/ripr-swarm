@@ -17,8 +17,8 @@
 //! - a line behind a condition (in an `if`, `else`, `match` arm or closure),
 //!   which no test has to enter; an arm on a literal such a test names is
 //!   entered;
-//! - a line in a loop, when the test expects only what an empty input leaves
-//!   (`0`, `[]`);
+//! - a line in a loop, unless the loop goes over a parameter for which the test
+//!   passes a literal that is not empty;
 //! - an assertion on a part of the result (`rows.len()`), and one on a local
 //!   the result was stored in: on real pull requests that form also hid a gap
 //!   the tests do not catch;
@@ -90,14 +90,14 @@ pub(super) fn withhold_rewritten_owner_gap(
             })
         })
         .collect();
-    let Some(repeats) = runs_whenever_called(owner, probe.location.line, &direct) else {
+    let Some(runs) = when_it_runs(owner, probe.location.line, &direct) else {
         return;
     };
     let changes_receiver = changes_receiver(owner);
     let Some((test, line)) = direct.iter().find_map(|test| {
         Some((
             *test,
-            whole_effect_check(test, owner, changes_receiver, repeats)?,
+            whole_effect_check(test, owner, changes_receiver, runs)?,
         ))
     }) else {
         return;
@@ -196,16 +196,20 @@ fn is_concrete_on_its_own(line: &str) -> bool {
             .any(|word| matches!(word, "if" | "unsafe"))
 }
 
-/// `None` when `line` of `owner` runs only behind a condition: it is in the
-/// block of an `if`, `else`, `match` arm or closure. No test has to enter it,
-/// whatever the outcome is compared with. An arm written on one line on a
-/// literal that one of `tests` names is entered. Else, whether the line is in
-/// a loop, which an empty input never enters.
-fn runs_whenever_called(
-    owner: &FunctionSummary,
-    line: usize,
-    tests: &[&TestSummary],
-) -> Option<bool> {
+/// When a changed line runs that no condition guards.
+#[derive(Clone, Copy)]
+enum Runs {
+    /// Whenever the function is called.
+    Always,
+    /// Once for each element of the argument at this position.
+    ForEach(usize),
+}
+
+/// `None` when a call of `owner` may leave `line` out: it is in the block of an
+/// `if`, `else`, `match` arm or closure, or in a loop over anything but one
+/// parameter. No test has to enter it, whatever the outcome is compared with.
+/// An arm written on one line on a literal that one of `tests` names is entered.
+fn when_it_runs(owner: &FunctionSummary, line: usize, tests: &[&TestSummary]) -> Option<Runs> {
     let masked = mask_comments_and_strings(&owner.body);
     let offset = line.checked_sub(owner.start_line)?;
     let before: usize = masked
@@ -245,48 +249,122 @@ fn runs_whenever_called(
                 .nth(offset)
                 .is_some_and(|arm| arm_literals_are_named(arm, tests))
     });
-    (!unnamed_arm).then(|| {
-        blocks
-            .iter()
-            .any(|header| has_word(header, &["for", "while", "loop"]))
-    })
+    if unnamed_arm {
+        return None;
+    }
+    let mut loops = blocks
+        .iter()
+        .filter(|header| has_word(header, &["for", "while", "loop"]));
+    match (loops.next(), loops.next()) {
+        (None, _) => Some(Runs::Always),
+        (Some(header), None) => iterated_parameter(&masked, header).map(Runs::ForEach),
+        _ => None,
+    }
 }
 
-/// Whether `operand` is what a loop that never ran would leave: nothing,
-/// zero, one or a flag (`0`, `[]`, `""`, `None`, `Vec::new()`).
-fn is_left_by_no_round(operand: &str) -> bool {
-    let plain: String = operand.chars().filter(|ch| !ch.is_whitespace()).collect();
-    let plain = plain.trim_start_matches('&');
-    plain.contains("[]")
-        || plain.contains("\"\"")
-        || plain.contains("{}")
-        || plain.contains("::new()")
-        || plain.contains("default()")
-        || [
-            "None",
-            "true",
-            "false",
-            "()",
-            "Ok(())",
-            "Some(true)",
-            "Some(false)",
-        ]
-        .contains(&plain)
-        || {
-            let number: &str = plain
-                .strip_prefix("Some(")
-                .or_else(|| plain.strip_prefix("Ok("))
-                .and_then(|inner| inner.strip_suffix(')'))
-                .unwrap_or(plain);
-            let digits: String = number
-                .chars()
-                .take_while(|ch| !ch.is_alphabetic())
-                .collect();
-            digits
-                .trim_end_matches('_')
-                .parse::<f64>()
-                .is_ok_and(|value| value == 0.0 || value == 1.0)
+/// The position of the parameter that `for x in rows` goes over in full, in a
+/// function whose masked text is `masked`.
+fn iterated_parameter(masked: &str, header: &str) -> Option<usize> {
+    let (_, iterated) = header.strip_prefix("for ")?.rsplit_once(" in ")?;
+    let iterated = iterated.trim().trim_start_matches('&');
+    let iterated = iterated.strip_prefix("mut ").unwrap_or(iterated);
+    let (name, steps) = iterated.split_once('.').unwrap_or((iterated, ""));
+    let visits_all = steps.is_empty()
+        || steps.split('.').all(|step| {
+            matches!(
+                step,
+                "iter()"
+                    | "iter_mut()"
+                    | "into_iter()"
+                    | "enumerate()"
+                    | "rev()"
+                    | "chars()"
+                    | "char_indices()"
+                    | "bytes()"
+            )
+        });
+    let open = masked.find('(')?;
+    let parameters = masked.get(open + 1..matching_close(masked, open)? - 1)?;
+    let parameters = split_arguments(parameters).into_iter().filter(|parameter| {
+        !parameter
+            .split(':')
+            .next()
+            .is_some_and(|p| last_word(p) == "self")
+    });
+    // A new binding of the name is another value.
+    let rebound = [format!("let {name}"), format!("let mut {name}")]
+        .iter()
+        .any(|binding| masked.contains(binding.as_str()));
+    (visits_all && !rebound).then_some(())?;
+    parameters
+        .map(|parameter| {
+            parameter
+                .split(':')
+                .next()
+                .map_or("", last_word)
+                .to_string()
+        })
+        .position(|parameter| parameter == name)
+}
+
+/// The top-level parts of masked `text` between commas.
+fn split_arguments(text: &str) -> Vec<&str> {
+    let mut depth = 0usize;
+    let mut from = 0usize;
+    let mut parts = Vec::new();
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(text.get(from..at).unwrap_or_default());
+                from = at + 1;
+            }
+            _ => {}
         }
+    }
+    parts.push(text.get(from..).unwrap_or_default());
+    parts
+}
+
+/// Whether `call`, the text of one call, passes a literal with at least one
+/// element or character (`&[a]`, `vec![a, b]`, `"a"`) at `position`.
+fn passes_elements(call: &str, position: usize) -> bool {
+    let masked = mask_comments_and_strings(call);
+    let Some(open) = masked.find('(') else {
+        return false;
+    };
+    let inner = masked
+        .get(open + 1..masked.len().saturating_sub(1))
+        .unwrap_or_default();
+    let before: usize = open
+        + 1
+        + split_arguments(inner)
+            .iter()
+            .take(position)
+            .map(|argument| argument.len() + 1)
+            .sum::<usize>();
+    let Some(argument) = split_arguments(inner).get(position).copied() else {
+        return false;
+    };
+    // The mask blanks what a string holds, so read the source.
+    let source = call
+        .get(before..before + argument.len())
+        .unwrap_or_default();
+    let source = source.trim().trim_start_matches('&');
+    let source = source.strip_prefix("mut ").unwrap_or(source);
+    let source = source.strip_prefix("vec!").unwrap_or(source);
+    if let Some(elements) = source.strip_prefix('[') {
+        // `[x; n]` may have none, and `[a][1..]` drops some.
+        elements.strip_suffix(']').is_some_and(|elements| {
+            !elements.trim().is_empty() && !elements.contains(';') && !elements.contains("][")
+        })
+    } else {
+        source
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .is_some_and(|text| !text.is_empty() && !text.contains('"'))
+    }
 }
 
 /// Whether the arm's pattern has literals and one of `tests` names them all.
@@ -313,14 +391,20 @@ fn arm_literals_are_named(arm: &str, tests: &[&TestSummary]) -> bool {
 }
 
 /// The line of the first exact assertion in `test` on the whole result of a
-/// call to `owner`, or on the whole object such a call changed. For a line that
-/// `repeats`, the expected value must be more than an empty input leaves.
+/// call to `owner`, or on the whole object such a call changed. The call must
+/// make the changed line run.
 fn whole_effect_check(
     test: &TestSummary,
     owner: &FunctionSummary,
     changes_receiver: bool,
-    repeats: bool,
+    runs: Runs,
 ) -> Option<usize> {
+    let enters = |text: &str, (at, end): (usize, usize)| match runs {
+        Runs::Always => true,
+        Runs::ForEach(position) => text
+            .get(at..end)
+            .is_some_and(|call| passes_elements(call, position)),
+    };
     let body: &str = &test.body;
     let masked = mask_comments_and_strings(body);
     // Each object such a call changed, and where the call ends.
@@ -329,6 +413,7 @@ fn whole_effect_check(
         let statement = statement_start(&masked, at);
         let lead = masked.get(statement..at).unwrap_or_default();
         if changes_receiver
+            && enters(body, (at, call_end))
             && let Some(receiver) = lead.strip_suffix('.').map(last_word)
             && !receiver.is_empty()
             && !lead
@@ -348,12 +433,10 @@ fn whole_effect_check(
                     OracleKind::ExactValue | OracleKind::WholeObjectEquality
                 )
                 && assert_eq_operands(&assertion.text).is_some_and(|(left, right)| {
-                    if repeats && [&left, &right].iter().any(|side| is_left_by_no_round(side)) {
-                        return false;
-                    }
                     [left, right].iter().any(|operand| {
-                        let operand = mask_comments_and_strings(operand);
-                        is_whole_call(&operand, owner)
+                        let source = operand;
+                        let operand = mask_comments_and_strings(source);
+                        whole_call(&operand, owner).is_some_and(|call| enters(source, call))
                             || holders.iter().any(|(name, from)| {
                                 holds_whole(&operand, name)
                                     && body
@@ -502,8 +585,8 @@ fn only_unwraps(tail: &str) -> bool {
     true
 }
 
-fn is_whole_call(operand: &str, owner: &FunctionSummary) -> bool {
-    calls_of(operand, owner).iter().any(|(at, end)| {
+fn whole_call(operand: &str, owner: &FunctionSummary) -> Option<(usize, usize)> {
+    calls_of(operand, owner).into_iter().find(|(at, end)| {
         is_plain_chain(operand.get(..*at).unwrap_or_default())
             && only_unwraps(operand.get(*end..).unwrap_or_default())
     })

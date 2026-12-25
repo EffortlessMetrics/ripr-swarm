@@ -35,7 +35,7 @@ const OLD: &str = "pub struct Rows {
 }
 
 impl Rows {
-    pub fn squeeze(&mut self, _limit: usize) -> Option<i32> {
+    pub fn squeeze(&mut self, _items: &[i32], _limit: usize) -> Option<i32> {
         None
     }
 }
@@ -45,10 +45,10 @@ const NEW: &str = "pub struct Rows {
 }
 
 impl Rows {
-    pub fn squeeze(&mut self, limit: usize) -> Option<i32> {
+    pub fn squeeze(&mut self, items: &[i32], limit: usize) -> Option<i32> {
         let mut kept = Vec::new();
         let mut last = None;
-        for item in self.items.drain(..) {
+        for &item in items {
             if last == Some(item) {
                 continue;
             }
@@ -200,11 +200,11 @@ fn a_line_ripr_cannot_read_beside_a_whole_check_is_unknown() -> Result<(), Strin
     for (label, assertions) in [
         (
             "result compared in place",
-            "        assert_eq!(rows.squeeze(5), Some(2));\n",
+            "        assert_eq!(rows.squeeze(&[1, 1, 2], 5), Some(2));\n",
         ),
         (
             "changed object handed on whole",
-            "        rows.squeeze(5);\n        assert_eq!(items_of(&rows), [1, 2]);\n",
+            "        rows.squeeze(&[1, 1, 2], 5);\n        assert_eq!(items_of(&rows), [1, 2]);\n",
         ),
     ] {
         expect_class(
@@ -238,7 +238,7 @@ fn a_new_guard_and_a_new_error_arm_stay_gaps() -> Result<(), String> {
 
 #[test]
 fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
-    let whole = "        assert_eq!(rows.squeeze(5), Some(2));\n";
+    let whole = "        assert_eq!(rows.squeeze(&[1, 1, 2], 5), Some(2));\n";
     let one_line = NEW.replace("record(&mut kept, item);", "record(&mut kept, item + 1);");
     let in_place = one_line.replace("last = Some(item);", "last = Some(item - 1);");
     let mut misses = Vec::new();
@@ -248,7 +248,7 @@ fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
             "partial check",
             (
                 OLD,
-                "        rows.squeeze(5);\n        assert_eq!(rows.items.len(), 2);\n",
+                "        rows.squeeze(&[1, 1, 2], 5);\n        assert_eq!(rows.items.len(), 2);\n",
                 "record(&mut kept",
             ),
         ),
@@ -262,7 +262,7 @@ fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
             "result compared through a local",
             (
                 OLD,
-                "        let last = rows.squeeze(5);\n        assert_eq!(last, Some(2));\n",
+                "        let last = rows.squeeze(&[1, 1, 2], 5);\n        assert_eq!(last, Some(2));\n",
                 "record(&mut kept",
             ),
         ),
@@ -271,7 +271,7 @@ fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
             "another type's function",
             (
                 OLD,
-                "        rows.squeeze(5);\n        let text = Summary::squeeze(&rows);\n        assert_eq!(text, \"2 rows\");\n",
+                "        rows.squeeze(&[1, 1, 2], 5);\n        let text = Summary::squeeze(&rows);\n        assert_eq!(text, \"2 rows\");\n",
                 "record(&mut kept",
             ),
         ),
@@ -280,7 +280,7 @@ fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
             "check before the call",
             (
                 OLD,
-                "        assert_eq!(items_of(&rows), [1, 1, 2]);\n        rows.squeeze(5);\n",
+                "        assert_eq!(items_of(&rows), [1, 1, 2]);\n        rows.squeeze(&[1, 1, 2], 5);\n",
                 "record(&mut kept",
             ),
         ),
@@ -288,10 +288,28 @@ fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
         ("behind a condition", (OLD, whole, "skip(&mut kept")),
         // An empty input never enters the loop.
         (
-            "loop that never ran",
+            "loop over nothing",
             (
                 OLD,
-                "        rows.squeeze(0);\n        assert_eq!(items_of(&rows), []);\n",
+                "        rows.squeeze(&[], 5);\n        assert_eq!(items_of(&rows), []);\n",
+                "record(&mut kept",
+            ),
+        ),
+        // The other call enters the loop, but no test reads what it returns.
+        (
+            "loop over nothing in the checked call",
+            (
+                OLD,
+                "        rows.squeeze(&[1], 5);\n        assert_eq!(rows.squeeze(&[], 5), Some(7));\n",
+                "record(&mut kept",
+            ),
+        ),
+        // Nobody can tell from the call whether there is anything in it.
+        (
+            "loop over a name",
+            (
+                OLD,
+                "        assert_eq!(rows.squeeze(&given(), 5), Some(2));\n",
                 "record(&mut kept",
             ),
         ),
