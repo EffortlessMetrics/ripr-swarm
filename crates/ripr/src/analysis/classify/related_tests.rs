@@ -47,8 +47,10 @@ mod implicit_dispatch;
 mod instantiation_sibling;
 mod into_dispatch;
 mod invoked_closure;
+pub(super) mod item_receiver;
 mod iterator_dispatch;
 mod member_qualifier;
+mod method_return;
 mod module_helper;
 mod operator_dispatch;
 mod parent_tuple_import;
@@ -8199,7 +8201,7 @@ fn inherent_receiver_call_resolves_with(
         owner,
         trust_unplaced_standard_root,
         assertion,
-        false,
+        MethodReturnReading::Inherent,
         None,
     )
 }
@@ -8207,7 +8209,7 @@ fn inherent_receiver_call_resolves_with(
 /// Receiver resolution with the bounded method-return initializer reading
 /// enabled. This is deliberately separate from the inherent-method authority:
 /// trait impl methods need the factory evidence their extra impl-resolution
-/// checks consume, while the older callers keep their established behavior.
+/// checks consume, while an inherent owner is found by its type's one name.
 pub(super) fn inherent_receiver_call_resolution_with_method_returns(
     test: &TestSummary,
     method: &str,
@@ -8225,7 +8227,7 @@ pub(super) fn inherent_receiver_call_resolution_with_method_returns(
         owner,
         trust_unplaced_standard_root,
         None,
-        true,
+        MethodReturnReading::TraitImpl,
         Some(&method_return_proof),
     );
     ReceiverCallResolution {
@@ -8234,9 +8236,20 @@ pub(super) fn inherent_receiver_call_resolution_with_method_returns(
     }
 }
 
+/// Which owner a method-return receiver is read for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MethodReturnReading {
+    /// #20824: an inherent method. Autoderef reaches it through a borrow, and
+    /// the declared type is matched by name, so the name must declare one
+    /// workspace type.
+    Inherent,
+    /// A trait impl's method, whose impl the exact returned type selects.
+    TraitImpl,
+}
+
 #[allow(
     clippy::too_many_arguments,
-    reason = "the boolean and proof cell select the one opt-in receiver authority beside the established inputs"
+    reason = "the reading and proof cell select the one opt-in receiver authority beside the established inputs"
 )]
 fn inherent_receiver_call_resolves_with_method_return_proof(
     test: &TestSummary,
@@ -8246,20 +8259,15 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
     owner: Option<&FunctionSummary>,
     trust_unplaced_standard_root: bool,
     assertion: Option<&OracleFact>,
-    method_return_types: bool,
+    method_return_reading: MethodReturnReading,
     method_return_proof: Option<&std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
 ) -> bool {
-    let method_return = if method_return_types {
-        index
-            .zip(method_return_proof)
-            .map(|(index, proof)| MethodReturnReceiver {
-                index,
-                test,
-                proof: Some(proof),
-            })
-    } else {
-        None
-    };
+    let method_return = index.map(|index| MethodReturnReceiver {
+        index,
+        test,
+        reading: method_return_reading,
+        proof: method_return_proof,
+    });
     // The legacy text scan cannot be a deny gate: its last `let` can live in
     // an expired sibling block, and it cannot read a qualified unit variant.
     // The AST below establishes the same bounded type heads in live scope.
@@ -8317,6 +8325,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             });
         }
         index.is_some_and(|index| {
+            // #20378: a `const` or `static` receiver, typed by its item.
+            if let Some(function) = item_receiver::parse_item_request(ty) {
+                return function == test.name
+                    && item_receiver::item_receiver(index, test, name)
+                        .is_some_and(|item| item.type_name == impl_type)
+                    && !root_rebinding::file_respells_type(index, &test.file, impl_type, test);
+            }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
                     && free_fn_returns_tuple_element(index, name, impl_type, element);
@@ -8964,6 +8979,7 @@ struct MethodReturnReceiver<'a> {
     /// The test whose call is read: a trait factory counts only when its
     /// trait is established in scope there.
     test: &'a TestSummary,
+    reading: MethodReturnReading,
     proof: Option<&'a std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
 }
 
@@ -9323,6 +9339,12 @@ fn scoped_receiver_names_type(
                     param_typing,
                     method_return,
                 );
+            }
+            // #20378: `super::NAME.method(..)`.
+            // Any other path, such as the variant `RenameRule::UpperCase`, is
+            // read as an initializer below.
+            if item_receiver::is_anchored_item_path(name) && item_names_type(name, call, factory) {
+                return true;
             }
         }
         // A literal's type is fixed by its own spelling (#17944): `"ab"` is
@@ -9786,7 +9808,7 @@ fn factory_receiver_is_owned_value(expr: &ast::Expr) -> bool {
 )]
 fn method_return_initializer_names_type(
     initializer: &ast::MethodCallExpr,
-    _call: &SyntaxNode,
+    call: &SyntaxNode,
     impl_type: &str,
     unit_struct: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
@@ -9797,6 +9819,12 @@ fn method_return_initializer_names_type(
     let Some(context) = method_return else {
         return false;
     };
+    if context.reading == MethodReturnReading::Inherent
+        && !method_return::one_type_has_the_name(impl_type, context.index)
+    {
+        return false;
+    }
+    let (initializer, unwrapped) = method_return::without_unwrap(initializer, context);
     let Some(name) = initializer.name_ref() else {
         return false;
     };
@@ -9850,6 +9878,14 @@ fn method_return_initializer_names_type(
     // of the factory method itself needs the established constructor/binding
     // evidence, so `buf.limit(8).writer()` stays unresolved for a later slice.
     let nested = None;
+    // An operand of a macro call is parsed apart from the test, so its own
+    // tree holds no binding: read its names where the call sits.
+    let root = |node: &SyntaxNode| node.ancestors().last();
+    let scope = if root(receiver.syntax()) == root(call) {
+        receiver.syntax()
+    } else {
+        call
+    };
     let mut matched_types = BTreeSet::new();
     for (_, types) in &methods {
         for ty in types {
@@ -9866,7 +9902,7 @@ fn method_return_initializer_names_type(
             );
             if scoped_receiver_names_type(
                 receiver.clone(),
-                receiver.syntax(),
+                scope,
                 ty,
                 unit_struct,
                 unit_variant,
@@ -10054,7 +10090,11 @@ fn method_return_initializer_names_type(
             return false;
         }
     }
-    let Some(returned) = declared_return_type(selected, context.index, impl_type) else {
+    let Some(returned) =
+        declared_return_type(selected, context.index, impl_type).and_then(|returned| {
+            method_return::receiver_type(returned, unwrapped, impl_type, selected, context)
+        })
+    else {
         return false;
     };
     let compact: String = returned
@@ -11026,15 +11066,26 @@ fn visible_receiver_binding_names_type(
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
-                            || (text.trim() == impl_type && unit_struct(impl_type)))
+                            || (text.trim() == impl_type && unit_struct(impl_type))
+                            // #20378: `let e = NAME;` holds the item's value.
+                            || (matches!(initializer, ast::Expr::PathExpr(_))
+                                && item_names_type(text.trim(), call, factory)))
                 });
             }
         }
         if let Some(function) = ast::Fn::cast(ancestor) {
-            return owner_unrebound() && fn_param_names_type(&function, name, impl_type);
+            // #20378: bound by nothing in the function, `NAME` is an item.
+            return (owner_unrebound() && fn_param_names_type(&function, name, impl_type))
+                || item_names_type(name, call, factory);
         }
     }
     false
+}
+
+/// #20378: whether `path`, read in the function around `call`, names a `const`
+/// or `static` item whose declared type is the owner's.
+fn item_names_type(path: &str, call: &SyntaxNode, factory: &dyn Fn(&str, &str) -> bool) -> bool {
+    item_receiver::item_request(call).is_some_and(|request| factory(&request, path))
 }
 
 /// Whether `name`, bound by one element of the flat tuple pattern of

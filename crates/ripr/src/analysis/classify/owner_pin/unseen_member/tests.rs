@@ -47,6 +47,35 @@ fn reads_refuse_non_regular_and_oversized_files_before_loading_them() -> Result<
     result
 }
 
+/// #20685: rust-url's members each link `LICENSE-MIT -> ../LICENSE-MIT`.
+#[cfg(unix)]
+#[test]
+fn only_a_link_that_carries_no_rust_keeps_the_member_walk() -> Result<(), String> {
+    let dir = member("links")?;
+    let result = (|| -> Result<(), String> {
+        std::fs::write(dir.join("src/lib.rs"), "pub fn a() {}\n").map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("NOTICE"), "notice\n").map_err(|e| e.to_string())?;
+        for (link, target, read) in [
+            ("LICENSE-MIT", "NOTICE", true),
+            ("src/linked.rs", "NOTICE", false),
+            ("src/linked.RS", "NOTICE", false),
+            ("sub.toml", "src/lib.rs", false),
+            ("sources", "src", false),
+            ("dangling", "missing", false),
+        ] {
+            let path = dir.join(link);
+            std::os::unix::fs::symlink(dir.join(target), &path).map_err(|e| e.to_string())?;
+            let files = member_sources(&dir, 8).map(|files| files.len());
+            assert_eq!(files, read.then_some(1), "{link}");
+            assert_eq!(member_mounts_within(&dir, 8).is_some(), read, "{link}");
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_non_regular_rs_entry_refuses_the_member_walk() -> Result<(), String> {
