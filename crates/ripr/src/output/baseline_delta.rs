@@ -2142,8 +2142,16 @@ fn absence_reason(
     if covered {
         None
     } else {
+        // #20367: a PR that only adds tests changes no production file, so
+        // its own decision can never cover the entry. Repo-wide evidence can,
+        // for Rust.
+        let route = if policy_omissions == PolicyOmissions::Refuse && path.ends_with(".rs") {
+            "; to evaluate it, follow \"After a test-only change\" in docs/BASELINE_LEDGER_WORKFLOW.md"
+        } else {
+            ""
+        };
         Some(format!(
-            "`{path}` is outside the files the current analysis covered (scope `{kind}`)"
+            "`{path}` is outside the files the current analysis covered (scope `{kind}`){route}"
         ))
     }
 }

@@ -310,6 +310,31 @@ ripr baseline update \
   --out .ripr/gate-baseline.json
 ```
 
+### After a test-only change
+
+The usual fix adds a test and changes no production file. The gate decision of
+that pull request then covers no production file, so every baselined gap stays
+`not_evaluated` and nothing is removed. Evaluate the whole Rust workspace
+instead, on the commit that has the new test:
+
+```bash
+ripr check --format repo-exposure-json > target/ripr/reports/repo-exposure.json
+ripr reports gap-ledger --repo-exposure target/ripr/reports/repo-exposure.json
+ripr gate evaluate --gap-ledger target/ripr/reports/gap-decision-ledger.json \
+  --mode visible-only
+ripr baseline update \
+  --baseline .ripr/gate-baseline.json \
+  --current target/ripr/reports/gate-decision.json \
+  --remove-resolved \
+  --out .ripr/gate-baseline.json
+```
+
+This writes over the pull request's gate decision, so run it after the gate. It
+covers Rust only: a baselined Python, TypeScript or Perl gap resolves only from
+a decision whose changed files include that gap's file.
+
+### What the update removes
+
 The update command is shrink-only. It removes reviewed baseline entries that
 are absent from current gate-decision evidence **and whose file the gate
 decision's `analysis_scope` shows was analyzed**, preserves malformed or
