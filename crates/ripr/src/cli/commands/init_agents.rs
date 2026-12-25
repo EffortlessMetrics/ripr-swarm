@@ -30,7 +30,7 @@ tests or mutants; "exposed" is static evidence only. It does not edit files.
 Before you start: save the source change; steps 1-5 read it uncommitted. Commit it only for guided repair.
 Only edit tests; never change production code to make a gap go away. Resolve the intended base
 to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
-to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
+to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore. Run `cargo test` on the change first: a test that fails already notices it, so STOP and report that instead of writing one.
 
 Loop (max 3 rounds per gap):
 1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
@@ -218,7 +218,7 @@ impl AgentLanguages {
         }
         if self.rust {
             return format!(
-                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Write the\ntest by hand next to the related test with exact values, and verify it with {}.\n",
+                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Before\nthe loop, run the Python/TypeScript tests on the change too: a test that fails already\nnotices it, so STOP and report that instead of writing one. Write the test by hand next\nto the related test with exact values, and verify it with {}.\n",
                 self.verify_command()
             );
         }
@@ -234,6 +234,8 @@ Keep the same --base and source options for every check below: resolve the inten
 commit once (`git rev-parse <branch>`), then pass `--worktree` with that fixed `--base <sha>` to
 every check, so each run reads the same saved source against the same base. Untracked files are
 invisible to the analysis until `git add -N PATH` records intent-to-add for them.
+Run the project's tests on the change first: a test that fails already notices it, so STOP and
+report that instead of writing one.
 
 Loop (max 3 rounds per gap):
 1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
