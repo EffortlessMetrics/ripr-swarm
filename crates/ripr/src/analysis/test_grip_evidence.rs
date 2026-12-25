@@ -16,6 +16,7 @@ mod boolean_boundary_pin;
 mod both_diff_versions;
 mod call_budget;
 mod claims_payload_pin;
+mod error_guard_pin;
 mod framework_snapshot;
 pub(in crate::analysis) mod local_operand_alias;
 mod macro_operand_owner_call;
@@ -39,6 +40,7 @@ use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREF
 mod value_contradiction;
 mod whole_body_match;
 
+pub(in crate::analysis) use error_guard_pin::VariantSites;
 pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
@@ -6218,11 +6220,13 @@ fn oracles_match_sink(
                         | OracleKind::WholeObjectEquality
                         | OracleKind::Snapshot
                         | OracleKind::RelationalCheck
-                ) || smoke_owner_result::smoke_reads_owner_result(
-                    seam, oracle, owner_fn, test, index,
-                ) || (seam.kind() == SeamKind::ReturnValue
-                    && matches!(oracle.kind, OracleKind::ExactErrorVariant)
-                    && exact_err_return_matches_error_pin(seam, &oracle.text))
+                ) || error_guard_pin::admits(seam, oracle, test, owner_fn, index)
+                    || smoke_owner_result::smoke_reads_owner_result(
+                        seam, oracle, owner_fn, test, index,
+                    )
+                    || (seam.kind() == SeamKind::ReturnValue
+                        && matches!(oracle.kind, OracleKind::ExactErrorVariant)
+                        && exact_err_return_matches_error_pin(seam, &oracle.text))
             }
             ExpectedSink::ErrorChannel => matches!(
                 oracle.kind,
@@ -6369,7 +6373,10 @@ fn discriminate_evidence(
             };
             if graded.rank() > best.rank() {
                 best = graded;
-                best_kind_matches = Some(oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind));
+                best_kind_matches = Some(
+                    oracle_kind_matches_seam_kind(seam.kind(), &oracle.kind)
+                        || error_guard_pin::admits(seam, oracle, test, owner_fn, index),
+                );
                 best_branch_withheld = branch_withheld;
                 best_owner_value_masked = owner_value_masked;
             }
@@ -6638,6 +6645,8 @@ pub(in crate::analysis) fn contradicted_assertion_reading_is_established(
 ///
 /// For most non-ErrorVariant seams this is identical to
 /// `oracle_kind_matches_seam` (the existing kind-category check).
+/// A `PredicateBoundary` seam also accepts an exact pin of the one error its
+/// guard returns ([`error_guard_pin`], #20645).
 /// `FieldConstruction` additionally requires the oracle to name the exact
 /// constructed field through a member access or record field/pattern. A strong
 /// assertion on a sibling field is not evidence for this field seam.
@@ -6737,6 +6746,7 @@ fn oracle_discriminates_seam_in_test(
                 ));
     }
     oracle_discriminates_seam(seam, oracle)
+        || error_guard_pin::admits(seam, oracle, test, owner, index)
 }
 
 /// #14496: whether the branch gate withholds credit for this oracle. Shared by
@@ -7748,9 +7758,13 @@ fn exact_err_return_matches_error_pin(seam: &RepoSeam, oracle_text: &str) -> boo
 /// seam's own expression is the payload source; the oracle must construct
 /// the same constructor path with the same string literals.
 fn tuple_variant_payload_oracle_matches_seam(seam: &RepoSeam, oracle_text: &str) -> bool {
+    error_variant_payload_matches(seam.expression(), oracle_text)
+}
+
+fn error_variant_payload_matches(construction: &str, oracle_text: &str) -> bool {
     use super::classify::error_constructor_payloads;
 
-    let seam_payloads = error_constructor_payloads(seam.expression());
+    let seam_payloads = error_constructor_payloads(construction);
     if !seam_payloads
         .iter()
         .any(|payload| !payload.string_literals.is_empty())
