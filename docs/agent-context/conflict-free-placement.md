@@ -8,9 +8,9 @@ from the merge queue.
 The measurement behind these rules is in
 [#20594](https://github.com/EffortlessMetrics/ripr-swarm/issues/20594): of the
 1,030 pull requests merged between 2026-12-10 and 2026-12-24, 456 had to
-resolve at least one conflicting merge of `main`. About four in ten of the
-conflicting hunks in Rust files were two pull requests inserting at the same
-place, with nothing changed underneath.
+resolve at least one conflicting merge of `main`. In a sample of 250 of those
+merges, about four in ten of the conflicting hunks in Rust files were two pull
+requests inserting at the same place, with nothing changed underneath.
 
 GitHub's server-side merge ignores `.gitattributes` merge drivers, so
 `merge=union` does not help
@@ -26,6 +26,8 @@ GitHub's server-side merge ignores `.gitattributes` merge drivers, so
 - Declare a new module under the module that uses it, and a new module's
   tests in `<module>/tests.rs`, not in a language root's module list
   ([#19099](https://github.com/EffortlessMetrics/ripr-swarm/issues/19099)).
+  A module that several siblings import through the root's re-exports still
+  gets a root list line.
 - In a spec, give a new rule its own paragraph or subsection. Extending an
   existing sentence re-wraps the paragraph, and every other pull request that
   edits that paragraph then conflicts on all of its lines.
@@ -41,7 +43,7 @@ Write each of these as a new file. Do not add to the shared file beside it.
 | entry | where it goes | shared file to leave alone |
 |---|---|---|
 | reason for a golden bless | written by `cargo xtask goldens bless` to `fixtures/<name>/expected/bless-log/` | `fixtures/<name>/expected/CHANGELOG.md` |
-| changelog entry | `changelog.d/<issue>-<slug>.md` | `CHANGELOG.md` |
+| changelog entry | `changelog.d/<pr-or-issue>-<slug>.md`, with a slug no other pull request for that issue uses | `CHANGELOG.md` |
 | honesty-corpus case | `fixtures/evidence-promotion-honesty-corpus/cases/<issue>-<slug>.json` | the `cases` array of `corpus.json` |
 | traceability entry | `.ripr/traceability.d/` | `.ripr/traceability.toml` |
 | process-spawn allowance | `policy/process_allowlist.d/` | `policy/process_allowlist.txt` |
@@ -60,14 +62,17 @@ of that fixture's blessed outputs, then run the bless again. The steps are in
   constant says what does need a new number.
 - A seam-cache generation (`CACHE_SCHEMA_VERSION` and its sharded twin) still
   moves, one pull request at a time: take the next number from current `main`
-  right before requesting qualification, and enqueue as soon as the result is
-  green.
+  right before requesting qualification, and enqueue right after the final
+  review of the green head.
 
 ## Before enqueueing
 
 - When two of your own pull requests touch the same file, test-merge them
   (`git merge-tree --write-tree <head A> <head B>`). If they conflict, enqueue
-  one and hold the other until it lands.
+  one and hold the other until it lands. A local merge applies the
+  `merge=union` lines of `.gitattributes` and GitHub does not, so a clean
+  local result for `CHANGELOG.md`, `docs/LEARNINGS.md` or
+  `.ripr/traceability.toml` proves nothing: check those three by diff.
 - A wording change that re-blesses many goldens goes stale when `main` adds a
   fixture printing the old wording. Search the merged head for the old text
   before every enqueue.
