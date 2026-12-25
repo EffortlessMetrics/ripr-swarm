@@ -45,6 +45,24 @@ fn each_old_line_becomes_the_compact_one() {
     }
 }
 
+#[test]
+fn the_test_heading_follows_the_state_line() {
+    for state in [
+        "ripr cannot tell from reading the code whether tests would notice this",
+        "a possible test gap (test reach not confirmed)",
+    ] {
+        let screen = format!("  State: {state}\nWrite a test for it:\n  ripr agent stub");
+        assert_eq!(
+            compact(&screen),
+            format!(
+                "  State: {state}\nIf no existing test covers it, start one:\n  ripr agent stub"
+            )
+        );
+    }
+    let gap = "  State: a test gap to inspect or repair\nWrite a test for it:\n  ripr agent stub";
+    assert_eq!(compact(gap), gap);
+}
+
 const ACTION: &str = "  Safe next action: this TypeScript preview finding's repair packet is not ready (reason A); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand, then rerun `ripr check`";
 
 fn refusal(reason: &str) -> String {

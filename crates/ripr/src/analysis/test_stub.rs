@@ -2291,13 +2291,13 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
 
 /// The value contract a predicate-boundary prompt ends with.
 const PREDICATE_CHANGE_HINT: &str =
-    " after the predicate change (what the changed code returns now)";
+    " after the predicate change (the value you intend the changed code to return)";
 
 /// A predicate change alters which branch the written inputs reach, so the
-/// label names which side to pin: what the changed code returns now, the
-/// same rule as the repair card and the `ripr init --agents` block (#17726).
-/// Either side discriminates the change at the boundary input, but only the
-/// current value passes against the working tree the loop verifies.
+/// label names which side to pin: the changed code, the same rule as the
+/// repair card and the `ripr init --agents` block (#17726). It asks for the
+/// intended value and not for what the code returns now, because a copied
+/// result would pin the change even when the change is the bug (#21212).
 fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
         format!("{hint}{PREDICATE_CHANGE_HINT}")

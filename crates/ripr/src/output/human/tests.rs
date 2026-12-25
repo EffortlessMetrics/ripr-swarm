@@ -1976,6 +1976,7 @@ fn conflicting_python_verify_metadata_is_not_rendered_as_a_command() {
         &finding,
         &RiprConfig::default(),
         Path::new("/tmp/selected"),
+        &[],
     );
     assert!(text.contains("no verified command"), "{text}");
     assert!(!text.contains("python -m pytest"), "{text}");
@@ -1998,6 +1999,7 @@ fn coherent_class_and_unittest_suggestions_remain_manual() {
             f,
             &RiprConfig::default(),
             Path::new("/tmp/selected"),
+            &[],
         )
     };
     let text = render(&finding);
@@ -2153,7 +2155,7 @@ fn base_side_digest_and_configured_severity_passthrough() {
     let mut base_side = current.clone();
     base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
     let digest = |finding: &Finding, config: &crate::config::RiprConfig| {
-        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."), &[])
     };
     let default = crate::config::RiprConfig::default();
     assert!(digest(&current, &default).contains("severity: warning,"));
@@ -2194,7 +2196,7 @@ fn unconfirmed_reach_finding_renders_at_note_severity() {
     );
     let default = RiprConfig::default();
     let digest = |finding: &Finding, config: &RiprConfig| {
-        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."), &[])
     };
     let explain = |finding: &Finding| {
         super::render_finding_with_context_command(
@@ -2289,7 +2291,7 @@ fn untied_strong_oracle_finding_renders_at_note_severity() {
     use crate::config::ConfigSeverity;
     let default = RiprConfig::default();
     let digest = |finding: &Finding, config: &RiprConfig| {
-        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."), &[])
     };
     let mut plain = sample_finding();
     plain.class = ExposureClass::WeaklyExposed;
@@ -4359,6 +4361,7 @@ fn digest_labels_observation_rationale_as_observed_advisory_for_exposed() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -4393,6 +4396,7 @@ fn untraced_reach_weak_finding_renders_an_analyzer_limit() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains("  Analyzer limit: A test may reach"),
@@ -4405,6 +4409,7 @@ fn untraced_reach_weak_finding_renders_an_analyzer_limit() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("  Missing check:"), "{digest}");
 }
@@ -4459,6 +4464,7 @@ fn no_static_path_weakness_list_drops_restated_evidence() -> Result<(), String> 
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if !digest.contains(&format!("  Missing check: {distinct}")) {
         return Err(format!("digest names a dropped entry:\n{digest}"));
@@ -4475,6 +4481,7 @@ fn no_static_path_weakness_list_drops_restated_evidence() -> Result<(), String> 
         &limited,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if !digest.contains("  Analyzer limit: Typed static limitation (") {
         return Err(format!("typed limitation lost its label:\n{digest}"));
@@ -4516,6 +4523,7 @@ fn digest_window_skips_a_stage_detail_that_repeats_the_missing_line() -> Result<
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if digest.matches(repeated).count() != 1 {
         return Err(format!("the repeated sentence must render once:\n{digest}"));
@@ -4534,6 +4542,7 @@ fn digest_window_skips_a_stage_detail_that_repeats_the_missing_line() -> Result<
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if !digest.contains("    - infection unknown:") && !digest.contains("more detail line") {
         return Err(format!("a distinct detail must stay reachable:\n{digest}"));
@@ -4557,6 +4566,7 @@ fn propagation_unknown_wording_is_honest() -> Result<(), String> {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     // The Why hint and the Analyzer limit line carry the same plain
     // sentence here, so the digest states it once, under the limit label.
@@ -4596,6 +4606,7 @@ fn propagation_unknown_wording_is_honest() -> Result<(), String> {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if !digest.contains("  Missing check (1 of 2): No strong assertion was detected") {
         return Err(format!(
@@ -4635,6 +4646,7 @@ fn digest_hint_for_callee_only_finding_names_no_reaching_test() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -4666,6 +4678,7 @@ fn digest_keeps_missing_discriminator_label_for_non_exposed_classes() {
             &finding,
             &crate::config::RiprConfig::default(),
             Path::new("."),
+            &[],
         );
 
         assert!(
@@ -4697,6 +4710,7 @@ fn digest_missing_discriminator_line_does_not_restate_its_label() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -4721,6 +4735,7 @@ fn digest_missing_discriminator_line_keeps_prose_entries_verbatim() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -4746,6 +4761,7 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains("No assertion was tied to the changed value"),
@@ -4761,6 +4777,7 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         plain.contains("No strong assertion was detected"),
@@ -4823,6 +4840,7 @@ fn digest_missing_discriminator_prose_wraps_instead_of_truncating() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     // The wrap point depends on the label width, so compare the prose
@@ -4861,6 +4879,7 @@ fn digest_surfaces_preview_language_metadata() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(digest.contains("  Language: python\n"), "digest:\n{digest}");
@@ -4880,6 +4899,7 @@ fn digest_omits_stable_rust_language_metadata() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(!digest.contains("  Language:"), "digest:\n{digest}");
@@ -7204,6 +7224,7 @@ fn digest_related_test_line_carries_the_total() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -7218,6 +7239,7 @@ fn digest_related_test_line_carries_the_total() {
         &single,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains("  Related test: tests/sample.rs:22 test_handles_disabled\n"),
@@ -7253,6 +7275,7 @@ fn digest_related_test_line_names_matched_rows_not_tests() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -7288,6 +7311,7 @@ fn digest_missing_discriminator_discloses_one_of_n_window() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -7963,6 +7987,7 @@ fn uniqueness_unknown_human_names_identity_not_probe_shape() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("Evidence: reach unknown"), "{digest}");
     assert!(!digest.contains("Evidence: reach no"), "{digest}");
@@ -7984,6 +8009,7 @@ fn digest_next_step_line_counts_its_label_against_the_budget() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -8006,6 +8032,7 @@ fn digest_next_step_keeps_the_remedy_clause() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     // The field is its first line plus the four-space continuation lines.
     let mut lines = digest
@@ -8051,6 +8078,7 @@ fn digest_names_all_five_stage_states_and_keeps_the_remainder_disclosure() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -8267,6 +8295,7 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains(
         "  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak\n"
@@ -8285,6 +8314,7 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
         &finding,
         &pointer_config,
         Path::new("."),
+        &[],
     );
     assert!(repeat.contains("Terms: rerun with `--legend`"), "{repeat}");
     Ok(())
@@ -8320,6 +8350,7 @@ fn bounded_evidence_legend_observation_allows_relation_only_preview() -> Result<
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("observation yes"));
     let legend = super::sections::evidence_legend_block(&RiprConfig::default())
@@ -8396,6 +8427,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -8433,6 +8465,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("· assertion missing\n"), "{digest}");
     assert!(
@@ -8447,6 +8480,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains("· assertion not established\n"),
@@ -8458,6 +8492,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("· assertion yes\n"), "{digest}");
 
@@ -8468,6 +8503,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("· assertion weak\n"), "{digest}");
     Ok(())
@@ -10944,7 +10980,7 @@ fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String
     );
     let config = crate::config::RiprConfig::default();
     let digest =
-        super::sections::render_finding_digest_with_config(&finding, &config, Path::new("."));
+        super::sections::render_finding_digest_with_config(&finding, &config, Path::new("."), &[]);
     assert!(
         digest.contains(&format!(" {} ({why})\n", direct.name)),
         "{digest}"
@@ -10955,6 +10991,7 @@ fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String
         &advisory_first,
         &config,
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains(&format!(" {} ({why})\n", direct.name)),
@@ -10992,7 +11029,7 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
     );
     let config = crate::config::RiprConfig::default();
     let digest =
-        super::sections::render_finding_digest_with_config(&finding, &config, Path::new("."));
+        super::sections::render_finding_digest_with_config(&finding, &config, Path::new("."), &[]);
     assert!(
         digest.contains(&format!(" {}\n", withheld.name)),
         "{digest}"
@@ -11002,8 +11039,12 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
     reordered
         .related_tests
         .sort_by_key(|row| row.name != explained.name);
-    let reordered_digest =
-        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
+    let reordered_digest = super::sections::render_finding_digest_with_config(
+        &reordered,
+        &config,
+        Path::new("."),
+        &[],
+    );
     assert!(
         reordered_digest.contains(&format!(" {}\n", withheld.name)),
         "{reordered_digest}"
@@ -11014,8 +11055,12 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
     reordered
         .related_tests
         .retain(|row| row.name == explained.name);
-    let single_digest =
-        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
+    let single_digest = super::sections::render_finding_digest_with_config(
+        &reordered,
+        &config,
+        Path::new("."),
+        &[],
+    );
     assert!(
         single_digest.contains(&format!(" {} ({why})\n", explained.name)),
         "{single_digest}"

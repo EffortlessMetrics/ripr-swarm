@@ -399,11 +399,22 @@ pub(crate) fn render_finding_digest_with_config(
     finding: &Finding,
     config: &RiprConfig,
     root: &Path,
+    findings: &[Finding],
 ) -> String {
-    name_finding_language(finding, render_finding_digest_block(finding, config, root))
+    name_finding_language(
+        finding,
+        render_finding_digest_block(finding, config, root, findings),
+    )
 }
 
-fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Path) -> String {
+/// `findings` is the whole report: the changed statement of `finding` may
+/// continue on lines that are findings of their own.
+fn render_finding_digest_block(
+    finding: &Finding,
+    config: &RiprConfig,
+    root: &Path,
+    findings: &[Finding],
+) -> String {
     let mut out = String::new();
     let severity = display_severity(finding, config);
     out.push_str(&format!(
@@ -462,7 +473,13 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
     let changed = crate::output::flow_sink_line::with_arm_result(finding, changed);
     let changed = evidence_value(finding, crate::domain::TYPESCRIPT_DEFAULT_CONTEXT_PREFIX)
         .unwrap_or(&changed);
-    out.push_str(&format!("  Changed behavior: {}\n", one_line(changed)));
+    match changed_statement::whole_statement(finding, changed, findings) {
+        Some((first, last, statement)) => out.push_str(&format!(
+            "  Changed behavior (lines {first}-{last}): {}\n",
+            one_line(&statement)
+        )),
+        None => out.push_str(&format!("  Changed behavior: {}\n", one_line(changed))),
+    }
     if let Some((label, value)) = &digest_missing {
         let prefix = format!("  {label}: ");
         if prefix.chars().count() + value.chars().count() <= LINE_BUDGET {
@@ -2217,6 +2234,8 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
             .is_some_and(|status| status != LanguageStatus::Stable)
         || finding.owner_kind.is_some()
 }
+
+mod changed_statement;
 
 #[cfg(test)]
 mod classification_hint_tests;

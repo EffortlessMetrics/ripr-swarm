@@ -6,4 +6,7 @@ tests = [
   "crates/ripr/src/output/human/triage/possible_gaps/tests.rs::gaps_past_the_fifth_row_are_counted",
   "crates/ripr/src/output/human/triage/possible_gaps/tests.rs::old_code_alone_and_a_row_with_a_command_id_keep_their_rows",
   "crates/ripr/src/output/human/triage/possible_gaps/tests.rs::a_row_with_many_separate_lines_gives_the_span_and_the_count",
+  "crates/ripr/src/output/human/sections/changed_statement/tests.rs::an_open_condition_is_completed_from_the_next_lines",
+  "crates/ripr/src/output/human/sections/changed_statement/tests.rs::a_missing_line_ends_the_text_with_an_ellipsis",
+  "crates/ripr/src/output/human/sections/changed_statement/tests.rs::other_lines_are_never_joined",
 ]

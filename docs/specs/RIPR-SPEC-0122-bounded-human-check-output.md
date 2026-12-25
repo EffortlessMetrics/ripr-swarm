@@ -124,6 +124,12 @@ found`, the Summary ends with `No test gap` (followed by `: N listed, M
 suppressed by your settings` when those counts print) instead of `N found`, so
 the two lines never disagree (#15313).
 
+When the selected line leaves a round or square bracket open and the next
+changed lines have findings of their own, `Changed behavior` prints the whole
+statement on one line with its range (`Changed behavior (lines 87-91): if (
+isinstance(src, Set) and chain ):`). The text holds only lines ripr analyzed;
+a statement whose next line has no finding ends with `…` (#21212).
+
 The `Counts:` line gives the size of the diff ripr read: `Counts: 1 changed
 file, 2 changed lines`. It adds `, N candidate lines` when no behavior was
 checked or when there are more candidate lines than behaviors. The behavior
@@ -623,7 +629,10 @@ line; longer guidance wraps onto four-space continuation lines.
 
 After the drill-in commands, a selected Rust finding that is not `exposed` and
 whose probe family is `predicate`, `return_value`, `error_path`, or
-`match_arm` gets one more block, `Write a test for it:`, naming
+`match_arm` gets one more block, `Write a test for it:` (or `If no existing
+test covers it, start one:` when the state is `static_limited` or no test's
+reach is confirmed, because the text above then says to look at the existing
+tests first, #21212), naming
 `ripr agent stub --root <root> --at <file>:<line> --kind <family>` (#5355,
 #5471), where `<family>` is the finding's probe family. That command
 resolves the finding location to the gap in the same function and prints a

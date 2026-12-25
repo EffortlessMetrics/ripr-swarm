@@ -18,6 +18,9 @@
 //! - A `Next step` no longer ends with `no actionable repair packet is
 //!   emitted`, alone or `until verify, receipt, and edit-boundary fields are
 //!   available`; the line is wrapped again without those words.
+//! - The heading `Write a test for it:` says `If no existing test covers it,
+//!   start one:` when the screen's own `State:` line says ripr cannot tell or
+//!   could not confirm that a test reaches the code (#21212).
 //!
 //! Every rewritten number is checked against the numbers on the same line, so
 //! a line with an unexpected shape is left as written and still reads as
@@ -40,6 +43,13 @@ const PYTHON_REFUSALS: [&str; 2] = [
 ];
 const CONFLICT_RESTATED: &str = "(exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above";
 const CONFLICT_ONCE: &str = "(exposed), so it has no gap to start from; follow the Next step above";
+/// The states whose text says to look at the existing tests first.
+const LOOK_FIRST: [&str; 2] = [
+    "  State: ripr cannot tell from reading the code whether tests would notice this",
+    "  State: a possible test gap (test reach not confirmed)",
+];
+const TEST_HEADING: &str = "Write a test for it:";
+const LOOK_FIRST_HEADING: &str = "If no existing test covers it, start one:";
 const LOWER_PRIORITY: &str = ", lower-priority candidate)";
 
 /// `expected` in the compact wording. A golden that already has it comes back
@@ -50,6 +60,7 @@ pub(super) fn compact(expected: &str) -> String {
         .iter()
         .copied()
         .find(|line| line.starts_with("  Safe next action: "));
+    let look_first = LOOK_FIRST.iter().any(|state| lines.contains(state));
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
     let mut index = 0;
     while index < lines.len() {
@@ -62,6 +73,11 @@ pub(super) fn compact(expected: &str) -> String {
                 out.push(format!("  {MORE_VIEWS}"));
             }
             index += 2;
+            continue;
+        }
+        if look_first && line == TEST_HEADING {
+            out.push(LOOK_FIRST_HEADING.to_string());
+            index += 1;
             continue;
         }
         if let Some((step, used)) = compact_next_step(&lines[index..]) {

@@ -545,9 +545,9 @@ pub(crate) fn render_human_triage(
         && recommends_gap_repair_start(triage.selected, drill_in);
     // #14173, #20589: the digest is rendered once, before the action line,
     // so a selected gap's `Next step` can take the action line's place.
-    let mut digest = triage
-        .selected
-        .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
+    let mut digest = triage.selected.map(|finding| {
+        render_finding_digest_with_config(finding, config, &output.root, &output.findings)
+    });
     // #20589: true once the `Removed code` block has named every finding.
     let mut removed_lines_listed = false;
     match check_case {
@@ -1010,19 +1010,33 @@ pub(crate) fn render_human_triage(
             // no test-writing route either, and neither does a weak finding
             // whose reach witness ripr could not trace (#7071).
             if stub_eligible {
+                // When ripr cannot tell, or could not confirm that a test
+                // reaches the code, the text above says to look at the
+                // existing tests first; the heading must not contradict it.
+                let look_first = first_test_owner.is_none()
+                    && (triage.state == HumanTriageState::StaticLimited
+                        || super::sections::reach_claim_is_unsupported(
+                            &finding.class,
+                            &finding.ripr,
+                        ));
+                let test_heading = if look_first {
+                    "If no existing test covers it, start one:\n"
+                } else {
+                    "Write a test for it:\n"
+                };
                 // #5471: only when the check pipeline ran the stub's own
                 // resolver for this finding and it produced a stub; a refusal
                 // prints its reason, and no decision prints nothing.
                 match navigation.stub_route_for(&finding.id) {
                     Some(StubRouteDecision::Stub { file, line, kind }) => {
                         let command = navigation.stub_command(file, *line, kind);
-                        out.push_str("Write a test for it:\n");
+                        out.push_str(test_heading);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
                     Some(StubRouteDecision::SeamStub { seam_id }) => {
                         let command = navigation.stub_seam_command(seam_id);
-                        out.push_str("Write a test for it:\n");
+                        out.push_str(test_heading);
                         out.push_str(&format!("  {command}\n"));
                         super::push_powershell_variant(out, "  ", &command);
                     }
