@@ -911,17 +911,20 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     let peeled = shared_constructor_payloads(current, &baseline);
     // #16400: a peeled boolean payload (`Some(x >= 0)` to `Some(x > 0)`) is
     // read like any other payload: equal payloads under the one shared
-    // constructor are equal values. An unwrapped bare boolean result stays
-    // unread below.
-    // The rebuilt `-> bool` names no integer width, so the peeled payload's
-    // intermediates are held to the parameters' one shared declared width;
-    // without one the peeled boolean stays unread like a bare one.
-    let bool_operand_range = peeled
-        .as_ref()
-        .and_then(|(current_payload, baseline_payload)| {
-            let range = bool_payload_operand_range(current_payload)?;
-            (bool_payload_operand_range(baseline_payload) == Some(range)).then_some(range)
-        });
+    // constructor are equal values.
+    // A `-> bool` names no integer width, so the intermediates of a peeled
+    // payload, or of a bare boolean owner (#21148), are held to the
+    // parameters' one shared declared width; without one the boolean stays
+    // unread.
+    let bool_operand_range = {
+        let (current, baseline) = peeled
+            .as_ref()
+            .map_or((current, baseline.as_str()), |(current, baseline)| {
+                (current.as_str(), baseline.as_str())
+            });
+        bool_payload_operand_range(current)
+            .filter(|range| bool_payload_operand_range(baseline) == Some(*range))
+    };
     let peeled_payload = peeled.is_some();
     let (current_value, baseline_value) =
         peeled.unwrap_or_else(|| (current.to_string(), baseline.clone()));
@@ -1225,9 +1228,8 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     current_fold.at(receiver.as_ref(), &current_values),
                     baseline_fold.at(receiver.as_ref(), &baseline_values),
                 ) {
-                    // A bare boolean result stays unread here, as before; a
-                    // peeled boolean payload is read only under its
-                    // parameters' shared width guard (#16400).
+                    // A boolean is read only under its parameters' shared
+                    // width guard (#16400).
                     (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => {
                         false
                     }
@@ -2372,11 +2374,11 @@ fn shared_constructor_payloads(current: &str, baseline: &str) -> Option<(String,
         .or_else(|| call_wrapper_peel::shared_call_wrapper_payloads(current, baseline))
 }
 
-/// The one declared integer width every parameter of a rebuilt `-> bool`
-/// payload function shares, which its intermediates must fit (#16400). A
-/// non-`bool` return, no parameter, a parameter of no recognized integer
-/// width, or parameters of two widths is `None`: no single width then bounds
-/// the arithmetic, and the peeled boolean stays unread.
+/// The one declared integer width every parameter of a `-> bool` function
+/// shares, which its intermediates must fit (#16400). A non-`bool` return, a
+/// receiver, no parameter, a parameter of no recognized integer width, or
+/// parameters of two widths is `None`: no single width then bounds the
+/// arithmetic, and the boolean stays unread.
 fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
@@ -2388,8 +2390,12 @@ fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
     if return_type.trim() != "bool" {
         return None;
     }
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
     let mut shared = None;
-    for param in function.param_list()?.params() {
+    for param in parameters.params() {
         let width = declared_integer_range(&param.ty()?.syntax().text().to_string())?;
         if shared.is_some_and(|range| range != width) {
             return None;

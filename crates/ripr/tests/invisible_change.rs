@@ -2551,3 +2551,71 @@ fn a_wrapper_zero_is_not_read_as_a_zero_product_and_borrowed_rows_are_read() -> 
     }
     Ok(())
 }
+
+/// The class of the `return_value` finding on `f`, whose returned comparison
+/// changed from `old` to `new`, and whether it reads as agreeing.
+fn bool_return(new: &str, old: &str, body: &str) -> Result<(ExposureClass, bool), String> {
+    let lib = format!("pub fn f(n: i32) -> bool {{\n    {new}\n}}\n");
+    let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+    let findings = findings(&lib, &format!("    {old}"), &test)?;
+    let finding = return_value(&findings)?;
+    Ok((finding.class.clone(), reads_same_value(finding)))
+}
+
+const MULTIPLE: (&str, &str) = ("n % 5 == 0", "n % 10 == 0");
+const BETWEEN: (&str, &str) = ("n > 4 && n < 10", "n > 4 || n < 10");
+
+#[test]
+fn table_rows_at_which_a_bool_owner_agrees_do_not_expose_the_change() -> Result<(), String> {
+    // Each body passes on both versions.
+    for ((new, old), body) in [
+        (
+            MULTIPLE,
+            "let cases = [(9, false), (10, true)];\n    for (input, want) in cases {\n        assert_eq!(f(input), want);\n    }",
+        ),
+        (
+            MULTIPLE,
+            "for input in [11, 6] {\n        assert_eq!(f(input), false);\n    }",
+        ),
+        (MULTIPLE, "assert!(f(11) == false);"),
+        (
+            BETWEEN,
+            "for (input, want) in [(5, true), (9, true)] {\n        assert_eq!(f(input), want);\n    }",
+        ),
+        (BETWEEN, "assert!(f(9) == true);"),
+    ] {
+        assert_eq!(
+            bool_return(new, old, body)?,
+            (ExposureClass::WeaklyExposed, true),
+            "{old} -> {new}: {body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_table_row_at_which_a_bool_owner_differs_keeps_the_credit() -> Result<(), String> {
+    for ((new, old), body) in [
+        (
+            MULTIPLE,
+            "let cases = [(9, false), (5, true)];\n    for (input, want) in cases {\n        assert_eq!(f(input), want);\n    }",
+        ),
+        (
+            MULTIPLE,
+            "for input in [10, 15] {\n        assert_eq!(f(input), true);\n    }",
+        ),
+        (MULTIPLE, "assert!(f(5) == true);"),
+        (
+            BETWEEN,
+            "for (input, want) in [(5, true), (10, false)] {\n        assert_eq!(f(input), want);\n    }",
+        ),
+        (BETWEEN, "assert!(f(4) == false);"),
+    ] {
+        assert_eq!(
+            bool_return(new, old, body)?,
+            (ExposureClass::Exposed, false),
+            "{old} -> {new}: {body}"
+        );
+    }
+    Ok(())
+}
