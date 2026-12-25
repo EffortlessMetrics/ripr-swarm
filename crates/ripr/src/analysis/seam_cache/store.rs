@@ -1073,6 +1073,7 @@ fn write_shards_in_parallel(
     let results: Mutex<Vec<Option<Result<ShardedCacheShardRef, String>>>> =
         Mutex::new((0..shard_count).map(|_| None).collect());
     std::thread::scope(|scope| {
+        let mut started = Vec::with_capacity(workers);
         for _ in 0..workers {
             let spawned = if shard_spawn_blocked() {
                 Err(io::Error::other("injected shard writer spawn failure"))
@@ -1111,11 +1112,25 @@ fn write_shards_in_parallel(
                         });
                     })
             };
-            if spawned.is_err() {
+            let Ok(worker) = spawned else {
                 // Workers already started keep claiming; whatever they do not
                 // reach is written on the caller thread below.
                 break;
+            };
+            started.push(worker);
+        }
+        // The scope waits for the workers anyway. Joining also keeps their
+        // handles from being dropped, which would detach threads that may be
+        // exiting: glibc can crash there (#17818). A worker panic still
+        // reaches the caller, as it does from an unjoined scoped thread.
+        let mut panicked = None;
+        for worker in started {
+            if let Err(payload) = worker.join() {
+                panicked = Some(payload);
             }
+        }
+        if let Some(payload) = panicked {
+            std::panic::resume_unwind(payload);
         }
     });
     let slots = results
