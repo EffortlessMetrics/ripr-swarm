@@ -540,7 +540,7 @@ Updated:
 ## Pending — human_full_shared_parse_port (42)
 
 Reason:
-RIPR-SPEC-0122: joined human wording after main's computed match-arm limit
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
 
 Command:
 `cargo xtask goldens bless human_full_shared_parse_port --reason "..."`

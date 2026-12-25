@@ -1390,17 +1390,21 @@ impl ClassifiedProbeEvidence {
                     context.owner_suffix_unchanged,
                 )
             })
-            .filter(|pin| {
-                // #17305: the new text of the owner's only changed line.
+            .and_then(|pin| {
+                // #17305: the old text and position of the owner's only changed line.
                 let sole_change = context
                     .owner_sole_change
                     .as_deref()
                     .zip(context.owner_fn)
                     .and_then(|(old, owner)| {
                         let line = context.probe.location.line.checked_sub(owner.start_line)?;
-                        Some((old, owner.body.lines().nth(line)?))
+                        Some((owner, line, old))
                     });
-                pin.err_variant_old_owner_established(context.owner_removes_unpaired, sole_change)
+                pin.with_err_variant_old_owner(
+                    context.owner_removes_unpaired,
+                    sole_change,
+                    context.index,
+                )
             });
         let async_result_identity = context
             .workspace_complete
