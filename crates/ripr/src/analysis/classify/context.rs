@@ -340,7 +340,10 @@ impl<'a> ProbeContext<'a> {
         if owner.name != callee || owner.file != file || owner.start_line != owner.end_line {
             return None;
         }
-        crate::analysis::syntax::generated_owner_invocation_start(source, owner.start_line, callee)
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
+        memo.generated_owner_invocation(file, source, callee, owner.start_line)
     }
 
     fn own_crate_names(
