@@ -122,6 +122,22 @@ impl<'a> TestFile<'a> {
         version.run.value(&expression.expression, frame?)
     }
 
+    /// Runs what the assertion observes, and the function it hands over for
+    /// the matcher to call. `Some` also when that ends in a `throw`.
+    pub(super) fn completes(
+        &self,
+        observed: &Observed,
+        version: &mut Version<'a>,
+        allocator: &'a Allocator,
+    ) -> Option<()> {
+        version.run.thrown = None;
+        let mut ended = self.value(observed, version, allocator);
+        if let Some(thunk @ Value::Func(_)) = &ended {
+            ended = version.run.call(thunk, Vec::new());
+        }
+        (ended.is_some() || version.run.ended_in_throw()).then_some(())
+    }
+
     /// Whether the file only reads the arrays and objects a run took from it,
     /// in the frames that start at `from`.
     pub(super) fn leaves_alone(&self, run: &Run<'a>, from: usize) -> Option<()> {

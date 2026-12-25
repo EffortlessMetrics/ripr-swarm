@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a changed line that no test runs no longer reads `exposed`. This covers a deleted guard, `else if` or `case` body (#20873), and an error message in a guard the tests never enter when the guard sits in a method, a `switch`, below an early return, below a changed parameter, or beside another guard with the same message (#21125). The finding lists the calls the tests make. A test that overwrites the returned array and then asserts on it earns no credit for a changed `push` either (#21124).

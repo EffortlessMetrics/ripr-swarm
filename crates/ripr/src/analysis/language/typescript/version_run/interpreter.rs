@@ -11,6 +11,7 @@ use super::collections;
 use super::pattern::Pattern;
 use super::values::{BARE, Func, Role, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, prototype_of, text};
 use oxc_ast::ast::*;
+use oxc_span::GetSpan;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -34,6 +35,8 @@ struct Frame<'a> {
     parent: Option<usize>,
     /// Module or test-scope state, or a finished call's: never written.
     lasting: bool,
+    /// Code of the owner's file runs here, not of a test file.
+    of_owner: bool,
 }
 
 /// How a statement ended.
@@ -63,6 +66,10 @@ pub(super) struct Run<'a> {
     /// An `async` function threw it: the promise is rejected, and only an
     /// `await` throws it on.
     rejected: bool,
+    /// The offsets of the watched line of the owner's file, and whether code
+    /// that starts on it ran.
+    watched: std::ops::Range<u32>,
+    pub(super) reached: bool,
     /// Whether a loop statement ran. The credit reading leaves loops out.
     pub(super) looped: bool,
     /// Built-in globals the run read.
@@ -90,6 +97,8 @@ impl<'a> Run<'a> {
             outer_call: None,
             outer_calls: 0,
             symbols: 0,
+            watched: 0..0,
+            reached: false,
             looped: false,
             owner_calls: Vec::new(),
             thrown: None,
@@ -109,10 +118,14 @@ impl<'a> Run<'a> {
         lasting: bool,
         names: Vec<(&'a str, Binding<'a>)>,
     ) -> usize {
+        let of_owner = parent
+            .and_then(|parent| self.frames.get(parent))
+            .is_some_and(|parent| parent.of_owner);
         self.frames.push(Frame {
             names,
             parent,
             lasting,
+            of_owner,
         });
         self.frames.len() - 1
     }
@@ -126,6 +139,24 @@ impl<'a> Run<'a> {
         };
         self.owner = Some(function.body);
         Some(owner)
+    }
+
+    /// Watches a line of the file whose module frame is `module`.
+    pub(super) fn watch_line(&mut self, line: std::ops::Range<u32>, module: usize) -> Option<()> {
+        self.frames.get_mut(module)?.of_owner = true;
+        self.watched = line;
+        Some(())
+    }
+
+    fn watch(&mut self, start: u32, frame: usize) {
+        self.reached |= self.watched.contains(&start)
+            && self.frames.get(frame).is_some_and(|frame| frame.of_owner);
+    }
+
+    /// Whether what ran last ended at a `throw` the caller sees at once, not
+    /// at something the reader cannot model and not in a rejected promise.
+    pub(super) fn ended_in_throw(&self) -> bool {
+        self.thrown.is_some() && !self.rejected
     }
 
     /// Tells the probe inputs from the calls of the tests.
@@ -424,6 +455,7 @@ impl<'a> Run<'a> {
 
     fn statement(&mut self, statement: &'a Statement<'a>, frame: usize) -> Option<Flow<'a>> {
         budget::spend(1)?;
+        self.watch(statement.span().start, frame);
         match statement {
             Statement::ExpressionStatement(expression) => {
                 self.value(&expression.expression, frame)?;
@@ -629,6 +661,13 @@ impl<'a> Run<'a> {
             return None;
         }
         for declarator in &declaration.declarations {
+            // Text the reader cannot hold is a name it does not follow, as the
+            // block already has it. The literal itself runs nothing.
+            if let Some(Expression::StringLiteral(literal)) = &declarator.init
+                && !literal.value.is_ascii()
+            {
+                continue;
+            }
             let value = match &declarator.init {
                 Some(init) => self.value(init, frame)?,
                 None => Value::Undefined,
@@ -644,6 +683,7 @@ impl<'a> Run<'a> {
         frame: usize,
     ) -> Option<Value<'a>> {
         budget::spend(1)?;
+        self.watch(expression.span().start, frame);
         if self.nesting >= NESTING {
             return None;
         }

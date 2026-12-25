@@ -1,0 +1,17 @@
+{
+  "id": "ts_deleted_guard_entered_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_deleted_guard_entered_control",
+  "vector": "a_deleted_guard_body_the_tested_input_ran",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 2
+    }
+  ]
+}

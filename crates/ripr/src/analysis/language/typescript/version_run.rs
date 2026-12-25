@@ -37,6 +37,7 @@ mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
+pub(super) mod unrun;
 mod values;
 
 /// The owner before and after the change of one line.
@@ -412,6 +413,7 @@ impl<'a> Version<'a> {
         let mut run = Run::new();
         let module = run.frame(None, true, names);
         let owner = run.follow_owner(name, module)?;
+        run.watch_line(line.clone(), module)?;
         Some(Self {
             run,
             owner,

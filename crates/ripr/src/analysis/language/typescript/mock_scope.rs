@@ -112,6 +112,7 @@ fn with_candidates<'a>(
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         changes: context.changes.clone(),
         removed_lines_keep_names: context.removed_lines_keep_names,
+        sides: context.sides,
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
         tested_callers: context.tested_callers.clone(),
         collection_member_scan: context.collection_member_scan.for_same_run(),
