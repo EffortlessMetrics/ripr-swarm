@@ -1110,7 +1110,7 @@ fn an_unevaluable_operand_reason_says_it_could_not_be_evaluated() -> Result<(), 
         ("value & 3", "value"),
         ("value ** 2", "value"),
         ("value / 2", "value"),
-        ("int(value) % 10", "value"),
+        ("round(value) % 10", "value"),
         ("value % MOD", "value"),
         ("(value + step) % 100", "value, step"),
     ] {
