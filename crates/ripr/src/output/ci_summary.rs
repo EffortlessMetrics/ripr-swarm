@@ -52,6 +52,7 @@ use crate::output::first_pr::{
     REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP, VERIFY_AFTER_EDIT_LABEL,
 };
 use crate::output::markdown::code_span;
+use crate::output::sarif::{SARIF_RESULTS_BYTES_ENV, sarif_results_cut};
 use jq::{Doc, Fail, Inline, Q, RepoRelative, captured, inline};
 use serde_json::Value;
 use std::fs;
@@ -2320,6 +2321,31 @@ impl Summary {
     fn code_scanning_note(&mut self, upload_sarif: bool) {
         if upload_sarif && self.is_file("target/ripr/reports/ripr-findings.sarif") {
             self.line("- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge, and findings that tests appear to notice, are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.");
+        }
+        if upload_sarif {
+            self.sarif_cut_note();
+        }
+    }
+
+    /// #20332: an uploaded SARIF cut at its byte budget reads as the whole
+    /// list in code scanning, so the summary says how many are missing. A
+    /// pull request run writes the diff file, a manual run the seam file.
+    fn sarif_cut_note(&mut self) {
+        for (label, path) in [
+            ("diff SARIF", "target/ripr/reports/ripr-findings.sarif"),
+            ("repo seam SARIF", "target/ripr/reports/ripr-seams.sarif"),
+        ] {
+            let cut = self
+                .doc(path)
+                .as_ref()
+                .and_then(single_report)
+                .and_then(sarif_results_cut);
+            if let Some(cut) = cut {
+                self.line(&format!(
+                    "- The uploaded {label} was cut: {} of {} results did not fit the {}-byte results budget, so code scanning does not show all of them. Set `{SARIF_RESULTS_BYTES_ENV}` in the workflow `env:` to a larger byte count, or `0` to remove the cap.",
+                    cut.omitted, cut.total, cut.budget
+                ));
+            }
         }
     }
 
