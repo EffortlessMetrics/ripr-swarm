@@ -995,7 +995,18 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
         .unwrap_or(0);
     let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+    checkout_temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+}
+
+/// The checkout's `target/`, where these fixtures have always been created.
+/// They read the enclosing checkout: doctor needs a Git work tree above the
+/// root, and the repair commands look for one. Cargo now honours a caller's
+/// own temp directory (#13964), which can sit outside every Git work tree,
+/// so the fixtures name this directory instead of inheriting the placement.
+fn checkout_temp_dir() -> PathBuf {
+    let dir = workspace_root().join("target");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// A copy of a committed fixture under its own configuration boundary.
@@ -15764,6 +15775,38 @@ fn doctor_source_build_preflight_warns_on_linker_temp_redirect() -> Result<(), S
         check_status(&resolved_report, "linker_temp_redirect"),
         "absent",
         "a present workspace target must resolve the advisory"
+    );
+
+    // Doctor runs from this test's directory, not from the workspace. The
+    // local build resolves an inherited relative TMP from the workspace, so
+    // it selects the workspace target once that is missing again (#13964).
+    std::fs::remove_dir(workspace.join("target")).map_err(|e| format!("remove target: {e}"))?;
+    std::fs::write(
+        workspace.join(".cargo/config.toml"),
+        "[env]\nTMP = { value = \"target\", relative = true, force = false }\n",
+    )
+    .map_err(|e| format!("write .cargo/config.toml: {e}"))?;
+    let relative = run_ripr_with_env(
+        &[
+            "doctor",
+            "--root",
+            &root,
+            "--profile",
+            "source-build",
+            "--json",
+        ],
+        &[("TEMP", &root), ("TMP", "target"), ("TMPDIR", &root)],
+    );
+    assert!(
+        relative.status.success(),
+        "relative TMP doctor must succeed: {relative:?}"
+    );
+    let relative_report: serde_json::Value = serde_json::from_slice(&relative.stdout)
+        .map_err(|e| format!("relative TMP doctor JSON did not parse: {e}"))?;
+    assert_eq!(
+        check_status(&relative_report, "linker_temp_redirect"),
+        "advisory",
+        "an inherited relative TMP selects the missing workspace target"
     );
 
     Ok(())
