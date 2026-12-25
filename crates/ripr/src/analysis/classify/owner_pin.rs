@@ -77,7 +77,7 @@ pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
 pub(in crate::analysis::classify) use value_collapse::changed_part_may_collapse;
 
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
-use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity, test_file_answer};
+use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
 use super::reveal::{
     UsePath, assertion_comparison_operands, contains_as_whole_word,
     file_imports_foreign_callee_name, file_imports_own_item, file_use_statements,
@@ -9505,7 +9505,7 @@ impl OwnerReturnPin {
                 // `source_declares_value_name`.
                 if ["Some", "None", "Ok", "Err"].iter().any(|name| {
                     starts_with_word(expected.trim(), name)
-                        && (test_file_answer(
+                        && (super::call_identity::test_file_answer(
                             index,
                             &test.file,
                             &format!("declares {name}"),
@@ -15693,7 +15693,7 @@ fn file_renames_fs_or_env_import(source: &str) -> bool {
 
 /// [`file_renames_fs_or_env_import`] for the file of `test`.
 fn test_file_renames_fs_or_env_import(test: &TestSummary, index: &RustIndex) -> bool {
-    test_file_answer(
+    super::call_identity::test_file_answer(
         index,
         &test.file,
         "renames an fs or env import",

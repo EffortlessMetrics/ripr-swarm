@@ -582,15 +582,15 @@ pub(in crate::analysis) fn bool_field_assertion(
     reader.inner(read.expr(), 0) == Sink::Record
 }
 
-/// [`use_may_rebind_owner`] for the indexed file `test_file`.
-pub(in crate::analysis) fn test_file_may_rebind_owner(
+/// [`source_may_rebind_owner`] for the indexed file `test_file`.
+pub(in crate::analysis) fn use_may_rebind_owner(
     test_file: &std::path::Path,
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
     let question = format!("use may rebind {}", owner.id.0);
     test_file_answer(index, test_file, &question, |source| {
-        use_may_rebind_owner(
+        source_may_rebind_owner(
             source,
             &owner.name,
             &owner.file,
@@ -614,7 +614,7 @@ pub(in crate::analysis) fn test_file_may_rebind_owner(
 /// `src/main.rs`); a rename to the name, an import from a deeper module, and
 /// a glob below the crate root (`use crate::rival::*`) may bind another
 /// function. Source that does not parse refuses.
-fn use_may_rebind_owner(
+fn source_may_rebind_owner(
     source: &str,
     owner: &str,
     owner_file: &std::path::Path,
