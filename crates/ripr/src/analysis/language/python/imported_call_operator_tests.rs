@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! An operator swap around a call to an imported workspace function (#9619):
 //! credited only through an exact assertion the new operator provably fails,
 //! and only for certain bindings.
@@ -42,8 +43,15 @@ fn classify_with(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|err| format!("system time: {err}"))?
         .as_nanos();
-    let root =
-        std::env::temp_dir().join(format!("ripr-imported-call-{}-{nanos}", std::process::id()));
+    // Darwin's clock reports microseconds, so two tests starting in the same
+    // microsecond got the same directory and one removed the other's fixture
+    // (#16104). The counter keeps names distinct within the process.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-imported-call-{}-{nanos}-{serial}",
+        std::process::id()
+    ));
     for (path, text) in files {
         write_file(&root.join(path), text)?;
     }
@@ -60,6 +68,8 @@ fn classify_with(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

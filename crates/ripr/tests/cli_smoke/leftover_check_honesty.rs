@@ -122,12 +122,20 @@ fn empty_diff_and_tests_only_ranges_name_the_real_cause_and_command()
         on_base_err.contains("analyzed the last commit (--base HEAD~1)"),
         "{on_base_err}"
     );
+    // #18038 supersedes the #13036 hint for a tests-only range: the
+    // `evidence_only_change` disclosure names the files and carries the same
+    // base route, and the summary says no production behavior was examined.
     assert!(
-        tests_only_out.contains("choose a base before that change"),
+        tests_only_out.contains("rerun with a base before that change"),
         "{tests_only_out}"
     );
     assert!(
-        tests_only_out.contains("No findings: ripr checked no changed behavior"),
+        tests_only_out
+            .contains("Nothing to check: every changed source file in scope is test code"),
+        "{tests_only_out}"
+    );
+    assert!(
+        !tests_only_out.contains("No findings: ripr checked no changed behavior"),
         "{tests_only_out}"
     );
     Ok(())
@@ -162,5 +170,171 @@ fn docs_only_and_single_commit_ranges_keep_their_existing_wording()
         "{docs_out}"
     );
     assert!(!docs_out.contains("choose a base before"), "{docs_out}");
+    Ok(())
+}
+
+// #15330: the last-commit fallback retries `--base HEAD~1`; a retry that is
+// discarded (the last commit only deleted a file, so it has no changed file
+// either) must not print its "diff deleted" note beside the empty diff that
+// the report actually describes.
+#[test]
+fn discarded_last_commit_retry_prints_no_deletion_note() -> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_workspace("check-discarded-retry-deletion");
+    std::fs::create_dir_all(&root)?;
+    init_git_fixture_repo(&root)?;
+    super::run_git(&root, &["checkout", "-B", "main"])?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"sm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(x: u64) -> bool { x > 100 }\n",
+    )?;
+    std::fs::write(root.join("dependabot.yml"), "version: 2\n")?;
+    commit_all(&root, "feature")?;
+    super::run_git(&root, &["rm", "-q", "dependabot.yml"])?;
+    commit_all(&root, "turn off dependabot")?;
+    let root_arg = root.display().to_string();
+
+    let bare = run_ripr(&["check", "--root", &root_arg]);
+    let bare_out = String::from_utf8_lossy(&bare.stdout).into_owned();
+    let bare_err = String::from_utf8_lossy(&bare.stderr).into_owned();
+    // The same deletion-only diff reported on purpose keeps its note.
+    let explicit = run_ripr(&["check", "--root", &root_arg, "--base", "HEAD~1"]);
+    let explicit_err = String::from_utf8_lossy(&explicit.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(
+        bare_out.contains("0 changed file(s)"),
+        "fixture must reach the empty diff: {bare_out}"
+    );
+    assert!(
+        !bare_err.contains("diff deleted"),
+        "a discarded retry must not print its deletion note: {bare_err}"
+    );
+    assert!(
+        !bare_err.contains("analyzed the last commit"),
+        "the deletion-only retry must be discarded, not adopted: {bare_err}"
+    );
+    assert!(
+        explicit_err.contains("diff deleted 1 file(s)"),
+        "a reported deletion-only diff keeps its note: {explicit_err}"
+    );
+    Ok(())
+}
+
+// #15330: an adopted last-commit retry still prints the disclosures it
+// buffered (here the pure-rename note), before the "analyzed the last commit"
+// label, so the capture never swallows a note about the reported range.
+#[test]
+fn adopted_last_commit_retry_prints_its_buffered_disclosures()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_workspace("check-adopted-retry-disclosure");
+    std::fs::create_dir_all(&root)?;
+    init_git_fixture_repo(&root)?;
+    super::run_git(&root, &["checkout", "-B", "main"])?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"sm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(x: u64) -> bool { x > 100 }\n",
+    )?;
+    std::fs::write(root.join("README.md"), "notes\n")?;
+    commit_all(&root, "feature")?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(x: u64) -> bool { x >= 100 }\n",
+    )?;
+    super::run_git(&root, &["mv", "README.md", "NOTES.md"])?;
+    commit_all(&root, "tighten gate and rename notes")?;
+    let root_arg = root.display().to_string();
+
+    let bare = run_ripr(&["check", "--root", &root_arg]);
+    let bare_err = String::from_utf8_lossy(&bare.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&root);
+
+    let label = bare_err
+        .find("analyzed the last commit")
+        .ok_or_else(|| format!("the retry must be adopted: {bare_err}"))?;
+    let rename = bare_err
+        .find("1 pure rename(s)")
+        .ok_or_else(|| format!("an adopted retry keeps its rename note: {bare_err}"))?;
+    assert!(
+        rename < label,
+        "the buffered note prints before the last-commit label: {bare_err}"
+    );
+    Ok(())
+}
+
+// #16960: on a clean tree whose last commit touched only non-source files,
+// stderr states one coherent outcome instead of "Nothing was analyzed"
+// followed by "analyzed the last commit"; and a formatting-only Rust commit
+// (`&mut*self.value` -> `&mut *self.value`) produces no findings.
+#[test]
+fn clean_tree_non_source_and_formatting_only_last_commit_are_coherent()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_workspace("check-clean-tree-16960");
+    std::fs::create_dir_all(root.join("src"))?;
+    init_git_fixture_repo(&root)?;
+    super::run_git(&root, &["checkout", "-B", "main"])?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"sm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Guard { value: u32 }\nimpl Guard {\n    pub fn get_mut(&mut self) -> &mut u32 {\n        &mut*(&mut self.value)\n    }\n}\n",
+    )?;
+    std::fs::write(root.join("README.md"), "initial\n")?;
+    commit_all(&root, "initial")?;
+
+    // Case 1: last commit touches only non-source files.
+    std::fs::write(root.join("README.md"), "updated\n")?;
+    std::fs::write(root.join("NOTES.txt"), "notes\n")?;
+    commit_all(&root, "docs only")?;
+    let root_arg = root.display().to_string();
+
+    let non_source = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let non_source_err = String::from_utf8_lossy(&non_source.stderr).into_owned();
+
+    // Case 2: last commit is a Rust formatting-only edit (`&mut*` -> `&mut *`).
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Guard { value: u32 }\nimpl Guard {\n    pub fn get_mut(&mut self) -> &mut u32 {\n        &mut *(&mut self.value)\n    }\n}\n",
+    )?;
+    commit_all(&root, "rustfmt spacing")?;
+
+    let fmt_only = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let fmt_only_out = String::from_utf8_lossy(&fmt_only.stdout).into_owned();
+    let fmt_only_err = String::from_utf8_lossy(&fmt_only.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(
+        non_source_err
+            .contains("checked the last commit (--base HEAD~1) because the working tree is clean"),
+        "non-source clean-tree fallback must state which range was checked: {non_source_err}"
+    );
+    assert!(
+        non_source_err.contains("2 non-source file(s)"),
+        "non-source clean-tree fallback must name what the commit contained: {non_source_err}"
+    );
+    assert!(
+        !non_source_err.contains("analyzed the last commit"),
+        "must not print 'analyzed the last commit' after 'Nothing was analyzed': {non_source_err}"
+    );
+
+    assert!(
+        fmt_only_err.contains("analyzed the last commit (--base HEAD~1)"),
+        "formatting-only Rust commit should still report the last-commit fallback: {fmt_only_err}"
+    );
+    assert!(
+        fmt_only_out.contains("No findings: ripr checked no changed behavior"),
+        "formatting-only `&mut*` -> `&mut *` commit must produce no findings: {fmt_only_out}"
+    );
     Ok(())
 }

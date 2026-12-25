@@ -8,7 +8,10 @@
 //! owner pin cannot read those, so the finding reads `static_unknown` with
 //! `rust_pinned_shape_unresolved`. Tails whose closure may not run, other
 //! exits, pins that are not exact or not isolated, and RIPR-SPEC-0265's
-//! slice-parameter adaptor keep their gap.
+//! slice-parameter adaptor keep their gap. After #16006 item 1, a predicate
+//! changed inside a `let`-bound closure the owner never calls no longer credits
+//! the constant outer tail (`propagation_unknown`), even when the test pins
+//! that constant.
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -219,10 +222,16 @@ fn a_pin_that_is_not_exact_or_not_isolated_keeps_the_gap() -> Result<(), String>
         let finding = spawned(attrs, body)?;
         // A test that never runs leaves no live oracle, so those rows are a
         // different class; the rest are the weak gap this rule must not hide.
+        // #14968: the literal-only `assert_eq!(2 + 2, 4)` supplies no oracle,
+        // so that row is the unrevealed gap rather than the weak one.
         if attrs.is_empty() {
             assert_eq!(
                 finding.class,
-                ExposureClass::WeaklyExposed,
+                if body.starts_with("assert_eq!(2 + 2, 4);") {
+                    ExposureClass::ReachableUnrevealed
+                } else {
+                    ExposureClass::WeaklyExposed
+                },
                 "{attrs} {body}"
             );
         } else {
@@ -629,13 +638,20 @@ fn a_closure_the_tail_never_calls_keeps_the_gap() -> Result<(), String> {
         "",
         "assert_eq!(seven(5), 7);",
     );
-    keeps_gap(
+    let finding = finding(
         &lib,
         2,
         "    let _unused = || x > 2;",
         "    let _unused = || x > 1;",
         ProbeFamily::Predicate,
-    )
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::PropagationUnknown,
+        "nested uncalled-closure predicates must not credit the constant tail"
+    );
+    assert_eq!(limit(&finding), None, "{lib}");
+    Ok(())
 }
 
 #[test]

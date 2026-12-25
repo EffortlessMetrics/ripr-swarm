@@ -206,6 +206,16 @@ for a borrowed helper assertion, at the helper's eager calls in the test),
 every run is readable, and at least one run is non-empty. An empty literal,
 or any argument ripr cannot read, refuses the pin.
 
+When the closure body `E` is one comparison of the binding against a
+literal boundary, the `return_value` probe on the whole tail pairs under
+rule 1 exactly as its `predicate` twin does (#17961): the exact return
+pin runs the closure, but it cannot tell the old comparison from the new
+one unless a pinned call feeds an element on the boundary. Without such
+a call the tail finding reads `weakly_exposed` with the
+`same_test_pairing_missing` reason, beside the predicate finding. An
+arithmetic or otherwise non-comparison `E` keeps the rule-2 reading
+above.
+
 Rule 2 extends to a changed `return_value` tail outside the admitted
 adaptor shape that walks a slice-like parameter (`P.iter()`,
 `P.into_iter()`, `P.iter_mut()`). A pinned assertion whose call passes only
@@ -226,6 +236,17 @@ owner returns:
 
 Whether a test's input runs the closure is rules 1 and 2's question, not
 this edge's.
+
+Outside the admitted tail, the propagation witness still reads closure
+syntax as an opaque path. Only code counts as closure syntax: a `|` inside
+a string, character literal or comment does not, and neither does a binary
+`||` that follows an operand (`verbose: flag == "-v" || flag == "--verbose"`,
+#14326). A `||` after an opening bracket, an operator, `,`, `=`, a label or
+a closure-opening keyword (`move`, `mut`, `async`, `return`, ...) still
+opens a closure and keeps the witness opaque. An operand spelled as a raw
+identifier such as `r#move` reads as its keyword and keeps the witness
+opaque: a missed credit, never a false one. A closure statement that starts
+right after a block `}` or an attribute `]` is a known reading limit.
 
 ### Rule 4: a spawned thread's closure
 
@@ -343,8 +364,11 @@ pin, including when the numeric model is unestablished.
    `[(&[], vec![]), (&[1], vec![2]), (&[3, 5], vec![6, 10])]`: the return
    value reads `exposed`.
 4. As example 1 with only `assert_eq!(count_positive(&[3, 7]), 2)`: the
-   return value reads `exposed`, the predicate `weakly_exposed` with the
-   missing discriminator `x == 0` (observed `3, 7`).
+   predicate reads `weakly_exposed` with the missing discriminator
+   `x == 0` (observed `3, 7`), and the return value reads
+   `weakly_exposed` beside it with the `same_test_pairing_missing`
+   reason (#17961): no pinned element sits on the boundary, so the exact
+   count pin cannot tell `x > 0` from `x >= 0`.
 5. As example 1 with only `assert_eq!(count_large(&[]), 0)` on
    `filter(|&&x| x > 100)`: the pin refuses the empty slice, so the return
    value reads `weakly_exposed`; the predicate reads `weakly_exposed` with
@@ -378,7 +402,12 @@ pin, including when the numeric model is unestablished.
 - `crates/ripr/src/analysis/classify/activation.rs` tests: rule 1's
   observed, missing, short-circuit and unreadable readings.
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs` tests: rule 1's
-  same-test pairing, including the constant-boundary refusal.
+  same-test pairing, including the constant-boundary refusal, and the
+  whole-tail `return_value` re-reading (#17961), pinned end to end by
+  `fixtures/rust_closure_adaptor_tail_boundary_far` (stays
+  `weakly_exposed`) and
+  `fixtures/rust_closure_adaptor_tail_boundary_on_boundary_control`
+  (keeps `exposed`) in the evidence-promotion honesty corpus.
 - `crates/ripr/tests/pinned_shape_limit.rs`: rule 4's credited pin and its
   keeping controls (branch or short circuit in the closure, unqualified
   path, `unwrap_or`, an operator on the join).
@@ -389,6 +418,9 @@ pin, including when the numeric model is unestablished.
   (overwritten, shadowed, replaced, rival and uninvoked-closure assertions).
 - `crates/ripr/tests/iterator_adaptor_propagation.rs`: rule 3 through
   `check_workspace`, and the `map` + `count` refusal.
+- `crates/ripr/src/analysis/classify/propagation_witness/tests.rs`
+  `logical_or_is_not_closure_syntax`: rule 3's closure-syntax reading,
+  logical-or operands against closure openers.
 - `fixtures/rust-verdict-corpus`: examples 1 to 3 (`grid-iter-exact`,
   `grid-iter-helper`, `grid-iter-table`), 4 (`trap-iter-boundary-missing`),
   5 (`trap-iter-empty-slice`), 6 (`grid-iter-property`) and 7

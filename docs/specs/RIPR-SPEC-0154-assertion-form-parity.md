@@ -106,18 +106,21 @@ panic and bail refusals, are mapped in `.ripr/traceability.toml` (#5713).
 2. Accept: `if !matches!(value, 2) { return Err(()) }`
    credits `ExactValue`/`Strong`, equal to its assertion twin; the Err-return
    body does not make it an `ExactErrorVariant` oracle.
-3. Accept: a cfg(test) helper's `if result != expected { panic!(...) }`
-   seeds no repo probe while the production predicate still does.
+3. Accept: a production predicate beside a cfg(test) helper's
+   `if result != expected { panic!(...) }` guard still seeds a repo probe
+   (the helper's own guard is example 7).
 4. Reject: a guard with an opaque condition becoming an oracle.
 5. Reject: a broad `.contains` guard becoming ExactValue.
 6. Reject: the assert! twin and the guard diverging in kind or strength.
+7. [abstain] Accept: a cfg(test) helper's `if result != expected {
+   panic!(...) }` seeds no repo probe, so an edit to that guard reads zero
+   findings.
 
 ## Test Mapping
 
-`analysis/extract/oracles/scan.rs` `err_guard_parity_tests` (twin parity,
-opaque rejection); `analysis/probes/repo.rs` `cfg_test_leak_tests` (repo
-leak + production control); `analysis/syntax/ra.rs`
-`cfg_all_test_tests` (role pin); fixtures `assertion_form_parity_*`.
+`crates/ripr/src/analysis/extract/oracles/scan/err_guard_parity_tests.rs` (twin parity,
+opaque rejection); `crates/ripr/src/analysis/probes/repo/cfg_test_leak_tests.rs` (repo
+leak + production control); `crates/ripr/src/analysis/syntax/ra/cfg_all_test_tests.rs` (role pin); fixtures `assertion_form_parity_*`.
 
 `analysis/extract/oracles/discarded_matches_tests.rs` pins lexical/parsed
 layout parity and condition ownership; `analysis/facts/harness_registry/tests.rs`
@@ -143,10 +146,10 @@ pins inline/helper twins, discarded/opaque controls and inert macro input.
 
 ## Implementation Mapping
 
-- `analysis/extract/oracles/scan.rs` — guard recognition +
+- `crates/ripr/src/analysis/extract/oracles/scan.rs` — guard recognition +
   twin construction.
-- `analysis/probes/repo.rs` — owner-role filter.
-- `analysis/syntax/ra.rs` — `cfg(all(test, ...))` membership.
+- `crates/ripr/src/analysis/probes/repo.rs` — owner-role filter.
+- `crates/ripr/src/analysis/syntax/ra.rs` — `cfg(all(test, ...))` membership.
 
 ## Metrics
 

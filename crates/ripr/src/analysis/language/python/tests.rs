@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Behavior suite for the Python preview adapter.
 //!
 //! Moved verbatim from the former inline `mod tests` in `python.rs`.
@@ -793,10 +794,11 @@ use super::bounded_read::{
     DEFAULT_PYTHON_MAX_FILE_READ_BYTES, DEFAULT_PYTHON_MAX_WORKSPACE_FILES,
     DEFAULT_PYTHON_MAX_WORKSPACE_READ_BYTES,
 };
+use super::no_behavior::BracketLine;
 use super::owners_tests::{extract_owners, extract_tests};
 use super::sink_alignment::{
     enclosing_literal_pair, oracle_compares_whole_collection, oracle_contains_value_literal,
-    oracle_observes_changed_dict_element, oracle_observes_changed_list_element,
+    oracle_observes_changed_dict_element, oracle_observes_changed_list_element, owner_global_names,
 };
 use super::*;
 use std::path::{Path, PathBuf};
@@ -1449,6 +1451,171 @@ fn classify_probe_shape_recognizes_python_field_and_call_shapes() {
     let (family, delta) = classify_probe_shape("    callback = MagicMock(name=\"receipt\")");
     assert_eq!(family, ProbeFamily::SideEffect);
     assert_eq!(delta, DeltaKind::Effect);
+}
+
+// #15357: a changed entry of a multi-line `return {` literal names an exact
+// read of its key; the shape is closed.
+#[test]
+fn multiline_return_dict_entry_names_an_exact_key_read() -> Result<(), String> {
+    let source = "def default_headers():\n    return {\n        \"User-Agent\": USER_AGENT,\n        \"Accept-Encoding\": \"gzip, deflate, br\",\n        \"Extra\": {\n            \"inner\": 1,\n        },\n        \"Call\": make(),\n    }\n";
+    let owners = extract_owners(Path::new("src/h.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "default_headers")
+        .ok_or_else(|| "owner must be extracted".to_string())?;
+    let line_text = |line: usize| source.lines().nth(line - 1).unwrap_or_default();
+    let value = |line: usize, span: Option<(usize, usize)>, src: Option<&str>| {
+        super::discriminators::python_multiline_return_dict_entry_discriminator(
+            line,
+            line_text(line),
+            span,
+            src,
+            owner,
+            None,
+        )
+        .map(|fact| fact.value)
+    };
+    let span = Some((2, 9));
+    assert_eq!(
+        value(4, span, Some(source)).as_deref(),
+        Some("result[\"Accept-Encoding\"] == \"gzip, deflate, br\"")
+    );
+    // A non-literal value names the placeholder, never the computation.
+    assert_eq!(
+        value(8, span, Some(source)).as_deref(),
+        Some("result[\"Call\"] == <expected value>")
+    );
+    // Inside a nested literal, on the opening or closing line, or without a
+    // bracket span or source: no key read is named.
+    assert_eq!(value(6, span, Some(source)), None);
+    assert_eq!(value(2, span, Some(source)), None);
+    assert_eq!(value(9, span, Some(source)), None);
+    assert_eq!(value(4, None, Some(source)), None);
+    assert_eq!(value(4, span, None), None);
+    // A statement that is not a bare `return {` (a keyword argument dict, a
+    // plain assignment) keeps the generic path.
+    let assigned = source.replace("    return {", "    headers = {");
+    assert_eq!(value(4, span, Some(&assigned)), None);
+    let called = source.replace("    return {", "    return dict(a={");
+    assert_eq!(value(4, span, Some(&called)), None);
+    // A closing line that combines or indexes the literal returns another
+    // value, so the entry is not what the caller reads for its key.
+    for suffix in ["} | overrides", "}[\"Accept-Encoding\"]", "}.copy()"] {
+        let combined = source.replace("\n    }\n", &format!("\n    {suffix}\n"));
+        assert_ne!(combined, source, "the closing line must be replaced");
+        assert_eq!(value(4, span, Some(&combined)), None, "{suffix}");
+    }
+    Ok(())
+}
+
+// #15357: the entry shape is closed against comprehensions, later overrides,
+// comments, shared lines, escaped keys and set literals.
+#[test]
+fn multiline_return_dict_entry_refuses_what_it_cannot_prove() -> Result<(), String> {
+    let check = |body: &str, changed: usize| -> Result<Option<String>, String> {
+        let source = format!("def f(items):\n    return {{\n{body}    }}\n");
+        let owners = extract_owners(Path::new("src/h.py"), &source);
+        let owner = owners
+            .iter()
+            .find(|owner| owner.name == "f")
+            .ok_or_else(|| "owner must be extracted".to_string())?;
+        let line = changed + 2;
+        let total = source.lines().count();
+        Ok(
+            super::discriminators::python_multiline_return_dict_entry_discriminator(
+                line,
+                source.lines().nth(line - 1).unwrap_or_default(),
+                Some((2, total)),
+                Some(&source),
+                owner,
+                None,
+            )
+            .map(|fact| fact.value),
+        )
+    };
+    // Control: the same shape with a plain literal body names the read.
+    assert_eq!(
+        check("        \"k\": 1,\n        \"j\": 2,\n", 1)?.as_deref(),
+        Some("result[\"k\"] == 1")
+    );
+    // A comprehension body: later `for`/`async for`/`if`, or one on the line.
+    assert_eq!(
+        check("        \"k\": v\n        for v in items\n", 1)?,
+        None
+    );
+    assert_eq!(
+        check("        \"k\": v\n        async for v in items\n", 1)?,
+        None
+    );
+    assert_eq!(
+        check(
+            "        \"k\": v\n        for v in items\n        if v\n",
+            1
+        )?,
+        None
+    );
+    assert_eq!(check("        \"k\": v for v in items\n", 1)?, None);
+    // A later spread or duplicate key overrides the entry.
+    assert_eq!(check("        \"k\": 1,\n        **extra,\n", 1)?, None);
+    assert_eq!(check("        \"k\": 1,\n        \"k\": 2,\n", 1)?, None);
+    assert_eq!(check("        \"k\": 1,\n        'k': 2,\n", 1)?, None);
+    // A trailing comment, two entries on one line, an escaped-quote key.
+    assert_eq!(check("        \"k\": 1,  # note\n", 1)?, None);
+    assert_eq!(check("        \"k\": 1, \"j\": 2,\n", 1)?, None);
+    assert_eq!(check("        \"k\\\"q\": 1,\n", 1)?, None);
+    // A set literal with quoted elements has no key to read.
+    assert_eq!(check("        \"a\",\n        \"b\",\n", 1)?, None);
+    // A value that continues on the next line (implicit string concatenation,
+    // a `+` continuation) is only partly spelled on the changed line.
+    assert_eq!(
+        check("        \"m\": \"hello\"\n        \" world\",\n", 1)?,
+        None
+    );
+    assert_eq!(check("        \"m\": 1\n        + 2,\n", 1)?, None);
+    // The last entry may omit its trailing comma: the closing brace follows.
+    assert_eq!(
+        check("        \"j\": 2,\n        \"m\": \"hello\"\n", 2)?.as_deref(),
+        Some("result[\"m\"] == \"hello\"")
+    );
+    // A later dynamic key (a parameter may equal `k`), an escaped spelling of
+    // the same key, or a later comment line can override or hide an override.
+    assert_eq!(check("        \"k\": 1,\n        items: 2,\n", 1)?, None);
+    assert_eq!(
+        check("        \"k\": 1,\n        \"\\x6b\": 2,\n", 1)?,
+        None
+    );
+    assert_eq!(check("        \"k\": 1,\n        # \"k\": 2,\n", 1)?, None);
+    // A later line with several entries is read whole, and a line that closes
+    // a nested value may not start another entry.
+    assert_eq!(
+        check("        \"k\": 1,\n        \"j\": 2, \"k\": 5,\n", 1)?,
+        None
+    );
+    assert_eq!(
+        check("        \"k\": 1,\n        \"j\": 2, **over,\n", 1)?,
+        None
+    );
+    assert_eq!(
+        check(
+            "        \"k\": 1,\n        \"n\": {\n            \"x\": 1}, \"k\": 5,\n",
+            1
+        )?,
+        None
+    );
+    assert_eq!(
+        check("        \"k\": 1,\n        \"j\": 2, \"m\": 3,\n", 1)?.as_deref(),
+        Some("result[\"k\"] == 1")
+    );
+    // Later nested values are skipped; only their entry keys are read.
+    assert_eq!(
+        check(
+            "        \"k\": 1,\n        \"n\": {\n            \"k\": 2,\n        },\n",
+            1
+        )?
+        .as_deref(),
+        Some("result[\"k\"] == 1")
+    );
+    Ok(())
 }
 
 // #13630: the field-value missing check localizes a `return {...}` change
@@ -2215,6 +2382,21 @@ fn assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity() 
             "inline receiver",
             "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    TokenValidator([\"a\"]).validate(\"a\")\n    assert PaymentProcessor().validate(\"a\") == True\n",
         ),
+        (
+            // #19180: an attribute read without a call is judged the same way.
+            "attribute of another class",
+            "from src.auth import TokenValidator\n\n\nclass Flags:\n    validate = True\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    assert Flags.validate == True\n",
+        ),
+        (
+            "attribute of another instance",
+            "from types import SimpleNamespace\nfrom src.auth import TokenValidator\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    flags = SimpleNamespace(validate=True)\n    assert flags.validate == True\n",
+        ),
+        (
+            // An uncalled bound method object beside a foreign call observes
+            // nothing of the owner's result (review of #19195).
+            "uncalled bound method beside a foreign call",
+            "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    assert [PaymentProcessor().validate(\"a\"), validator.validate][0] == True\n",
+        ),
     ] {
         let finding = classify(source)?;
         assert_eq!(
@@ -2228,6 +2410,9 @@ fn assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity() 
     for source in [
         "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    proc = PaymentProcessor()\n    assert proc.validate(\"a\") == True\n    assert validator.validate(\"a\") == True\n",
         "from src.auth import TokenValidator\n\n\ndef test_validate():\n    assert TokenValidator([\"a\"]).validate(\"a\") == True\n",
+        // #19180: a longer attribute name on a foreign object is not the
+        // method name, so the bound call beside it still decides.
+        "from types import SimpleNamespace\nfrom src.auth import TokenValidator\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    flags = SimpleNamespace(validated=True)\n    assert flags.validated == validator.validate(\"a\")\n",
     ] {
         assert_eq!(classify(source)?.class, ExposureClass::Exposed);
     }
@@ -3147,6 +3332,38 @@ fn empty_delta_operator_change_does_not_credit_unchanged_input_operand() -> Resu
         finding.oracle_alignment.as_deref(),
         Some("changed_sink_token")
     );
+    Ok(())
+}
+
+#[test]
+fn empty_delta_predicate_change_does_not_credit_a_parameter_named_token() -> Result<(), String> {
+    // #17434 (tomli `TOMLDecodeError.__init__`): `if pos >= len(doc):` ->
+    // `if pos >= len(doc) and doc:` has an empty token delta, so the
+    // control-flow fallback reads every line token. `doc` is an owner
+    // parameter: the test's local `doc` and the pass-through field `e.doc`
+    // (`self.doc = doc`) match it without observing which branch ran.
+    let source = "class DecodeError(ValueError):\n    def __init__(self, msg, doc, pos):\n        if pos >= len(doc) and doc:\n            where = \"end of document\"\n        else:\n            where = f\"column {pos + 1}\"\n        ValueError.__init__(self, f\"{msg} (at {where})\")\n        self.doc = doc\n        self.pos = pos\n";
+    let owners = extract_owners(Path::new("src/err.py"), source);
+    let tests = extract_tests(
+        Path::new("tests/test_err.py"),
+        "from src.err import DecodeError\n\n\ndef test_fields():\n    doc = \"v=1\"\n    e = DecodeError(\"bad\", doc, 1)\n    assert e.doc == doc\n    assert str(e) == \"bad (at column 2)\"\n",
+    );
+    let Some(finding) = classify_change_with_old(
+        Path::new("src/err.py"),
+        3,
+        "        if pos >= len(doc) and doc:",
+        Some("        if pos >= len(doc):"),
+        &owners,
+        &tests,
+    ) else {
+        return Err("changed predicate should classify".to_string());
+    };
+    assert_ne!(
+        finding.oracle_alignment.as_deref(),
+        Some("changed_sink_token"),
+        "a parameter name is an input operand, not the changed branch"
+    );
+    assert_ne!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 
@@ -4258,6 +4475,568 @@ fn real_body_change_in_same_function_still_classifies() -> Result<(), String> {
 }
 
 #[test]
+fn bracket_continuation_ranges_cover_lines_that_start_inside_a_bracket() -> Result<(), String> {
+    // #13875: lines 3-5 start inside `BadPayload(`; the brackets inside the
+    // string and the comment on line 7 are not brackets.
+    let source = concat!(
+        "def f(e):\n",
+        "    raise BadPayload(\n",
+        "        \"Could not load (the payload\"\n",
+        "        \" because\",\n",
+        "    ) from e\n",
+        "    x = [1, 2]\n",
+        "    # (not a bracket\n",
+        "    return x\n",
+    );
+    let facts = super::no_behavior::BracketEvidence::read(Some(source), None);
+    for line in 1..=8 {
+        let expected = (3..=5).contains(&line);
+        assert_eq!(facts.new_line_in(line), expected);
+        assert_eq!(facts.line(line, None).span, expected.then_some((2, 5)));
+    }
+    let malformed = super::no_behavior::BracketEvidence::read(Some("x = (\n"), None);
+    assert!(malformed.new_line_in(1));
+    assert!(malformed.line(1, None).span.is_none());
+    Ok(())
+}
+
+#[test]
+fn explicit_join_ranges_use_token_gaps_and_keep_indentation_boundaries() {
+    let source = concat!(
+        "def f(ok):\n",             // 1
+        "    if ok:\n",             // 2
+        "        return \"\"\"a\n", // 3
+        "inside\n",                 // 4: inside the first token
+        "b\"\"\" \\\n",             // 5
+        " \"c\" \\\n",              // 6: arbitrary continuation indentation
+        "            \"d\"\n",      // 7
+        "    \"standalone\"\n",     // 8: real dedent and logical newline
+    );
+    for text in [source.to_owned(), source.replace('\n', "\r\n")] {
+        let evidence = super::no_behavior::BracketEvidence::read(Some(&text), Some(&text));
+        for line in 1..=8 {
+            let expected = (6..=7).contains(&line);
+            assert_eq!(evidence.new_line_in(line), expected, "{line}");
+            assert_eq!(evidence.old_line_in(line), expected, "{line}");
+            assert_eq!(evidence.line(line, None).span, expected.then_some((3, 7)));
+        }
+    }
+    let string_receiver = "\"a\" \\\n  \"b\" \\\n  .format_map(values)\n";
+    let evidence = super::no_behavior::BracketEvidence::read(Some(string_receiver), None);
+    assert_eq!(evidence.line(2, None).span, Some((1, 3)));
+    // A space after the backslash is a lexer error. Keep existing fallback.
+    let bad = "x = \"a\" \\ \n    \"b\"\n";
+    let evidence = super::no_behavior::BracketEvidence::read(Some(bad), None);
+    assert!(evidence.new_line_in(2));
+    assert_eq!(evidence.line(2, None).span, None);
+    assert!(!evidence.old_line_in(2));
+}
+
+#[test]
+fn a_bare_string_inside_brackets_is_behavior_but_comments_stay_no_ops() {
+    use super::no_behavior::is_python_no_behavior_line_at;
+    assert!(!is_python_no_behavior_line_at(
+        "        \"Could not load\"",
+        true
+    ));
+    assert!(is_python_no_behavior_line_at(
+        "        \"Could not load\"",
+        false
+    ));
+    assert!(is_python_no_behavior_line_at("        # a comment", true));
+    assert!(is_python_no_behavior_line_at("   ", true));
+}
+
+#[test]
+fn a_changed_message_string_on_a_continuation_line_gets_a_probe() -> Result<(), String> {
+    // #13875 (mutmut on itsdangerous 672971d6, serializer.py:266): the first
+    // part of an implicitly concatenated message argument changed. It is an
+    // argument, not a docstring, so it must not be dropped as a no-op.
+    let source = concat!(
+        "def load(payload):\n",
+        "    raise BadPayload(\n",
+        "        \"Could not load the payload\"\n",
+        "        \" because of an error.\",\n",
+        "    )\n",
+    );
+    let file = Path::new("src/serializer.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(
+        Path::new("tests/test_serializer.py"),
+        "from src.serializer import load\n\n\ndef test_load():\n    load(b\"x\")\n",
+    );
+    let context = |in_brackets: bool| PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: in_brackets,
+            old_in: in_brackets,
+            span: in_brackets.then_some((2, 5)),
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    let new = "        \"XXCould not load the payloadXX\"";
+    let old = Some("        \"Could not load the payload\"");
+    let inside = classify_change_with_context(
+        file,
+        3,
+        new,
+        old,
+        &owners,
+        &tests,
+        context(true),
+        Some(source),
+    );
+    assert!(
+        inside.is_some(),
+        "a changed argument string must carry a probe"
+    );
+    // Control: the same text as a standalone string statement stays a no-op.
+    let outside = classify_change_with_context(
+        file,
+        3,
+        new,
+        old,
+        &owners,
+        &tests,
+        context(false),
+        Some(source),
+    );
+    assert!(
+        outside.is_none(),
+        "a standalone string statement is still a no-op"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unlexable_file_keeps_a_changed_bare_string_quiet() {
+    // #13875 fallback: an unlexable new file counts every line as inside
+    // brackets with no statement span, and an unlexable old file does the
+    // same for the old line. With nothing to shape it by, a string-to-string
+    // edit keeps the earlier no-op reading on both sides.
+    let source = "def f():\n    \"Sum the items.\"\n    return 1\n";
+    let file = Path::new("src/m.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(
+        Path::new("tests/test_m.py"),
+        "from src.m import f\n\n\ndef test_f():\n    assert f() == 1\n",
+    );
+    let context = PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: true,
+            old_in: true,
+            span: None,
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        2,
+        "    \"Sum all items.\"",
+        Some("    \"Sum the items.\""),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    );
+    assert!(finding.is_none(), "{finding:?}");
+    // Control: the old line was real code, so the edit keeps its probe.
+    let from_code = classify_change_with_context(
+        file,
+        2,
+        "    \"Sum all items.\"",
+        Some("    total = 2"),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    );
+    assert!(
+        from_code.is_some(),
+        "replacing code with a string is behavior"
+    );
+}
+
+#[test]
+fn a_bracketed_raise_message_is_not_credited_to_a_return_assertion() -> Result<(), String> {
+    // #13875: the message takes the raise's error-path family, so the
+    // related assertions are selected for an error path and a strong return
+    // assertion behind a guard the activation gate cannot resolve does not
+    // observe it.
+    let source = concat!(
+        "def f(item):\n",
+        "    if item.is_bad():\n",
+        "        raise ValueError(\n",
+        "            \"bad item\"\n",
+        "        )\n",
+        "    return 1\n",
+    );
+    let file = Path::new("src/m.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(
+        Path::new("tests/test_m.py"),
+        "from src.m import f\nfrom tests.helpers import make_item\n\n\ndef test_f():\n    assert f(make_item()) == 1\n",
+    );
+    let context = PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: true,
+            old_in: true,
+            span: Some((3, 5)),
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        4,
+        "            \"XXbad itemXX\"",
+        Some("            \"bad item\""),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    )
+    .ok_or_else(|| "a changed message argument must carry a probe".to_string())?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// Classify the changed continuation line of a multi-line `raise` (#15246)
+/// against `test_source`. `raise_lines` is the whole `raise` statement
+/// (opening line first); `changed` is `(new, old)` for its 2nd line.
+fn classify_raise_continuation(
+    raise_lines: [&str; 3],
+    changed: (&str, &str),
+    test_source: &str,
+) -> Result<Finding, String> {
+    let source = format!(
+        "def check(name, n):\n    if n < 0:\n{}\n{}\n{}\n    return name\n",
+        raise_lines[0], raise_lines[1], raise_lines[2]
+    );
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, &source);
+    let tests = extract_tests(Path::new("tests/test_check.py"), test_source);
+    let context = PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: true,
+            old_in: true,
+            span: Some((3, 5)),
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    classify_change_with_context(
+        file,
+        4,
+        changed.0,
+        Some(changed.1),
+        &owners,
+        &tests,
+        context,
+        Some(&source),
+    )
+    .ok_or_else(|| "a changed raise argument must carry a probe".to_string())
+}
+
+const RAISE_OPEN: &str = "        raise ValueError(";
+const RAISE_CLOSE: &str = "        )";
+const SUCCESS_ONLY_TEST: &str =
+    "from pkg import check\n\n\ndef test_check():\n    assert check(\"a\", 2) == \"a\"\n";
+
+#[test]
+fn an_f_string_raise_argument_on_a_continuation_line_is_an_error_path_not_exposed()
+-> Result<(), String> {
+    // #15246: a changed f-string message on its own line of a multi-line
+    // raise was classified alone (predicate) and a success-only exact test
+    // was credited `exposed`. It takes the raise's error-path family.
+    let finding = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            f\"Bad thing: {name!r}\"",
+            RAISE_CLOSE,
+        ],
+        (
+            "            f\"Bad thing: {name!r}\"",
+            "            f\"Invalid thing: {name!r}\"",
+        ),
+        SUCCESS_ONLY_TEST,
+    )?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_f_string_raise_argument_stays_weak_under_a_bare_pytest_raises() -> Result<(), String> {
+    let finding = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            f\"Bad thing: {name!r}\"",
+            RAISE_CLOSE,
+        ],
+        (
+            "            f\"Bad thing: {name!r}\"",
+            "            f\"Invalid thing: {name!r}\"",
+        ),
+        "import pytest\n\nfrom pkg import check\n\n\ndef test_check():\n    assert check(\"a\", 2) == \"a\"\n\n\ndef test_rejects():\n    with pytest.raises(ValueError):\n        check(\"a\", -1)\n",
+    )?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_f_string_raise_argument_matches_the_one_line_verdict_under_a_match_pin() -> Result<(), String>
+{
+    // The multi-line shape must agree with the one-line shape of the same
+    // edit under a `match=` that the old text fails and the new text passes.
+    let test_source = "import pytest\n\nfrom pkg import check\n\n\ndef test_check():\n    assert check(\"a\", 2) == \"a\"\n\n\ndef test_rejects():\n    with pytest.raises(ValueError, match=\"Bad thing\"):\n        check(\"a\", -1)\n";
+    let multi = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            f\"Bad thing: {name!r}\"",
+            RAISE_CLOSE,
+        ],
+        (
+            "            f\"Bad thing: {name!r}\"",
+            "            f\"Invalid thing: {name!r}\"",
+        ),
+        test_source,
+    )?;
+    let one_line_source = "def check(name, n):\n    if n < 0:\n        raise ValueError(f\"Bad thing: {name!r}\")\n    return name\n";
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, one_line_source);
+    let tests = extract_tests(Path::new("tests/test_check.py"), test_source);
+    let one = classify_change_with_context(
+        file,
+        3,
+        "        raise ValueError(f\"Bad thing: {name!r}\")",
+        Some("        raise ValueError(f\"Invalid thing: {name!r}\")"),
+        &owners,
+        &tests,
+        PythonNoBehaviorContext::default(),
+        Some(one_line_source),
+    )
+    .ok_or_else(|| "the one-line raise must carry a probe".to_string())?;
+    assert_eq!(multi.class, one.class, "{multi:?} vs {one:?}");
+    assert_eq!(multi.probe.family, one.probe.family);
+    Ok(())
+}
+
+#[test]
+fn a_non_literal_percent_raise_argument_on_a_continuation_line_is_not_exposed() -> Result<(), String>
+{
+    let finding = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            \"Bad thing: %r\" % name",
+            RAISE_CLOSE,
+        ],
+        (
+            "            \"Bad thing: %r\" % name",
+            "            \"Invalid thing: %r\" % name",
+        ),
+        SUCCESS_ONLY_TEST,
+    )?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_non_raise_continuation_argument_keeps_its_own_shape() -> Result<(), String> {
+    // The #15246 widening is `raise` only: a continuation line of another
+    // statement is still classified alone.
+    let source = concat!(
+        "def check(name, n):\n",
+        "    return make(\n",
+        "        f\"Bad {name}\"\n",
+        "    )\n",
+    );
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_check.py"), SUCCESS_ONLY_TEST);
+    let context = PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: true,
+            old_in: true,
+            span: Some((2, 4)),
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        3,
+        "        f\"Bad {name}\"",
+        Some("        f\"Good {name}\""),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    )
+    .ok_or_else(|| "a changed argument must carry a probe".to_string())?;
+    // Classified alone, as before the widening: a raise-wide reading would
+    // give the joined `return make(...)` its returned-value shape instead.
+    assert_eq!(finding.probe.family, ProbeFamily::Predicate, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_raise_argument_replaced_by_a_comment_is_an_error_path_not_exposed() -> Result<(), String> {
+    // #15246 re-review: commenting out the message argument of a multi-line
+    // raise reached the shape reader with a comment-only line and was
+    // classified alone (predicate), so a success-only exact test read it
+    // `exposed`. A pure comment edit is a no-op upstream; this one had code
+    // on the old side, so it is the raise's error path.
+    let finding = classify_raise_continuation(
+        [
+            RAISE_OPEN,
+            "            # f\"Bad thing: {name!r}\"",
+            RAISE_CLOSE,
+        ],
+        (
+            "            # f\"Bad thing: {name!r}\"",
+            "            f\"Bad thing: {name!r}\"",
+        ),
+        SUCCESS_ONLY_TEST,
+    )?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_f_string_raise_argument_that_closes_the_call_is_an_error_path_not_exposed()
+-> Result<(), String> {
+    // #15246 review: `f"msg {x}")` does not lex on its own (an unmatched
+    // `)`), which returned before the raise widening, so the line still fell
+    // to the predicate default and read `exposed`. The span comes from the
+    // production bracket lexer, not a hand-set one.
+    let source = concat!(
+        "def check(name, n):\n",
+        "    if n < 0:\n",
+        "        raise ValueError(\n",
+        "            f\"Bad thing: {name!r}\")\n",
+        "    return name\n",
+    );
+    let evidence = super::no_behavior::BracketEvidence::read(Some(source), Some(source));
+    let brackets = evidence.line(4, Some(4));
+    assert_eq!(brackets.span, Some((3, 4)));
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(Path::new("tests/test_check.py"), SUCCESS_ONLY_TEST);
+    let context = PythonNoBehaviorContext {
+        brackets,
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        4,
+        "            f\"Bad thing: {name!r}\")",
+        Some("            f\"Invalid thing: {name!r}\")"),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    )
+    .ok_or_else(|| "a changed raise argument must carry a probe".to_string())?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_changed_message_argument_with_a_trailing_comma_is_an_error_path() -> Result<(), String> {
+    // #13875: `"msg",` inside `raise E(` is the same bare string argument as
+    // `"msg"`, so it takes the raise statement's shape. Before, it was read as
+    // a predicate and reported `exposed` by a test that never raises.
+    let source = concat!(
+        "def check(n):\n",
+        "    if n < 0:\n",
+        "        raise ValueError(\n",
+        "            \"negative\",\n",
+        "        )\n",
+        "    return n\n",
+    );
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(
+        Path::new("tests/test_check.py"),
+        "from pkg import check\n\n\ndef test_check():\n    assert check(2) == 2\n",
+    );
+    let context = PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: true,
+            old_in: true,
+            span: Some((3, 5)),
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        4,
+        "            \"XXnegativeXX\",",
+        Some("            \"negative\","),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    )
+    .ok_or_else(|| "a changed message argument must carry a probe".to_string())?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_changed_message_argument_with_a_trailing_comment_is_an_error_path() -> Result<(), String> {
+    // #13875 review: a trailing `# comment` after `"msg",` must not hide the
+    // bare string argument, or the line falls back to a predicate shape and a
+    // test that never raises is credited with exposing the message. A `#`
+    // inside the string itself stays part of the string.
+    let source = concat!(
+        "def check(n):\n",
+        "    if n < 0:\n",
+        "        raise ValueError(\n",
+        "            \"negative #1\",  # must be positive\n",
+        "        )\n",
+        "    return n\n",
+    );
+    let file = Path::new("pkg/__init__.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(
+        Path::new("tests/test_check.py"),
+        "from pkg import check\n\n\ndef test_check():\n    assert check(2) == 2\n",
+    );
+    let context = PythonNoBehaviorContext {
+        brackets: BracketLine {
+            new_in: true,
+            old_in: true,
+            span: Some((3, 5)),
+            ..BracketLine::default()
+        },
+        ..PythonNoBehaviorContext::default()
+    };
+    let finding = classify_change_with_context(
+        file,
+        4,
+        "            \"XXnegative #1XX\",  # must be positive",
+        Some("            \"negative #1\",  # must be positive"),
+        &owners,
+        &tests,
+        context,
+        Some(source),
+    )
+    .ok_or_else(|| "a changed message argument must carry a probe".to_string())?;
+    assert_eq!(finding.probe.family, ProbeFamily::ErrorPath, "{finding:?}");
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn no_behavior_line_detection_is_conservative() {
     // No-op shapes:
     assert!(is_python_no_behavior_line("    \"\"\"A docstring.\"\"\""));
@@ -4555,9 +5334,10 @@ fn approx_band_outside_the_bounded_shape_keeps_abstaining() -> Result<(), String
         ExposureClass::StaticUnknown,
         Some(StaticLimitKind::UnsupportedSyntax),
     );
-    // The old value was already outside the band, a non-literal argument, a
-    // positional band, an operator the evaluation does not model and a value on
-    // the band edge are not decided.
+    // The old value was already outside the band, a non-literal argument, an
+    // operator the evaluation does not model and a value on the band edge are
+    // not decided. (A positional band is read since #13723,
+    // `approx_band_tests.rs`.)
     for (old, new, assertion) in [
         (
             "3.0 * radius * radius",
@@ -4568,11 +5348,6 @@ fn approx_band_outside_the_bounded_shape_keeps_abstaining() -> Result<(), String
             "3.14159 * radius * radius",
             "3.2 * radius * radius",
             "assert circle_area(n) == pytest.approx(12.566, rel=1e-3)",
-        ),
-        (
-            "3.14159 * radius * radius",
-            "3.2 * radius * radius",
-            "assert circle_area(2) == pytest.approx(12.566, 1e-3)",
         ),
         (
             "3.14159 * radius ** 2",
@@ -4790,6 +5565,10 @@ fn a_caplog_that_is_not_the_builtin_fixture_keeps_abstaining() -> Result<(), Str
                 literal_params: None,
                 isolated: false,
                 scope_imports: Vec::new(),
+                client_fixture_chain: Vec::new(),
+                extra_decorators: false,
+                autouse: false,
+                client_patch_possible: false,
             });
         }
         tests
@@ -5822,6 +6601,57 @@ fn classify_change_uses_same_stem_test_as_weak_proximity() -> Result<(), String>
 }
 
 #[test]
+fn patched_heuristic_relation_stays_a_direct_call_gap() -> Result<(), String> {
+    let file = Path::new("shop.py");
+    let owner = "def fee(n):\n    return n * 2\n\ndef other():\n    return 30\n";
+    let owners = extract_owners(file, owner);
+    for (assertion, class, relation) in [
+        (
+            "reference = fee\n    assert target() == 30",
+            ExposureClass::WeaklyExposed,
+            "same_stem",
+        ),
+        (
+            "assert fee(10) == 30",
+            ExposureClass::StaticUnknown,
+            "syntactic_call",
+        ),
+    ] {
+        let tests = extract_tests(
+            Path::new("tests/test_shop.py"),
+            &format!(
+                "from unittest.mock import patch\nfrom shop import fee\n\n@patch('shop.other', return_value=30)\ndef test_fee(target):\n    {assertion}\n"
+            ),
+        );
+        let finding = super::classify::classify_change_with_source(
+            file,
+            2,
+            "    return n * 2",
+            Some("    return n * 3"),
+            &owners,
+            &tests,
+            Some(owner),
+        )
+        .ok_or("expected a finding for fee")?;
+        assert_eq!(finding.class, class, "{finding:?}");
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s == &format!("related_test_relation: {relation} (test_fee)"))
+        );
+        assert_eq!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s.starts_with("static_limit mocked_module")),
+            relation == "syntactic_call"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn same_stem_relation_accepts_suffix_and_orders_after_direct_calls() {
     let owners = extract_owners(
         Path::new("src/pricing.py"),
@@ -5931,6 +6761,16 @@ fn static_limit_detection_covers_python_preview_limit_kinds() {
         static_limit_for_change("    return type(\"Dynamic\", (), {})", &plain_owner, &[])
             .map(|limit| limit.kind),
         Some(StaticLimitKind::Metaprogramming)
+    );
+    // A one-argument `type(x)` reads a class and creates none (#18824).
+    assert_eq!(
+        static_limit_for_change(
+            "    raise TypeError(f'text must be str, not {type(text).__name__}')",
+            &plain_owner,
+            &[]
+        )
+        .map(|limit| limit.kind),
+        None
     );
     assert_eq!(
         static_limit_for_change("    return 1", &decorated_owner, &[]).map(|limit| limit.kind),
@@ -6423,7 +7263,7 @@ fn classify_change_returns_no_static_path_without_related_test() -> Result<(), S
         .ok_or_else(|| "owner with no static link must carry guidance".to_string())?;
     for expected in [
         "no statically linked test calls `apply_discount(`",
-        "add a test that calls the changed owner",
+        "check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner",
         "an exact return-value assertion",
         "run the project's native Python test command",
         "rerun `ripr check`",
@@ -6529,7 +7369,7 @@ fn transitive_reach_witness_silences_with_no_link_guidance() -> Result<(), Strin
         finding
             .missing
             .iter()
-            .all(|line| !line.contains("No Python test references")),
+            .all(|line| !line.contains("ripr found no Python test that references")),
         "witnessed limitation must not claim no tests were found: {:?}",
         finding.missing
     );
@@ -6617,6 +7457,8 @@ fn analyze_diff_returns_zero_findings_and_counts_accepted_files() -> Result<(), 
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -6814,6 +7656,125 @@ fn changed_file_syntax_error_is_a_named_producer_failure_not_a_zero() -> Result<
     // The healthy sibling file is still analyzed normally.
     assert_eq!(result.changed_files, 1);
     Ok(())
+}
+
+/// Analyze a one-line diff in a module whose `except` line is `except_line`
+/// and return its single producer-failure limitation.
+fn except_clause_parse_limitation(
+    root_name: &str,
+    except_line: &str,
+) -> Result<AnalysisLimitation, String> {
+    let root = unique_test_root(root_name);
+    std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
+    write_repo_file(
+        &root.join("pricing.py"),
+        &format!(
+            "def apply_discount(amount, threshold):\n    if amount >= threshold:\n        return amount - 1\n\n\ndef parse(value):\n    try:\n        return int(value)\n{except_line}\n        return None\n"
+        ),
+    )?;
+    let changed_files = vec![ChangedFile {
+        path: PathBuf::from("pricing.py"),
+        added_lines: vec![ChangedLine {
+            line: 2,
+            text: "    if amount >= threshold:".to_string(),
+            new_side_line: 2,
+        }],
+        removed_lines: vec![ChangedLine {
+            line: 2,
+            text: "    if amount > threshold:".to_string(),
+            new_side_line: 2,
+        }],
+    }];
+    let result = PythonAdapter::analyze_diff_with_limits(
+        &repo_options(&root),
+        &changed_files,
+        generous_walk_limits(),
+    )?;
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    let [limitation] = result.limitations.as_slice() else {
+        return Err(format!(
+            "exactly one producer failure expected, got {:?}",
+            result.limitations
+        ));
+    };
+    assert_eq!(limitation.kind, AnalysisLimitationKind::ProducerFailure);
+    Ok(limitation.clone())
+}
+
+/// #17648: valid Python 3.14 `except A, B:` (PEP 758) is not a syntax error
+/// the user should fix: the limitation names the unsupported form instead.
+#[test]
+fn pep758_except_clause_names_the_unsupported_form() -> Result<(), String> {
+    let limitation =
+        except_clause_parse_limitation("diff-pep758-except", "    except ValueError, TypeError:")?;
+    assert_eq!(
+        limitation.recovery.detail,
+        crate::analysis_outcome::PYTHON_PEP758_EXCEPT_RECOVERY
+    );
+    let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("PEP 758"), "{detail}");
+    Ok(())
+}
+
+/// #17710 review: `except A,, B:` is a syntax error on every Python version,
+/// so it keeps the ordinary parse-failure recovery, not PEP 758 guidance.
+#[test]
+fn malformed_except_list_keeps_the_parse_failure_recovery() -> Result<(), String> {
+    let limitation = except_clause_parse_limitation(
+        "diff-pep758-except-malformed",
+        "    except ValueError,, TypeError:",
+    )?;
+    assert_eq!(
+        limitation.recovery.detail,
+        crate::analysis_outcome::PYTHON_PARSE_FAILURE_RECOVERY
+    );
+    let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
+    assert!(!detail.contains("PEP 758"), "{detail}");
+    Ok(())
+}
+
+#[test]
+fn pep758_except_clause_shapes() {
+    for line in [
+        "    except ValueError, TypeError:",
+        "except* ValueError, TypeError:",
+        "    except (ValueError), TypeError:  # c",
+        "    except errors.A, errors.B, errors.C: pass",
+        "    except errors.A[1:2], errors.B: pass",
+    ] {
+        assert!(super::pep758_except_clause(line), "{line}");
+    }
+    for line in [
+        "    except (ValueError, TypeError):",
+        "    except ValueError:",
+        "    except ValueError, TypeError as error:",
+        "    except:",
+        "    exception_types = A, B",
+        "    excepted, other = 1, 2",
+        "    except f(a, b):",
+        // #17710 review: the parenthesized rewrite must parse too.
+        "    except ValueError,, KeyError:",
+        "    except ValueError, KeyError KeyError:",
+        "    except ValueError, def:",
+        "    except ValueError, (KeyError:",
+        "    except ValueError), KeyError:",
+    ] {
+        assert!(!super::pep758_except_clause(line), "{line}");
+    }
+    let source = "try:\n    pass\nexcept KeyError, OSError:\n    pass\n";
+    let comma = source.find(',').unwrap_or_default();
+    assert!(super::pep758_except_at_error(
+        source,
+        &format!("parse_error: invalid syntax. Got unexpected token ',' at byte offset {comma}")
+    ));
+    assert!(!super::pep758_except_at_error(
+        source,
+        "parse_error: invalid syntax at byte offset 0"
+    ));
+    assert!(!super::pep758_except_at_error(
+        source,
+        "parse_error: no offset"
+    ));
 }
 
 /// #7386: a changed file under a built-in excluded directory (`build/`) is
@@ -7639,6 +8600,69 @@ fn analyze_diff_discloses_unreadable_changed_file() -> Result<(), String> {
 }
 
 #[test]
+fn analyze_diff_names_declared_encoding_on_changed_source_and_unchanged_test() -> Result<(), String>
+{
+    let root = unique_test_root("diff-source-encoding");
+    std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+    let app = "def price(n):\n    return n * 3\n";
+    let test = "from app import price\n\ndef test_price():\n    assert price(2) == 4\n";
+    for (file, source, line) in [("test_app.py", test, 2), ("app.py", app, 4)] {
+        let mut change = changed("app.py");
+        change.added_lines.push(ChangedLine {
+            line,
+            new_side_line: line,
+            text: "    return n * 3".into(),
+        });
+        change.removed_lines.push(ChangedLine {
+            line,
+            new_side_line: line,
+            text: "    return n * 2".into(),
+        });
+        write_repo_file(&root.join("app.py"), app)?;
+        write_repo_file(&root.join("test_app.py"), test)?;
+        let mut encoded = b"# -*- coding: latin-1 -*-\n# caf\xe9\n".to_vec();
+        encoded.extend_from_slice(source.as_bytes());
+        std::fs::write(root.join(file), encoded).map_err(|err| err.to_string())?;
+        let result = PythonAdapter::analyze_diff_with_limits(
+            &repo_options(&root),
+            std::slice::from_ref(&change),
+            generous_walk_limits(),
+        )?;
+        let limitation = result
+            .limitations
+            .iter()
+            .find(|row| row.path.as_deref() == Some(file))
+            .ok_or_else(|| {
+                format!(
+                    "missing encoding limitation on {file}: {:?}",
+                    result.limitations
+                )
+            })?;
+        assert_eq!(
+            limitation.kind,
+            AnalysisLimitationKind::LanguageScopeUnsupported
+        );
+        assert_eq!(limitation.affected_items, Some(1));
+        assert!(
+            limitation
+                .bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("declares encoding 'latin-1'"))
+        );
+        assert!(
+            limitation
+                .recovery
+                .detail
+                .contains("re-encode them as UTF-8")
+        );
+        assert!(!limitation.recovery.detail.contains("permissions"));
+        assert_eq!(result.skipped_files, 1);
+    }
+    std::fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[test]
 fn analyze_diff_small_workspace_is_unaffected_by_default_bounds() -> Result<(), String> {
     let root = unique_test_root("diff-small-workspace");
     std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
@@ -7716,6 +8740,8 @@ fn repo_options(root: &Path) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     }
@@ -7726,6 +8752,108 @@ fn repo_working_set_limit(limit: usize) -> repo::RepoWorkingSetLimit {
         limit,
         source: repo::RepoWorkingSetCapSource::Default,
     }
+}
+
+#[test]
+fn bare_bool_credit_requires_a_proven_bool_target_in_both_modes() -> Result<(), String> {
+    let test = "from rules import is_adult\n\ndef test_boundary():\n    assert is_adult(18)\n    assert not is_adult(17)\n";
+    let rebound = "from rules import is_adult\n\nis_adult = lambda age: age >= 18\n\ndef test_boundary():\n    assert is_adult(18)\n    assert not is_adult(17)\n";
+    for (label, expression, test_source, kind, strength) in [
+        (
+            "bool",
+            "age >= 18",
+            test,
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        ),
+        (
+            "truthy",
+            "age if age >= 18 else 0",
+            test,
+            OracleKind::SmokeOnly,
+            OracleStrength::Smoke,
+        ),
+        (
+            "rebound",
+            "age >= 18",
+            rebound,
+            OracleKind::SmokeOnly,
+            OracleStrength::Smoke,
+        ),
+    ] {
+        let root = unique_repo_test_root(label);
+        let line = format!("    return {expression}");
+        write_repo_file(
+            &root.join("rules.py"),
+            &format!("def is_adult(age):\n{line}\n"),
+        )?;
+        write_repo_file(&root.join("tests/test_rules.py"), test_source)?;
+        let changed = ChangedFile {
+            path: PathBuf::from("rules.py"),
+            added_lines: vec![ChangedLine {
+                line: 2,
+                new_side_line: 2,
+                text: line,
+            }],
+            removed_lines: Vec::new(),
+        };
+        let options = repo_options(&root);
+        let policy = OraclePolicy::default();
+        let diff = PythonAdapter.analyze_diff(&options, &policy, &[changed])?;
+        let repo = PythonAdapter.analyze_repo(&options, &policy)?;
+        assert_eq!(diff.changed_files, 1);
+        assert_eq!(repo.production_files, 1);
+        assert!(repo.partial_reason.is_none());
+        let mut runs = vec![
+            ("diff", diff.findings, &kind, &strength),
+            ("repo", repo.findings, &kind, &strength),
+        ];
+        if kind == OracleKind::ExactValue {
+            write_repo_file(&root.join("unreadable.py"), "def broken(:\n")?;
+            let partial = PythonAdapter.analyze_repo(&options, &policy)?;
+            assert!(
+                partial
+                    .partial_reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("failed to read or parse"))
+            );
+            runs.push((
+                "partial repo",
+                partial.findings,
+                &OracleKind::SmokeOnly,
+                &OracleStrength::Smoke,
+            ));
+        }
+        std::fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+        for (mode, findings, expected_kind, expected_strength) in runs {
+            let finding = findings
+                .iter()
+                .find(|finding| {
+                    finding.probe.location.file == Path::new("rules.py")
+                        && finding.probe.location.line == 2
+                })
+                .ok_or_else(|| format!("{label}/{mode}: missing rules.py:2"))?;
+            let [related] = finding.related_tests.as_slice() else {
+                return Err(format!(
+                    "{label}/{mode}: expected one related test: {finding:?}"
+                ));
+            };
+            assert_eq!(related.file, Path::new("tests/test_rules.py"));
+            assert_eq!(related.name, "test_boundary");
+            assert_eq!(
+                (&related.oracle_kind, &related.oracle_strength),
+                (expected_kind, expected_strength),
+                "{label}/{mode}"
+            );
+            let expected_class = if *expected_strength == OracleStrength::Strong {
+                ExposureClass::Exposed
+            } else {
+                ExposureClass::WeaklyExposed
+            };
+            assert_eq!(finding.class, expected_class, "{label}/{mode}");
+        }
+    }
+    Ok(())
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -8050,7 +9178,7 @@ fn flat_layout_same_stem_tests_that_only_call_a_sibling_owner_are_not_related() 
     );
     assert!(
         finding.missing.iter().any(|line| line
-            == "No Python test references `loyalty_price(`; add a pytest or unittest test that calls the changed owner."),
+            == "ripr found no Python test that references `loyalty_price(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner."),
         "no_static_path must name the missing owner reference: {:?}",
         finding.missing
     );
@@ -8271,10 +9399,8 @@ def test_loyalty_price_context(tmp_path):
 
 #[test]
 fn method_owners_need_an_attribute_reference_and_dunders_a_class_reference() -> Result<(), String> {
-    let owners = extract_owners(
-        Path::new("src/account.py"),
-        "class Account:\n    def __init__(self, balance):\n        self._balance = balance\n\n    @property\n    def balance(self):\n        return max(0, self._balance)\n\n    def close(self):\n        return 0\n",
-    );
+    let account_source = "class Account:\n    def __init__(self, balance):\n        self._balance = balance\n\n    @property\n    def balance(self):\n        return max(0, self._balance)\n\n    def close(self):\n        return 0\n";
+    let owners = extract_owners(Path::new("src/account.py"), account_source);
     let init = flat_owner(&owners, "Account.__init__")?;
     let balance = flat_owner(&owners, "Account.balance")?;
     let close = flat_owner(&owners, "Account.close")?;
@@ -8286,8 +9412,33 @@ fn method_owners_need_an_attribute_reference_and_dunders_a_class_reference() -> 
 
     assert_eq!(
         candidate_relations(balance, &tests),
-        vec![("test_balance_property".to_string(), "same_stem")],
-        "`._balance` is not `.balance`; only the property read references the owner"
+        vec![("test_balance_property".to_string(), "property_read")],
+        "`._balance` is not `.balance`; only the property read relates, as a property read (#15490)"
+    );
+    // The read is compared relationally, never with a literal, so the
+    // property keeps its limit and takes no credit (#15490).
+    let finding = classify_change_with_source(
+        Path::new("src/account.py"),
+        7,
+        "        return max(0, self._balance)",
+        Some("        return max(1, self._balance)"),
+        &owners,
+        &tests,
+        Some(account_source),
+    )
+    .ok_or("the balance change must yield a finding")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == "static_limit decorator_indirection: `property`"),
+        "{:?}",
+        finding.evidence
+    );
+    assert_ne!(
+        finding.alignment_reason.as_deref(),
+        Some("strong_oracle_observes_property_read")
     );
     assert_eq!(
         candidate_relations(close, &tests),
@@ -8510,6 +9661,55 @@ fn unbound_dunder_owner_is_a_dynamic_dispatch_limit_not_no_static_path() -> Resu
 }
 
 #[test]
+fn unbound_dunder_reach_stage_is_unknown_while_ordinary_untested_owner_stays_no()
+-> Result<(), String> {
+    // #15339: the dynamic_dispatch limit says ripr "does not claim that no
+    // test reaches the owner"; the reach stage must not claim it either.
+    let owner_file = Path::new("src/cachetools/__init__.py");
+    let owner_source = "class FIFOCache:\n    def __setitem__(self, key, value):\n        self.data[key] = value\n\n\ndef plain_helper(x):\n    return x + 1\n";
+    let owners = extract_owners(owner_file, owner_source);
+    let tests = extract_tests(
+        Path::new("tests/test_fifo.py"),
+        "import cachetools\n\n\nclass TestFifo:\n    Cache = cachetools.FIFOCache\n\n    def test_insert(self):\n        cache = self.Cache(maxsize=2)\n        cache[1] = 1\n        assert cache[1] == 1\n",
+    );
+    assert_eq!(tests.len(), 1, "fixture must parse the test");
+    let finding = classify_change(
+        owner_file,
+        3,
+        "        self.data[key] = value",
+        &owners,
+        &tests,
+    )
+    .ok_or("dunder edit must produce a finding")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|l| l.contains("dynamic_dispatch")),
+        "limit must be present: {:?}",
+        finding.missing
+    );
+    let reach = &finding.ripr.reach;
+    assert_eq!(reach.state, StageState::Unknown, "{}", reach.summary);
+    assert!(!reach.summary.contains("0 related"), "{}", reach.summary);
+    // The limit abstains; the summary must not assert that a test reaches the owner.
+    assert!(
+        reach.summary.contains("may be reached"),
+        "{}",
+        reach.summary
+    );
+    assert!(!reach.summary.contains(" is reached"), "{}", reach.summary);
+
+    // Negative control: an ordinary unexercised function keeps `reach no`.
+    let finding = classify_change(owner_file, 7, "    return x + 1", &owners, &tests)
+        .ok_or("plain edit must produce a finding")?;
+    assert_eq!(finding.ripr.reach.state, StageState::No);
+    assert!(finding.ripr.reach.summary.contains("0 related"));
+    Ok(())
+}
+
+#[test]
 fn structural_lines_of_a_multi_line_def_header_carry_no_behavior() {
     use super::no_behavior::{is_structural_def_header_line, is_structural_def_header_text};
     // cachetools c0fdf6a reflowed `TLRUCache.__setitem__`'s signature.
@@ -8641,6 +9841,24 @@ fn header_param_line_defaults_reads_defaults_on_one_header_line() {
     assert_eq!(names("    x=1,  # was 2"), None);
     assert_eq!(names("    return f(x=1)"), None);
     assert_eq!(names("    ):"), None);
+}
+
+/// #15292: the multi-line header span skips string literals, so brackets and
+/// `#` inside defaults never move the header end into the body, and a shape
+/// the scan cannot follow gives no span.
+#[test]
+fn multi_line_def_header_span_skips_string_literals() {
+    let span = super::no_behavior::multi_line_def_header_span;
+    let body = "    return sep\n";
+    let empty = format!("def f(\n    sep=\"\",\n    end='',\n):\n{body}");
+    assert_eq!(span(&empty, 1), Some((1, 4)));
+    let prefixed = format!("def f(\n    sep=r\"(\",\n    tag=b'#[',\n) -> int:  # note\n{body}");
+    assert_eq!(span(&prefixed, 1), Some((1, 4)));
+    let triple = format!("def f(\n    doc=\"\"\"a (\n    b: \"\"\",\n):\n{body}");
+    assert_eq!(span(&triple, 1), Some((1, 4)));
+    // A one-quote string left open at the end of a line is not followed.
+    let open = format!("def f(\n    sep=\"(\\\n\",\n):\n{body}");
+    assert_eq!(span(&open, 1), None);
 }
 
 /// Classifies `line` of a multi-line header with the diff producer's flag.
@@ -9827,6 +11045,65 @@ fn missing_boundary_discriminators(finding: &crate::domain::Finding) -> Vec<Stri
         .collect()
 }
 
+/// #17857: a changed default on a signature line with a return annotation has
+/// no comparison, so no `True == None` boundary is asked for; a guard that
+/// really compares keeps its equality discriminator.
+#[test]
+fn a_signature_default_with_a_return_arrow_names_no_boundary_equality() -> Result<(), String> {
+    let tests = extract_tests(
+        Path::new("tests/test_lock.py"),
+        "from kwlib import Lock\n\n\ndef test_default_lock_yields():\n    lock = Lock()\n    assert lock.yields is True\n",
+    );
+    for signature in [
+        "    def __init__(self, *, fast: bool = True) -> None:",
+        "    def __init__(self, fast: bool = True) -> None:",
+        "    async def __init__(self, *, fast: int = 3) -> None:",
+    ] {
+        let source = format!("class Lock:\n{signature}\n        self.yields = not fast\n");
+        let owners = extract_owners(Path::new("src/kwlib/__init__.py"), &source);
+        let finding = classify_change(
+            Path::new("src/kwlib/__init__.py"),
+            2,
+            signature,
+            &owners,
+            &tests,
+        )
+        .ok_or_else(|| format!("signature default change should classify: {signature}"))?;
+        assert_eq!(
+            missing_boundary_discriminators(&finding),
+            Vec::<String>::new(),
+            "{signature}"
+        );
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .all(|line| !line.contains("== None")),
+            "{signature}: {:?}",
+            finding.evidence
+        );
+    }
+    let guard = "def cap(n, limit):\n    if n > limit:\n        return limit\n    return n\n";
+    let owners = extract_owners(Path::new("src/kwlib/__init__.py"), guard);
+    let tests = extract_tests(
+        Path::new("tests/test_cap.py"),
+        "from kwlib import cap\n\n\ndef test_cap():\n    assert cap(9, 5) == 5\n",
+    );
+    let finding = classify_change(
+        Path::new("src/kwlib/__init__.py"),
+        2,
+        "    if n > limit:",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "guard change should classify".to_string())?;
+    assert_eq!(
+        missing_boundary_discriminators(&finding),
+        vec!["n == limit".to_string()]
+    );
+    Ok(())
+}
+
 /// #11103: a once-bound `visible = len(s)` over a literal string argument is a
 /// derivable operand, so the boundary gate names the equality input shape.
 #[test]
@@ -9891,6 +11168,58 @@ fn a_len_local_call_on_the_boundary_is_observed() -> Result<(), String> {
         "{:?}",
         finding.activation.missing_discriminators
     );
+    Ok(())
+}
+
+/// #19113: the lambda has its own colon before the one-line suite. A store
+/// there can replace either the measured value or the length itself.
+#[test]
+fn a_len_local_checks_inline_suite_bindings_behind_a_lambda() -> Result<(), String> {
+    for (body, expected_result, expected_class) in [
+        (
+            "    n = len(value)\n    if (lambda q: q)(gnu): n = 5",
+            "5B",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "    if (lambda q: q)(gnu): value = 'abcde'\n    n = len(value)",
+            "5B",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "    n = len(value)\n    if (lambda q: q)(gnu): other = 5",
+            "1B",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let changed = "    if n == 1 and not gnu:";
+        let source = format!(
+            "def size(value, gnu=False):\n{body}\n{changed}\n        return '1 Byte'\n    return f'{{int(n)}}B'\n"
+        );
+        let path = Path::new("src/size.py");
+        let owners = extract_owners(path, &source);
+        let tests = extract_tests(
+            Path::new("tests/test_size.py"),
+            &format!(
+                "from src.size import size\n\ndef test_x():\n    assert size('a', gnu=True) == '{expected_result}'\n"
+            ),
+        );
+        let finding = classify_change_with_source(
+            path,
+            4,
+            changed,
+            Some("    if n == 1:"),
+            &owners,
+            &tests,
+            Some(&source),
+        )
+        .ok_or("size boundary change should classify")?;
+        assert_eq!(finding.class, expected_class, "{body}");
+        assert!(
+            missing_boundary_discriminators(&finding).is_empty(),
+            "{body}"
+        );
+    }
     Ok(())
 }
 
@@ -10811,6 +12140,103 @@ fn caplog_absence_reads_the_edit_keeps_absent_stay_a_gap() -> Result<(), String>
     Ok(())
 }
 
+// #15250: a message-only logging edit is observed only through the captured
+// output. An exact pin on the owner's result (`== False`, `is False`) passes
+// on both versions, so it never credits the edit nor hides the caplog reading.
+#[test]
+fn caplog_an_exact_return_pin_does_not_credit_a_message_only_log_edit() -> Result<(), String> {
+    for pin in [
+        "assert check_balance(5) is False",
+        "assert check_balance(5) == False",
+        "result = check_balance(5)\n        assert result is False",
+    ] {
+        let kept = format!(
+            "def test_low_balance(caplog):\n    with caplog.at_level(logging.WARNING):\n        {pin}\n    assert \"deprecated warning\" not in caplog.text\n"
+        );
+        assert_eq!(
+            classify_log_text_edit(
+                AUDIT_OWNER,
+                "log.warning(\"balance low: %s\", balance)",
+                &kept
+            )?,
+            (ExposureClass::WeaklyExposed, None),
+            "{pin}"
+        );
+        let unread = format!(
+            "def test_low_balance(caplog):\n    with caplog.at_level(logging.WARNING):\n        {pin}\n"
+        );
+        assert_ne!(
+            classify_log_text_edit(
+                AUDIT_OWNER,
+                "log.warning(\"balance low: %s\", balance)",
+                &unread
+            )?
+            .0,
+            ExposureClass::Exposed,
+            "{pin}"
+        );
+    }
+    Ok(())
+}
+
+// #15250 review: a strong result pin conjoined with a caplog read (or a
+// `caplog` mention only in the failure message) must not grade a
+// logging-only edit; the finding abstains.
+#[test]
+fn a_result_pin_beside_a_caplog_mention_abstains_on_a_message_only_log_edit() -> Result<(), String>
+{
+    for assertion in [
+        "assert check_balance(5) is False and \"deprecated warning\" not in caplog.text",
+        "assert check_balance(5) is False, \"see caplog\"",
+    ] {
+        let test = format!(
+            "def test_low_balance(caplog):\n    with caplog.at_level(logging.WARNING):\n        {assertion}\n"
+        );
+        assert_eq!(
+            classify_log_text_edit(
+                AUDIT_OWNER,
+                "log.warning(\"balance low: %s\", balance)",
+                &test
+            )?,
+            (
+                ExposureClass::StaticUnknown,
+                Some(StaticLimitKind::UnsupportedSyntax)
+            ),
+            "{assertion}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn only_an_inert_logger_call_is_a_message_only_log_edit() {
+    use super::caplog_text::is_message_only_log_call_edit as log_only;
+    let old = Some("        log.warning(\"low balance: %s\", balance)");
+    // Message, level, keyword and inert-argument rewrites on a logger.
+    for new in [
+        "        log.warning(\"balance low: %s\", balance)",
+        "        log.info(\"low balance: %s\", balance + 1)",
+        "        log.exception(\"low: %s\", self.balance, exc_info=True)",
+    ] {
+        assert!(log_only(old, new), "{new}");
+    }
+    assert!(log_only(
+        None,
+        "        self._logger.error(\"x %s\", items[0])"
+    ));
+    // A call in an argument, another receiver, a non-logger object or a
+    // replaced non-log line can change what the owner returns.
+    for (old, new) in [
+        (old, "        log.warning(\"low balance: %s\", pop())"),
+        (old, "        audit.warning(\"low balance: %s\", balance)"),
+        (None, "        parser.error(\"missing argument\")"),
+        (None, "        math.log(balance)"),
+        (Some("        balance -= 1"), "        log.warning(\"x\")"),
+    ] {
+        assert!(!log_only(old, new), "{old:?} -> {new}");
+    }
+}
+
 #[test]
 fn caplog_absence_with_a_whole_message_compares_the_whole_message() -> Result<(), String> {
     // `not in caplog.messages` holds the text only when a whole message equals
@@ -11068,6 +12494,36 @@ fn changed_value_is_observed_only_as_a_whole_literal_token() {
 }
 
 #[test]
+fn a_collection_compare_of_an_unchanged_sibling_key_is_not_whole_output_evidence() {
+    // #18851: `["errors"] == []` compares one key's value, not the dict.
+    let changed = vec!["items".to_string()];
+    let values = vec!["[value * 3 for value in values]".to_string()];
+    for oracle in [
+        "assert build([1, 2])[\"errors\"] == []",
+        "assert build([1, 2])['errors'] == ['a']",
+        "assert build([1, 2]).get(\"errors\") == []",
+        "assert build([1, 2])[\"errors\"] == {}",
+    ] {
+        assert!(
+            !oracle_observes_changed_dict_element(oracle, &changed, &values),
+            "{oracle}"
+        );
+    }
+    for oracle in [
+        "assert build([1, 2])[\"items\"] == [2, 4]",
+        "assert build([1, 2]).get('items') == [2, 4]",
+        "assert build([1, 2]) == {\"items\": [2, 4], \"errors\": []}",
+        "assert build([1, 2]) == {\"items\": [2, 4], \"errors\": [\"a\"]}",
+        "assert build([1, 2])[\"errors\"] == [] and build([3])[\"items\"] == [6]",
+    ] {
+        assert!(
+            oracle_observes_changed_dict_element(oracle, &changed, &values),
+            "{oracle}"
+        );
+    }
+}
+
+#[test]
 fn whole_collection_credit_needs_a_literal_display_compared_to_a_result() {
     let dict_keys = vec!["high".to_string()];
     let dict_values = vec!["80".to_string()];
@@ -11100,6 +12556,120 @@ fn whole_collection_credit_needs_a_literal_display_compared_to_a_result() {
     ));
     assert!(oracle_compares_whole_collection(
         "assert result=={'a': [1, 2]}"
+    ));
+}
+
+#[test]
+fn whole_collection_compare_reads_expected_first_display_too() {
+    // #18369: equality is symmetric, so the display may be written first.
+    assert!(oracle_compares_whole_collection(
+        "assert {'high': 80, 'low': 10} == labels()"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [80, 10] == list(staff())"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': [1, 2]}==result"
+    ));
+    // The display must be the whole left operand and hold only literals, and
+    // the other side must name data.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'low': labels()['low']} == labels()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert len([1, 2]) == count()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] + extra() == combined()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [10] == list((10,))"
+    ));
+    assert!(!oracle_compares_whole_collection("assert [1] != result"));
+    assert!(!oracle_compares_whole_collection("assert [1] <= result"));
+    // The right operand ends at a message, comment or connective (#18369 review).
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build(), 'msg'"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == {'a': 1}, f'mismatch'"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2] == [1, 2]  # compare build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == f'x' or build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() == other()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() or ok"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build() and ok"
+    ));
+    // An `or` or conditional after an `and` conjunct still bypasses the
+    // equality: `(== r and c) or d` (#18393 review).
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == build() and enabled or fallback"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == build() and enabled if flag else True"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1] == build() and len(build()) == 1"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1] == build() and ok, 'or else'"
+    ));
+    // An order- or multiplicity-erasing wrapper cannot observe a reorder
+    // (#18849 over-credit audit, case 18393-expected-first-set-masks-order).
+    assert!(!oracle_compares_whole_collection(
+        "assert {1, 2, 3} == set(build())"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2, 3] == sorted(build())"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {1: 1} == Counter(build())"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1, 2, 3] == list(build())"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert (1, 2, 3) == tuple(sorted(build()))"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2] == list(set(build()))"
+    ));
+    // A non-literal operand still ends at the message or comment, so a call in
+    // the tail does not supply the data operand.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == 'x'  # build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == f'x', build()"
+    ));
+    // A keyword binds at any identifier boundary, not only between spaces.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build()\tor\tok"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build()or ok"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() if(c)else other()"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build_index()"
+    ));
+    // A backslash continuation keeps the next line in the operand.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() \\\n    or ok"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == \\\n    build()"
     ));
 }
 
@@ -11444,6 +13014,50 @@ fn name_prefilter_skips_a_test_that_never_spells_the_owner() {
     assert_eq!(related_test_relation(&tests[0], &owners[0]), None);
 }
 
+const BUILTIN_NAMED_SOURCE: &str = "def sum(iterable, start=0):\n    total = start\n    for item in iterable:\n        total += item\n    return total\n";
+
+fn builtin_named_relation(test_source: &str) -> Option<PythonRelationKind> {
+    let owners = extract_owners(Path::new("src/aiolib/__init__.py"), BUILTIN_NAMED_SOURCE);
+    let tests = extract_tests(Path::new("tests/test_aiolib.py"), test_source);
+    assert_eq!(owners[0].name, "sum");
+    assert_eq!(tests.len(), 1, "{test_source}");
+    related_test_relation(&tests[0], &owners[0])
+}
+
+#[test]
+fn bare_builtin_call_does_not_relate_a_same_named_module_function() {
+    // #17858: the test module binds `sum` nowhere, so the bare call is the
+    // Python builtin; importing the module under an alias or importing a
+    // different name from it does not make it the module function.
+    for test_source in [
+        "import aiolib as a\n\n\ndef test_total():\n    values = a.collect([1, 2])\n    assert sum(values) == 3\n",
+        "from aiolib import collect\n\n\ndef test_total():\n    assert sum(collect([1, 2])) == 3\n",
+        "import aiolib\n\n\ndef test_total():\n    assert sum([1, 2]) == 3\n",
+    ] {
+        assert_eq!(builtin_named_relation(test_source), None, "{test_source}");
+    }
+}
+
+#[test]
+fn builtin_named_module_function_stays_related_when_the_test_binds_it() {
+    // Controls: an imported name, a module-qualified call, a star import, an
+    // aliased import and a module or test-body
+    // rebinding can all reach the module function, not the builtin.
+    for test_source in [
+        "from aiolib import sum\n\n\ndef test_total():\n    assert sum([1, 2]) == 3\n",
+        "import aiolib as a\n\n\ndef test_total():\n    assert a.sum([1, 2]) == 3\n",
+        "from aiolib import *\n\n\ndef test_total():\n    assert sum([1, 2]) == 3\n",
+        "from aiolib import sum as s\n\n\ndef test_total():\n    assert s([1, 2]) == 3\n",
+        "import aiolib as a\n\nsum = a.sum\n\n\ndef test_total():\n    assert sum([1, 2]) == 3\n",
+        "import aiolib as a\n\n\ndef test_total():\n    sum = a.sum\n    assert sum([1, 2]) == 3\n",
+    ] {
+        assert!(
+            builtin_named_relation(test_source).is_some(),
+            "{test_source}"
+        );
+    }
+}
+
 #[test]
 fn name_prefilter_keeps_a_fixture_only_mention() {
     // Only the conftest fixture the test requests spells `make_order`; the
@@ -11472,6 +13086,10 @@ fn name_prefilter_keeps_a_fixture_only_mention() {
             literal_params: None,
             isolated: false,
             scope_imports: Vec::new(),
+            client_fixture_chain: Vec::new(),
+            extra_decorators: false,
+            autouse: false,
+            client_patch_possible: false,
         });
     }
     assert_eq!(owners[0].name, "make_order");
@@ -11705,6 +13323,81 @@ fn caplog_snapshot_record_aliases_keep_native_comprehension_reads() -> Result<()
     assert_eq!(
         classify_log_text_edit(AUDIT_OWNER, "log.warning(\"deprecated warning\")", &test)?,
         (ExposureClass::Exposed, None)
+    );
+    Ok(())
+}
+
+/// Classify `old` -> `new` on line 6 of a `StatusView.get` owner whose line
+/// assigns a conditional expression, under `test_source`.
+fn classify_status_view_edit(
+    old: &str,
+    new: &str,
+    test_source: &str,
+) -> Result<ExposureClass, String> {
+    let owner_source = format!(
+        "class StatusView:\n    def __init__(self, healthy):\n        self.healthy = healthy\n\n\
+         \x20   def get(self, request):\n{new}\n        return {{\"status\": status_code}}\n"
+    );
+    let finding = classify_change_with_old(
+        Path::new("app/views.py"),
+        6,
+        new,
+        Some(old),
+        &extract_owners(Path::new("app/views.py"), &owner_source),
+        &extract_tests(Path::new("tests/test_views.py"), test_source),
+    )
+    .ok_or_else(|| "the edit should classify".to_string())?;
+    Ok(finding.class)
+}
+
+/// #17644: a conditional expression assigned to a method local writes a name
+/// no test can read, so a foreign object's same-named field in an assertion
+/// (`response.status_code`) is not the changed sink.
+#[test]
+fn a_local_assignment_target_is_not_a_changed_sink_token() -> Result<(), String> {
+    let old = "        status_code = 200 if self.healthy else 500";
+    let new = "        status_code = 200 if self.healthy else 503";
+    let foreign = "from app.views import StatusView\n\n\n\
+                   class FakeClient:\n    def get(self, path):\n        return None\n\n\n\
+                   def test_unrelated_client_get():\n    response = FakeClient().get(\"/\")\n    \
+                   assert response.status_code == 200\n";
+    assert_ne!(
+        classify_status_view_edit(old, new, foreign)?,
+        ExposureClass::Exposed
+    );
+    // The owner's own result, read through a bound receiver, keeps credit.
+    let direct = "from app.views import StatusView\n\n\n\
+                  def test_unhealthy_status():\n    view = StatusView(False)\n    \
+                  assert view.get(None) == {\"status\": 500}\n";
+    assert_eq!(
+        classify_status_view_edit(old, new, direct)?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// #17644 review: a name the owner declares `global` is module state, so the
+/// local-target filter keeps it (as `<module>.<name>`). Only the owner's own
+/// statements count: not `nonlocal`, a nested function's `global`, or a
+/// docstring line, and any whitespace may follow the keyword.
+#[test]
+fn global_declarations_are_read_from_the_owner_scope_only() -> Result<(), String> {
+    let source = "code = 0\n\n\ndef refresh(ok):\n    \"\"\"Doc.\n    global in_doc\n    \"\"\"\n    \
+                  global code, other  # module state\n    global\ttabbed\n    nonlocal enclosing\n    \
+                  def inner():\n        global nested\n    global_ish = 1\n    \
+                  code = 200 if ok else 500\n\n\ndef unrelated():\n    global elsewhere\n";
+    let owners = extract_owners(Path::new("app/status.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "refresh")
+        .ok_or("refresh owner")?;
+    assert_eq!(
+        owner_global_names(source, owner),
+        vec![
+            "code".to_string(),
+            "other".to_string(),
+            "tabbed".to_string()
+        ]
     );
     Ok(())
 }

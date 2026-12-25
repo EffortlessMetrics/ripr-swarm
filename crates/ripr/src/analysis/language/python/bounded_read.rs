@@ -22,11 +22,12 @@
 //!
 //! Files refused by any bound are surfaced by the adapter as named typed
 //! limitations — never silently skipped — with the per-run disclosure
-//! sampled (#5022, `read_limit_disclosure.rs`). Plain IO failures
-//! (unreadable or non-UTF-8 files) are disclosed by the adapter's
-//! diff-scoped read-failure lane, mirroring the TypeScript adapter's #4099
-//! fix: unreadable changed files become named limitations, unreadable
-//! unchanged files count as skipped files.
+//! sampled (#5022, `read_limit_disclosure.rs`). Changed files that cannot
+//! be read receive path-specific limitations. Unchanged files with a declared
+//! encoding are sampled by path and the remaining failures are counted by cause.
+
+mod disclosure;
+mod encoding;
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -82,10 +83,8 @@ impl PythonDiffWalkLimits {
 /// Why a capped read did not produce source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CappedReadError {
-    /// Metadata/open/decode failure. The adapter owns disclosure for
-    /// unreadable files (the #4099 model); the raw message is kept here so
-    /// the limitation can name the concrete failure.
-    Io(String),
+    /// A metadata, open or source decoding error, distinct from a size limit.
+    Read(SourceReadFailure),
     /// The file's size exceeds the per-file cap.
     OverFileLimit {
         /// The per-file cap that was exceeded, in bytes.
@@ -98,11 +97,42 @@ pub(crate) enum CappedReadError {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SourceReadFailure {
+    Io(String),
+    Encoding {
+        declared: Option<String>,
+        detail: String,
+    },
+}
+
+impl SourceReadFailure {
+    fn detail(&self) -> String {
+        match self {
+            Self::Io(err) => err.clone(),
+            Self::Encoding {
+                declared: Some(name),
+                detail,
+            } => format!(
+                "Python source declares encoding '{name}'. ripr reads UTF-8 Python source and excluded this file ({detail})."
+            ),
+            Self::Encoding {
+                declared: None,
+                detail,
+            } => format!("decode failed: {detail}"),
+        }
+    }
+}
+
 impl CappedReadError {
+    fn io(detail: String) -> Self {
+        Self::Read(SourceReadFailure::Io(detail))
+    }
+
     /// Distinguishable, human-readable reason for limitation disclosure.
     pub(crate) fn reason(&self) -> String {
         match self {
-            Self::Io(err) => format!("read error: {err}"),
+            Self::Read(error) => format!("read error: {}", error.detail()),
             Self::OverFileLimit { limit } => format!(
                 "file_read_capped: file exceeds the {limit}-byte capped read limit ({PYTHON_MAX_FILE_READ_BYTES_ENV})"
             ),
@@ -268,10 +298,8 @@ pub(crate) struct CappedWorkspaceSources {
     /// workspace-budget entry (the first file that tripped it).
     pub(crate) limits: Vec<(std::path::PathBuf, CappedReadError)>,
     /// Plain IO failures (missing file, permission, non-regular file,
-    /// decode error), one per failed file with the raw error message. These
-    /// are NOT read-limit entries: the adapter counts them as skipped files
-    /// and names the ones the diff touches.
-    pub(crate) io_failures: Vec<(std::path::PathBuf, String)>,
+    /// decode error), one per skipped file, with the cause for its recovery.
+    pub(crate) io_failures: Vec<(std::path::PathBuf, SourceReadFailure)>,
 }
 
 /// Read every `files` entry under `root` with a per-file cap and an aggregate
@@ -299,33 +327,39 @@ pub(crate) fn read_workspace_sources_capped(
     let mut consumed = 0u64;
     for relative in files {
         let mut remaining = workspace_budget.saturating_sub(consumed);
-        let outcome = match crate::analysis::committed_source::lookup(root, relative) {
+        // The budget bounds bytes read, so a success debits the raw length,
+        // including a BOM that the returned source no longer carries (#18311
+        // review).
+        let (outcome, read) = match crate::analysis::committed_source::lookup(root, relative) {
             crate::analysis::committed_source::CommittedSourceRead::Worktree => {
-                read_source_capped(&root.join(relative), file_limit, Some(&mut remaining))
+                let before = remaining;
+                let outcome =
+                    read_source_capped(&root.join(relative), file_limit, Some(&mut remaining));
+                (outcome, before.saturating_sub(remaining))
             }
             // A committed-history diff reads HEAD content for a dirty tracked
             // file under the same caps; a path absent at HEAD is not source.
             crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
-                committed_source_capped(&root.join(relative), bytes, file_limit, remaining)
+                let read = bytes.len() as u64;
+                let outcome = committed_source_capped(bytes, file_limit, remaining);
+                (outcome, read)
             }
             crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => continue,
         };
-        if let Ok(source) = &outcome {
-            consumed = consumed.saturating_add(source.len() as u64);
+        if outcome.is_ok() {
+            consumed = consumed.saturating_add(read);
         }
         match outcome {
             Ok(source) => {
                 sources.insert(relative.clone(), source);
             }
             Err(err) => match err {
-                CappedReadError::OverFileLimit { .. } => {
+                CappedReadError::OverFileLimit { .. }
+                | CappedReadError::OverWorkspaceBudget { .. } => {
                     limits.push((relative.clone(), err));
                 }
-                CappedReadError::OverWorkspaceBudget { .. } => {
-                    limits.push((relative.clone(), err));
-                }
-                CappedReadError::Io(message) => {
-                    io_failures.push((relative.clone(), message));
+                CappedReadError::Read(failure) => {
+                    io_failures.push((relative.clone(), failure));
                 }
             },
         }
@@ -356,12 +390,7 @@ pub(crate) fn scan_source_for(root: &Path, relative: &Path, file_limit: u64) -> 
             ScanSource::Worktree(root.join(relative))
         }
         crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
-            ScanSource::Committed(committed_source_capped(
-                &root.join(relative),
-                bytes,
-                file_limit,
-                u64::MAX,
-            ))
+            ScanSource::Committed(committed_source_capped(bytes, file_limit, u64::MAX))
         }
         crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => ScanSource::Absent,
     }
@@ -382,7 +411,6 @@ impl ScanSource {
 /// Apply the per-file cap, the remaining aggregate budget, and UTF-8
 /// decoding to committed bytes, exactly as a working-tree read would.
 fn committed_source_capped(
-    path: &Path,
     bytes: Vec<u8>,
     file_limit: u64,
     remaining: u64,
@@ -394,8 +422,21 @@ fn committed_source_capped(
     if len > remaining {
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
-    String::from_utf8(bytes)
-        .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))
+    encoding::decode_source(bytes)
+        .map(without_utf8_bom)
+        .map(crate::analysis::source_text::lf_string)
+}
+
+/// Drop a leading UTF-8 byte-order mark. It is encoding metadata, not source:
+/// CPython ignores it, and the diff parser already drops it from line-1
+/// changed text, so keeping it here made line-1 statements unmatchable
+/// (`\u{feff}LIMIT = 12` is not an assignment to text readers) and silently
+/// lost or mis-credited their findings (#18305).
+fn without_utf8_bom(text: String) -> String {
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    }
 }
 
 /// Bounded read mirroring `edit_cage.rs` and the TypeScript adapter:
@@ -406,7 +447,10 @@ fn committed_source_capped(
 /// grow between that check and this read, and an unclamped read would cache
 /// an over-budget source as a success.
 pub(super) fn source_matches_capped(path: &Path, expected: &str) -> bool {
-    read_source_capped(path, expected.len() as u64, None).is_ok_and(|actual| actual == expected)
+    // `expected` is the BOM-free LF reading; the file on disk may carry the
+    // three BOM bytes (#18305) and one `\r` per line (#14230).
+    let limit = expected.len() + '\u{feff}'.len_utf8() + expected.matches('\n').count();
+    read_source_capped(path, limit as u64, None).is_ok_and(|actual| actual == expected)
 }
 
 fn read_source_capped(
@@ -415,10 +459,10 @@ fn read_source_capped(
     budget: Option<&mut u64>,
 ) -> Result<String, CappedReadError> {
     let metadata = std::fs::symlink_metadata(path)
-        .map_err(|err| CappedReadError::Io(format!("inspect {}: {err}", path.display())))?;
+        .map_err(|err| CappedReadError::io(format!("inspect {}: {err}", path.display())))?;
     let file_type = metadata.file_type();
     if file_type.is_symlink() || !file_type.is_file() {
-        return Err(CappedReadError::Io(format!(
+        return Err(CappedReadError::io(format!(
             "not a regular file: {}",
             path.display()
         )));
@@ -440,7 +484,7 @@ fn read_source_capped(
         .map_or(file_limit, |remaining| file_limit.min(**remaining));
     file.take(read_limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|err| CappedReadError::Io(format!("read {}: {err}", path.display())))?;
+        .map_err(|err| CappedReadError::io(format!("read {}: {err}", path.display())))?;
     if bytes.len() as u64 > file_limit {
         return Err(CappedReadError::OverFileLimit { limit: file_limit });
     }
@@ -451,12 +495,14 @@ fn read_source_capped(
         let remaining = budget.as_ref().map(|remaining| **remaining).unwrap_or(0);
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))?;
+    // Debit the bytes actually read, before the BOM is dropped (#18311 review).
+    let read = bytes.len() as u64;
+    let text = encoding::decode_source(bytes).map(without_utf8_bom)?;
     if let Some(remaining) = budget {
-        *remaining = remaining.saturating_sub(text.len() as u64);
+        *remaining = remaining.saturating_sub(read);
     }
-    Ok(text)
+    // A CRLF checkout reads as its LF checkout and the LF diff (#14230).
+    Ok(crate::analysis::source_text::lf_string(text))
 }
 
 /// Open `path` for reading without following symlinks and without blocking on
@@ -505,22 +551,22 @@ fn open_source_read_no_follow(path: &Path) -> Result<std::fs::File, CappedReadEr
         )
     )))]
     {
-        return Err(CappedReadError::Io(format!(
+        return Err(CappedReadError::io(format!(
             "safe no-follow open unsupported on this target: {}",
             path.display()
         )));
     }
     let file = options
         .open(path)
-        .map_err(|err| CappedReadError::Io(format!("open {}: {err}", path.display())))?;
+        .map_err(|err| CappedReadError::io(format!("open {}: {err}", path.display())))?;
     // `File::metadata` describes the opened handle itself (fstat on the fd),
     // so a reparse point or swapped non-regular file is rejected here even
     // when the pre-open path check raced.
     let opened = file
         .metadata()
-        .map_err(|err| CappedReadError::Io(format!("inspect opened {}: {err}", path.display())))?;
+        .map_err(|err| CappedReadError::io(format!("inspect opened {}: {err}", path.display())))?;
     if !opened.file_type().is_file() {
-        return Err(CappedReadError::Io(format!(
+        return Err(CappedReadError::io(format!(
             "not a regular file after open: {}",
             path.display()
         )));
@@ -529,417 +575,4 @@ fn open_source_read_no_follow(path: &Path) -> Result<std::fs::File, CappedReadEr
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or(0);
-            let root = std::env::temp_dir().join(format!(
-                "ripr-py-bounded-read-{label}-{}-{stamp}",
-                std::process::id()
-            ));
-            let created = fs::create_dir_all(&root);
-            assert!(
-                created.is_ok(),
-                "create temp dir {}: {:?}",
-                root.display(),
-                created.err()
-            );
-            Self(root)
-        }
-
-        fn write(&self, name: &str, bytes: &[u8]) {
-            let written = fs::write(self.0.join(name), bytes);
-            assert!(
-                written.is_ok(),
-                "write temp file {name}: {:?}",
-                written.err()
-            );
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn no_follow_open_rejects_symlink_and_accepts_regular_file() -> Result<(), String> {
-        let dir = TempDir::new("no-follow-open");
-        dir.write("real.py", b"def run():\n    return 1\n");
-        // A regular file opens cleanly through the guarded helper.
-        let regular = open_source_read_no_follow(&dir.0.join("real.py"));
-        assert!(
-            regular.is_ok(),
-            "regular file must open, got {:?}",
-            regular.err()
-        );
-        // A symlink must not be followed even when the pre-open path check
-        // raced (review: nonblocking, no-follow open flags). The symlink
-        // scenario is unix-only, so its bindings live inside the cfg block
-        // and do not trip unused-variable clippy on Windows hosts.
-        #[cfg(unix)]
-        {
-            let link_target = dir.0.join("real.py");
-            let link = dir.0.join("linked.py");
-            let created = std::os::unix::fs::symlink(&link_target, &link);
-            assert!(created.is_ok(), "create symlink: {:?}", created.err());
-            let outcome = open_source_read_no_follow(&link);
-            let Err(err) = &outcome else {
-                return Err(format!("symlink open must fail, got {outcome:?}"));
-            };
-            assert!(
-                err.reason().contains("not a regular file") || err.reason().contains("open"),
-                "symlink refusal must name the cause: {}",
-                err.reason()
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn over_limit_file_is_rejected_with_named_reason() -> Result<(), String> {
-        let dir = TempDir::new("over-limit");
-        dir.write("big.py", &[b'a'; 100]);
-        let outcome = read_source_capped(&dir.0.join("big.py"), 50, None);
-        let Err(err) = &outcome else {
-            return Err(format!("over-limit read must fail, got {outcome:?}"));
-        };
-        assert_eq!(err, &CappedReadError::OverFileLimit { limit: 50 });
-        assert!(err.reason().contains("file_read_capped"));
-        assert!(err.reason().contains("50"));
-        assert!(err.reason().contains(PYTHON_MAX_FILE_READ_BYTES_ENV));
-        Ok(())
-    }
-
-    #[test]
-    fn under_limit_file_reads_and_reports_budget() {
-        let dir = TempDir::new("under-limit");
-        dir.write("ok.py", b"def run():\n    return 1\n");
-        let mut remaining = 100u64;
-        let outcome = read_source_capped(&dir.0.join("ok.py"), 1024, Some(&mut remaining));
-        assert!(outcome.is_ok(), "under-limit read must succeed");
-        let text = outcome.unwrap_or_default();
-        assert!(text.contains("return 1"));
-        assert_eq!(remaining, 100 - text.len() as u64);
-    }
-
-    #[test]
-    fn non_utf8_file_is_an_io_failure_not_a_size_limit() -> Result<(), String> {
-        let dir = TempDir::new("decode-failure");
-        dir.write("bad.py", &[0xff, 0xfe, 0xfd]);
-        let outcome = read_source_capped(&dir.0.join("bad.py"), 1024, None);
-        let Err(err) = &outcome else {
-            return Err(format!("decode failure must fail, got {outcome:?}"));
-        };
-        assert!(matches!(err, CappedReadError::Io(_)), "got {err:?}");
-        assert!(err.reason().contains("decode"));
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_budget_exhaustion_is_distinguishable() -> Result<(), String> {
-        let dir = TempDir::new("budget");
-        dir.write("a.py", &[b'a'; 40]);
-        dir.write("b.py", &[b'b'; 40]);
-        let mut remaining = 50u64;
-        let first_outcome = read_source_capped(&dir.0.join("a.py"), 1024, Some(&mut remaining));
-        assert!(first_outcome.is_ok(), "first read must succeed");
-        let first = first_outcome.unwrap_or_default();
-        assert_eq!(remaining, 50 - first.len() as u64);
-        let outcome = read_source_capped(&dir.0.join("b.py"), 1024, Some(&mut remaining));
-        let Err(err) = &outcome else {
-            return Err(format!("budget-exhausting read must fail, got {outcome:?}"));
-        };
-        assert!(matches!(err, CappedReadError::OverWorkspaceBudget { .. }));
-        assert!(err.reason().contains("workspace_read_budget_exhausted"));
-        Ok(())
-    }
-
-    #[test]
-    fn capped_workspace_read_collects_limit_once_per_trigger() {
-        let dir = TempDir::new("workspace");
-        dir.write("small.py", b"def a():\n    return 1\n");
-        dir.write("big.py", &[b'x'; 200]);
-        dir.write("also_big.py", &[b'y'; 200]);
-        let files = vec![
-            PathBuf::from("small.py"),
-            PathBuf::from("big.py"),
-            PathBuf::from("also_big.py"),
-        ];
-        let outcome = read_workspace_sources_capped(&dir.0, &files, 100, 1024);
-        assert_eq!(outcome.sources.len(), 1, "only the small file is cached");
-        assert_eq!(outcome.limits.len(), 2, "one entry per over-limit file");
-        assert!(
-            outcome
-                .limits
-                .iter()
-                .all(|(_, err)| matches!(err, CappedReadError::OverFileLimit { .. }))
-        );
-        assert!(outcome.io_failures.is_empty());
-    }
-
-    #[test]
-    fn capped_workspace_read_reports_every_budget_refusal() {
-        let dir = TempDir::new("workspace-budget");
-        dir.write("a.py", &[b'a'; 60]);
-        dir.write("b.py", &[b'b'; 60]);
-        dir.write("c.py", &[b'c'; 60]);
-        let files = vec![
-            PathBuf::from("a.py"),
-            PathBuf::from("b.py"),
-            PathBuf::from("c.py"),
-        ];
-        let outcome = read_workspace_sources_capped(&dir.0, &files, 1024, 100);
-        assert_eq!(outcome.sources.len(), 1);
-        assert_eq!(
-            outcome.limits.len(),
-            2,
-            "every refused file is named, not just the first"
-        );
-        assert_eq!(outcome.limits[0].0, PathBuf::from("b.py"));
-        assert_eq!(outcome.limits[1].0, PathBuf::from("c.py"));
-        assert!(
-            outcome
-                .limits
-                .iter()
-                .all(|(_, err)| matches!(err, CappedReadError::OverWorkspaceBudget { .. })),
-            "expected budget errors, got {:?}",
-            outcome.limits
-        );
-    }
-
-    #[test]
-    fn capped_workspace_read_collects_io_failures_separately() {
-        let dir = TempDir::new("workspace-io");
-        dir.write("ok.py", b"def a():\n    return 1\n");
-        dir.write("bad.py", &[0xff, 0xfe]);
-        let files = vec![PathBuf::from("ok.py"), PathBuf::from("bad.py")];
-        let outcome = read_workspace_sources_capped(&dir.0, &files, 1024, 4096);
-        assert_eq!(outcome.sources.len(), 1);
-        assert!(outcome.limits.is_empty(), "IO failures are not size limits");
-        assert_eq!(outcome.io_failures.len(), 1);
-        assert_eq!(outcome.io_failures[0].0, PathBuf::from("bad.py"));
-    }
-
-    #[test]
-    fn byte_limit_env_parsing_matches_repo_conventions() {
-        assert_eq!(
-            python_byte_limit_from_env("RIPR_TEST_X", 16, Err(std::env::VarError::NotPresent)),
-            Ok(16)
-        );
-        assert_eq!(
-            python_byte_limit_from_env("RIPR_TEST_X", 16, Ok(" 64 ".to_string())),
-            Ok(64)
-        );
-        assert!(
-            python_byte_limit_from_env("RIPR_TEST_X", 16, Ok("0".to_string())).is_err(),
-            "zero limit must be rejected"
-        );
-        assert!(
-            python_byte_limit_from_env("RIPR_TEST_X", 16, Ok("nope".to_string())).is_err(),
-            "non-numeric limit must be rejected"
-        );
-    }
-
-    #[test]
-    fn workspace_file_limit_env_parsing_matches_repo_conventions() {
-        assert_eq!(
-            python_workspace_file_limit_from_env(Err(std::env::VarError::NotPresent)),
-            Ok(DEFAULT_PYTHON_MAX_WORKSPACE_FILES),
-            "default admits a Django-sized workspace (#10441)"
-        );
-        assert_eq!(
-            python_workspace_file_limit_from_env(Ok(" 1200 ".to_string())),
-            Ok(1200)
-        );
-        assert!(
-            python_workspace_file_limit_from_env(Ok("0".to_string())).is_err(),
-            "zero limit must be rejected"
-        );
-        assert!(
-            python_workspace_file_limit_from_env(Ok("many".to_string())).is_err(),
-            "non-numeric limit must be rejected"
-        );
-    }
-
-    fn select(
-        files: &[PathBuf],
-        max_files: usize,
-        is_changed: impl Fn(&Path) -> bool,
-    ) -> (Vec<PathBuf>, usize) {
-        let mut selection = WorkspaceFileSelection::new(max_files, is_changed);
-        for file in files {
-            selection.push(file.clone());
-        }
-        selection.finish()
-    }
-
-    #[test]
-    fn workspace_file_selection_keeps_sorted_prefix_and_counts_refusals() {
-        let files: Vec<PathBuf> = (0..5)
-            .map(|index| PathBuf::from(format!("f{index}.py")))
-            .collect();
-        let unchanged = |_: &Path| false;
-        let (kept, refused) = select(&files, 3, unchanged);
-        assert_eq!(kept, files[..3], "sorted prefix is retained");
-        assert_eq!(refused, 2, "refused count is disclosed");
-
-        let (kept, refused) = select(&files, 5, unchanged);
-        assert_eq!(kept, files, "at-cap list is untouched");
-        assert_eq!(refused, 0);
-
-        let (kept, refused) = select(&[], 3, unchanged);
-        assert!(kept.is_empty());
-        assert_eq!(refused, 0);
-    }
-
-    #[test]
-    fn workspace_file_selection_always_keeps_changed_files() {
-        let files: Vec<PathBuf> = (0..5)
-            .map(|index| PathBuf::from(format!("f{index}.py")))
-            .collect();
-        let last = Path::new("f4.py");
-        let (kept, refused) = select(&files, 3, |file| file == last);
-        assert_eq!(
-            kept,
-            vec![files[0].clone(), files[1].clone(), files[4].clone()],
-            "a late-sorting changed file displaces context, not itself"
-        );
-        assert_eq!(refused, 2, "refused count is disclosed");
-
-        let (kept, refused) = select(&files, 1, |file| file == Path::new("f3.py") || file == last);
-        assert_eq!(
-            kept,
-            vec![files[3].clone(), files[4].clone()],
-            "changed files are kept even when they alone exceed the cap"
-        );
-        assert_eq!(refused, 3);
-    }
-
-    #[test]
-    fn workspace_file_selection_is_order_independent_and_holds_at_most_the_cap() {
-        // #10594: discovery order is directory iteration order, so the
-        // selection must not depend on it, and must not buffer every path.
-        let sorted: Vec<PathBuf> = (0..2000)
-            .map(|index| PathBuf::from(format!("pkg{:02}/m{index:04}.py", index % 37)))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        // The first and the last path in sorted order are the changed ones,
-        // so the late-sorting one must survive a cap it sorts far past.
-        let first = sorted[0].clone();
-        let last = sorted[sorted.len() - 1].clone();
-        let changed = |file: &Path| file == first || file == last;
-        let expected = {
-            let mut kept: Vec<PathBuf> = sorted
-                .iter()
-                .filter(|file| !changed(file))
-                .take(3)
-                .cloned()
-                .collect();
-            kept.extend(sorted.iter().filter(|file| changed(file)).cloned());
-            kept.sort();
-            kept
-        };
-        // A deterministic shuffle: stride through the list by a step coprime
-        // to its length.
-        let shuffled: Vec<PathBuf> = (0..sorted.len())
-            .map(|index| sorted[(index * 7919) % sorted.len()].clone())
-            .collect();
-        for order in [&sorted, &shuffled] {
-            let mut selection = WorkspaceFileSelection::new(5, changed);
-            for file in order.iter() {
-                selection.push(file.clone());
-            }
-            assert!(
-                selection.peak_context <= 5,
-                "context buffer grew past the cap: {}",
-                selection.peak_context
-            );
-            let (kept, refused) = selection.finish();
-            assert_eq!(kept, expected, "same subset whatever the discovery order");
-            assert_eq!(refused, sorted.len() - 5);
-        }
-
-        // More changed files than the cap: every changed file, no context.
-        let (kept, refused) = select(&shuffled, 1, |file| file.starts_with("pkg01"));
-        let changed_count = sorted
-            .iter()
-            .filter(|file| file.starts_with("pkg01"))
-            .count();
-        assert_eq!(kept.len(), changed_count);
-        assert!(kept.iter().all(|file| file.starts_with("pkg01")));
-        assert!(
-            kept.windows(2).all(|pair| pair[0] < pair[1]),
-            "kept stays sorted"
-        );
-        assert_eq!(refused, sorted.len() - changed_count);
-    }
-
-    #[test]
-    fn committed_history_overlay_supplies_head_bytes_under_the_same_caps() {
-        use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
-        let dir = TempDir::new("committed-overlay");
-        dir.write("dirty.py", b"worktree bytes\n");
-        dir.write("staged.py", b"staged only\n");
-        dir.write("clean.py", b"clean bytes\n");
-        dir.write("grown.py", b"small\n");
-        let overlay = CommittedSourceOverlay::from_entries(
-            &dir.0,
-            [
-                ("dirty.py", Some(&b"committed bytes\n"[..])),
-                ("staged.py", None),
-                ("grown.py", Some(&[b'g'; 200][..])),
-            ],
-        );
-        let files = vec![
-            PathBuf::from("dirty.py"),
-            PathBuf::from("staged.py"),
-            PathBuf::from("clean.py"),
-            PathBuf::from("grown.py"),
-        ];
-        let outcome = with_overlay(Some(std::sync::Arc::new(overlay)), || {
-            read_workspace_sources_capped(&dir.0, &files, 100, 1024)
-        });
-        assert_eq!(
-            outcome
-                .sources
-                .get(&PathBuf::from("dirty.py"))
-                .map(String::as_str),
-            Some("committed bytes\n"),
-            "a dirty python file reads its committed bytes"
-        );
-        assert!(
-            !outcome.sources.contains_key(&PathBuf::from("staged.py")),
-            "a path absent at HEAD is not committed source"
-        );
-        assert_eq!(
-            outcome
-                .sources
-                .get(&PathBuf::from("clean.py"))
-                .map(String::as_str),
-            Some("clean bytes\n")
-        );
-        assert!(
-            outcome
-                .limits
-                .iter()
-                .any(|(path, err)| path == &PathBuf::from("grown.py")
-                    && matches!(err, CappedReadError::OverFileLimit { .. })),
-            "committed bytes obey the per-file cap: {:?}",
-            outcome.limits
-        );
-        assert!(outcome.io_failures.is_empty(), "{:?}", outcome.io_failures);
-    }
-}
+mod tests;

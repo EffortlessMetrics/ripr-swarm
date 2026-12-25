@@ -1,3 +1,10 @@
+//! Exposure classes and the shared guidance literals attached to findings.
+//!
+//! [`ExposureClass`] is the conservative static verdict for one finding. The
+//! constants are the exact next-step and limitation strings that the
+//! analyzer attaches to findings, defined once so producers and tests share
+//! one literal.
+
 /// RIPR-SPEC-0113: honest per-finding guidance for `no_static_path` findings.
 ///
 /// Defined once here in `domain/` so both `analysis::classify::decision` (production path)
@@ -38,15 +45,22 @@ assertions, or exercise it indirectly through the code it checks.";
 /// input (#10622); the advisory keys off this exact Next step.
 pub const BOUNDARY_OBSERVED_WEAK_ORACLE_NEXT_STEP: &str = "A related test already reaches the boundary input, but ripr grades its assertion as a weak check; write it as an exact-value assertion ripr can credit, for example assert_eq!(result, expected), so the old and changed behavior differ.";
 
+/// Next step for a `weakly_exposed` finding whose changed owner is an
+/// assertion-shaped helper.
 pub const ASSERTION_SHAPED_WEAKLY_EXPOSED_NEXT_STEP: &str = "The changed owner is an assertion helper (its body is dominated by assert*/expect calls and nothing \
 outside tests calls it), so exact-equality advice for code under test may not apply — boolean invariants \
 have no exact equality. Tighten the loosest assertion in this helper: a sharper predicate, an exact \
 expected value where one exists, or a case the current assertions would not flag.";
 
+/// Next step for a `reachable_unrevealed` finding whose changed owner is an
+/// assertion-shaped helper.
 pub const ASSERTION_SHAPED_REACHABLE_UNREVEALED_NEXT_STEP: &str = "The changed owner is an assertion helper (its body is dominated by assert*/expect calls and nothing \
 outside tests calls it); it is the observation, not the code under observation. Ensure at least one test \
 calls this helper over inputs that exercise the changed check.";
 
+/// Leading next step for an `infection_unknown`, `propagation_unknown` or
+/// `static_unknown` finding whose changed owner is an assertion-shaped
+/// helper. The classifier may append stop-reason guidance after it.
 pub const ASSERTION_SHAPED_INFECTION_UNKNOWN_NEXT_STEP: &str = "The changed owner is an assertion helper (its body is dominated by assert*/expect calls and nothing \
 outside tests calls it); inspect the inputs and behavior this helper checks, including any existing \
 boundary or negative-path assertions.";
@@ -83,9 +97,16 @@ pub const CALLEE_ONLY_REACH_PREFIX: &str = "Related tests exercise the wrapper s
 /// detail. Producers append these lines to `Finding.evidence`; renderers and
 /// corpus checks consume the same prefixes so the unresolved edge stays visible
 /// across JSON and human projections.
+/// Prefix of the evidence line naming the last edge the analysis
+/// established.
 pub const LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX: &str = "limitation_last_established_edge: ";
+/// Prefix of the evidence line naming the first edge the analysis could not
+/// resolve.
 pub const LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX: &str = "limitation_first_unresolved_edge: ";
+/// Prefix of the evidence line naming the analyzer route the limitation
+/// belongs to, such as `analysis/rust-macro-aware-reach`.
 pub const LIMITATION_ANALYZER_ROUTE_PREFIX: &str = "limitation_analyzer_route: ";
+/// Prefix of the evidence line stating what the limitation does not claim.
 pub const LIMITATION_NON_CLAIM_PREFIX: &str = "limitation_non_claim: ";
 /// Additive declaration context, kept separate from the canonical edge text.
 pub const LIMITATION_HELPER_BOUNDARY_PREFIX: &str = "limitation_helper_boundary: ";
@@ -180,14 +201,13 @@ impl ExposureClass {
     }
 
     /// #9373: a one-line plain meaning for this class, the vocabulary of
-    /// `plain_label_with_stage`. Prose only, no schema tokens.
+    /// `plain_label_with_stage`. These class glosses carry no finding-specific
+    /// reach evidence or schema tokens.
     pub fn plain_gloss(&self) -> &'static str {
         match self {
             ExposureClass::Exposed => "tests appear to notice the change",
-            ExposureClass::WeaklyExposed => "tests reach it but check it only loosely",
-            ExposureClass::ReachableUnrevealed => {
-                "tests reach it but nothing appears to notice a change"
-            }
+            ExposureClass::WeaklyExposed => "linked to a test, with only weak evidence of a check",
+            ExposureClass::ReachableUnrevealed => "linked to a test, with no apparent check",
             ExposureClass::NoStaticPath => "no test path was found",
             ExposureClass::InfectionUnknown => {
                 "ripr could not tell what input makes the change take effect"
@@ -260,130 +280,4 @@ mod profile {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::ExposureClass;
-    use std::collections::HashSet;
-
-    fn all_exposure_classes() -> [ExposureClass; 7] {
-        [
-            ExposureClass::Exposed,
-            ExposureClass::WeaklyExposed,
-            ExposureClass::ReachableUnrevealed,
-            ExposureClass::NoStaticPath,
-            ExposureClass::InfectionUnknown,
-            ExposureClass::PropagationUnknown,
-            ExposureClass::StaticUnknown,
-        ]
-    }
-
-    #[test]
-    fn exposure_class_strings_match_contract_terms() {
-        let cases = [
-            (ExposureClass::Exposed, "exposed"),
-            (ExposureClass::WeaklyExposed, "weakly_exposed"),
-            (ExposureClass::ReachableUnrevealed, "reachable_unrevealed"),
-            (ExposureClass::NoStaticPath, "no_static_path"),
-            (ExposureClass::InfectionUnknown, "infection_unknown"),
-            (ExposureClass::PropagationUnknown, "propagation_unknown"),
-            (ExposureClass::StaticUnknown, "static_unknown"),
-        ];
-
-        for (class, expected) in cases {
-            assert_eq!(class.as_str(), expected);
-        }
-    }
-
-    /// Declaration index of each variant. The exhaustive match makes a new
-    /// variant a compile error here; the new arm takes the next index. The
-    /// compiler does not check `LAST_DECLARED` or the count it implies.
-    fn declaration_index(class: &ExposureClass) -> usize {
-        match class {
-            ExposureClass::Exposed => 0,
-            ExposureClass::WeaklyExposed => 1,
-            ExposureClass::ReachableUnrevealed => 2,
-            ExposureClass::NoStaticPath => 3,
-            ExposureClass::InfectionUnknown => 4,
-            ExposureClass::PropagationUnknown => 5,
-            ExposureClass::StaticUnknown => 6,
-        }
-    }
-
-    /// The last declared variant. The compiler does NOT check this: whoever
-    /// adds a variant must move it to the new variant by hand, together with
-    /// the new `declaration_index` arm, which grows the expected count and
-    /// fails this test until `ALL` lists the new entry.
-    const LAST_DECLARED: ExposureClass = ExposureClass::StaticUnknown;
-
-    #[test]
-    fn all_lists_every_variant() {
-        let expected = declaration_index(&LAST_DECLARED) + 1;
-        assert_eq!(
-            ExposureClass::ALL.len(),
-            expected,
-            "ALL must list every declared variant"
-        );
-        let seen: HashSet<usize> = ExposureClass::ALL.iter().map(declaration_index).collect();
-        for index in 0..expected {
-            assert!(
-                seen.contains(&index),
-                "ALL is missing variant index {index}"
-            );
-        }
-    }
-
-    #[test]
-    fn exposure_class_severities_match_output_expectations() {
-        let cases = [
-            (ExposureClass::Exposed, "info"),
-            (ExposureClass::WeaklyExposed, "warning"),
-            (ExposureClass::ReachableUnrevealed, "warning"),
-            (ExposureClass::NoStaticPath, "warning"),
-            (ExposureClass::InfectionUnknown, "warning"),
-            (ExposureClass::PropagationUnknown, "note"),
-            (ExposureClass::StaticUnknown, "note"),
-        ];
-
-        for (class, expected) in cases {
-            assert_eq!(class.severity(), expected);
-        }
-    }
-
-    #[test]
-    fn stop_reason_requirement_is_only_for_unknown_classes() {
-        assert!(!ExposureClass::Exposed.requires_stop_reason());
-        assert!(!ExposureClass::WeaklyExposed.requires_stop_reason());
-        assert!(!ExposureClass::ReachableUnrevealed.requires_stop_reason());
-        assert!(!ExposureClass::NoStaticPath.requires_stop_reason());
-        assert!(ExposureClass::InfectionUnknown.requires_stop_reason());
-        assert!(ExposureClass::PropagationUnknown.requires_stop_reason());
-        assert!(ExposureClass::StaticUnknown.requires_stop_reason());
-    }
-
-    #[test]
-    fn exposure_class_contract_terms_are_unique() {
-        let mut seen = HashSet::new();
-
-        for class in all_exposure_classes() {
-            assert!(
-                seen.insert(class.as_str()),
-                "duplicate contract term found for {}",
-                class.as_str()
-            );
-        }
-
-        assert_eq!(seen.len(), 7, "every class should map to a unique term");
-    }
-
-    #[test]
-    fn exposure_class_severity_values_stay_in_supported_set() {
-        let supported = HashSet::from(["info", "warning", "note"]);
-        for class in all_exposure_classes() {
-            assert!(
-                supported.contains(class.severity()),
-                "unsupported severity {} for {}",
-                class.severity(),
-                class.as_str()
-            );
-        }
-    }
-}
+mod tests;

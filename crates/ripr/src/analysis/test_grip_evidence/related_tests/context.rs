@@ -1,17 +1,35 @@
 use super::*;
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::{parse_clean_source_file, unraw_identifier};
 use crate::analysis::test_grip_evidence::owner_result_binding::ParsedTestFile;
 use crate::analysis::test_grip_evidence::shared_grips::SharedGrips;
 use crate::analysis::value_resolution::{FileValueScan, ValueEnvFacts};
+use crate::domain::StaticLimitKind;
+use rayon::prelude::*;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+type OtherFunctionPinKey = (usize, usize, usize, Option<SeamKind>);
 
 /// Precomputed per-test facts for repo seam evidence consumers. This
 /// avoids repeatedly tokenizing the same test assertions and import
 /// lines while classifying every seam in a workspace.
 pub(crate) struct CompactGripContext<'a> {
     pub(in crate::analysis::test_grip_evidence) index: &'a RustIndex,
+    pub(in crate::analysis::test_grip_evidence) property_macros:
+        crate::analysis::language::PropertyMacroMentionIndex<'a>,
     pub(in crate::analysis::test_grip_evidence) tests: Vec<CompactTest<'a>>,
     pub(in crate::analysis::test_grip_evidence) tests_by_call_name: BTreeMap<String, Vec<usize>>,
+    /// Tests whose call is spelled through a direct import alias of a
+    /// production function: imported name -> the test, the import's module
+    /// path (slash-separated), whether that path is `crate::`-relative, the
+    /// alias spelling and the call line. A relative path resolves against
+    /// the test's own crate; a package-qualified one names the owner's
+    /// package (#14508).
+    pub(in crate::analysis::test_grip_evidence) tests_by_direct_owner_alias:
+        BTreeMap<String, Vec<DirectOwnerAliasEntry>>,
+    /// Per test file: start lines of every indexed non-test function, keyed by
+    /// name, so the alias shadow guard can tell a same-module declaration
+    /// from a sibling module's (#14508 review).
+    local_function_starts_by_file: BTreeMap<PathBuf, BTreeMap<String, Vec<usize>>>,
     pub(in crate::analysis::test_grip_evidence) tests_by_helper_owner_call_name:
         BTreeMap<String, Vec<usize>>,
     /// Tests whose helper chain reaches the owner name through a
@@ -40,6 +58,9 @@ pub(crate) struct CompactGripContext<'a> {
     function_name_counts: BTreeMap<String, usize>,
     name_module_candidates: NameModuleCandidateIndex,
     inherent_helper_reach: Mutex<BTreeMap<(usize, String), bool>>,
+    /// Source answers the helper walk shares across tests and owners for the
+    /// whole run; see [`HelperWalkMemo`].
+    helper_walk: HelperWalkMemo,
     owner_named_cache: Mutex<BTreeMap<String, Vec<usize>>>,
     same_module_cache: Mutex<BTreeMap<String, Vec<usize>>>,
     pub(in crate::analysis::test_grip_evidence) source_digest_cache:
@@ -51,14 +72,11 @@ pub(crate) struct CompactGripContext<'a> {
     /// parse, its line index, and its test-function lookup, built once per
     /// file instead of once per seam and related test.
     parsed_sources: Mutex<BTreeMap<&'a Path, Option<Arc<ParsedTestFile>>>>,
-    /// The "this assertion pins another function" decision per (owner, test,
-    /// oracle), keyed by the addresses of those index-resident records. The
-    /// decision reads only the index and the owner's reach, both fixed for
-    /// the context's life, so it never needs recomputing; every seam that
-    /// shares a related test and owner used to rebuild the assertion text.
-    /// Not window-cleared: nothing in here derives from bytes a window can
-    /// change. Three words per entry, so it stays small.
-    other_function_pin_decisions: Mutex<std::collections::HashMap<(usize, usize, usize), bool>>,
+    /// Cache an oracle refusal per index-resident owner, test and assertion.
+    /// A direct call requires the stronger closed-constant proof. Other
+    /// relations can refuse an assertion with the ordinary other-function test.
+    /// Both decisions depend only on the index and survive window boundaries.
+    other_function_pin_decisions: Mutex<std::collections::HashMap<OtherFunctionPinKey, bool>>,
     /// Manifest-backed default target identity, once per observer file.
     /// Small, immutable-index answers survive evidence window boundaries.
     default_unit_test_files: Mutex<BTreeMap<&'a Path, bool>>,
@@ -85,7 +103,7 @@ pub(crate) struct CompactGripContext<'a> {
     type_mentions: OnceLock<crate::analysis::test_grip_evidence::reach_limit::TypeMentionIndex>,
     /// Per owner id: the unresolved-reach summary, or `None` when the
     /// `no` reach is established. Seams share owners.
-    unresolved_reach: Mutex<BTreeMap<String, Option<String>>>,
+    unresolved_reach: Mutex<BTreeMap<String, Option<(String, StaticLimitKind)>>>,
     /// Built on first use; see [`Self::unseen_reach_names`].
     unseen_reach_names: OnceLock<crate::analysis::classify::UnseenReachNames>,
     /// One shared record per distinct related-test grip (#5341, #5362).
@@ -108,6 +126,77 @@ pub(crate) struct CompactGripContext<'a> {
     /// ran in line while holding it). Not window-cleared: nothing in
     /// here derives from bytes a window can change, only from the index.
     pin_syntax: crate::analysis::classify::OwnerPinSyntax,
+    /// When set, test-target authority reuses one filesystem capture per pass
+    /// (#4292).
+    pass_filesystem_currentness:
+        Option<Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>>,
+}
+
+/// Tests whose per-test facts one context-build step computes before it
+/// checks for cancellation again. On ripr-swarm a test costs about 160 µs on
+/// one thread, so a chunk is tens of milliseconds of work.
+const CONTEXT_TEST_CHUNK: usize = 512;
+
+/// One test's context facts, derived from the index and the context's
+/// whole-index tables alone, so tests can compute them on any thread.
+struct ContextTestFacts {
+    import_tokens: BTreeSet<String>,
+    file_key: ContextTestFileKey,
+    path_normalized: String,
+    module_path: Option<String>,
+    name_lower: String,
+    call_names: BTreeSet<String>,
+    assertion_tokens: BTreeSet<String>,
+    helper_owner_call_names: BTreeSet<String>,
+    free_spelling_helper_owner_call_names: BTreeSet<String>,
+    target_affinity_owner_call_names: BTreeSet<String>,
+    free_spelling_target_affinity_owner_call_names: BTreeSet<String>,
+    ambiguous_target_affinity_owner_call_names: BTreeSet<String>,
+    code_lines: Vec<String>,
+}
+
+/// Which file posting map a test joins: its module stem, else its
+/// crate-root file (#5395), else neither.
+enum ContextTestFileKey {
+    Stem(String),
+    CrateRoot(String),
+    None,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What the last context build on this thread decided for its per-test
+    /// facts: `Some(true)` when it mapped them over the rayon pool,
+    /// `Some(false)` when it computed them in line.
+    static LAST_CONTEXT_TESTS_FAN_OUT: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether the context's per-test facts map over the rayon pool. A context
+/// built on a pool worker stays in line under the same guard as the
+/// owner-pin scans (#8756): a worker blocked in a nested `par_iter` can steal
+/// sibling work that needs a memo lock its own stack holds.
+fn context_tests_fan_out() -> bool {
+    let fan_out = crate::analysis::classify::nested_parallelism_allowed();
+    #[cfg(test)]
+    LAST_CONTEXT_TESTS_FAN_OUT.with(|last| last.set(Some(fan_out)));
+    fan_out
+}
+
+/// One alias-spelled call of a directly imported owner (#14508).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::analysis::test_grip_evidence) struct DirectOwnerAliasEntry {
+    pub(in crate::analysis::test_grip_evidence) test_index: usize,
+    /// Slash-separated module segments of the import.
+    pub(in crate::analysis::test_grip_evidence) module_path: String,
+    /// The import was written `crate::`-relative.
+    pub(in crate::analysis::test_grip_evidence) crate_relative: bool,
+    pub(in crate::analysis::test_grip_evidence) alias: String,
+    pub(in crate::analysis::test_grip_evidence) call_line: usize,
+    /// Number of enclosing `mod` scopes at the import, so the local-function
+    /// shadow guard can tell an enclosing declaration from a nearer one
+    /// (#14508 review).
+    pub(in crate::analysis::test_grip_evidence) module_depth: usize,
 }
 
 /// Candidate generation only: the existing `contains` and `same_module`
@@ -252,7 +341,9 @@ fn context_build_phase<T>(name: &str, work: impl FnOnce() -> T) -> T {
 fn count_functions_by_name(index: &RustIndex) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for function in index.functions().iter() {
-        *counts.entry(function.name.clone()).or_default() += 1;
+        *counts
+            .entry(unraw_identifier(&function.name).to_owned())
+            .or_default() += 1;
     }
     counts
 }
@@ -263,6 +354,8 @@ impl<'a> CompactGripContext<'a> {
         memo(&self.same_module_cache).clear();
         memo(&self.parsed_sources).clear();
         memo(&self.inherent_helper_reach).clear();
+        self.helper_walk.clear_owner_answers();
+        self.transitive_reach.clear_reaching_memo();
         memo(&self.shared_grips).release_unheld();
     }
 
@@ -283,6 +376,247 @@ impl<'a> CompactGripContext<'a> {
         &self.pin_syntax
     }
 
+    /// Whether `test` reaches `owner_name` through the alias spelling
+    /// `call.name` at `call.line` (#14508). The table lookup is
+    /// allocation-free; on a lexical-fallback file the binding check masks
+    /// the body per alias call, so this is not a constant-time query there.
+    ///
+    /// The table stores one row per resolved call line, so the row's own
+    /// identity is the authority: the row must name this exact call line and
+    /// its import module must name the owner's module. A nested
+    /// `use rival::different_function as dt` binds a later `dt(..)` to another
+    /// function, and a same-named import of another module must not borrow an
+    /// outer owner row's credit (#14508 review).
+    pub(in crate::analysis::test_grip_evidence) fn is_direct_owner_alias(
+        &self,
+        test: &CompactTest<'_>,
+        owner_name: &str,
+        owner_file: &Path,
+        call: &CallFact,
+    ) -> bool {
+        let Some(entries) = self.tests_by_direct_owner_alias.get(owner_name) else {
+            return false;
+        };
+        // An imported alias is a local name, so only a bare `alias(..)`
+        // spelling binds to it. A same-line `rival::alias(..)` names that
+        // module's function and must not borrow the row (#14508 review).
+        if !crate::analysis::classify::call_text_spells_bare_free_call(&call.text, &call.name) {
+            return false;
+        }
+        // The shadow guards are expensive and only decide a call that is
+        // already spelled like one of this owner's aliases at this line, so
+        // find the matching entry first and run them once for that call
+        // (#14508 review).
+        let Some(matched) = entries.iter().find(|entry| {
+            entry.alias == call.name
+                && entry.call_line == call.line
+                && self
+                    .tests
+                    .get(entry.test_index)
+                    .is_some_and(|indexed| std::ptr::eq(indexed.test, test.test))
+        }) else {
+            return false;
+        };
+        if self.alias_binding_shadows_call(test, &call.name, call.line)
+            || self.local_function_shadows_call(test, &call.name, matched.module_depth)
+        {
+            return false;
+        }
+        let file_stem = module_stem(owner_file).unwrap_or_default();
+        let owner_crate_root = if file_stem.is_empty() {
+            crate_root_file_key(owner_file)
+        } else {
+            None
+        };
+        let owner_is_crate_root = owner_crate_root.is_some();
+        let owner_prefix = super::package_prefix(owner_file);
+        entries.iter().any(|entry| {
+            entry.alias == call.name
+                && entry.call_line == call.line
+                && self
+                    .tests
+                    .get(entry.test_index)
+                    .is_some_and(|indexed| std::ptr::eq(indexed.test, test.test))
+                && !self.local_module_shadows_alias(test, &entry.module_path, owner_name)
+                && super::direct_owner_alias_module_matches(
+                    &entry.module_path,
+                    entry.crate_relative,
+                    owner_is_crate_root,
+                    owner_crate_root.as_deref(),
+                    test.test.file.as_path(),
+                    Some(owner_file),
+                    owner_prefix.as_deref(),
+                    self.index,
+                )
+        })
+    }
+
+    /// Whether a `let`, nested `fn` name, closure parameter, `for`/match-arm/
+    /// `if let`/`while let` pattern, or nested-fn parameter named `call_name`
+    /// encloses the call at `call_line`, so the alias-spelled call binds to
+    /// that local value rather than to the imported owner (#14508 review). A
+    /// `let` keeps the end-of-function over-approximation; the other forms are
+    /// bounded by their body or arm.
+    pub(in crate::analysis::test_grip_evidence) fn alias_binding_shadows_call(
+        &self,
+        test: &CompactTest<'_>,
+        call_name: &str,
+        call_line: usize,
+    ) -> bool {
+        // A `const`, `static` or tuple `struct` item is visible throughout its
+        // block, so one anywhere in the test body may be what the call reads
+        // (#14508 review).
+        if body_declares_value_item(&test.test.body, call_name) {
+            return true;
+        }
+        let body_line = call_line.saturating_sub(test.test.start_line);
+        // The parser builds no pattern or item inside a macro input, and the
+        // line-based import scopes read neither a glob nor the order of an
+        // import and a call on one line. Each may rebind the name.
+        let masked = crate::analysis::extract::mask_comments_and_strings(&test.test.body);
+        if crate::analysis::syntax::renamed_import::macro_inputs_may_bind(&masked, call_name)
+            || body_import_may_rebind(&masked, body_line, call_name)
+        {
+            return true;
+        }
+        let lexical = self
+            .index
+            .files()
+            .get(&test.test.file)
+            .is_some_and(|facts| facts.used_lexical_fallback);
+        if lexical {
+            crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
+                .body_may_shadow_callee_on_line(&masked, call_name, body_line)
+        } else {
+            crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
+                nested_fn_names: &test.test.nested_fn_names,
+                let_bindings: &test.test.let_bindings,
+            }
+            .body_may_shadow_callee_on_line("", call_name, body_line)
+                || crate::analysis::syntax::scoped_binding::scoped_binding_covers_line(
+                    &test.test.body,
+                    call_name,
+                    body_line,
+                )
+        }
+    }
+
+    /// Whether `test`'s own module or a nearer module than the import
+    /// declares a non-test function named `call_name`, so an alias-spelled
+    /// call in that scope binds to the local function rather than to the
+    /// directly imported owner (#14508 review). A declaration in an enclosing
+    /// module than the import is shadowed by the import, and a sibling inline
+    /// module's same-named function is a different name scope.
+    pub(in crate::analysis::test_grip_evidence) fn local_function_shadows_call(
+        &self,
+        test: &CompactTest<'_>,
+        call_name: &str,
+        use_module_depth: usize,
+    ) -> bool {
+        let Some(starts) = self.local_function_starts_by_file.get(&test.test.file) else {
+            return false;
+        };
+        let Some(lines) = starts.get(call_name) else {
+            return false;
+        };
+        let Some(facts) = self.index.files().get(&test.test.file) else {
+            // Without the source the module scopes cannot be read; fall back
+            // to the file-wide answer (fail closed toward withholding).
+            return true;
+        };
+        let scopes = crate::analysis::classify::module_scopes(&facts.source);
+        lines.iter().any(|line| {
+            scopes.declaration_shadows_import(*line, use_module_depth, test.test.start_line)
+        })
+    }
+
+    /// Whether the test file declares an inline module chain that matches the
+    /// alias's module path and defines the imported name, so the `crate::`
+    /// path names that local module rather than the owner file (#14508
+    /// review). A binary target's inline `mod pricing { fn owner }` is a
+    /// different compilation unit from the library's `src/pricing.rs`, and
+    /// the import binds to the local module.
+    pub(in crate::analysis::test_grip_evidence) fn local_module_shadows_alias(
+        &self,
+        test: &CompactTest<'_>,
+        alias_module: &str,
+        imported_name: &str,
+    ) -> bool {
+        let Some(starts) = self.local_function_starts_by_file.get(&test.test.file) else {
+            return false;
+        };
+        let Some(lines) = starts.get(imported_name) else {
+            return false;
+        };
+        let Some(facts) = self.index.files().get(&test.test.file) else {
+            return false;
+        };
+        // The alias path is absolute from the crate root, so the local
+        // module's absolute path is the test file's own module path plus the
+        // inline chain.
+        let file_module = super::test_file_module_path(self.index, &test.test.file);
+        let mut wanted: Vec<&str> = file_module
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        wanted.extend(
+            alias_module
+                .split('/')
+                .filter(|segment| !segment.is_empty()),
+        );
+        if wanted.is_empty() {
+            return false;
+        }
+        let scopes = crate::analysis::classify::module_scopes(&facts.source);
+        lines.iter().any(|line| {
+            scopes
+                .module_chain_at(*line)
+                .is_some_and(|chain| chain == wanted)
+        })
+    }
+
+    /// Whether every call of `call_name` in `test` is bound to a direct-owner
+    /// import alias of a *different* function, so a same-named local function
+    /// is not the callee (#14508 review). A test that also spells a genuine
+    /// local call of the name keeps the generic direct-call credit.
+    pub(in crate::analysis::test_grip_evidence) fn alias_spelling_binds_other_owner(
+        &self,
+        test: &TestSummary,
+        call_name: &str,
+        owner_name: &str,
+    ) -> bool {
+        let mut alias_lines = BTreeSet::new();
+        for (imported_name, entries) in &self.tests_by_direct_owner_alias {
+            if imported_name == owner_name {
+                continue;
+            }
+            for entry in entries {
+                if entry.alias == call_name
+                    && self
+                        .tests
+                        .get(entry.test_index)
+                        .is_some_and(|indexed| std::ptr::eq(indexed.test, test))
+                {
+                    alias_lines.insert(entry.call_line);
+                }
+            }
+        }
+        if alias_lines.is_empty() {
+            return false;
+        }
+        if crate::analysis::classify::call_sits_in_an_unsettled_macro(self.index, test, call_name) {
+            return false;
+        }
+        let mut saw_call = false;
+        for call in test.calls.iter().filter(|call| call.name == call_name) {
+            saw_call = true;
+            if !alias_lines.contains(&call.line) {
+                return false;
+            }
+        }
+        saw_call
+    }
+
     /// Pay the whole-index macro-site scan once, before the seam workers
     /// start, so it fans out over the pool instead of running in line on
     /// the first worker that needs it while the others wait (#9211).
@@ -297,34 +631,70 @@ impl<'a> CompactGripContext<'a> {
         self.pin_syntax.workspace_scan_passes()
     }
 
-    /// Number of indexed functions with exactly `name`; 0 for unknown or
+    /// Number of indexed functions named `name`, with an optional `r#` prefix
+    /// ignored on both sides (#7021); 0 for unknown or
     /// empty names. Precomputed once per context instead of scanning
     /// `index.functions` per seam (#5201).
     pub(super) fn function_name_count(&self, name: &str) -> usize {
         if name.is_empty() {
             0
         } else {
-            self.function_name_counts.get(name).copied().unwrap_or(0)
+            self.function_name_counts
+                .get(unraw_identifier(name))
+                .copied()
+                .unwrap_or(0)
         }
     }
 
     pub(crate) fn new(index: &'a RustIndex) -> Self {
-        match Self::build(index, || Ok::<(), std::convert::Infallible>(())) {
+        match Self::build(index, None, || Ok::<(), std::convert::Infallible>(())) {
             Ok(context) => context,
             Err(never) => match never {},
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn try_new(index: &'a RustIndex) -> Result<Self, String> {
-        Self::build(index, crate::analysis::cancellation::checkpoint)
+        Self::build(index, None, crate::analysis::cancellation::checkpoint)
+    }
+
+    pub(crate) fn try_new_with_pass_filesystem(
+        index: &'a RustIndex,
+        pass_filesystem: Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
+    ) -> Result<Self, String> {
+        Self::build(
+            index,
+            Some(pass_filesystem),
+            crate::analysis::cancellation::checkpoint,
+        )
+    }
+
+    /// Joins a context built before the pass (seam inventory's shared field
+    /// context) to the pass's filesystem capture (#4292).
+    pub(in crate::analysis::test_grip_evidence) fn attach_pass_filesystem(
+        &mut self,
+        pass_filesystem: Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
+    ) {
+        self.pass_filesystem_currentness = Some(pass_filesystem);
+    }
+
+    pub(in crate::analysis::test_grip_evidence) fn pass_filesystem_currentness(
+        &self,
+    ) -> Option<&crate::analysis::facts::EvidencePassFilesystemCurrentness> {
+        self.pass_filesystem_currentness.as_deref()
     }
 
     fn build<E>(
         index: &'a RustIndex,
+        pass_filesystem_currentness: Option<
+            Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
+        >,
         mut checkpoint: impl FnMut() -> Result<(), E>,
     ) -> Result<Self, E> {
         checkpoint()?;
         let mut tests_by_call_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut tests_by_direct_owner_alias: BTreeMap<String, Vec<DirectOwnerAliasEntry>> =
+            BTreeMap::new();
         let mut tests_by_helper_owner_call_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut tests_by_free_helper_owner_call_name: BTreeMap<String, Vec<usize>> =
             BTreeMap::new();
@@ -378,6 +748,10 @@ impl<'a> CompactGripContext<'a> {
             context_build_phase("direct_helper_import_aliases_by_file", || {
                 direct_helper_import_aliases_by_file(index, &helper_owner_calls_by_module_path)
             });
+        let direct_owner_import_aliases_by_file =
+            context_build_phase("direct_owner_import_aliases_by_file", || {
+                direct_owner_import_aliases_by_file(index)
+            });
         checkpoint()?;
         let production_helper_owner_calls_by_package =
             context_build_phase("production_helper_owner_calls_by_package", || {
@@ -403,6 +777,7 @@ impl<'a> CompactGripContext<'a> {
         checkpoint()?;
         let SharedIndexTables {
             function_names_by_file,
+            local_function_starts_by_file,
             module_import_aliases_by_file,
             unambiguous_production_owner_names_by_package,
             ..
@@ -439,47 +814,52 @@ impl<'a> CompactGripContext<'a> {
             direct_helper_import_aliases_by_file: &direct_helper_import_aliases_by_file,
         };
         let mut file_value_scans: BTreeMap<&Path, Arc<OnceLock<FileValueScan>>> = BTreeMap::new();
-        let tests_started = Instant::now();
-        trace_latency_phase("evidence_context_tests", "start", Duration::ZERO);
-        let tests: Vec<CompactTest<'a>> = index
-            .tests()
-            .iter()
-            .enumerate()
-            .map(|(test_index, test)| {
-                checkpoint()?;
-                if test_index % 4096 == 0 {
-                    trace_latency_phase(
-                        "evidence_context_tests",
-                        &format!("processed_{test_index}"),
-                        tests_started.elapsed(),
-                    );
+        // The per-test facts read only the index and the tables above, so
+        // they are computed a chunk at a time, in parallel where nesting is
+        // allowed; the posting maps and the per-file scans are then filled
+        // in test order, so every map and vector matches a serial build.
+        let facts_of = |test: &'a TestSummary| -> ContextTestFacts {
+            let test_scoped_function_names = test_scoped_function_names_by_file.get(&test.file);
+            let production_owner_names = package_scope(&test.file)
+                .and_then(|package| unambiguous_production_owner_names_by_package.get(&package));
+            let call_names = test
+                .calls
+                .iter()
+                .map(|call| call.name.clone())
+                .collect::<BTreeSet<_>>();
+            let mut assertion_tokens = BTreeSet::new();
+            for assertion in &test.assertions {
+                for token in extract_identifier_tokens(&assertion.text) {
+                    assertion_tokens.insert(token);
                 }
-                let test_scoped_function_names = test_scoped_function_names_by_file.get(&test.file);
-                let production_owner_names = package_scope(&test.file).and_then(|package| {
-                    unambiguous_production_owner_names_by_package.get(&package)
-                });
-                let call_names = test
-                    .calls
-                    .iter()
-                    .map(|call| call.name.clone())
-                    .collect::<BTreeSet<_>>();
-                let mut assertion_tokens = BTreeSet::new();
-                for assertion in &test.assertions {
-                    for token in extract_identifier_tokens(&assertion.text) {
-                        assertion_tokens.insert(token);
-                    }
-                }
-                let local_function_names = function_names_by_file.get(&test.file);
-                let code_lines = test
-                    .body
-                    .lines()
-                    .map(strip_comments_and_strings)
-                    // Filter after stripping: removing a quoted segment can
-                    // itself form a qualified path in the existing scanner.
-                    .filter(|line| is_import_relevant_line(line))
-                    .collect::<Vec<_>>();
-                let module_import_aliases = module_import_aliases_by_file.get(&test.file);
-                let mut helper_owner_call_names = helper_owner_call_names_for_test(
+            }
+            let local_function_names = function_names_by_file.get(&test.file);
+            let code_lines = test
+                .body
+                .lines()
+                .map(strip_comments_and_strings)
+                // Filter after stripping: removing a quoted segment can
+                // itself form a qualified path in the existing scanner.
+                .filter(|line| is_import_relevant_line(line))
+                .collect::<Vec<_>>();
+            let module_import_aliases = module_import_aliases_by_file.get(&test.file);
+            let mut helper_owner_call_names = helper_owner_call_names_for_test(
+                test,
+                &call_names,
+                &helper_owner_lookup,
+                module_import_aliases,
+                test_scoped_function_names,
+                production_owner_names,
+            );
+            helper_owner_call_names.extend(same_file_helper_owner_call_names_for_test(
+                test,
+                &call_names,
+                &same_file_helper_owner_calls_by_file,
+                test_scoped_function_names,
+                production_owner_names,
+            ));
+            let mut free_spelling_helper_owner_call_names =
+                free_spelling_helper_owner_call_names_for_test(
                     test,
                     &call_names,
                     &helper_owner_lookup,
@@ -487,74 +867,144 @@ impl<'a> CompactGripContext<'a> {
                     test_scoped_function_names,
                     production_owner_names,
                 );
-                helper_owner_call_names.extend(same_file_helper_owner_call_names_for_test(
+            free_spelling_helper_owner_call_names.extend(
+                same_file_helper_owner_call_names_for_test(
                     test,
                     &call_names,
-                    &same_file_helper_owner_calls_by_file,
+                    &same_file_free_helper_owner_calls_by_file,
                     test_scoped_function_names,
                     production_owner_names,
-                ));
-                let mut free_spelling_helper_owner_call_names =
-                    free_spelling_helper_owner_call_names_for_test(
-                        test,
-                        &call_names,
-                        &helper_owner_lookup,
-                        module_import_aliases,
-                        test_scoped_function_names,
-                        production_owner_names,
-                    );
-                free_spelling_helper_owner_call_names.extend(
-                    same_file_helper_owner_call_names_for_test(
-                        test,
-                        &call_names,
-                        &same_file_free_helper_owner_calls_by_file,
-                        test_scoped_function_names,
-                        production_owner_names,
-                    ),
+                ),
+            );
+            let mut target_affinity_owner_call_names = helper_owner_call_names_from_qualified_calls(
+                &test.calls,
+                &target_affinity_qualified_modules,
+                module_import_aliases,
+            );
+            target_affinity_owner_call_names.extend(
+                helper_owner_call_names_from_production_helpers(
+                    test,
+                    &call_names,
+                    &target_affinity_production_owner_calls_by_package,
+                    local_function_names,
+                ),
+            );
+            let free_spelling_target_affinity_owner_call_names =
+                free_spelling_target_affinity_owner_call_names_for_test(
+                    test,
+                    &call_names,
+                    &free_target_affinity_qualified_modules,
+                    &free_target_affinity_production_owner_calls_by_package,
+                    module_import_aliases,
+                    local_function_names,
                 );
-                let mut target_affinity_owner_call_names =
-                    helper_owner_call_names_from_qualified_calls(
-                        &test.calls,
-                        &target_affinity_qualified_modules,
-                        module_import_aliases,
-                    );
-                target_affinity_owner_call_names.extend(
-                    helper_owner_call_names_from_production_helpers(
-                        test,
-                        &call_names,
-                        &target_affinity_production_owner_calls_by_package,
-                        local_function_names,
-                    ),
+            let ambiguous_target_affinity_owner_call_names =
+                ambiguous_owner_call_names_from_production_helpers(
+                    test,
+                    &ambiguous_target_affinity_owner_calls_by_package,
+                    local_function_names,
                 );
-                let free_spelling_target_affinity_owner_call_names =
-                    free_spelling_target_affinity_owner_call_names_for_test(
-                        test,
-                        &call_names,
-                        &free_target_affinity_qualified_modules,
-                        &free_target_affinity_production_owner_calls_by_package,
-                        module_import_aliases,
-                        local_function_names,
+            target_affinity_owner_call_names.extend(
+                helper_owner_call_names_from_same_file_unit_production_helpers(
+                    test,
+                    &target_affinity_production_owner_calls_by_package,
+                    local_function_names,
+                    test_scoped_function_names,
+                    production_owner_names,
+                ),
+            );
+            let file_key = match crate::analysis::classify::module_stem(&test.file) {
+                Some(stem) => ContextTestFileKey::Stem(stem),
+                None => crate_root_file_key(&test.file)
+                    .map_or(ContextTestFileKey::None, ContextTestFileKey::CrateRoot),
+            };
+            ContextTestFacts {
+                import_tokens: import_affinity_tokens(&code_lines),
+                file_key,
+                path_normalized: normalize_path(&test.file),
+                module_path: module_path_for_index(index, &test.file),
+                name_lower: test.name.to_ascii_lowercase(),
+                call_names,
+                assertion_tokens,
+                helper_owner_call_names,
+                free_spelling_helper_owner_call_names,
+                target_affinity_owner_call_names,
+                free_spelling_target_affinity_owner_call_names,
+                ambiguous_target_affinity_owner_call_names,
+                code_lines,
+            }
+        };
+        let fan_out = context_tests_fan_out();
+        let indexed_tests: Vec<&'a TestSummary> = index.tests().iter().collect();
+        let mut tests: Vec<CompactTest<'a>> = Vec::with_capacity(indexed_tests.len());
+        let tests_started = Instant::now();
+        trace_latency_phase("evidence_context_tests", "start", Duration::ZERO);
+        for chunk in indexed_tests.chunks(CONTEXT_TEST_CHUNK) {
+            checkpoint()?;
+            let chunk_facts: Vec<ContextTestFacts> = if fan_out {
+                chunk.par_iter().map(|&test| facts_of(test)).collect()
+            } else {
+                chunk.iter().map(|&test| facts_of(test)).collect()
+            };
+            for (&test, facts) in chunk.iter().zip(chunk_facts) {
+                checkpoint()?;
+                let test_index = tests.len();
+                if test_index.is_multiple_of(4096) {
+                    trace_latency_phase(
+                        "evidence_context_tests",
+                        &format!("processed_{test_index}"),
+                        tests_started.elapsed(),
                     );
-                let ambiguous_target_affinity_owner_call_names =
-                    ambiguous_owner_call_names_from_production_helpers(
-                        test,
-                        &ambiguous_target_affinity_owner_calls_by_package,
-                        local_function_names,
-                    );
-                target_affinity_owner_call_names.extend(
-                    helper_owner_call_names_from_same_file_unit_production_helpers(
-                        test,
-                        &target_affinity_production_owner_calls_by_package,
-                        local_function_names,
-                        test_scoped_function_names,
-                        production_owner_names,
-                    ),
-                );
+                }
+                let ContextTestFacts {
+                    import_tokens,
+                    file_key,
+                    path_normalized,
+                    module_path,
+                    name_lower,
+                    call_names,
+                    assertion_tokens,
+                    helper_owner_call_names,
+                    free_spelling_helper_owner_call_names,
+                    target_affinity_owner_call_names,
+                    free_spelling_target_affinity_owner_call_names,
+                    ambiguous_target_affinity_owner_call_names,
+                    code_lines,
+                } = facts;
                 for call_name in &call_names {
                     tests_by_call_name
                         .entry(call_name.clone())
                         .or_default()
                         .push(test_index);
+                }
+                if let Some(owner_aliases) = direct_owner_import_aliases_by_file.get(&test.file) {
+                    for call in &test.calls {
+                        // The alias names a free function and only the bare
+                        // `alias(..)` spelling binds to the import. A qualified
+                        // `rival::dt(..)` names that module's function even
+                        // when the module name is lowercase (#14508 review).
+                        if !crate::analysis::classify::call_text_spells_bare_free_call(
+                            &call.text, &call.name,
+                        ) {
+                            continue;
+                        }
+                        if let Some(binding) = owner_aliases
+                            .get(&call.name)
+                            .and_then(|alias| alias.binding_at(call.line))
+                        {
+                            tests_by_direct_owner_alias
+                                .entry(binding.name.clone())
+                                .or_default()
+                                .push(DirectOwnerAliasEntry {
+                                    test_index,
+                                    module_path: binding.module_path.clone(),
+                                    crate_relative: binding.crate_relative,
+                                    alias: call.name.clone(),
+                                    call_line: call.line,
+                                    module_depth: binding.module_depth,
+                                });
+                        }
+                    }
                 }
                 for owner_name in &helper_owner_call_names {
                     tests_by_helper_owner_call_name
@@ -586,25 +1036,29 @@ impl<'a> CompactGripContext<'a> {
                         .or_default()
                         .push(test_index);
                 }
-                if let Some(stem) = crate::analysis::classify::module_stem(&test.file) {
-                    tests_by_file_stem.entry(stem).or_default().push(test_index);
-                } else if let Some(path) = crate_root_file_key(&test.file) {
-                    tests_by_crate_root_file
-                        .entry(path)
-                        .or_default()
-                        .push(test_index);
+                match file_key {
+                    ContextTestFileKey::Stem(stem) => {
+                        tests_by_file_stem.entry(stem).or_default().push(test_index);
+                    }
+                    ContextTestFileKey::CrateRoot(path) => {
+                        tests_by_crate_root_file
+                            .entry(path)
+                            .or_default()
+                            .push(test_index);
+                    }
+                    ContextTestFileKey::None => {}
                 }
-                for token in import_affinity_tokens(&code_lines) {
+                for token in import_tokens {
                     tests_by_import_token
                         .entry(token)
                         .or_default()
                         .push(test_index);
                 }
-                Ok(CompactTest {
+                tests.push(CompactTest {
                     test,
-                    path_normalized: normalize_path(&test.file),
-                    module_path: module_path_for_index(index, &test.file),
-                    name_lower: test.name.to_ascii_lowercase(),
+                    path_normalized,
+                    module_path,
+                    name_lower,
                     call_names,
                     assertion_tokens,
                     helper_owner_call_names,
@@ -617,9 +1071,9 @@ impl<'a> CompactGripContext<'a> {
                     file_value_scan: Arc::clone(
                         file_value_scans.entry(test.file.as_path()).or_default(),
                     ),
-                })
-            })
-            .collect::<Result<_, E>>()?;
+                });
+            }
+        }
         trace_latency_phase(
             "evidence_context_tests",
             "finished",
@@ -637,8 +1091,11 @@ impl<'a> CompactGripContext<'a> {
         checkpoint()?;
         Ok(Self {
             index,
+            property_macros: crate::analysis::language::PropertyMacroMentionIndex::for_index(index),
             tests,
             tests_by_call_name,
+            tests_by_direct_owner_alias,
+            local_function_starts_by_file,
             tests_by_helper_owner_call_name,
             tests_by_free_helper_owner_call_name,
             tests_by_target_affinity_owner_call_name,
@@ -650,6 +1107,7 @@ impl<'a> CompactGripContext<'a> {
             function_name_counts,
             name_module_candidates,
             inherent_helper_reach: Mutex::new(BTreeMap::new()),
+            helper_walk: HelperWalkMemo::default(),
             owner_named_cache: Mutex::new(BTreeMap::new()),
             same_module_cache: Mutex::new(BTreeMap::new()),
             source_digest_cache: Mutex::new(BTreeMap::new()),
@@ -667,6 +1125,7 @@ impl<'a> CompactGripContext<'a> {
             unseen_reach_names: OnceLock::new(),
             shared_grips: Mutex::new(SharedGrips::default()),
             pin_syntax: crate::analysis::classify::OwnerPinSyntax::default(),
+            pass_filesystem_currentness,
         })
     }
 
@@ -684,12 +1143,14 @@ impl<'a> CompactGripContext<'a> {
             return *answer;
         }
         let answer = self.tests.get(test_index).is_some_and(|test| {
-            inherent_helper_path_reaches_owner(
+            inherent_helper_path_reaches_owner_with_memo(
+                HelperWalkCaller::test(test.test),
                 test.test,
                 owner,
                 self.index,
                 HELPER_OWNER_CALL_GRAPH_MAX_HOPS,
                 &mut BTreeSet::new(),
+                &self.helper_walk,
             )
         });
         memo(&self.inherent_helper_reach).insert(key, answer);
@@ -706,6 +1167,12 @@ impl<'a> CompactGripContext<'a> {
         })
     }
 
+    /// Whether the type-mention table was built in this pass.
+    #[cfg(test)]
+    pub(in crate::analysis::test_grip_evidence) fn type_mentions_built(&self) -> bool {
+        self.type_mentions.get().is_some()
+    }
+
     /// Which owners something could run without a test naming them, from
     /// one workspace scan shared by every seam that needs it.
     pub(in crate::analysis::test_grip_evidence) fn unseen_reach_names(
@@ -718,16 +1185,16 @@ impl<'a> CompactGripContext<'a> {
     pub(in crate::analysis::test_grip_evidence) fn unresolved_reach_cached(
         &self,
         owner_id: &str,
-    ) -> Option<Option<String>> {
+    ) -> Option<Option<(String, StaticLimitKind)>> {
         memo(&self.unresolved_reach).get(owner_id).cloned()
     }
 
     pub(in crate::analysis::test_grip_evidence) fn cache_unresolved_reach(
         &self,
         owner_id: String,
-        summary: Option<String>,
+        evidence: Option<(String, StaticLimitKind)>,
     ) {
-        memo(&self.unresolved_reach).insert(owner_id, summary);
+        memo(&self.unresolved_reach).insert(owner_id, evidence);
     }
 
     /// The single evidence-role function in `path` named `name` that starts
@@ -802,7 +1269,7 @@ impl<'a> CompactGripContext<'a> {
         Some(digest)
     }
 
-    /// `decide` run once per (owner, test, oracle) identity. The three
+    /// `decide` run once per (owner, test, oracle, direct-call mode) identity. The three
     /// references must be the index's own records, so their addresses name
     /// them for the life of this context; `decide` runs outside the lock.
     pub(in crate::analysis::test_grip_evidence) fn other_function_pin_decision(
@@ -810,12 +1277,14 @@ impl<'a> CompactGripContext<'a> {
         owner: &FunctionSummary,
         test: &TestSummary,
         oracle: &OracleFact,
+        direct_kind: Option<SeamKind>,
         decide: impl FnOnce() -> bool,
     ) -> bool {
         let key = (
             std::ptr::from_ref(owner) as usize,
             std::ptr::from_ref(test) as usize,
             std::ptr::from_ref(oracle) as usize,
+            direct_kind,
         );
         if let Some(decision) = memo(&self.other_function_pin_decisions).get(&key) {
             return *decision;
@@ -939,367 +1408,7 @@ impl<'a> CompactGripContext<'a> {
 }
 
 #[cfg(test)]
-mod candidate_index_tests {
-    use super::*;
-
-    #[test]
-    fn retained_import_lines_preserve_unbounded_affinity_and_owner_matching() -> Result<(), String>
-    {
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-
-        let path = PathBuf::from("src/lib.rs");
-        let facts = RaRustSyntaxAdapter
-            .summarize_file(&path, "#[test] fn sample() { assert_eq!(1, 1); }")?;
-        let large_ordinary = "    let ordinary = 1;\n".repeat(4096);
-        for body in [
-            large_ordinary.as_str(),
-            "use crate::owner;\ncrate::owner();\nordinary();",
-            "  use owner;\nuseful();\nmodule::owner_extra();",
-            "let text = \"crate::hidden\"; // module::comment\nordinary();",
-            "use \"owner\";\n: \"discard\" :owner;\nuse\tother;",
-            "r#\"raw::text\"#;\n/* block::owner */\n'\"'; module::owner;",
-            ":\"discard\":owner;",
-            "use café;\r\nmodule::café();\r\nordinary();",
-            "use unfinished\n\"unterminated::owner\nmodule::visible();",
-        ] {
-            let mut tests = facts.tests.clone();
-            let Some(test) = tests.first_mut() else {
-                return Err("fixture must contain a parsed test".to_string());
-            };
-            test.body = body.into();
-            let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-                tests,
-                functions: facts.functions.clone(),
-                ..Default::default()
-            });
-            index.insert_file_only(path.clone(), facts.clone());
-            let full_lines = body
-                .lines()
-                .map(strip_comments_and_strings)
-                .collect::<Vec<_>>();
-            let mut context = CompactGripContext::new(&index);
-            let Some(compact) = context.tests.first_mut() else {
-                return Err("context must retain the test".to_string());
-            };
-            let retained = compact.code_lines.clone();
-            let useful_count = full_lines
-                .iter()
-                .filter(|line| line.contains("::") || line.trim_start().starts_with("use "))
-                .count();
-            assert_eq!(
-                retained.len(),
-                useful_count,
-                "irrelevant lines retained: {body}"
-            );
-            assert_eq!(
-                import_affinity_tokens(&retained),
-                import_affinity_tokens(&full_lines)
-            );
-            for owner in [
-                "",
-                "owner",
-                "owner_extra",
-                "hidden",
-                "comment",
-                "other",
-                "café",
-                "visible",
-            ] {
-                compact.code_lines = retained.clone();
-                let filtered = test_imports_owner_compact(compact, owner);
-                compact.code_lines = full_lines.clone();
-                assert_eq!(
-                    filtered,
-                    test_imports_owner_compact(compact, owner),
-                    "{owner}: {body}"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn owned_deadline_stops_context_test_loops_without_completing_context() -> Result<(), String> {
-        use crate::analysis::cancellation::{AnalysisCancellationToken, with_token};
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
-
-        let started = Instant::now();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let owned_calls = Arc::clone(&calls);
-        let token = AnalysisCancellationToken::with_budget(
-            started,
-            Duration::from_secs(1),
-            Arc::new(move || {
-                owned_calls.fetch_add(1, Ordering::SeqCst);
-                started
-            }),
-        );
-        let empty = RustIndex::default();
-        with_token(&token, || CompactGripContext::try_new(&empty))?;
-        let helper_stage_observations = calls.load(Ordering::SeqCst);
-        if helper_stage_observations < 2 {
-            return Err("context fixture did not observe helper-map stages".to_string());
-        }
-        let path = PathBuf::from("src/lib.rs");
-        let facts = RaRustSyntaxAdapter.summarize_file(
-            &path,
-            r#"
-fn value() -> i32 { 1 }
-#[test] fn first() { assert_eq!(value(), 1); }
-#[test] fn second() { assert_eq!(value(), 1); }
-"#,
-        )?;
-        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            tests: facts.tests.clone(),
-            functions: facts.functions.clone(),
-            ..Default::default()
-        });
-        index.insert_file_only(path, facts);
-        if index.tests().len() != 2 {
-            return Err("context fixture must admit exactly two parsed tests".to_string());
-        }
-        let ordinary = CompactGripContext::new(&index);
-        let complete = with_token(&token, || CompactGripContext::try_new(&index))?;
-        if complete.tests.len() != 2
-            || complete.tests_by_call_name != ordinary.tests_by_call_name
-            || complete.tests_by_assertion_token != ordinary.tests_by_assertion_token
-        {
-            return Err("unexpired context changed its complete indexes".to_string());
-        }
-        let observations = Arc::new(AtomicUsize::new(0));
-        let owned_observations = Arc::clone(&observations);
-        let deadline = AnalysisCancellationToken::with_budget(
-            started,
-            Duration::from_secs(1),
-            Arc::new(move || {
-                if owned_observations.fetch_add(1, Ordering::SeqCst) >= helper_stage_observations {
-                    started + Duration::from_secs(1)
-                } else {
-                    started
-                }
-            }),
-        );
-        let result = with_token(&deadline, || CompactGripContext::try_new(&index));
-        if !result.is_err_and(|error| error.contains("DeadlineExceeded"))
-            || deadline.abort_kind()
-                != Some(crate::analysis::cancellation::AnalysisAbortKind::DeadlineExceeded)
-            || observations.load(Ordering::SeqCst) != helper_stage_observations + 1
-        {
-            return Err(
-                "context test loops completed instead of observing their first expired budget"
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn function_name_counts_match_independent_full_scan() -> Result<(), String> {
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-        let fact_a = RaRustSyntaxAdapter
-            .summarize_file(&PathBuf::from("src/a.rs"), "fn dup() -> i32 { 1 }\n")?;
-        let fact_b = RaRustSyntaxAdapter.summarize_file(
-            &PathBuf::from("src/b.rs"),
-            "fn dup() -> i32 { 2 }\nfn solo() -> i32 { 3 }\n",
-        )?;
-        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            tests: [fact_a.tests.clone(), fact_b.tests.clone()].concat(),
-            functions: [fact_a.functions.clone(), fact_b.functions.clone()].concat(),
-            ..Default::default()
-        });
-        index.insert_file_only(PathBuf::from("src/a.rs"), fact_a);
-        index.insert_file_only(PathBuf::from("src/b.rs"), fact_b);
-        let context = CompactGripContext::new(&index);
-        for function in index.functions().iter() {
-            let expected = index
-                .functions()
-                .iter()
-                .filter(|candidate| candidate.name == function.name)
-                .count();
-            let actual = context.function_name_count(&function.name);
-            if actual != expected {
-                return Err(format!(
-                    "name count mismatch for {}: {actual} != {expected}",
-                    function.name
-                ));
-            }
-        }
-        if context.function_name_count("missing") != 0 {
-            return Err("unknown name must count 0".to_string());
-        }
-        if context.function_name_count("") != 0 {
-            return Err("empty name must count 0".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn owner_and_fixture_memos_match_the_per_seam_scans() -> Result<(), String> {
-        use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-        // Nested functions, two functions on one line, a fixture by name, a
-        // body holding a `#[fixture]` item, and lines outside any function.
-        let source = "\
-fn outer() -> i32 {
-    fn inner() -> i32 { 1 }
-    inner()
-}
-fn a() {} fn b() {}
-
-fn make_quote() -> i32 { 2 }
-fn rates() {
-    #[fixture]
-    fn rate() -> i32 { 3 }
-}
-";
-        let path = PathBuf::from("src/a.rs");
-        let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
-        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            functions: facts.functions.clone(),
-            ..Default::default()
-        });
-        index.insert_file_only(path.clone(), facts);
-        let context = CompactGripContext::new(&index);
-        let line_count = source.lines().count() + 2;
-        for round in 0..2 {
-            for line in 0..=line_count {
-                let expected = rust_index::find_owner_function(&index, &path, line)
-                    .map(|function| (&function.name, function.start_line));
-                let actual = context
-                    .owner_function(&path, line)
-                    .map(|function| (&function.name, function.start_line));
-                if actual != expected {
-                    return Err(format!(
-                        "round {round} line {line}: {actual:?} != {expected:?}"
-                    ));
-                }
-            }
-        }
-        if context.owner_function(&path, 2).map(|f| f.name.as_str()) != Some("inner") {
-            return Err("the innermost function must own a nested line".to_string());
-        }
-        if context
-            .owner_function(Path::new("src/missing.rs"), 1)
-            .is_some()
-        {
-            return Err("an unindexed file has no owner".to_string());
-        }
-        let Some(facts) = index.files().get(path.as_path()) else {
-            return Err("fixture file must be indexed".to_string());
-        };
-        let expected = super::super::fixture_names_for_owner_file(facts);
-        for _ in 0..2 {
-            let actual = context.fixture_names_for_owner_file(path.as_path());
-            if *actual != expected {
-                return Err(format!("fixture names {actual:?} != {expected:?}"));
-            }
-        }
-        if !expected.contains("make_quote") || !expected.contains("rates") {
-            return Err(format!("both fixture shapes must be found: {expected:?}"));
-        }
-        if !context
-            .fixture_names_for_owner_file(Path::new("src/missing.rs"))
-            .is_empty()
-        {
-            return Err("an unindexed file has no fixtures".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn name_and_module_candidates_match_independent_full_scans() {
-        let fixtures = [
-            ("owner_start", Some("a/b/nested")),
-            ("prefix_owner_middle_suffix", Some("a_b/nested")),
-            ("suffix_owner", Some("a/b")),
-            ("ownowner", Some("a_b")),
-            ("éclair_owner", Some("a_b/nested/child")),
-            ("owner_éclair", Some("a/b_else/sibling")),
-            ("unrelated", Some("a/b_else")),
-            ("", None),
-        ];
-        let mut index = NameModuleCandidateIndex::default();
-        for (i, (name, module)) in fixtures.iter().enumerate() {
-            index.insert(i, name, *module);
-        }
-        for query in [
-            "owner", "own", "ow", "o", "é", "éclair", "", "no-match", "ownown",
-        ] {
-            let actual = if query.is_empty() {
-                Vec::new()
-            } else {
-                index
-                    .name_candidates(query, fixtures.len())
-                    .into_iter()
-                    .filter(|&i| fixtures[i].0.contains(query))
-                    .collect::<Vec<_>>()
-            };
-            let expected = fixtures
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (name, _))| {
-                    (!query.is_empty() && name.contains(query)).then_some(i)
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "name query {query:?}");
-        }
-        for owner in [
-            "a/b/owner",
-            "a_b/owner",
-            "a/b",
-            "a/owner",
-            "flat",
-            "/owner",
-            "missing/owner",
-        ] {
-            let actual = index
-                .module_candidates(owner)
-                .into_iter()
-                .filter(|&i| {
-                    fixtures[i]
-                        .1
-                        .is_some_and(|module| same_module(owner, module))
-                })
-                .collect::<Vec<_>>();
-            // Inline legacy predicate: deliberately independent of the indexed
-            // candidate generator and of `same_module`.
-            let expected = fixtures
-                .iter()
-                .enumerate()
-                .filter_map(|(i, (_, module))| {
-                    let parent = owner
-                        .rsplit_once('/')
-                        .map(|(parent, _)| parent)
-                        .unwrap_or("");
-                    let related = !parent.is_empty()
-                        && module.is_some_and(|module| {
-                            module == parent
-                                || module.starts_with(&format!("{parent}/"))
-                                || module.starts_with(&format!("{}/", parent.replace('/', "_")))
-                        });
-                    related.then_some(i)
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "module query {owner:?}");
-        }
-    }
-
-    #[test]
-    fn new_queries_inspect_only_indexed_candidates() {
-        let mut index = NameModuleCandidateIndex::default();
-        // Every noise name shares the query's `tar` trigram, so only the
-        // rarest-trigram choice keeps the candidate list at one entry.
-        for i in 0..4096 {
-            index.insert(i, &format!("noise_tar_{i}"), Some("unrelated/tests"));
-        }
-        index.insert(4096, "prefix_target_suffix", Some("target/nested"));
-        assert_eq!(index.name_candidates("target", 4097), [4096]);
-        assert_eq!(index.module_candidates("target/owner"), [4096]);
-        assert!(index.name_candidates("absent", 4097).is_empty());
-        assert!(index.name_candidates("target_absent", 4097).is_empty());
-    }
-}
+mod candidate_index_tests;
 
 pub(in crate::analysis::test_grip_evidence) type HelperOwnerCallsByFile =
     BTreeMap<PathBuf, BTreeMap<String, BTreeSet<String>>>;
@@ -1404,10 +1513,17 @@ impl ScopedModuleImportAlias {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::analysis::test_grip_evidence) struct ScopedImportedFunctionBinding {
+    /// Slash-separated module segments (`pricing/inner`), never `::`.
     pub(in crate::analysis::test_grip_evidence) module_path: String,
+    /// The import was written `crate::`-relative, so it resolves against the
+    /// crate that compiles the test file, not the owner's package (#14508
+    /// review).
+    pub(in crate::analysis::test_grip_evidence) crate_relative: bool,
     pub(in crate::analysis::test_grip_evidence) name: String,
     start_line: usize,
     end_line: usize,
+    /// Number of enclosing `mod` scopes at the import (#14508 review).
+    module_depth: usize,
     /// Lines inside nested module bodies are not covered by this import.
     nested_module_lines: Vec<(usize, usize)>,
     /// The owning scope closes part-way through `end_line`, with code after
@@ -1595,6 +1711,7 @@ pub(in crate::analysis::test_grip_evidence) fn free_spelling_target_affinity_own
 /// four rescans of every source's `use` statements per context.
 pub(in crate::analysis::test_grip_evidence) struct SharedIndexTables {
     function_names_by_file: BTreeMap<PathBuf, BTreeSet<String>>,
+    local_function_starts_by_file: BTreeMap<PathBuf, BTreeMap<String, Vec<usize>>>,
     module_import_aliases_by_file: ModuleImportAliasesByFile,
     direct_function_import_aliases_by_file: ScopedDirectFunctionImportAliasesByFile,
     unambiguous_production_owner_names_by_package: ProductionOwnerNamesByPackage,
@@ -1616,6 +1733,7 @@ impl SharedIndexTables {
                 || {
                     (
                         local_function_names_by_file(index),
+                        local_function_starts_by_file(index),
                         unambiguous_production_owner_names_by_package(index),
                         production_owner_names_by_module_path(index),
                         production_owner_names_by_package_and_module_path(index),
@@ -1625,6 +1743,7 @@ impl SharedIndexTables {
             );
         let (
             function_names_by_file,
+            local_function_starts_by_file,
             unambiguous_production_owner_names_by_package,
             owner_names_by_module_path,
             owner_names_by_package_and_module_path,
@@ -1632,6 +1751,7 @@ impl SharedIndexTables {
         ) = rest;
         Self {
             function_names_by_file,
+            local_function_starts_by_file,
             module_import_aliases_by_file,
             direct_function_import_aliases_by_file,
             unambiguous_production_owner_names_by_package,
@@ -1704,6 +1824,14 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
                             allow_fanout_wrappers,
                         ))
                     && call_text_contains_named_call(&call.text, &call.name)
+                    // `fn route<helpers: Trait>() { helpers::read() }` calls the
+                    // trait's function, not a same-spelled module's (#12891).
+                    // Last, because it masks the whole body.
+                    && !every_named_call_is_type_parameter_qualified(
+                        &function.body,
+                        &function.name,
+                        &call.name,
+                    )
             })
             .map(|call| call.name.clone())
             .collect::<BTreeSet<_>>();
@@ -2544,6 +2672,146 @@ struct LexicalUseStatement {
     module_depth: usize,
     /// Line on which the statement terminated.
     use_line: usize,
+    /// Whether the statement's `#[cfg(..)]` attributes leave it compiled.
+    /// A definitely-disabled import is never recorded.
+    cfg: UseCfg,
+}
+
+/// The compile state of one `use` statement, read from the `#[cfg(..)]`
+/// attributes written before it (#14508 review).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UseCfg {
+    /// No `cfg` attribute, or every one is constant-true (`test`, `all()`).
+    Enabled,
+    /// A predicate names a feature or target this reader cannot evaluate,
+    /// so whether the import binds is not settled.
+    Unsettled,
+}
+
+/// Whether a `use` in the masked test body may rebind `name` for the call on
+/// `line` in a way line-based import scopes do not show: a glob anywhere in
+/// the body, which wins over an import outside it, or an import of the name
+/// on the call's own line.
+fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
+    let globs = masked
+        .split(';')
+        .filter_map(|statement| statement.rsplit_once("use "))
+        .any(|(_, tree)| tree.trim_end().ends_with(['*', '}']) && tree.contains('*'));
+    globs
+        || masked.lines().nth(line).is_some_and(|text| {
+            text.split(';')
+                .filter_map(|statement| statement.rsplit_once("use "))
+                .any(|(_, tree)| {
+                    tree.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .any(|word| word == name)
+                })
+        })
+}
+
+/// Whether `body` declares a `const`, `static` or `struct` item named `name`
+/// (`const dt: fn(i32) -> i32 = fake;`, `struct dt(i32);`). With `fn`, which
+/// the parser facts carry, these are all the item kinds a bare call can name.
+/// A braced `struct` binds no value but is read the same way. Items are
+/// scoped to their whole block rather than from their line, so any one in the
+/// body is read as shadowing; that can only withhold credit.
+fn body_declares_value_item(body: &str, name: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(body);
+    let mut words = masked
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#' || ch == ':'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    while let Some(word) = words.next() {
+        if !matches!(word, "const" | "static" | "struct") {
+            continue;
+        }
+        let mut next = words.peek().copied();
+        if next == Some("mut") {
+            words.next();
+            next = words.peek().copied();
+        }
+        if let Some(next) = next {
+            let declared = next.split(':').next().unwrap_or(next);
+            let declared = declared.strip_prefix("r#").unwrap_or(declared);
+            if declared == name {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Split the leading `#[..]` attributes off a trimmed code line, returning
+/// them and the rest of the line. An attribute that does not close on the
+/// line is all attribute text.
+fn split_leading_attributes(line: &str) -> (&str, &str) {
+    let mut rest = line;
+    let mut taken = 0;
+    while rest.starts_with("#[") {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (at, ch) in rest.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(at + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            return (line, "");
+        };
+        let after = rest[end..].trim_start();
+        taken = line.len() - after.len();
+        rest = after;
+    }
+    (&line[..taken], rest)
+}
+
+/// The compile state the `#[cfg(..)]` attributes in `attributes` give the
+/// item after them: `None` when one is constant-false, so the item does not
+/// exist. Only constant predicates are decided (`test`, `any()`, `all()`,
+/// `not(..)` over those).
+fn use_attributes_cfg(attributes: &str) -> Option<UseCfg> {
+    let mut state = UseCfg::Enabled;
+    let mut rest = attributes;
+    while let Some(at) = rest.find("#[") {
+        rest = &rest[at + 2..];
+        let (attribute, after) = match rest.find(']') {
+            Some(end) if rest[..end].matches('[').count() == 0 => (&rest[..end], &rest[end + 1..]),
+            _ => (rest, ""),
+        };
+        rest = after;
+        let attribute = attribute.trim();
+        // `cfg_attr(pred, cfg(..))` can expand to a gate that removes the
+        // import; this reader does not evaluate the expansion, so the binding
+        // is unsettled and refuses the alias (#14508 review).
+        if attribute
+            .strip_prefix("cfg_attr")
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+        {
+            state = UseCfg::Unsettled;
+            continue;
+        }
+        let Some(predicate) = attribute
+            .strip_prefix("cfg")
+            .map(str::trim_start)
+            .and_then(|inner| inner.strip_prefix('('))
+            .and_then(|inner| inner.trim_end().strip_suffix(')'))
+        else {
+            continue;
+        };
+        match crate::analysis::classify::cfg_predicate(predicate.trim()) {
+            Some(false) => return None,
+            Some(true) => {}
+            None => state = UseCfg::Unsettled,
+        }
+    }
+    Some(state)
 }
 
 struct LexicalUseScan {
@@ -2596,7 +2864,10 @@ fn scan_lexical_use_statements(source: &str) -> LexicalUseScan {
     let mut module_scopes = vec![false];
     let mut module_open_lines: Vec<usize> = Vec::new();
     let mut line_module_depths = Vec::new();
-    let mut pending_use: Option<(usize, usize, usize, String)> = None;
+    let mut pending_use: Option<(usize, usize, usize, String, Option<UseCfg>)> = None;
+    // `#[..]` attributes written on lines before the next item.
+    let mut pending_attributes = String::new();
+    let mut attribute_open = false;
     let mut brace_depth = 0usize;
     for (line_index, line) in source.lines().enumerate() {
         let line = strip_comments_and_strings(line);
@@ -2616,7 +2887,12 @@ fn scan_lexical_use_statements(source: &str) -> LexicalUseScan {
         {
             pending_use = None;
         }
-        if let Some((start_line, scope_depth, use_module_depth, import)) = pending_use.as_mut() {
+        // A `#[cfg(..)]` written before the import, on its own line or on the
+        // `use` line itself, decides whether the import exists (#14508
+        // review).
+        let (line_attributes, item) = split_leading_attributes(trimmed);
+        if let Some((start_line, scope_depth, use_module_depth, import, cfg)) = pending_use.as_mut()
+        {
             is_use_fragment = true;
             import.push(' ');
             import.push_str(trimmed);
@@ -2625,32 +2901,61 @@ fn scan_lexical_use_statements(source: &str) -> LexicalUseScan {
                     .split_once(';')
                     .map_or(import.as_str(), |(head, _)| head)
                     .to_string();
-                statements.push(LexicalUseStatement {
-                    text,
-                    start_line: *start_line,
-                    scope_depth: *scope_depth,
-                    module_depth: *use_module_depth,
-                    use_line: line_number,
-                });
+                if let Some(cfg) = *cfg {
+                    statements.push(LexicalUseStatement {
+                        text,
+                        start_line: *start_line,
+                        scope_depth: *scope_depth,
+                        module_depth: *use_module_depth,
+                        use_line: line_number,
+                        cfg,
+                    });
+                }
                 pending_use = None;
             }
-        } else if let Some(import) = trimmed.strip_prefix("use ") {
+        } else if let Some(import) = item.strip_prefix("use ") {
             is_use_fragment = true;
+            pending_attributes.push_str(line_attributes);
+            let cfg = use_attributes_cfg(&pending_attributes);
             if import.contains(';') {
                 let text = import
                     .split_once(';')
                     .map_or(import, |(head, _)| head)
                     .to_string();
-                statements.push(LexicalUseStatement {
-                    text,
-                    start_line: scope_start,
-                    scope_depth: brace_depth,
-                    module_depth,
-                    use_line: line_number,
-                });
+                if let Some(cfg) = cfg {
+                    statements.push(LexicalUseStatement {
+                        text,
+                        start_line: scope_start,
+                        scope_depth: brace_depth,
+                        module_depth,
+                        use_line: line_number,
+                        cfg,
+                    });
+                }
             } else {
-                pending_use = Some((scope_start, brace_depth, module_depth, import.to_string()));
+                pending_use = Some((
+                    scope_start,
+                    brace_depth,
+                    module_depth,
+                    import.to_string(),
+                    cfg,
+                ));
             }
+        }
+        if attribute_open {
+            // A multi-line attribute's body: keep the marker until it closes.
+            attribute_open = !trimmed.ends_with(']');
+        } else if !line_attributes.is_empty() && item.is_empty() {
+            if line_attributes.len() == trimmed.len() && !trimmed.ends_with(']') {
+                // `#[cfg(any(` continues on later lines; the reader does not
+                // join them, so the item after it is not settled.
+                pending_attributes.push_str("#[cfg(unread)]");
+                attribute_open = true;
+            } else {
+                pending_attributes.push_str(line_attributes);
+            }
+        } else if !trimmed.is_empty() {
+            pending_attributes.clear();
         }
         let lexical_suffix = if is_use_fragment {
             line.split_once(';').map_or("", |(_, suffix)| suffix)
@@ -2738,9 +3043,11 @@ pub(in crate::analysis::test_grip_evidence) fn direct_function_import_aliases(
                 .bindings
                 .push(ScopedImportedFunctionBinding {
                     module_path: imported.module_path,
+                    crate_relative: true,
                     name: imported.name,
                     start_line: statement.start_line,
                     end_line,
+                    module_depth: statement.module_depth,
                     nested_module_lines: nested_module_lines.clone(),
                     end_is_partial: scan.end_is_partial(end_line),
                 });
@@ -2935,6 +3242,220 @@ pub(in crate::analysis::test_grip_evidence) fn normalize_module_import_path(
     Some(path.to_string())
 }
 
+/// Normalize the module path of a direct function import for the owner-alias
+/// table (#14508). Unlike [`normalize_module_import_path`], this accepts an
+/// external package path (`subject::pricing`) as well as a crate-relative one
+/// (`crate::pricing`), because an integration test imports the library by its
+/// package name. `crate` alone is the crate root (empty path).
+///
+/// Segments are normalized to `/` on both sides of the comparison: the
+/// owner's module path comes from `module_path_for_index`, which joins with
+/// `/`, while the import is written with `::`. Without one representation a
+/// nested owner (`pricing/inner`) never matched its `crate::pricing::inner`
+/// import (#14508 review).
+fn normalize_direct_owner_module_path(path: &str) -> Option<OwnerModulePath> {
+    let path = path.trim();
+    if path == "crate" {
+        return Some(OwnerModulePath {
+            module_path: String::new(),
+            crate_relative: true,
+        });
+    }
+    if let Some(rest) = path.strip_prefix("crate::") {
+        let rest = rest.trim();
+        return (!rest.is_empty()).then(|| OwnerModulePath {
+            module_path: rest.replace("::", "/"),
+            crate_relative: true,
+        });
+    }
+    if path.is_empty()
+        || path.starts_with("self::")
+        || path.starts_with("super::")
+        || path.starts_with("::")
+    {
+        return None;
+    }
+    Some(OwnerModulePath {
+        module_path: path.replace("::", "/"),
+        crate_relative: false,
+    })
+}
+
+/// A direct-owner import's module path, normalized to `/` segments, plus
+/// whether it was written `crate::`-relative (#14508 review).
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OwnerModulePath {
+    module_path: String,
+    crate_relative: bool,
+}
+
+/// An imported owner function alias before it is scoped to a call line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OwnerImportedFunctionAlias {
+    module_path: String,
+    crate_relative: bool,
+    name: String,
+}
+
+fn collect_direct_owner_import_aliases_from_use(
+    import: &str,
+) -> Option<BTreeMap<String, OwnerImportedFunctionAlias>> {
+    let import = import.trim_end_matches(';').trim();
+    let mut aliases = BTreeMap::new();
+    if let Some((base, rest)) = import.split_once("::{") {
+        let module = normalize_direct_owner_module_path(base)?;
+        let body = rest.strip_suffix('}')?;
+        for item in body.split(',').map(str::trim) {
+            if item.contains("::") || item.contains('{') || item.contains('}') {
+                continue;
+            }
+            collect_owner_function_alias(item, &module, &mut aliases);
+        }
+        return Some(aliases);
+    }
+    let (module_path, item) = import.rsplit_once("::")?;
+    let module = normalize_direct_owner_module_path(module_path)?;
+    collect_owner_function_alias(item.trim(), &module, &mut aliases);
+    Some(aliases)
+}
+
+fn collect_owner_function_alias(
+    item: &str,
+    module: &OwnerModulePath,
+    aliases: &mut BTreeMap<String, OwnerImportedFunctionAlias>,
+) {
+    let mut parsed = BTreeMap::new();
+    collect_direct_function_import_alias(item, &module.module_path, &mut parsed);
+    for (alias, imported) in parsed {
+        aliases.insert(
+            alias,
+            OwnerImportedFunctionAlias {
+                module_path: imported.module_path,
+                crate_relative: module.crate_relative,
+                name: imported.name,
+            },
+        );
+    }
+}
+
+/// Scoped direct-import aliases for the owner-call relation (#14508). This is
+/// the same shape as [`direct_function_import_aliases`] but accepts external
+/// package paths, so `use subject::owner as alias;` resolves as well as
+/// `use crate::owner as alias;`.
+pub(in crate::analysis::test_grip_evidence) fn direct_owner_import_aliases(
+    source: &str,
+) -> BTreeMap<String, ScopedImportedFunctionAlias> {
+    let scan = scan_lexical_use_statements(source);
+    let mut aliases: BTreeMap<String, ScopedImportedFunctionAlias> = BTreeMap::new();
+    for statement in &scan.statements {
+        let end_line = scan.end_line(statement);
+        let mut nested_module_lines = nested_module_line_ranges(
+            &scan.line_module_depths,
+            statement.start_line,
+            end_line,
+            statement.module_depth,
+        );
+        for line in &scan.module_open_lines {
+            if statement.start_line <= *line && *line <= end_line {
+                nested_module_lines.push((*line, *line));
+            }
+        }
+        // A `#[cfg]`-gated import this reader cannot settle may or may not
+        // bind the alias, so it is recorded like an unsupported path: it
+        // shadows every outer binding and never matches an owner (#14508
+        // review).
+        let parsed = match statement.cfg {
+            UseCfg::Enabled => collect_direct_owner_import_aliases_from_use(&statement.text),
+            UseCfg::Unsettled => None,
+        };
+        let Some(parsed) = parsed else {
+            // A nearer import that binds the same spelling but names an
+            // unsupported module path (`self::`, `super::`, `::`) still
+            // shadows an outer owner alias. Record a binding that can never
+            // match an owner module, so the call fails closed (#14508 review).
+            for alias in use_statement_alias_names(&statement.text) {
+                aliases
+                    .entry(alias)
+                    .or_insert_with(|| ScopedImportedFunctionAlias {
+                        bindings: Vec::new(),
+                    })
+                    .bindings
+                    .push(ScopedImportedFunctionBinding {
+                        module_path: String::new(),
+                        crate_relative: false,
+                        name: String::new(),
+                        start_line: statement.start_line,
+                        end_line,
+                        module_depth: statement.module_depth,
+                        nested_module_lines: nested_module_lines.clone(),
+                        end_is_partial: scan.end_is_partial(end_line),
+                    });
+            }
+            continue;
+        };
+        if parsed.is_empty() {
+            continue;
+        }
+        for (alias, imported) in parsed {
+            aliases
+                .entry(alias)
+                .or_insert_with(|| ScopedImportedFunctionAlias {
+                    bindings: Vec::new(),
+                })
+                .bindings
+                .push(ScopedImportedFunctionBinding {
+                    module_path: imported.module_path,
+                    crate_relative: imported.crate_relative,
+                    name: imported.name,
+                    start_line: statement.start_line,
+                    end_line,
+                    module_depth: statement.module_depth,
+                    nested_module_lines: nested_module_lines.clone(),
+                    end_is_partial: scan.end_is_partial(end_line),
+                });
+        }
+    }
+    aliases
+}
+
+/// The `as` aliases a `use` statement binds, even when its module path is not
+/// a supported owner path. A nearer unsupported import still shadows an outer
+/// owner alias (#14508 review). A non-aliased import binds the imported name
+/// itself, which the bare-call reading already handles.
+fn use_statement_alias_names(import: &str) -> Vec<String> {
+    let import = import.trim_end_matches(';').trim();
+    let items: Vec<&str> = match import.split_once("::{") {
+        Some((_, rest)) => rest
+            .strip_suffix('}')
+            .map(|body| body.split(',').map(str::trim).collect())
+            .unwrap_or_default(),
+        None => import
+            .rsplit_once("::")
+            .map(|(_, item)| vec![item.trim()])
+            .unwrap_or_default(),
+    };
+    items
+        .into_iter()
+        .filter(|item| !item.contains("::") && !item.contains('{') && !item.contains('}'))
+        .filter_map(|item| item.split_once(" as ").map(|(_, alias)| alias.trim()))
+        .filter(|alias| !alias.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+pub(in crate::analysis::test_grip_evidence) fn direct_owner_import_aliases_by_file(
+    index: &RustIndex,
+) -> ScopedDirectFunctionImportAliasesByFile {
+    index
+        .files()
+        .iter()
+        .filter_map(|(file, facts)| {
+            let aliases = direct_owner_import_aliases(&facts.source);
+            (!aliases.is_empty()).then_some((file.clone(), aliases))
+        })
+        .collect()
+}
+
 pub(in crate::analysis::test_grip_evidence) fn unambiguous_production_owner_names_by_package(
     index: &RustIndex,
 ) -> ProductionOwnerNamesByPackage {
@@ -2984,6 +3505,32 @@ pub(in crate::analysis::test_grip_evidence) fn local_function_names_by_file(
             .insert(function.name.clone());
     }
     names_by_file
+}
+
+/// Per test file: the start lines of every indexed non-test function, keyed
+/// by name. The alias shadow guard needs the declaration's line to tell a
+/// same-module (or enclosing-module) function from a sibling module's
+/// same-named one (#14508 review).
+pub(in crate::analysis::test_grip_evidence) fn local_function_starts_by_file(
+    index: &RustIndex,
+) -> BTreeMap<PathBuf, BTreeMap<String, Vec<usize>>> {
+    let mut starts_by_file: BTreeMap<PathBuf, BTreeMap<String, Vec<usize>>> = BTreeMap::new();
+    let actual_tests = actual_test_keys(index);
+    for function in index.functions().iter().filter(|function| {
+        !actual_tests.contains(&ActualTestKey {
+            file: &function.file,
+            name: &function.name,
+            start_line: function.start_line,
+        })
+    }) {
+        starts_by_file
+            .entry(function.file.clone())
+            .or_default()
+            .entry(function.name.clone())
+            .or_default()
+            .push(function.start_line);
+    }
+    starts_by_file
 }
 
 /// Borrowed (file, name, start_line) identity of a function that is an
@@ -3362,6 +3909,63 @@ pub(in crate::analysis::test_grip_evidence) fn trailing_rust_identifier(text: &s
         .collect::<String>()
 }
 
+/// Whether the text after a name opens a call: `(`, or a turbofish `::<..>(`.
+fn is_call_head(rest: &str) -> bool {
+    rest.starts_with('(') || rest.starts_with("::<")
+}
+
+/// Whether `body` (a function starting at its `fn` declaration) calls `name`
+/// only through paths whose qualifier is one of the function's own generic
+/// parameters, such as `fn route<helpers: Foreign>() { helpers::read() }`. A
+/// type parameter shadows a same-spelled module, so such a call never reaches
+/// the module's function. Unreadable generics answer no (keep the call).
+fn every_named_call_is_type_parameter_qualified(
+    body: &str,
+    function_name: &str,
+    name: &str,
+) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(body);
+    let header = format!("fn {function_name}");
+    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    // Match the declaration on identifier boundaries so `fn route_more<..>`
+    // is not read as `fn route`.
+    let Some(at) = masked.match_indices(&header).map(|(at, _)| at).find(|at| {
+        !masked[..*at].chars().next_back().is_some_and(word)
+            && !masked[at + header.len()..].chars().next().is_some_and(word)
+    }) else {
+        return false;
+    };
+    let after_name = masked[at + header.len()..].trim_start();
+    if !after_name.starts_with('<') {
+        return false;
+    }
+    let Some((params, _)) = generic_type_parameter_names(after_name) else {
+        return false;
+    };
+    let mut seen = false;
+    for (start, _) in masked.match_indices(name) {
+        if masked[..start].chars().next_back().is_some_and(word)
+            || !is_call_head(masked[start + name.len()..].trim_start())
+            || trailing_rust_identifier(masked[..start].trim_end()) == "fn"
+        {
+            continue;
+        }
+        seen = true;
+        let Some(qualifier) = masked[..start].strip_suffix("::") else {
+            return false;
+        };
+        if !params
+            .iter()
+            .any(|param| trailing_rust_identifier(qualifier) == param.as_str())
+            || qualifier[..qualifier.len() - trailing_rust_identifier(qualifier).len()]
+                .ends_with("::")
+        {
+            return false;
+        }
+    }
+    seen
+}
+
 pub(in crate::analysis::test_grip_evidence) fn call_text_contains_named_call(
     text: &str,
     name: &str,
@@ -3669,6 +4273,11 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_call_names_from_dire
     owner_names
 }
 
+#[cfg(test)]
+thread_local! {
+    static QUALIFIED_HELPER_CLEAN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(in crate::analysis::test_grip_evidence) fn helper_owner_call_names_from_qualified_calls(
     calls: &[CallFact],
     qualified_helpers: &QualifiedHelperModules<'_>,
@@ -3676,6 +4285,14 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_call_names_from_qual
 ) -> BTreeSet<String> {
     let mut owner_names = BTreeSet::new();
     for call in calls {
+        // The indexed name is required by every qualified and aliased match.
+        // Check it before cleaning, but still clean candidate text before
+        // testing its syntax: removing quoted text can change its spelling.
+        if !qualified_helpers.by_name.contains_key(call.name.as_str()) {
+            continue;
+        }
+        #[cfg(test)]
+        QUALIFIED_HELPER_CLEAN_COUNT.with(|count| count.set(count.get() + 1));
         let cleaned = strip_comments_and_strings(&call.text);
         for &(module_path, helper_owner_names) in qualified_helpers.candidates(&cleaned, &call.name)
         {
@@ -3910,326 +4527,7 @@ pub(in crate::analysis::test_grip_evidence) fn code_contains_parent_qualified_he
 // from here without source-level changes.
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::facts::{FileFacts, FunctionFact, FunctionSourceRole, RustIndex};
-    use crate::domain::SymbolId;
-
-    #[test]
-    fn crate_qualified_candidate_filter_matches_predecessor_boundaries() {
-        let modules = BTreeMap::from([
-            ("alpha".to_string(), BTreeSet::from(["target".to_string()])),
-            ("beta".to_string(), BTreeSet::from(["other".to_string()])),
-        ]);
-        for (text, name, expected) in [
-            ("crate::alpha::target()", "target", true),
-            ("wrap(crate::alpha::target())", "target", true),
-            ("crate::beta::other()", "other", true),
-            ("crate::alpha::target()", "other", false),
-            ("crate::wrong::target()", "target", false),
-            ("notcrate::alpha::target()", "target", false),
-            ("::crate::alpha::target()", "target", false),
-            ("self::crate::alpha::target()", "target", false),
-            ("crate::alpha::target_extra()", "target", false),
-            ("crate::alpha::target ()", "target", false),
-            ("target()", "target", false),
-            ("receiver.target()", "target", false),
-            ("alias::target()", "target", false),
-            ("super::alpha::target()", "target", false),
-            ("target(\"crate::alpha::target()\")", "target", false),
-            ("target() // crate::alpha::target()", "target", false),
-            ("'x'; crate::alpha::target()", "target", true),
-            // Cleaning precedes filtering: preserve the existing lexical join.
-            ("cr\"ignored\"ate::alpha::target()", "target", true),
-        ] {
-            let cleaned = strip_comments_and_strings(text);
-            let previous = modules.iter().any(|(module, names)| {
-                names.contains(name)
-                    && code_contains_crate_qualified_helper_call(&cleaned, module, name)
-            });
-            let actual = call_text_contains_crate_qualified_owner_call(text, name, &modules);
-            assert_eq!(actual, previous, "predecessor parity: {text}");
-            assert_eq!(actual, expected, "nonempty boundary oracle: {text}");
-        }
-    }
-
-    #[test]
-    fn cfg_all_test_role_blocks_same_file_shadow_credit() {
-        let file = PathBuf::from("crate/src/lib.rs");
-        let production = function_fact(&file, "wrapper", 1, FunctionSourceRole::Production);
-        let evidence_shadow = function_fact(&file, "wrapper", 6, FunctionSourceRole::CfgTestModule);
-        let source = r#"fn wrapper() {}
-
-#[cfg(all(feature = "slow", test))]
-mod tests {
-    fn wrapper() {}
-}
-"#;
-        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
-            files: BTreeMap::from([(
-                file.clone(),
-                FileFacts {
-                    path: file.clone(),
-                    functions: vec![production.clone(), evidence_shadow.clone()],
-                    source: source.into(),
-                    ..FileFacts::default()
-                },
-            )]),
-            functions: vec![production, evidence_shadow],
-            ..Default::default()
-        });
-
-        let scoped = test_scoped_function_names_by_file(&index);
-        let scoped_names = scoped.get(&file);
-        assert!(scoped_names.is_some_and(|names| names.contains("wrapper")));
-
-        let production_names = BTreeSet::from(["wrapper".to_string()]);
-        let call = CallFact {
-            line: 8,
-            name: "wrapper".to_string(),
-            text: "wrapper()".to_string().into(),
-        };
-        assert!(!same_file_unit_production_helper_call_is_allowed(
-            &call,
-            scoped_names,
-            Some(&production_names),
-        ));
-    }
-
-    #[test]
-    fn unqualified_helper_calls_have_no_module_candidates() {
-        let modules: HelperOwnerCallsByModulePath = (0..2048)
-            .map(|index| {
-                (
-                    format!("scope_{index}"),
-                    BTreeMap::from([("target".to_string(), BTreeSet::from(["owner".to_string()]))]),
-                )
-            })
-            .collect();
-        let inverted = QualifiedHelperModules::new(&modules);
-        for text in [
-            "target()",
-            "receiver.target()",
-            "target(\"scope_0::target()\")",
-            "target() // scope_0::target()",
-        ] {
-            let cleaned = strip_comments_and_strings(text);
-            assert_eq!(inverted.candidates(&cleaned, "target").len(), 0, "{text}");
-            let call = CallFact {
-                line: 2,
-                name: "target".to_string(),
-                text: text.to_string().into(),
-            };
-            assert!(
-                helper_owner_call_names_from_qualified_calls(&[call], &inverted, None).is_empty()
-            );
-        }
-        assert_eq!(
-            inverted.candidates("scope_0::target()", "target").len(),
-            2048
-        );
-        assert!(
-            inverted
-                .candidates("scope_0::target()", "absent_name")
-                .is_empty()
-        );
-    }
-
-    // Frozen per-prefix search the single-tail search replaced.
-    fn per_prefix_qualified_helper_call(code: &str, module_path: &str, helper_name: &str) -> bool {
-        ["", "crate::", "self::", "super::"]
-            .into_iter()
-            .any(|prefix| {
-                let pattern = format!("{prefix}{module_path}::{helper_name}(");
-                code.match_indices(&pattern).any(|(start, _)| {
-                    code[..start]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|before| !is_rust_path_identifier_char(before))
-                })
-            })
-    }
-
-    #[test]
-    fn single_tail_qualified_call_search_matches_per_prefix_search() {
-        let cases: [(&str, bool); 16] = [
-            ("pkg::helpers::target()", true),
-            ("crate::pkg::helpers::target()", true),
-            ("self::pkg::helpers::target()", true),
-            ("super::pkg::helpers::target()", true),
-            ("let x = pkg::helpers::target();", true),
-            ("(crate::pkg::helpers::target())", true),
-            ("xpkg::helpers::target()", false),
-            ("xcrate::pkg::helpers::target()", false),
-            ("_self::pkg::helpers::target()", false),
-            ("::pkg::helpers::target()", false),
-            ("a::super::pkg::helpers::target()", false),
-            ("other::crate::pkg::helpers::target()", false),
-            ("pkg::helpers::target", false),
-            ("pkg::helpers::target_x()", false),
-            (
-                "crate::pkg::helpers::target( crate::pkg::helpers::target()",
-                true,
-            ),
-            (
-                "1crate::pkg::helpers::target() pkg::helpers::target()",
-                true,
-            ),
-        ];
-        for (code, expected) in cases {
-            assert_eq!(
-                per_prefix_qualified_helper_call(code, "pkg::helpers", "target"),
-                expected,
-                "frozen oracle disagrees with the fixture for {code}"
-            );
-            assert_eq!(
-                code_contains_qualified_helper_call(code, "pkg::helpers", "target"),
-                expected,
-                "{code}"
-            );
-        }
-        assert!(code_contains_qualified_helper_call("::f()", "", "f"));
-        assert_eq!(
-            code_contains_qualified_helper_call("a::f()", "", "f"),
-            per_prefix_qualified_helper_call("a::f()", "", "f")
-        );
-    }
-
-    #[test]
-    fn crate_qualified_owner_call_needs_a_crate_path() {
-        let owners = OwnerNamesByModulePath::from([(
-            "pkg::helpers".to_string(),
-            BTreeSet::from(["target".to_string()]),
-        )]);
-        for (text, expected) in [
-            ("crate::pkg::helpers::target()", true),
-            ("pkg::helpers::target()", false),
-            ("target()", false),
-            ("crate::pkg::helpers::absent()", false),
-            ("target(\"crate::pkg::helpers::target()\")", false),
-        ] {
-            assert_eq!(
-                call_text_contains_crate_qualified_owner_call(text, "target", &owners),
-                expected,
-                "{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn qualified_helper_filter_matches_unbounded_relations() {
-        let modules = BTreeMap::from([
-            (
-                "pkg::helpers".to_string(),
-                BTreeMap::from([(
-                    "target".to_string(),
-                    BTreeSet::from(["owner_a".to_string()]),
-                )]),
-            ),
-            (
-                "other".to_string(),
-                BTreeMap::from([(
-                    "target".to_string(),
-                    BTreeSet::from(["owner_b".to_string()]),
-                )]),
-            ),
-        ]);
-        let aliases = module_import_aliases(
-            "use crate::pkg::helpers as alias;\nfn invoke() { alias::target(); }\n",
-        );
-        assert!(
-            aliases.contains_key("alias"),
-            "fixture must contain an admitted alias"
-        );
-        let cases = [
-            ("pkg::helpers::target()", Some("owner_a")),
-            ("crate::pkg::helpers::target()", Some("owner_a")),
-            ("self::pkg::helpers::target()", Some("owner_a")),
-            ("super::pkg::helpers::target()", Some("owner_a")),
-            ("alias::target()", Some("owner_a")),
-            ("other::target()", Some("owner_b")),
-            ("target()", None),
-            ("receiver.target()", None),
-            ("notpkg::helpers::target()", None),
-            ("target(\"pkg::helpers::target()\")", None),
-            ("target() // pkg::helpers::target()", None),
-        ];
-        for (text, expected) in cases {
-            let call = CallFact {
-                line: 2,
-                name: "target".to_string(),
-                text: text.to_string().into(),
-            };
-            let old = unbounded_qualified_helper_names(
-                std::slice::from_ref(&call),
-                &modules,
-                Some(&aliases),
-            );
-            let current = helper_owner_call_names_from_qualified_calls(
-                std::slice::from_ref(&call),
-                &QualifiedHelperModules::new(&modules),
-                Some(&aliases),
-            );
-            assert_eq!(current, old, "exact relation parity for {text}");
-            assert_eq!(
-                current,
-                expected.into_iter().map(str::to_string).collect(),
-                "nonempty positive/negative oracle for {text}"
-            );
-        }
-    }
-
-    // Frozen pre-filter traversal: preserves the complete old admission predicates.
-    fn unbounded_qualified_helper_names(
-        calls: &[CallFact],
-        modules: &HelperOwnerCallsByModulePath,
-        aliases: Option<&BTreeMap<String, ScopedModuleImportAlias>>,
-    ) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for call in calls {
-            let cleaned = strip_comments_and_strings(&call.text);
-            for (module, helpers) in modules {
-                let Some(owners) = helpers.get(&call.name) else {
-                    continue;
-                };
-                if code_contains_qualified_helper_call(&cleaned, module, &call.name)
-                    || code_contains_aliased_module_helper_call(
-                        &cleaned, module, &call.name, aliases, call.line,
-                    )
-                {
-                    names.extend(owners.iter().cloned());
-                }
-            }
-        }
-        names
-    }
-
-    fn function_fact(
-        file: &Path,
-        name: &str,
-        start_line: usize,
-        source_role: FunctionSourceRole,
-    ) -> FunctionFact {
-        FunctionFact {
-            id: SymbolId(format!("symbol:{name}:{start_line}")),
-            name: name.to_string(),
-            file: file.to_path_buf(),
-            start_line,
-            end_line: start_line,
-            body: String::new().into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-}
+mod tests;
 
 /// Exact-file key for a file with no module stem. Non-UTF-8 paths fail
 /// closed, like `module_stem` (#3545).
@@ -4239,12 +4537,158 @@ pub(in crate::analysis::test_grip_evidence) fn crate_root_file_key(path: &Path) 
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// Run-scoped answers to the bounded helper walk's three source questions
+/// (#9575). Each answer depends only on index-resident facts: whether a
+/// helper is declared `async`, whether a caller's executable syntax resolves
+/// a call to a helper, and whether a helper's body resolves a call to an
+/// owner. The walk asks them again for every test that shares a helper and
+/// for every owner that shares a test, so each is read from source once per
+/// key: per helper, per (caller, helper), and per (helper, owner).
+///
+/// Keys are addresses of index-resident tests and functions, valid for the
+/// index borrow the owning context holds; the owner is keyed by its symbol id.
+/// The first two tables are bounded by the calls the index holds and stay for
+/// the run. The owner table grows with the owners asked, so it is dropped at
+/// each window boundary with the per-(test, owner) answers it serves.
+#[derive(Default)]
+pub(in crate::analysis::test_grip_evidence) struct HelperWalkMemo {
+    declared_async: Mutex<std::collections::HashMap<usize, Option<bool>>>,
+    entry_resolves: Mutex<std::collections::HashMap<(HelperWalkCaller, usize), bool>>,
+    body_calls_owner: Mutex<std::collections::HashMap<usize, BTreeMap<String, bool>>>,
+}
+
+/// Who is calling at one hop of the helper walk: the indexed test itself, or
+/// the call view of an indexed helper reached from it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::analysis::test_grip_evidence) enum HelperWalkCaller {
+    Test(usize),
+    Helper(usize),
+}
+
+impl HelperWalkCaller {
+    pub(in crate::analysis::test_grip_evidence) fn test(test: &TestSummary) -> Self {
+        Self::Test(std::ptr::from_ref(test) as usize)
+    }
+}
+
+impl HelperWalkMemo {
+    fn clear_owner_answers(&self) {
+        memo(&self.body_calls_owner).clear();
+    }
+
+    fn declared_async(&self, helper: &FunctionSummary, index: &RustIndex) -> Option<bool> {
+        let key = std::ptr::from_ref(helper) as usize;
+        if let Some(answer) = memo(&self.declared_async).get(&key) {
+            return *answer;
+        }
+        #[cfg(test)]
+        HELPER_WALK_SOURCE_READS.with(|count| count.set(count.get() + 1));
+        let answer = crate::analysis::classify::function_declaration_is_async(helper, index);
+        memo(&self.declared_async).insert(key, answer);
+        answer
+    }
+
+    fn entry_resolves(
+        &self,
+        caller_key: HelperWalkCaller,
+        caller: &TestSummary,
+        helper: &FunctionSummary,
+        index: &RustIndex,
+    ) -> bool {
+        let key = (caller_key, std::ptr::from_ref(helper) as usize);
+        if let Some(answer) = memo(&self.entry_resolves).get(&key) {
+            return *answer;
+        }
+        #[cfg(test)]
+        HELPER_WALK_SOURCE_READS.with(|count| count.set(count.get() + 1));
+        let answer = if requires_inherent_receiver_identity(helper) {
+            inherent_owner_call_resolves(caller, helper, index)
+        } else {
+            free_helper_call_resolves(caller, helper, index)
+        };
+        memo(&self.entry_resolves).insert(key, answer);
+        answer
+    }
+
+    fn body_calls_owner(
+        &self,
+        helper: &FunctionSummary,
+        body: &TestSummary,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> bool {
+        let key = std::ptr::from_ref(helper) as usize;
+        if let Some(answer) = memo(&self.body_calls_owner)
+            .get(&key)
+            .and_then(|owners| owners.get(owner.id.0.as_str()))
+        {
+            return *answer;
+        }
+        #[cfg(test)]
+        HELPER_WALK_SOURCE_READS.with(|count| count.set(count.get() + 1));
+        let answer = inherent_owner_call_resolves(body, owner, index);
+        memo(&self.body_calls_owner)
+            .entry(key)
+            .or_default()
+            .insert(owner.id.0.clone(), answer);
+        answer
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Source questions the helper walk answered by reading syntax on this
+    /// thread, rather than from its run memo.
+    pub(in crate::analysis::test_grip_evidence) static HELPER_WALK_SOURCE_READS:
+        std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Helper bodies the walk descended into on this thread, at any hop.
+    pub(in crate::analysis::test_grip_evidence) static HELPER_WALK_BODY_VISITS:
+        std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The caller-independent part of the walk's entry check. A helper that needs
+/// no inherent receiver identity is resolved as a free call, and
+/// `free_helper_call_resolves` refuses every helper that is not a free
+/// function, whoever calls it. Such a helper (an associated function without
+/// `self`, a trait method) can be refused before its body is walked.
+fn helper_entry_can_resolve(helper: &FunctionSummary) -> bool {
+    requires_inherent_receiver_identity(helper)
+        || helper.item.container == crate::analysis::facts::FunctionContainer::Free
+}
+
+/// The walk with no answers carried between calls; see
+/// [`inherent_helper_path_reaches_owner_with_memo`].
+#[cfg(test)]
 pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owner(
     caller: &TestSummary,
     owner: &FunctionSummary,
     index: &RustIndex,
     remaining: usize,
     visited: &mut BTreeSet<(PathBuf, usize, String)>,
+) -> bool {
+    inherent_helper_path_reaches_owner_with_memo(
+        HelperWalkCaller::test(caller),
+        caller,
+        owner,
+        index,
+        remaining,
+        visited,
+        &HelperWalkMemo::default(),
+    )
+}
+
+pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owner_with_memo(
+    caller_key: HelperWalkCaller,
+    caller: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    remaining: usize,
+    visited: &mut BTreeSet<(PathBuf, usize, String)>,
+    walk_memo: &HelperWalkMemo,
 ) -> bool {
     if remaining == 0 {
         return false;
@@ -4263,20 +4707,21 @@ pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owne
         if visited.contains(&(helper.file.clone(), helper.start_line, helper.name.clone())) {
             continue;
         }
+        // No caller's call to this helper can resolve (see
+        // `helper_entry_can_resolve`), so its body is never walked: a file of
+        // associated constructors that name one another would otherwise be
+        // explored at every hop only to be refused at the entry check below.
+        if !helper_entry_can_resolve(helper) {
+            continue;
+        }
         // A resolved async call constructs a future; this bounded traversal
         // does not establish polling. Refuse its body at every helper hop,
         // while keeping synchronous helpers with dormant async blocks eligible.
-        if crate::analysis::classify::function_declaration_is_async(helper, index) != Some(false) {
+        if walk_memo.declared_async(helper, index) != Some(false) {
             continue;
         }
-        let entry_resolves = if requires_inherent_receiver_identity(helper) {
-            inherent_owner_call_resolves(caller, helper, index)
-        } else {
-            free_helper_call_resolves(caller, helper, index)
-        };
-        if !entry_resolves {
-            continue;
-        }
+        #[cfg(test)]
+        HELPER_WALK_BODY_VISITS.with(|count| count.set(count.get() + 1));
         visited.insert((helper.file.clone(), helper.start_line, helper.name.clone()));
         // A call view of the helper, not an assertion or test-evidence claim.
         let body = TestSummary {
@@ -4293,12 +4738,29 @@ pub(in crate::analysis::test_grip_evidence) fn inherent_helper_path_reaches_owne
             let_bindings: helper.let_bindings.clone(),
             generated: None,
         };
-        if inherent_owner_call_resolves(&body, owner, index)
-            || inherent_helper_path_reaches_owner(&body, owner, index, remaining - 1, visited)
-        {
+        // Whether this helper leads to the owner is asked before whether the
+        // caller's own syntax resolves the call to it. Both must hold and
+        // neither changes the other, so the order cannot change the answer;
+        // the first is shared by every test that names the helper, while the
+        // second is a fresh syntax read per caller, now made only for a
+        // helper that can reach the owner.
+        let leads_to_owner = walk_memo.body_calls_owner(helper, &body, owner, index)
+            || inherent_helper_path_reaches_owner_with_memo(
+                HelperWalkCaller::Helper(std::ptr::from_ref(helper) as usize),
+                &body,
+                owner,
+                index,
+                remaining - 1,
+                visited,
+                walk_memo,
+            );
+        visited.remove(&(helper.file.clone(), helper.start_line, helper.name.clone()));
+        if leads_to_owner && walk_memo.entry_resolves(caller_key, caller, helper, index) {
             return true;
         }
-        visited.remove(&(helper.file.clone(), helper.start_line, helper.name.clone()));
     }
     false
 }
+
+#[cfg(test)]
+mod type_parameter_qualified_call_tests;

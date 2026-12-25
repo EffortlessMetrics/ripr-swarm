@@ -1,5 +1,7 @@
 //! Owner extraction for the TypeScript preview adapter.
 
+mod default_object;
+
 use super::*;
 use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, PropertyKind, StaticMemberExpression,
@@ -35,6 +37,10 @@ pub(crate) fn extract_owners(file: &Path, source: &str) -> Vec<TypeScriptOwner> 
 /// line index from `source`; behavior is identical to the dedicated
 /// extraction. The second value is the module's outbound imported-binding
 /// calls (#13592), derived from the same module graph as the entries.
+/// The export slot of a bare `module.exports = <function>` owner; no
+/// property name can spell it.
+const WHOLE_MODULE_SLOT: &str = "\0module.exports";
+
 pub(crate) fn owners_from_program(
     program: &oxc_ast::ast::Program<'_>,
     file: &Path,
@@ -44,17 +50,57 @@ pub(crate) fn owners_from_program(
     // One line index per source; every owner line below is a binary
     // search against it rather than a rescan from byte 0.
     let source = &SourceText::new(source);
-    // `(owner, is a CommonJS assignment export)`, in source order.
+    // `(owner, CommonJS export slot it is assigned to, assignment)`, in
+    // source order. An assignment is `(statement index, value position)`:
+    // every member of one inline `exports.Cart = class ...` is the one value
+    // `(index, 0)`, while each entry of `module.exports = { f, f }` is its own
+    // value, so a duplicated object key still reads as two assignments.
     let mut owners = Vec::new();
-    for stmt in &program.body {
+    let replaced = super::overwritten_methods::top_level_replaced_members(&program.body);
+    let prototype_writes = source_prototype_member_writes(program);
+    for (index, stmt) in program.body.iter().enumerate() {
+        let named_class = commonjs_named_class_export(stmt).map(|(property, _)| property);
         let commonjs = matches!(stmt, Statement::ExpressionStatement(_));
+        let declared_class = super::overwritten_methods::declared_class_name(stmt);
         owners.extend(
             owners_from_statement(stmt, file, source, &imports)
                 .into_iter()
-                .map(|owner| (owner, commonjs)),
+                .map(|mut owner| {
+                    mark_replaced_by_assignment(&mut owner, declared_class, &replaced);
+                    mark_prototype_written(&mut owner, &prototype_writes);
+                    owner
+                })
+                .enumerate()
+                // Members of an inline `module.exports = class ...` are not
+                // export names: two accessors or overloads sharing a name
+                // must not read as a reassigned export. Members of an inline
+                // `exports.Cart = class ...` share the one slot `Cart`.
+                .map(|(position, owner)| {
+                    let slot = match named_class {
+                        Some(property) => Some(property.to_string()),
+                        // A bare `module.exports = function NAME` is the
+                        // whole-module slot, never the property `NAME`: a
+                        // property written on it (`module.exports.NAME = ...`)
+                        // leaves it live. `\0` keeps it apart from any
+                        // property name; `bare_default_count` handles a
+                        // repeated whole-module assignment.
+                        None if commonjs && owner.exported_as_default => {
+                            Some(WHOLE_MODULE_SLOT.to_string())
+                        }
+                        None if commonjs && !owner.class_default_export => Some(owner.name.clone()),
+                        None => None,
+                    };
+                    let value = if named_class.is_some() { 0 } else { position };
+                    (owner, slot, (index, value))
+                }),
         );
     }
-    let mut owners = without_reassigned_commonjs_exports(owners);
+    mark_rebound_declarations(&program.body, &mut owners);
+    let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
+    // `Ctor.prototype.name = function ...` instance methods (#17565).
+    owners.extend(super::prototype_methods::prototype_method_owners(
+        program, file, source, &imports,
+    ));
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
     mark_default_object_members(&program.body, &mut owners);
@@ -64,22 +110,114 @@ pub(crate) fn owners_from_program(
     // #7812: keep the original owner when `export default ident`
     // snapshots the binding before that reassignment.
     owners = without_reassigned_esm_bindings(&program.body, owners);
-    let (entries, outbound) = module_entries_and_outbound(
-        &program.body,
-        source,
-        &extract_imports_for_test_file(&program.body),
-    );
+    let entry_imports = extract_imports_for_test_file(&program.body);
+    let (entries, mut outbound, value_names) =
+        module_entries_and_outbound(&program.body, source, &entry_imports);
+    // Namespace members are qualified by their runtime export. Run the
+    // existing module graph on the namespace block to resolve its imported
+    // helper calls with the usual shadow, replacement and closure checks.
+    for namespace in namespace_functions::exported_namespaces(&program.body).into_values() {
+        if !entry_imports.is_empty() {
+            let (_, calls, _) =
+                module_entries_and_outbound(&namespace.block.body, source, &entry_imports);
+            for mut call in calls {
+                call.receiver = Some(TypeScriptImportReceiver::Namespace);
+                for entry in &mut call.entries {
+                    entry.name = format!("{}.{}", namespace.name, entry.name);
+                }
+                outbound.push(call);
+            }
+        }
+        for function in namespace.functions {
+            if let Some(id) = &function.id {
+                let name = format!("{}.{}", namespace.name, id.name);
+                owners.push(owner_from_function(
+                    file,
+                    source,
+                    &name,
+                    function,
+                    OwnerKind::Function,
+                    false,
+                    &imports,
+                ));
+            }
+        }
+    }
+    // A CommonJS whole-export entry (#16369) stands for the function the
+    // owner side proved is the whole export; any other is dropped.
+    let whole_exports: std::collections::BTreeSet<String> = owners
+        .iter()
+        .filter(|owner| {
+            owner.commonjs_default_export
+                && owner.class_name.is_none()
+                && matches!(
+                    owner.owner_kind,
+                    OwnerKind::Function | OwnerKind::ArrowFunction
+                )
+        })
+        .map(|owner| owner.name.clone())
+        .collect();
+    let entries: std::collections::BTreeMap<String, Vec<TypeScriptModuleEntry>> = entries
+        .into_iter()
+        .map(|(name, owner_entries)| {
+            let kept = owner_entries
+                .into_iter()
+                .filter(|entry| !entry.commonjs_whole || whole_exports.contains(&entry.name))
+                .collect::<Vec<_>>();
+            (name, kept)
+        })
+        .filter(|(_, owner_entries)| !owner_entries.is_empty())
+        .collect();
     for owner in &mut owners {
+        // A `ModuleFunction` owner is a non-callable `const` initializer. A
+        // followable read-only value node (#13592 B2) keeps its reader
+        // entries as they are; any other (a call-built constant) reads every
+        // entry as a closure entry.
         if owner.class_name.is_none()
-            && owner.owner_kind != OwnerKind::ModuleFunction
             && let Some(owner_entries) = entries.get(&owner.name)
         {
-            owner.module_entries = owner_entries.clone();
+            owner.module_entries = if owner.owner_kind == OwnerKind::ModuleFunction
+                && !value_names.contains(&owner.name)
+            {
+                // A call-built constant runs its callbacks when the value is
+                // invoked, which the graph does not model (#13592): even a
+                // bare call of it (`Rule(s)`) reaches its initializer's code
+                // only as a closure does, so every entry reads as one.
+                owner_entries
+                    .iter()
+                    .map(|entry| TypeScriptModuleEntry {
+                        closure: true,
+                        ..entry.clone()
+                    })
+                    .collect()
+            } else {
+                owner_entries.clone()
+            };
         }
     }
     let instance_fields = class_instance_field_names(program);
     let repeated_names = repeated_class_names(program);
+    outbound.extend(static_method_imports::outbound(
+        program,
+        source,
+        &owners,
+        &entry_imports,
+        &repeated_names,
+    ));
     assign_class_entries(&mut owners, &instance_fields, &repeated_names);
+    // A method of a module-private class an exported entry constructs
+    // (`Class.method` graph node, #15928) also carries those entries.
+    for owner in &mut owners {
+        if owner.owner_kind == OwnerKind::Method
+            && owner.method_kind == TypeScriptMethodKind::Ordinary
+            && let Some(class_name) = owner.class_name.as_ref()
+            && !repeated_names.contains(class_name)
+            && let Some(owner_entries) = entries.get(&format!("{class_name}.{}", owner.name))
+        {
+            owner.module_entries.extend(owner_entries.iter().cloned());
+            owner.module_entries.sort();
+        }
+    }
     assign_instance_factories(
         program,
         source,
@@ -169,6 +307,18 @@ fn owners_from_commonjs_export(
         _ => false,
     };
     if named_export_object {
+        // `exports.Cart = class { ... }` / `module.exports.Cart = class ...`:
+        // the class is reachable only as the export property `Cart`, the
+        // inline twin of `class Cart {}` followed by `exports.Cart = Cart;`.
+        // A class expression's own name binds only inside its body, so the
+        // members carry the property name (RIPR-SPEC-0243 rule 27).
+        if let Expression::ClassExpression(class) = assign.right.get_inner_expression() {
+            let mut owners = owners_from_class(class, file, source, imports);
+            for owner in &mut owners {
+                owner.class_name = Some(property.to_string());
+            }
+            return owners;
+        }
         return commonjs_function_owner(
             &assign.right,
             property,
@@ -222,6 +372,20 @@ fn owners_from_commonjs_export(
             vec![owner]
         })
         .unwrap_or_default(),
+        // `module.exports = class Cart { ... }`: the class itself is the
+        // whole export, the inline twin of `class Cart {}` followed by
+        // `module.exports = Cart;` (#15092). Its members carry both markers;
+        // the file-level gate in `mark_commonjs_default_binding` clears them
+        // when the export is not provably this class.
+        Expression::ClassExpression(class) => {
+            let mut owners = owners_from_class(class, file, source, imports);
+            name_anonymous_default_class(class, &mut owners);
+            for owner in &mut owners {
+                owner.class_default_export = true;
+                owner.commonjs_default_export = true;
+            }
+            owners
+        }
         Expression::ObjectExpression(object) => object
             .properties
             .iter()
@@ -247,6 +411,44 @@ fn owners_from_commonjs_export(
     }
 }
 
+/// A top-level `function N` / `const N = ...` declaration whose export name
+/// `N` the module binds to another value (#17992): a named import or
+/// namespace member `N` reads that value, never the declaration, so the
+/// owner is marked unreachable by its own name (the same marker the #16366
+/// sibling rule uses). Only plain declarations qualify: an inline CommonJS
+/// export owner is the slot's value itself, and an `export function N`
+/// cannot share its name with another export.
+fn mark_rebound_declarations(
+    body: &[Statement<'_>],
+    owners: &mut [(TypeScriptOwner, Option<String>, (usize, usize))],
+) {
+    if !owners
+        .iter()
+        .any(|(owner, slot, _)| slot.is_none() && owner.class_name.is_none())
+    {
+        return;
+    }
+    let rebound = super::rebound_export_names::module_rebound_exports(body);
+    if rebound.slots.is_empty() {
+        return;
+    }
+    let slots_vec: Vec<String> = rebound.slots.iter().cloned().collect();
+    for (owner, _, (statement, _)) in owners.iter_mut() {
+        owner.rebound_export_slots.clone_from(&slots_vec);
+        let declaration = matches!(
+            body.get(*statement),
+            Some(Statement::FunctionDeclaration(_) | Statement::VariableDeclaration(_))
+        );
+        if declaration && owner.class_name.is_none() && rebound.aliased_locals.contains(&owner.name)
+        {
+            continue;
+        }
+        if declaration && owner.class_name.is_none() && rebound.slots.contains(&owner.name) {
+            owner.commonjs_whole_function = true;
+        }
+    }
+}
+
 /// Drop every CommonJS export owner whose name another CommonJS export in
 /// the same file also defines (#4638 review). `module.exports = { f: fn }`
 /// followed by `module.exports.f = ...` leaves only the last value live, but
@@ -254,7 +456,8 @@ fn owners_from_commonjs_export(
 /// walk does not model; crediting the dead one would report an exposure for
 /// code no test reaches. Fail-closed: no owner for a reassigned export.
 fn without_reassigned_commonjs_exports(
-    owners: Vec<(TypeScriptOwner, bool)>,
+    body: &[Statement<'_>],
+    owners: Vec<(TypeScriptOwner, Option<String>, (usize, usize))>,
 ) -> Vec<TypeScriptOwner> {
     // #7507: every bare `module.exports = <fn>` assigns the SAME default
     // slot, whatever the function id names it. Two such assignments mean the
@@ -263,41 +466,137 @@ fn without_reassigned_commonjs_exports(
     // `exported_as_default`; more than one of them fails closed together.
     let bare_default_count = owners
         .iter()
-        .filter(|(owner, commonjs)| *commonjs && owner.exported_as_default)
+        .filter(|(owner, slot, _)| slot.is_some() && owner.exported_as_default)
         .count();
-    // Name multiplicity in one pass over borrowed names: a large CommonJS
-    // module otherwise pays an O(owners x names) scan (#10017), and cloning
-    // every CommonJS owner name into a counting map allocates one string per
-    // export (#10087). Only the rare duplicated names are kept, as owned
-    // strings, so the counting map's borrow of `owners` ends before the
-    // consuming filter below.
-    let duplicated: std::collections::HashSet<String> = {
-        let mut commonjs_name_counts: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
-        for (owner, commonjs) in &owners {
-            if *commonjs {
-                *commonjs_name_counts.entry(owner.name.as_str()).or_insert(0) += 1;
+    // Two owner assignments of one slot fail closed together (#4638): which
+    // one a test reaches is left unmodeled. The members of one inline
+    // `exports.Cart = class` share one assignment, so they count once; each
+    // entry of `module.exports = { f, f }` is its own. Every other top-level
+    // `exports.NAME = ...` / `module.exports.NAME = ...` statement (another
+    // value, a class with no method) replaces an owner only when it comes
+    // AFTER the owner's statement: an earlier one, such as the
+    // `exports.total = void 0;` that compiled TypeScript and Babel hoist above
+    // the real definition, is overwritten by it. Only slots an owner uses are
+    // tracked; borrowing them keeps a large CommonJS module from cloning one
+    // string per export (#10017, #10087).
+    let mut slot_assignments: std::collections::HashMap<
+        &str,
+        std::collections::BTreeSet<(usize, usize)>,
+    > = std::collections::HashMap::new();
+    for (_, slot, assignment) in &owners {
+        if let Some(slot) = slot.as_deref() {
+            slot_assignments
+                .entry(slot)
+                .or_default()
+                .insert(*assignment);
+        }
+    }
+    let duplicated: std::collections::HashSet<String> = slot_assignments
+        .iter()
+        .filter(|(_, assignments)| assignments.len() > 1)
+        .map(|(slot, _)| (*slot).to_string())
+        .collect();
+    // The last top-level statement writing each named slot an owner uses. A
+    // bare `module.exports = function total` is the default slot, not the
+    // property `total`: a later `exports.total = 1` writes a property and
+    // leaves that function live, so only named-export owners consult this.
+    let mut last_named_write: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    if owners
+        .iter()
+        .any(|(owner, slot, _)| slot.is_some() && !owner.exported_as_default)
+    {
+        for (index, stmt) in body.iter().enumerate() {
+            if let Some(property) = commonjs_named_export_property(stmt)
+                && slot_assignments.contains_key(property)
+            {
+                last_named_write.insert(property.to_string(), index);
             }
         }
-        commonjs_name_counts
-            .into_iter()
-            .filter(|(_, count)| *count > 1)
-            .map(|(name, _)| name.to_string())
-            .collect()
-    };
+    }
     owners
         .into_iter()
-        .filter(|(owner, commonjs)| {
-            if !*commonjs {
+        .filter(|(owner, slot, (statement, _))| {
+            let Some(slot) = slot else {
                 return true;
+            };
+            if owner.exported_as_default {
+                return bare_default_count <= 1;
             }
-            if owner.exported_as_default && bare_default_count > 1 {
-                return false;
-            }
-            !duplicated.contains(&owner.name)
+            !duplicated.contains(slot)
+                && last_named_write
+                    .get(slot)
+                    .is_none_or(|last| *last <= *statement)
         })
-        .map(|(owner, _)| owner)
+        .map(|(owner, _, _)| owner)
         .collect()
+}
+
+/// The property `NAME` and the assignment of a top-level `exports.NAME = ...`
+/// or `module.exports.NAME = ...` plain assignment statement, whatever its
+/// value.
+fn commonjs_named_export_assignment<'a>(
+    stmt: &'a Statement<'a>,
+) -> Option<(&'a str, &'a oxc_ast::ast::AssignmentExpression<'a>)> {
+    let Statement::ExpressionStatement(expression) = stmt else {
+        return None;
+    };
+    let Expression::AssignmentExpression(assign) = &expression.expression else {
+        return None;
+    };
+    if assign.operator != AssignmentOperator::Assign {
+        return None;
+    }
+    let AssignmentTarget::StaticMemberExpression(target) = &assign.left else {
+        return None;
+    };
+    let named_export_object = match &target.object {
+        Expression::Identifier(object) => object.name == "exports",
+        Expression::StaticMemberExpression(object) => is_module_exports(object),
+        _ => false,
+    };
+    named_export_object.then(|| (target.property.name.as_str(), &**assign))
+}
+
+/// The property `NAME` of a top-level `exports.NAME = ...` or
+/// `module.exports.NAME = ...` plain assignment statement, whatever its value.
+fn commonjs_named_export_property<'a>(stmt: &'a Statement<'a>) -> Option<&'a str> {
+    commonjs_named_export_assignment(stmt).map(|(property, _)| property)
+}
+
+/// The property and class of a top-level `exports.NAME = class ...` or
+/// `module.exports.NAME = class ...` statement.
+pub(crate) fn commonjs_named_class_export<'a>(
+    stmt: &'a Statement<'a>,
+) -> Option<(&'a str, &'a Class<'a>)> {
+    let (property, assign) = commonjs_named_export_assignment(stmt)?;
+    match assign.right.get_inner_expression() {
+        Expression::ClassExpression(class) => Some((property, class)),
+        _ => None,
+    }
+}
+
+/// The class of a top-level `module.exports = class ...` statement.
+pub(crate) fn commonjs_whole_class_export<'a>(stmt: &'a Statement<'a>) -> Option<&'a Class<'a>> {
+    let Statement::ExpressionStatement(expression) = stmt else {
+        return None;
+    };
+    let Expression::AssignmentExpression(assign) = &expression.expression else {
+        return None;
+    };
+    if assign.operator != AssignmentOperator::Assign {
+        return None;
+    }
+    let AssignmentTarget::StaticMemberExpression(target) = &assign.left else {
+        return None;
+    };
+    if !is_module_exports(target) {
+        return None;
+    }
+    match &assign.right {
+        Expression::ClassExpression(class) => Some(class),
+        _ => None,
+    }
 }
 
 /// Drop every ESM owner whose binding is reassigned after its declaration
@@ -328,7 +627,11 @@ fn without_reassigned_esm_bindings(
             // A class method shares only the binding name with a reassigned
             // top-level binding; its receiver keeps it live, so the
             // name-only drop must not take it.
-            owner.class_name.is_some() || !reassigned.contains(owner.name.as_str())
+            // A member of an inline `module.exports = class ...` whose class
+            // name was cleared (#16252) is still a class method.
+            owner.class_name.is_some()
+                || matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod)
+                || !reassigned.contains(owner.name.as_str())
         })
         .collect()
 }
@@ -576,7 +879,9 @@ fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [T
                 }
             }
             Statement::ExportNamedDeclaration(export)
-                if export.declaration.is_none() && export.source.is_none() =>
+                if export.declaration.is_none()
+                    && export.source.is_none()
+                    && export.export_kind != ImportOrExportKind::Type =>
             {
                 for specifier in &export.specifiers {
                     if specifier.export_kind == ImportOrExportKind::Type {
@@ -603,6 +908,82 @@ fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [T
             owner.exported_as_default = true;
         }
     }
+    // A class declared first and exported as `default` by a separate
+    // statement (`class Cart {}` ... `export default Cart;`) is the module's
+    // default export like `export default class Cart {}`, so its methods
+    // carry the same `class_default_export` marker.
+    let default_classes = default_exported_class_declarations(body, &default_locals);
+    if default_classes.is_empty() {
+        return;
+    }
+    for owner in owners.iter_mut() {
+        if owner
+            .class_name
+            .as_deref()
+            .is_some_and(|class_name| default_classes.contains(class_name))
+        {
+            owner.class_default_export = true;
+        }
+    }
+}
+
+/// The names in `default_locals` that are one top-level `class Name {}`
+/// declaration reachable only as the module's default export.
+///
+/// Fail-closed identity gates: exactly one file-level declaration binds the
+/// name and it is a class declaration; the file never writes the name (a
+/// class binding is mutable, and `export { Name as default }` is live); and
+/// no named export carries the class too (`export { Name }`, `export { Name
+/// as Other }`), because the marker makes a named import of the class stop
+/// relating. A class with both exports keeps its named-import reading.
+fn default_exported_class_declarations<'a>(
+    body: &'a [Statement<'a>],
+    default_locals: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<&'a str> {
+    let mut classes: std::collections::HashSet<&'a str> = body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Statement::ClassDeclaration(class) if !class.declare => {
+                class.id.as_ref().map(|id| id.name.as_str())
+            }
+            _ => None,
+        })
+        .filter(|name| default_locals.contains(*name))
+        .collect();
+    if classes.is_empty() {
+        return classes;
+    }
+    let mut declared = Vec::new();
+    super::tests_extract::collect_registration_scope_names(body, &mut declared, false);
+    classes.retain(|name| {
+        declared
+            .iter()
+            .filter(|other| other.as_str() == *name)
+            .count()
+            == 1
+    });
+    for stmt in body {
+        let Statement::ExportNamedDeclaration(export) = stmt else {
+            continue;
+        };
+        if export.source.is_some() || export.export_kind == ImportOrExportKind::Type {
+            continue;
+        }
+        for specifier in &export.specifiers {
+            if specifier.export_kind != ImportOrExportKind::Type
+                && module_export_name_text(&specifier.exported).as_deref() != Some("default")
+                && let Some(local) = module_export_name_text(&specifier.local)
+            {
+                classes.remove(local.as_str());
+            }
+        }
+    }
+    if classes.is_empty() {
+        return classes;
+    }
+    let written = identifier_writes(body);
+    classes.retain(|name| !written.contains(*name));
+    classes
 }
 
 /// Mark a top-level function declaration as the module's CommonJS default
@@ -638,6 +1019,14 @@ fn mark_commonjs_default_binding(
         if let Expression::Identifier(ident) = &assign.right {
             target = Some(ident.name.as_str());
         }
+    }
+    // TypeScript `export = Name;` is `module.exports = Name;` once compiled
+    // (#16365). The gate below then expects no `module.exports =` write, so
+    // a file with both forms fails it.
+    let export_equals = super::export_equals::export_equals_target(program);
+    let module_writes = usize::from(export_equals.is_none());
+    if export_equals.is_some() {
+        target = export_equals;
     }
     // No `module.exports = <ident>` twin to find and no inline default-export
     // owner whose gate could clear it: the whole pass is a no-op, including
@@ -681,22 +1070,44 @@ fn mark_commonjs_default_binding(
         .collect();
     let visible = super::tests_extract::blank_ranges(source, &comments);
     let both = super::tests_extract::byte_preserving_code_mask(source)
-        .filter(|code| commonjs_default_gate(code))
+        .filter(|code| commonjs_default_gate(code, module_writes))
         .zip(
             super::tests_extract::byte_preserving_division_mask(source)
-                .filter(|code| commonjs_default_gate(code)),
+                .filter(|code| commonjs_default_gate(code, module_writes)),
         )
-        .filter(|_| commonjs_visible_text_gate(&visible))
+        .filter(|_| commonjs_visible_text_gate(&visible, module_writes))
         .filter(|_| !names_the_module_object_in_text(source));
     let Some((code, division_code)) = both else {
         // Only the inline owners this pass flagged lose their default
         // export; every other file (ESM, no `module.exports`) fails the gate.
         for owner in owners.iter_mut().filter(|o| o.commonjs_default_export) {
+            super::commonjs_default_class::unmark_inline_class_member(owner);
             owner.commonjs_default_export = false;
             owner.exported_as_default = false;
         }
         return;
     };
+    super::commonjs_default_class::keep_inline_class_whole_export(&code, &division_code, owners);
+    if let Some(name) = target {
+        super::commonjs_default_class::mark_unexported_siblings(
+            program,
+            name,
+            &code,
+            &division_code,
+            owners,
+        );
+    }
+    if let Some(class_name) = target
+        && super::commonjs_default_class::mark_whole_export_class(
+            program,
+            class_name,
+            &code,
+            &division_code,
+            owners,
+        )
+    {
+        return;
+    }
     let Some(name) = declared else {
         return;
     };
@@ -721,6 +1132,13 @@ fn mark_commonjs_default_binding(
         {
             owner.exported_as_default = true;
             owner.commonjs_default_export = true;
+        } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
+        {
+            // A prototype method of the whole-export constructor (#17565):
+            // `require()` hands back the constructor, exactly like a
+            // whole-export class.
+            owner.class_default_export = true;
+            owner.commonjs_default_export = true;
         }
     }
 }
@@ -729,13 +1147,13 @@ fn mark_commonjs_default_binding(
 /// comments are blanked: strings, templates and regex literals stay visible,
 /// so a mis-lexed delimiter cannot hide a write. `eval` and `with` count
 /// anywhere; `\u` escapes are not read here (they are legal in strings).
-fn commonjs_visible_text_gate(visible: &str) -> bool {
+fn commonjs_visible_text_gate(visible: &str, module_writes: usize) -> bool {
     let opaque = super::tests_extract::identifier_occurrences(visible, "eval")
         .next()
         .is_some()
         || super::tests_extract::identifier_occurrences(visible, "with")
             .any(|at| visible[at + "with".len()..].trim_start().starts_with('('));
-    !opaque && commonjs_module_reach_gate(visible)
+    !opaque && commonjs_module_reach_gate(visible, module_writes)
 }
 
 /// `true` when `needle` occurs as a bare word (not a member name, not part of
@@ -766,13 +1184,16 @@ fn names_the_module_object_in_text(source: &str) -> bool {
 /// other use (an alias, `module?.exports`, `module[...]`, compound or update
 /// writes, `Object.assign(module, ...)`, `typeof module` guards) makes the
 /// value unknowable. `eval`, `with` and `\u` escapes refuse the file.
-fn commonjs_default_gate(code: &str) -> bool {
-    !super::tests_extract::file_is_opaque(code) && commonjs_module_reach_gate(code)
+/// `module_writes` is how many `module.exports=` writes the file may hold:
+/// one, or none when the whole export is a TypeScript `export = Name;`
+/// (#16365).
+fn commonjs_default_gate(code: &str, module_writes: usize) -> bool {
+    !super::tests_extract::file_is_opaque(code) && commonjs_module_reach_gate(code, module_writes)
 }
 
-/// Every use of the module object in `code` is `module.exports = ...` once or
-/// a property access of it.
-fn commonjs_module_reach_gate(code: &str) -> bool {
+/// Every use of the module object in `code` is `module.exports = ...`
+/// (`module_writes` times) or a property access of it.
+fn commonjs_module_reach_gate(code: &str, module_writes: usize) -> bool {
     let word = |ch: Option<char>| {
         ch.is_some_and(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric() || !ch.is_ascii())
     };
@@ -837,34 +1258,16 @@ fn commonjs_module_reach_gate(code: &str) -> bool {
         }
         return false;
     }
-    assignments == 1
+    assignments == module_writes
 }
 
-/// Mark top-level function (or const arrow) owners held by the module's `export default {
-/// name }` object (RIPR-SPEC-0243 rule 5). Only an object made entirely of
-/// plain same-name entries qualifies: a spread, computed key, method, getter,
-/// renamed entry or duplicate key could replace or rebind a member, so any
-/// of them leaves every owner unmarked. A module with more than one default
-/// object export marks nothing.
-fn mark_default_object_members(body: &[Statement<'_>], owners: &mut [TypeScriptOwner]) {
+/// Bind the default object's public keys to their actual top-level functions.
+fn mark_default_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
     use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
-    let mut objects = body.iter().filter_map(|stmt| match stmt {
-        Statement::ExportDefaultDeclaration(export) => {
-            let mut expression = export.declaration.as_expression()?;
-            while let Expression::ParenthesizedExpression(paren) = expression {
-                expression = &paren.expression;
-            }
-            match expression {
-                Expression::ObjectExpression(object) => Some(object),
-                _ => None,
-            }
-        }
-        _ => None,
-    });
-    let (Some(object), None) = (objects.next(), objects.next()) else {
+    let Some(object) = default_object::exported_literal(body) else {
         return;
     };
-    let mut members: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut entries = std::collections::BTreeMap::new();
     for property in &object.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             return;
@@ -879,7 +1282,11 @@ fn mark_default_object_members(body: &[Statement<'_>], owners: &mut [TypeScriptO
         else {
             return;
         };
-        if key.name != value.name || !members.insert(key.name.as_str()) {
+        if (!property.shorthand && key.name == "__proto__")
+            || entries
+                .insert(key.name.as_str(), value.name.as_str())
+                .is_some()
+        {
             return;
         }
     }
@@ -906,6 +1313,7 @@ fn mark_default_object_members(body: &[Statement<'_>], owners: &mut [TypeScriptO
     // or a self-import), which no test-file fact can see. Each marked owner
     // carries the siblings that might do so; a test that calls any of them
     // gets no rule-5 credit for the owner (#13694 review).
+    let members = entries.values().copied().collect();
     let Some(unsafe_names) = unsafe_top_level_names(body, &members) else {
         return;
     };
@@ -916,15 +1324,13 @@ fn mark_default_object_members(body: &[Statement<'_>], owners: &mut [TypeScriptO
             _ => false,
         };
         if owner.class_name.is_none() && callable && members.contains(owner.name.as_str()) {
-            owner.default_object_member = true;
-            let mut siblings: Vec<String> = Vec::new();
-            for name in &members {
-                if *name != owner.name.as_str() && unsafe_names.contains(*name) {
-                    siblings.push((*name).to_string());
+            for (&key, &binding) in &entries {
+                if binding == owner.name {
+                    owner.default_object_keys.push(key.to_owned());
+                } else if unsafe_names.contains(binding) {
+                    owner.default_object_unsafe_siblings.push(key.to_owned());
                 }
             }
-            siblings.sort();
-            owner.default_object_unsafe_siblings = siblings;
         }
     }
 }
@@ -975,6 +1381,10 @@ fn unsafe_top_level_names(
         references: HashSet<String>,
     }
     impl<'a> Visit<'a> for Scan {
+        fn visit_ts_type(&mut self, _ty: &oxc_ast::ast::TSType<'a>) {
+            // A type query such as `typeof globalThis` does not evaluate the value.
+        }
+
         fn visit_this_expression(&mut self, _expression: &ThisExpression) {
             self.escapes = true;
         }
@@ -1278,7 +1688,9 @@ pub(crate) fn owners_from_default_export(
             )]
         }
         ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-            owners_from_class(class, file, source, imports)
+            let mut owners = owners_from_class(class, file, source, imports);
+            name_anonymous_default_class(class, &mut owners);
+            owners
         }
         ExportDefaultDeclarationKind::ArrowFunctionExpression(arrow) => vec![owner_from_arrow(
             file,
@@ -1366,10 +1778,11 @@ pub(crate) fn owner_from_variable_declarator(
             imports: imports.to_vec().into(),
             method_kind: TypeScriptMethodKind::Ordinary,
             class_default_export: false,
-            default_object_member: false,
+            default_object_keys: Vec::new(),
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: initializer_is_call_with_function_argument(init),
             module_entries: Vec::new(),
             // Non-function initializers carry no resolvable signature facts:
@@ -1483,10 +1896,11 @@ pub(crate) fn owner_from_function(
         imports: imports.to_vec().into(),
         method_kind: TypeScriptMethodKind::Ordinary,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         params,
@@ -1517,15 +1931,104 @@ pub(crate) fn owner_from_arrow(
         imports: imports.to_vec().into(),
         method_kind: TypeScriptMethodKind::Ordinary,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         params,
         arity,
         source_text: Some(source[arrow.span.start as usize..arrow.span.end as usize].to_string()),
+    }
+}
+
+/// Marks an ordinary method [`TypeScriptMethodKind::ReplacedByAssignment`]
+/// when a top-level `Class.prototype.NAME = ...` (instance) or
+/// `Class.NAME = ...` (static) statement of the file replaces it (#16314,
+/// RIPR-SPEC-0243 rule 29). `declared_class` is the class name the owner's
+/// own statement declares in module scope: an owner of an inline
+/// `exports.Cart = class {}` has none, so a same-named declaration or local
+/// never marks it.
+fn mark_replaced_by_assignment(
+    owner: &mut TypeScriptOwner,
+    declared_class: Option<&str>,
+    replaced: &std::collections::BTreeSet<(String, String, bool)>,
+) {
+    let is_static = match owner.owner_kind {
+        OwnerKind::Method => false,
+        OwnerKind::ClassMethod => true,
+        _ => return,
+    };
+    if owner.method_kind == TypeScriptMethodKind::Ordinary
+        && let Some(class_name) = declared_class
+        && owner.class_name.as_deref() == Some(class_name)
+        && replaced.contains(&(class_name.to_string(), owner.name.clone(), is_static))
+    {
+        owner.method_kind = TypeScriptMethodKind::ReplacedByAssignment;
+    }
+}
+
+/// The prototype member writes of the file outside its comments (#19460);
+/// see `prototype_write_guard::source_prototype_member_writes`. Strings stay
+/// readable because a member key can be one (`p['total'] = ...`).
+fn source_prototype_member_writes(
+    program: &oxc_ast::ast::Program<'_>,
+) -> super::prototype_write_guard::PrototypeWrites {
+    let source = program.source_text;
+    if !source.contains("rototype") && !source.contains("__proto__") {
+        return super::prototype_write_guard::PrototypeWrites::default();
+    }
+    let comments: Vec<std::ops::Range<usize>> = program
+        .comments
+        .iter()
+        .map(|comment| comment.span.start as usize..comment.span.end as usize)
+        .collect();
+    let visible = super::tests_extract::blank_ranges(source, &comments);
+    super::prototype_write_guard::source_prototype_member_writes(&visible)
+}
+
+/// Marks an instance method, getter or setter of a class
+/// [`TypeScriptMethodKind::PrototypeWritten`] when its file writes to a
+/// prototype without a statement rule 29 reads (#19460): every such member
+/// for a write that names none, the named one otherwise. The scan does not
+/// tell which class a prototype belongs to, so a write to another
+/// constructor's prototype in the same file also withholds. A method another
+/// rule already made unreachable keeps that cause.
+fn mark_prototype_written(
+    owner: &mut TypeScriptOwner,
+    writes: &super::prototype_write_guard::PrototypeWrites,
+) {
+    if owner.owner_kind == OwnerKind::Method
+        && owner.class_name.is_some()
+        && matches!(
+            owner.method_kind,
+            TypeScriptMethodKind::Ordinary
+                | TypeScriptMethodKind::Getter
+                | TypeScriptMethodKind::Setter
+        )
+        && (writes.dynamic || writes.named.contains(&owner.name))
+    {
+        owner.method_kind = TypeScriptMethodKind::PrototypeWritten;
+    }
+}
+
+/// The class name an anonymous default-exported class carries: an ES
+/// `export default class {}` is named `default` at runtime, and an inline
+/// `module.exports = class {}` is the module's whole export under any local
+/// name. Its members get that name so the class-method relation, which needs
+/// one, can credit a default import or a whole-module `require` (#16349).
+/// `default` is a reserved word, so no same-file `new default()` or
+/// `default.member()` can match it; a named class keeps its own name.
+fn name_anonymous_default_class(class: &Class<'_>, owners: &mut [TypeScriptOwner]) {
+    if class.id.is_some() {
+        return;
+    }
+    for owner in owners {
+        if owner.class_name.is_none() {
+            owner.class_name = Some("default".to_string());
+        }
     }
 }
 
@@ -1541,9 +2044,17 @@ pub(crate) fn owners_from_class(
         .id
         .as_ref()
         .map(|identifier| identifier.name.as_str().to_string());
+    let overwritten = super::overwritten_methods::overwritten_method_starts(class);
+    let shadowed = super::overwritten_methods::field_shadowed_method_starts(class);
+    let replaced = super::overwritten_methods::constructor_replaced_method_starts(class);
     for element in &class.body.body {
+        // A bodiless overload signature, `abstract` method or `declare class`
+        // member defines nothing at runtime: it is no owner, and as one it
+        // made the real implementation a duplicate name that
+        // instance-factory receivers refuse (#18442).
         if let ClassElement::MethodDefinition(method) = element
-            && let Some(owner) = owner_from_method(
+            && method.value.body.is_some()
+            && let Some(mut owner) = owner_from_method(
                 method,
                 file,
                 source,
@@ -1552,6 +2063,13 @@ pub(crate) fn owners_from_class(
                 imports,
             )
         {
+            if overwritten.contains(&method.span.start) {
+                owner.method_kind = TypeScriptMethodKind::Overwritten;
+            } else if shadowed.contains(&method.span.start) {
+                owner.method_kind = TypeScriptMethodKind::FieldShadowed;
+            } else if replaced.contains(&method.span.start) {
+                owner.method_kind = TypeScriptMethodKind::ReplacedInConstructor;
+            }
             owners.push(owner);
         }
     }
@@ -1589,10 +2107,11 @@ pub(crate) fn owner_from_method(
             oxc_ast::ast::MethodDefinitionKind::Method => TypeScriptMethodKind::Ordinary,
         },
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         params,
@@ -1611,7 +2130,7 @@ pub(crate) fn binding_identifier_name<'a>(pattern: &'a BindingPattern<'a>) -> Op
 /// A class method's owner name: a plain identifier, or a `#private` name kept
 /// with its `#` so it can never collide with a public member of the same name
 /// and cannot match a test's `receiver.name(` needle (#10440).
-fn method_key_name(method: &MethodDefinition<'_>) -> Option<String> {
+pub(super) fn method_key_name(method: &MethodDefinition<'_>) -> Option<String> {
     if method.computed {
         return None;
     }
@@ -1709,7 +2228,7 @@ pub(crate) fn contains_jsx_like_return(slice: &str) -> bool {
 pub(crate) fn extract_imports_from_statements(
     statements: &[Statement<'_>],
 ) -> Vec<TypeScriptImport> {
-    extract_imports_from_statements_inner(statements, true, true)
+    extract_imports_from_statements_inner(statements, true, RequireScope::WholeFile).0
 }
 
 /// Imports for a TEST file (#7507): `export { x } from './y'` re-exports are
@@ -1721,14 +2240,39 @@ pub(crate) fn extract_imports_from_statements(
 pub(crate) fn extract_imports_for_test_file(
     statements: &oxc_allocator::Vec<'_, Statement<'_>>,
 ) -> Vec<TypeScriptImport> {
-    extract_imports_from_statements_inner(statements, false, true)
+    imports_and_plain_require_local(statements).0
+}
+
+pub(super) fn imports_and_plain_require_local(
+    statements: &[Statement<'_>],
+) -> (Vec<TypeScriptImport>, Option<String>) {
+    extract_imports_from_statements_inner(statements, false, RequireScope::WholeFile)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequireScope {
+    WholeFile,
+    DirectDeclaration,
+}
+
+/// The registration caller has already checked the file's loader. Direct
+/// bindings can come from this declaration alone. Namespace picks always
+/// come from the whole-file read, even in a multi-declarator declaration.
+pub(super) fn direct_declaration_imports(statement: &Statement<'_>) -> Vec<TypeScriptImport> {
+    extract_imports_from_statements_inner(
+        std::slice::from_ref(statement),
+        false,
+        RequireScope::DirectDeclaration,
+    )
+    .0
 }
 
 fn extract_imports_from_statements_inner(
     statements: &[Statement<'_>],
     include_reexports: bool,
-    resolve_require_scope: bool,
-) -> Vec<TypeScriptImport> {
+    require_scope: RequireScope,
+) -> (Vec<TypeScriptImport>, Option<String>) {
+    let mut plain_require_local = None;
     let mut out: Vec<TypeScriptImport> = Vec::new();
     // A file that binds its own `require` (`const require = ...`,
     // `function require()`) is not calling Node's loader, so a `require()`
@@ -1741,22 +2285,15 @@ fn extract_imports_from_statements_inner(
     super::tests_extract::collect_registration_scope_names(statements, &mut top_level_names, false);
     // ES imports hoist, so the loader predicate sees all of them whatever their
     // position relative to `const require = createRequire(...)`.
-    // `resolve_require_scope` is false only for the single-import-declaration
-    // slices collected below: they hold no `require()` call, and re-deriving
-    // the scope from them would recurse on `import require from "./b"`
-    // without end (#10724).
+    // In a direct declaration the caller has checked the ambient loader,
+    // or is collecting ESM imports to perform the check itself (#10724).
+    let whole_file = require_scope == RequireScope::WholeFile;
     let require_is_ambient =
-        !resolve_require_scope || !top_level_names.iter().any(|name| name == "require") || {
+        !whole_file || !top_level_names.iter().any(|name| name == "require") || {
             let es_imports: Vec<TypeScriptImport> = statements
                 .iter()
                 .filter(|statement| matches!(statement, Statement::ImportDeclaration(_)))
-                .flat_map(|statement| {
-                    extract_imports_from_statements_inner(
-                        std::slice::from_ref(statement),
-                        false,
-                        false,
-                    )
-                })
+                .flat_map(direct_declaration_imports)
                 .collect();
             super::admission::program_require_is_known(statements, &es_imports, false)
         };
@@ -1773,7 +2310,14 @@ fn extract_imports_from_statements_inner(
     // Names whose members the file may replace (computed on the first
     // namespace binding).
     let mut mutated_names: Option<std::collections::HashSet<String>> = None;
-    for stmt in statements {
+    // `import * as lib from './y'` namespace bindings whose members the file
+    // never replaces, so `const f = lib.f` picks the module's own export `f`
+    // (#18016). An ES namespace object is read-only, but a rebinding spelling
+    // such as `lib.f = stub` still goes through `member_mutations`.
+    let mut es_namespaces: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut es_mutated_names: Option<std::collections::HashSet<String>> = None;
+    for (position, stmt) in statements.iter().enumerate() {
         // ES module import declarations: `import { x } from './y'`
         if let Statement::ImportDeclaration(import) = stmt {
             if import.import_kind == ImportOrExportKind::Type {
@@ -1814,6 +2358,14 @@ fn extract_imports_from_statements_inner(
                         );
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
+                        if whole_file
+                            && !es_mutated_names
+                                .get_or_insert_with(|| member_mutations_with(statements, false))
+                                .contains(specifier.local.name.as_str())
+                        {
+                            es_namespaces
+                                .insert(specifier.local.name.as_str().to_string(), source.clone());
+                        }
                         push_unique_import(
                             &mut out,
                             TypeScriptImport {
@@ -1866,6 +2418,31 @@ fn extract_imports_from_statements_inner(
             continue;
         }
 
+        // TypeScript `import x = require('./y')` compiles to `const x =
+        // require('./y')` and records the same namespace binding (#16365).
+        if let Some((name, source_str)) = super::export_equals::import_equals_require(stmt) {
+            if !require_is_ambient {
+                continue;
+            }
+            if whole_file
+                && !mutated_names
+                    .get_or_insert_with(|| member_mutations(statements))
+                    .contains(name)
+            {
+                namespaces.insert(name.to_string(), source_str.clone());
+            }
+            push_unique_import(
+                &mut out,
+                TypeScriptImport {
+                    source: source_str,
+                    imported: Some("default".to_string()),
+                    local: name.to_string(),
+                    namespace: true,
+                },
+            );
+            continue;
+        }
+
         // CommonJS require(): `const { x } = require('./y')` or
         // `const x = require('./y')`.
         // Only handles the simple synchronous require() form with a string
@@ -1875,8 +2452,53 @@ fn extract_imports_from_statements_inner(
         if let Statement::VariableDeclaration(var_decl) = stmt {
             for declarator in &var_decl.declarations {
                 let Some(init) = &declarator.init else {
+                    // #17781: a test file's `let P;` that every write sets to
+                    // one literal `require()`, as a `beforeEach` that resets
+                    // modules does, holds that module like a `const`.
+                    if let Some(name) = binding_identifier_name(&declarator.id)
+                        && require_is_ambient
+                        && !include_reexports
+                        && whole_file
+                        && top_level_names
+                            .iter()
+                            .filter(|other| *other == name)
+                            .count()
+                            == 1
+                        && let Some(source) =
+                            super::hook_require::hook_assigned_require_source(statements, name)
+                    {
+                        push_unique_import(
+                            &mut out,
+                            TypeScriptImport {
+                                source,
+                                imported: Some("default".to_string()),
+                                local: name.to_string(),
+                                namespace: true,
+                            },
+                        );
+                    }
                     continue;
                 };
+                // One member of an ES namespace import: a top-level `const f =
+                // lib.f` (or `lib.default`) binds the module's export, the twin
+                // of `import { f }` (#18016). Only a `const` binding is read:
+                // it cannot be reassigned, so every later `f(...)` reaches it.
+                if var_decl.kind == oxc_ast::ast::VariableDeclarationKind::Const
+                    && !var_decl.declare
+                    && let Some(local) = binding_identifier_name(&declarator.id)
+                    && let Some((member_source, member)) = es_namespace_member(init, &es_namespaces)
+                {
+                    push_unique_import(
+                        &mut out,
+                        TypeScriptImport {
+                            source: member_source,
+                            imported: Some(member),
+                            local: local.to_string(),
+                            namespace: false,
+                        },
+                    );
+                    continue;
+                }
                 if !require_is_ambient {
                     continue;
                 }
@@ -1942,7 +2564,8 @@ fn extract_imports_from_statements_inner(
                     // A namespace whose members the file replaces
                     // (`lib.f = stub`) no longer holds the module's export
                     // there, so members read off it are not imports.
-                    if !mutable
+                    if whole_file
+                        && !mutable
                         && !mutated_names
                             .get_or_insert_with(|| member_mutations(statements))
                             .contains(name)
@@ -1983,6 +2606,27 @@ fn extract_imports_from_statements_inner(
                         if written(&local_name) {
                             continue;
                         }
+                        // A prior declaration, sibling default or hoisted dependency
+                        // can change the module before the property is read.
+                        if position == 0
+                            && var_decl.kind == oxc_ast::ast::VariableDeclarationKind::Const
+                            && var_decl.declarations.len() == 1
+                            && obj.properties.len() == 1
+                            && obj.rest.is_none()
+                            && direct_source.is_some()
+                            && matches!(init, Expression::CallExpression(call) if call.arguments.len() == 1)
+                            && matches!(prop.value, BindingPattern::BindingIdentifier(_))
+                            && !statements.iter().any(|statement| {
+                                matches!(
+                                    statement,
+                                    Statement::ImportDeclaration(_)
+                                        | Statement::ExportAllDeclaration(_)
+                                        | Statement::ExportNamedDeclaration(_)
+                                )
+                            })
+                        {
+                            plain_require_local = Some(local_name.clone());
+                        }
                         push_unique_import(
                             &mut out,
                             TypeScriptImport {
@@ -1997,7 +2641,7 @@ fn extract_imports_from_statements_inner(
             }
         }
     }
-    out
+    (out, plain_require_local)
 }
 
 /// The names declared at file level more often than program-level
@@ -2096,7 +2740,7 @@ pub(crate) fn require_string_literal_source(expr: &Expression<'_>) -> Option<Str
 /// literal spelling `require("<literal>")["member"]`), for `const f =
 /// require("./y").f` (#9188). `None` for any other initializer, so a call on
 /// the member, a computed key and a dynamic `require` argument stay unread.
-fn require_member_source(
+pub(super) fn require_member_source(
     expr: &Expression<'_>,
     namespaces: &std::collections::HashMap<String, String>,
 ) -> Option<(String, String)> {
@@ -2127,6 +2771,28 @@ fn require_member_parts(
         }
         _ => None,
     }
+}
+
+/// `lib.name` or `lib["name"]` read off an ES namespace import: the module
+/// and the export name. Optional chains and computed keys other than a string
+/// literal are not read.
+fn es_namespace_member(
+    expr: &Expression<'_>,
+    namespaces: &std::collections::HashMap<String, String>,
+) -> Option<(String, String)> {
+    let (object, name) = match expr {
+        Expression::StaticMemberExpression(member) if !member.optional => {
+            (&member.object, member.property.name.as_str().to_string())
+        }
+        Expression::ComputedMemberExpression(member) if !member.optional => {
+            let Expression::StringLiteral(key) = &member.expression else {
+                return None;
+            };
+            (&member.object, key.value.to_string())
+        }
+        _ => return None,
+    };
+    Some((namespace_source(object, namespaces)?, name))
 }
 
 /// The module of a plain identifier naming a `const x = require("<literal>")`
@@ -2315,6 +2981,8 @@ pub(crate) struct PhaseTwoFacts {
     /// each covered line carries exactly one shape. Lines with no fact
     /// keep the classifier's line-text fallback.
     pub(crate) probe_shapes: Vec<ProbeShapeFact>,
+    /// Bindings with a numeric initializer or nullish fallback on a later line.
+    pub(crate) default_bindings: std::collections::BTreeMap<usize, String>,
 }
 
 impl PhaseTwoFacts {
@@ -2349,7 +3017,7 @@ pub(crate) struct GapShape {
 /// Closed label table mirrored from the extractor sites in this file.
 /// Unknown labels are a cache-integrity failure, not a new shape:
 /// deserializing them must error so the entry is discarded.
-const GAP_SHAPE_LABELS: [&str; 8] = [
+const GAP_SHAPE_LABELS: [&str; 9] = [
     "enum declaration",
     "module/namespace declaration",
     "member-assigned function",
@@ -2358,6 +3026,7 @@ const GAP_SHAPE_LABELS: [&str; 8] = [
     "class static block",
     "accessor auto-accessor",
     "class method with unsupported key",
+    "module-scope loop or branch",
 ];
 
 impl serde::Serialize for GapShape {
@@ -2418,12 +3087,27 @@ pub(crate) fn phase_two_facts_from_program(
     let text = SourceText::new(source);
     let mut facts = PhaseTwoFacts::default();
     collect_gap_shapes(&program.body, &text, &mut facts.gap_shapes);
+    // A prototype method the extractor owns (#17565) is no gap.
+    let owned: Vec<(usize, usize)> = super::prototype_methods::prototype_methods(program)
+        .iter()
+        .map(|method| {
+            (
+                method.function.span.start as usize,
+                method.function.span.end as usize,
+            )
+        })
+        .collect();
+    if !owned.is_empty() {
+        facts.gap_shapes.retain(|shape| {
+            shape.shape != "member-assigned function" || !owned.contains(&shape.span)
+        });
+    }
     if source.contains('#') {
         collect_private_member_boundaries(program, &text, &mut facts);
     }
     collect_enum_members(&program.body, source, &text, &mut facts.enum_members);
     collect_ambient_ranges(&program.body, &text, &mut facts.ambient_ranges);
-    facts.probe_shapes = collect_probe_shapes(program, &text);
+    facts.probe_shapes = collect_probe_shapes(program, &text, &mut facts.default_bindings);
     facts
 }
 
@@ -2447,6 +3131,12 @@ fn collect_private_member_boundaries(
                 ExportDefaultDeclarationKind::ClassDeclaration(class) => Some(class.as_ref()),
                 _ => None,
             },
+            // The CommonJS class expressions whose members are owners:
+            // `exports.Cart = class ...` / `module.exports.Cart = class ...`
+            // (#16275) and `module.exports = class ...` (#16252).
+            Statement::ExpressionStatement(_) => commonjs_named_class_export(statement)
+                .map(|(_, class)| class)
+                .or_else(|| commonjs_whole_class_export(statement)),
             _ => None,
         };
         if let Some(class) = class {
@@ -2558,15 +3248,29 @@ pub(crate) fn inside_private_member_boundary(ranges: &[(usize, usize)], line: us
 fn collect_probe_shapes(
     program: &oxc_ast::ast::Program<'_>,
     source: &SourceText<'_>,
+    default_bindings: &mut std::collections::BTreeMap<usize, String>,
 ) -> Vec<ProbeShapeFact> {
-    struct Collector<'s> {
+    struct Collector<'s, 'facts> {
+        default_bindings: &'facts mut std::collections::BTreeMap<usize, String>,
         source: &'s SourceText<'s>,
         candidates: Vec<(u8, usize, usize, usize, TypeScriptProbeShape)>,
         concise_arrow_depth: usize,
         keep_concise_arrow_body: bool,
         top_start: usize,
     }
-    impl Collector<'_> {
+    impl Collector<'_, '_> {
+        fn record_default(&mut self, binding: &BindingPattern<'_>, init: &Expression<'_>) {
+            let Some(name) = binding_identifier_name(binding) else {
+                return;
+            };
+            if let Expression::NumericLiteral(literal) = init {
+                let line = self.source.line_for_offset(literal.span.start as usize);
+                if line > self.source.line_for_offset(binding.span().start as usize) {
+                    self.default_bindings.insert(line, name.to_owned());
+                }
+            }
+        }
+
         fn push(&mut self, span: oxc_span::Span, shape: TypeScriptProbeShape) {
             self.candidates.push((
                 1,
@@ -2634,7 +3338,7 @@ fn collect_probe_shapes(
             _ => TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value),
         }
     }
-    impl<'a> oxc_ast_visit::Visit<'a> for Collector<'_> {
+    impl<'a> oxc_ast_visit::Visit<'a> for Collector<'_, '_> {
         fn visit_program(&mut self, it: &oxc_ast::ast::Program<'a>) {
             for statement in &it.body {
                 self.top_start = oxc_span::GetSpan::span(statement).start as usize;
@@ -2776,6 +3480,45 @@ fn collect_probe_shapes(
                 oxc_ast_visit::walk::walk_assignment_expression(self, it);
                 return;
             }
+            // `module.exports = function pad(s, w, ch = ' ') {` and
+            // `exports.f = (a) => {` define a function; the header writes no
+            // field a test observes, so its lines read as the function's own
+            // declaration lines would (#17788). The field shape still covers
+            // the lines after the body opens, as before.
+            // Each plain `=` in `module.exports = exports = function ...`
+            // stores the same value. Stop at a compound assignment, whose
+            // result need not be its right operand (#18139).
+            let mut value = it.right.get_inner_expression();
+            while let Expression::AssignmentExpression(next) = value
+                && next.operator == AssignmentOperator::Assign
+            {
+                value = next.right.get_inner_expression();
+            }
+            let body_start = match value {
+                Expression::FunctionExpression(function) => {
+                    function.body.as_ref().map(|body| body.span.start)
+                }
+                Expression::ArrowFunctionExpression(arrow) if !arrow.expression => {
+                    Some(arrow.body.span.start)
+                }
+                _ => None,
+            };
+            if let Some(body_start) = body_start {
+                let next_line = self
+                    .source
+                    .text()
+                    .get(body_start as usize..)
+                    .and_then(|rest| rest.find('\n'))
+                    .and_then(|newline| u32::try_from(body_start as usize + newline + 1).ok());
+                if let Some(next_line) = next_line.filter(|start| *start < it.span.end) {
+                    self.push(
+                        oxc_span::Span::new(next_line, it.span.end),
+                        TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value),
+                    );
+                }
+                oxc_ast_visit::walk::walk_assignment_expression(self, it);
+                return;
+            }
             // Computed targets keep a specific shape for the same reason
             // as computed callees above: the sink guards refuse the sink,
             // and a non-specific shape arms `!specific` post-overrides
@@ -2786,7 +3529,19 @@ fn collect_probe_shapes(
             );
             oxc_ast_visit::walk::walk_assignment_expression(self, it);
         }
+        fn visit_formal_parameter(&mut self, it: &oxc_ast::ast::FormalParameter<'a>) {
+            if let Some(init) = &it.initializer {
+                self.record_default(&it.pattern, init);
+            }
+            oxc_ast_visit::walk::walk_formal_parameter(self, it);
+        }
+
         fn visit_variable_declarator(&mut self, it: &oxc_ast::ast::VariableDeclarator<'a>) {
+            if let Some(Expression::LogicalExpression(init)) = &it.init
+                && init.operator.as_str() == "??"
+            {
+                self.record_default(&it.id, &init.right);
+            }
             // An object property needs no own candidate: a returned object
             // already carries FieldConstruction from its return node, and
             // a standalone property line keeps the line-text field shape.
@@ -2814,6 +3569,7 @@ fn collect_probe_shapes(
     }
     let mut collector = Collector {
         source,
+        default_bindings,
         candidates: Vec::new(),
         concise_arrow_depth: 0,
         keep_concise_arrow_body: false,
@@ -2854,6 +3610,16 @@ fn collect_probe_shapes(
         .collect()
 }
 
+/// Test seam for [`collect_gap_shapes`] over a raw source.
+#[cfg(test)]
+pub(crate) fn collect_gap_shapes_for_test(
+    statements: &oxc_allocator::Vec<'_, Statement<'_>>,
+    source: &str,
+    out: &mut Vec<GapShape>,
+) {
+    collect_gap_shapes(statements, &SourceText::new(source), out);
+}
+
 /// Walk top-level statements for unsupported owner shapes, collecting every
 /// shape span in source order.
 fn collect_gap_shapes(
@@ -2871,6 +3637,7 @@ fn collect_gap_shapes(
             ),
         });
     };
+    let namespaces = namespace_functions::exported_namespaces(statements);
     for stmt in statements {
         match stmt {
             Statement::TSEnumDeclaration(decl) => {
@@ -2887,7 +3654,29 @@ fn collect_gap_shapes(
                     push("enum declaration", decl.span);
                 }
                 Some(Declaration::TSModuleDeclaration(decl)) => {
-                    push("module/namespace declaration", decl.span);
+                    if let Some(namespace) = namespaces.get(&decl.span.start) {
+                        // Keep disclosure on the namespace header and closing
+                        // brace as well as any member without its own owner.
+                        push(
+                            "module/namespace declaration",
+                            oxc_span::Span::new(decl.span.start, namespace.block.span.start),
+                        );
+                        push(
+                            "module/namespace declaration",
+                            oxc_span::Span::new(decl.span.end.saturating_sub(1), decl.span.end),
+                        );
+                        for member in &namespace.block.body {
+                            if !namespace
+                                .functions
+                                .iter()
+                                .any(|function| member.span().contains_inclusive(function.span))
+                            {
+                                push("module/namespace declaration", member.span());
+                            }
+                        }
+                    } else {
+                        push("module/namespace declaration", decl.span);
+                    }
                 }
                 Some(Declaration::ClassDeclaration(class)) => {
                     collect_class_element_shapes(class, &mut push);
@@ -2902,9 +3691,132 @@ fn collect_gap_shapes(
             Statement::ExpressionStatement(statement) => {
                 collect_expression_statement_function_shapes(&statement.expression, &mut push);
             }
+            // #17563: a loop or branch that runs once at module load (`for
+            // (let i = 0x80; i <= 0xff; i++) ALLOWED[i] = 1`) belongs to no
+            // owner, so its changed lines produce no finding even when the
+            // table it builds decides a tested function's result.
+            Statement::ForStatement(_)
+            | Statement::ForInStatement(_)
+            | Statement::ForOfStatement(_)
+            | Statement::WhileStatement(_)
+            | Statement::DoWhileStatement(_)
+            | Statement::IfStatement(_)
+            | Statement::SwitchStatement(_)
+            | Statement::TryStatement(_)
+            | Statement::LabeledStatement(_)
+            | Statement::BlockStatement(_) => {
+                // A function or class inside the statement may be an owner
+                // the extractor does index; leave the lines it spans to that
+                // owner and disclose the rest (#17723 review: a changed
+                // `TABLE[0] = 2` beside `callbacks.push(() => 0)` is owned
+                // by nothing).
+                let span = oxc_span::GetSpan::span(stmt);
+                let held = function_or_class_spans(stmt);
+                if held.is_empty() {
+                    push("module-scope loop or branch", span);
+                } else {
+                    for piece in lines_outside(source, span, &held) {
+                        push("module-scope loop or branch", piece);
+                    }
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// The spans of the outermost functions, arrow functions and classes inside
+/// `stmt`.
+fn function_or_class_spans(stmt: &Statement<'_>) -> Vec<oxc_span::Span> {
+    use oxc_ast_visit::Visit;
+    #[derive(Default)]
+    struct Finder(Vec<oxc_span::Span>);
+    impl<'a> Visit<'a> for Finder {
+        fn visit_function(
+            &mut self,
+            function: &oxc_ast::ast::Function<'a>,
+            _: oxc_syntax::scope::ScopeFlags,
+        ) {
+            self.0.push(function.span);
+        }
+        fn visit_arrow_function_expression(
+            &mut self,
+            arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
+            self.0.push(arrow.span);
+        }
+        fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+            self.0.push(class.span);
+        }
+    }
+    let mut finder = Finder::default();
+    finder.visit_statement(stmt);
+    finder.0
+}
+
+/// The parts of `span` made of whole lines that no span in `held` touches,
+/// one span per run of such lines, clamped to `span`.
+fn lines_outside(
+    source: &SourceText<'_>,
+    span: oxc_span::Span,
+    held: &[oxc_span::Span],
+) -> Vec<oxc_span::Span> {
+    let text = source.text();
+    let first = source.line_for_offset(span.start as usize);
+    let last = source.line_for_offset(span.end as usize);
+    // Start offsets of lines `first..=last + 1`, found in one pass over the
+    // statement's own text (gemini review on #18704: scanning the file from
+    // its start for every line was quadratic).
+    let mut starts = vec![span.start as usize];
+    let statement_start = span.start as usize;
+    if let Some(statement) = text.get(statement_start..) {
+        starts.extend(
+            statement
+                .match_indices('\n')
+                .map(|(offset, _)| statement_start + offset + 1)
+                .take(last - first + 1),
+        );
+    }
+    let line_start = |line: usize| starts.get(line - first).copied().unwrap_or(text.len());
+    let line_end = |line: usize| {
+        starts
+            .get(line + 1 - first)
+            .map_or(text.len(), |next| next.saturating_sub(1))
+    };
+    let held_lines: Vec<(usize, usize)> = held
+        .iter()
+        .map(|held| {
+            (
+                source.line_for_offset(held.start as usize),
+                source.line_for_offset(held.end as usize),
+            )
+        })
+        .collect();
+    let covered = |line: usize| {
+        held_lines
+            .iter()
+            .any(|&(start, end)| start <= line && line <= end)
+    };
+    let mut pieces = Vec::new();
+    let mut run: Option<usize> = None;
+    for line in first..=last + 1 {
+        let open = line <= last && !covered(line);
+        match (open, run) {
+            (true, None) => run = Some(line),
+            (false, Some(start)) => {
+                let begin = line_start(start).max(span.start as usize);
+                let end = line_end(line - 1).min(span.end as usize);
+                if let (Ok(begin), Ok(end)) = (u32::try_from(begin), u32::try_from(end))
+                    && begin < end
+                {
+                    pieces.push(oxc_span::Span::new(begin, end));
+                }
+                run = None;
+            }
+            _ => {}
+        }
+    }
+    pieces
 }
 
 /// A function value carried by a top-level expression statement that the
@@ -2926,6 +3838,21 @@ fn collect_expression_statement_function_shapes(
 ) {
     match expression.without_parentheses() {
         Expression::AssignmentExpression(assign) => {
+            // `res.set = res.header = function header() {...}` (express,
+            // #17148): the owner extractors read only the statement's own
+            // right side, so a function at the end of a chain is owned by
+            // no link, CommonJS export targets included. Disclose it when
+            // any link writes a member.
+            if matches!(
+                assign.right.without_parentheses(),
+                Expression::AssignmentExpression(_)
+            ) {
+                let (value, writes_member) = assignment_chain_value(assign);
+                if writes_member && is_function_value(value) {
+                    push("member-assigned function", value.span());
+                }
+                return;
+            }
             let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(target) = &assign.left
             else {
                 return;
@@ -2966,6 +3893,25 @@ fn collect_expression_statement_function_shapes(
             }
         }
         _ => {}
+    }
+}
+
+/// The value at the end of an assignment chain (`a.x = b.y = value`), and
+/// whether any link of the chain writes a static member.
+fn assignment_chain_value<'a>(
+    assign: &'a oxc_ast::ast::AssignmentExpression<'a>,
+) -> (&'a Expression<'a>, bool) {
+    let mut writes_member = false;
+    let mut link = assign;
+    loop {
+        writes_member |= matches!(
+            link.left,
+            oxc_ast::ast::AssignmentTarget::StaticMemberExpression(_)
+        );
+        match link.right.without_parentheses() {
+            Expression::AssignmentExpression(next) => link = next,
+            value => return (value, writes_member),
+        }
     }
 }
 
@@ -3100,36 +4046,48 @@ fn collect_ambient_ranges(
     }
 }
 
+/// The binding that owns a member chain, including optional and TS-wrapped accesses.
+pub(super) fn member_root_name<'a>(mut expr: &'a Expression<'_>) -> Option<&'a str> {
+    loop {
+        match expr.get_inner_expression() {
+            Expression::Identifier(id) => return Some(id.name.as_str()),
+            Expression::StaticMemberExpression(member) => expr = &member.object,
+            Expression::ComputedMemberExpression(member) => expr = &member.object,
+            Expression::ChainExpression(chain) => match &chain.expression {
+                oxc_ast::ast::ChainElement::StaticMemberExpression(member) => expr = &member.object,
+                oxc_ast::ast::ChainElement::ComputedMemberExpression(member) => {
+                    expr = &member.object
+                }
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+}
+
 /// Every identifier whose members the statements may replace: the root of a
 /// member assignment target (`lib.f = v`, `lib.a.b = v`, `lib[k] = v`), of a
 /// `delete lib.f`, or any use of the bare namespace beyond a member read
 /// (`Object.assign(lib, ...)`, `Object.defineProperty(lib, ...)`).
 fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<String> {
+    member_mutations_with(statements, true)
+}
+
+/// [`member_mutations`], where `calls_mutate` says whether a call through a
+/// namespace member counts as a write. A CommonJS `lib.f()` runs with `this =
+/// lib`, which can replace exports; an ES namespace object cannot be written
+/// through `this`, so its member calls are passive reads.
+fn member_mutations_with(
+    statements: &[Statement<'_>],
+    calls_mutate: bool,
+) -> std::collections::HashSet<String> {
     use oxc_ast::ast::Expression;
-    fn root(mut expr: &Expression<'_>) -> Option<String> {
-        loop {
-            match expr.get_inner_expression() {
-                Expression::Identifier(id) => return Some(id.name.to_string()),
-                Expression::StaticMemberExpression(member) => expr = &member.object,
-                Expression::ComputedMemberExpression(member) => expr = &member.object,
-                Expression::ChainExpression(chain) => match &chain.expression {
-                    oxc_ast::ast::ChainElement::StaticMemberExpression(member) => {
-                        expr = &member.object
-                    }
-                    oxc_ast::ast::ChainElement::ComputedMemberExpression(member) => {
-                        expr = &member.object
-                    }
-                    _ => return None,
-                },
-                _ => return None,
-            }
-        }
-    }
     // A namespace used any way but as the object of a member read or a
     // destructuring initializer (`const again = lib`, `f(lib)`, `{ lib }`)
     // escapes, and what it reaches can replace members.
     #[derive(Default)]
     struct Mutations {
+        calls_mutate: bool,
         mutated: std::collections::HashSet<String>,
         refs: std::collections::HashMap<String, usize>,
         safe: std::collections::HashMap<String, usize>,
@@ -3141,23 +4099,29 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
         ) {
             match target {
                 oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(member) => {
-                    self.mutated.extend(root(&member.object));
+                    self.mutated
+                        .extend(member_root_name(&member.object).map(str::to_owned));
                 }
                 oxc_ast::ast::SimpleAssignmentTarget::ComputedMemberExpression(member) => {
-                    self.mutated.extend(root(&member.object));
+                    self.mutated
+                        .extend(member_root_name(&member.object).map(str::to_owned));
                 }
                 // `(lib.f as any) = stub`: the member read underneath is a write.
                 oxc_ast::ast::SimpleAssignmentTarget::TSAsExpression(wrapped) => {
-                    self.mutated.extend(root(&wrapped.expression));
+                    self.mutated
+                        .extend(member_root_name(&wrapped.expression).map(str::to_owned));
                 }
                 oxc_ast::ast::SimpleAssignmentTarget::TSSatisfiesExpression(wrapped) => {
-                    self.mutated.extend(root(&wrapped.expression));
+                    self.mutated
+                        .extend(member_root_name(&wrapped.expression).map(str::to_owned));
                 }
                 oxc_ast::ast::SimpleAssignmentTarget::TSNonNullExpression(wrapped) => {
-                    self.mutated.extend(root(&wrapped.expression));
+                    self.mutated
+                        .extend(member_root_name(&wrapped.expression).map(str::to_owned));
                 }
                 oxc_ast::ast::SimpleAssignmentTarget::TSTypeAssertion(wrapped) => {
-                    self.mutated.extend(root(&wrapped.expression));
+                    self.mutated
+                        .extend(member_root_name(&wrapped.expression).map(str::to_owned));
                 }
                 _ => {}
             }
@@ -3166,7 +4130,8 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
 
         fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
             if unary.operator == oxc_ast::ast::UnaryOperator::Delete {
-                self.mutated.extend(root(&unary.argument));
+                self.mutated
+                    .extend(member_root_name(&unary.argument).map(str::to_owned));
             }
             oxc_ast_visit::walk::walk_unary_expression(self, unary);
         }
@@ -3175,11 +4140,14 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
         // and can replace the exports, so a call through a namespace member
         // is not a passive read (#10464 review).
         fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-            if matches!(
-                call.callee.get_inner_expression(),
-                Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
-            ) {
-                self.mutated.extend(root(&call.callee));
+            if self.calls_mutate
+                && matches!(
+                    call.callee.get_inner_expression(),
+                    Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+                )
+            {
+                self.mutated
+                    .extend(member_root_name(&call.callee).map(str::to_owned));
             }
             oxc_ast_visit::walk::walk_call_expression(self, call);
         }
@@ -3190,11 +4158,14 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
             &mut self,
             tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
         ) {
-            if matches!(
-                tagged.tag.get_inner_expression(),
-                Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
-            ) {
-                self.mutated.extend(root(&tagged.tag));
+            if self.calls_mutate
+                && matches!(
+                    tagged.tag.get_inner_expression(),
+                    Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+                )
+            {
+                self.mutated
+                    .extend(member_root_name(&tagged.tag).map(str::to_owned));
             }
             oxc_ast_visit::walk::walk_tagged_template_expression(self, tagged);
         }
@@ -3237,7 +4208,10 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
             }
         }
     }
-    let mut mutations = Mutations::default();
+    let mut mutations = Mutations {
+        calls_mutate,
+        ..Mutations::default()
+    };
     for statement in statements {
         oxc_ast_visit::walk::walk_statement(&mut mutations, statement);
     }
@@ -3253,7 +4227,7 @@ fn member_mutations(statements: &[Statement<'_>]) -> std::collections::HashSet<S
 /// assignment targets, `++`/`--`, `for (x of ...)` heads, and an identifier
 /// under a TypeScript wrapper (`(x as T) = v`). Member writes (`x.p = v`) do
 /// not rebind `x` and are not counted.
-fn identifier_writes(statements: &[Statement<'_>]) -> std::collections::HashSet<String> {
+pub(super) fn identifier_writes(statements: &[Statement<'_>]) -> std::collections::HashSet<String> {
     #[derive(Default)]
     struct Writes {
         names: std::collections::HashSet<String>,

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Family-relevant assertion selection controls (#5572, RIPR-SPEC-0224).
 //!
 //! Each case parses a real pytest source so the selector sees the extractor's
@@ -70,6 +71,14 @@ fn family(family: ProbeFamily) -> PythonAssertionFocus {
 
 fn cases() -> Vec<Case> {
     vec![
+        Case {
+            name: "error path: excinfo.value field read observes the raised exception",
+            focus: family(ProbeFamily::ErrorPath),
+            body: "    with pytest.raises(ValueError) as excinfo:\n        f(-1)\n    assert excinfo.value.args[0] == \"neg\"\n",
+            inventory: vec![(EXC, STRONG), (EXC, STRONG)],
+            expected: Some("assert excinfo.value.args[0] == \"neg\""),
+            old_differs: false,
+        },
         Case {
             name: "return value: strong exception + weaker value observer -> value",
             focus: family(ProbeFamily::ReturnValue),
@@ -815,7 +824,7 @@ fn changed_dict_key_limit_suppression_uses_the_classifier_focus() {
             None,
             &focus,
             &owners[0],
-            "",
+            super::approx_band::PythonBandSource::default(),
             &candidates,
         )
         .map(|limit| limit.kind),
@@ -827,4 +836,167 @@ fn changed_dict_key_limit_suppression_uses_the_classifier_focus() {
         static_limit_for_change(new, &owners[0], &candidates).map(|limit| limit.kind),
         None
     );
+}
+
+/// When family selection passes over a stronger wrong-family assertion, the
+/// finding keeps the strength-only alignment reason in a secondary field (#6910).
+#[test]
+fn family_selection_override_preserves_strength_only_alignment_reason() -> Result<(), String> {
+    let source =
+        "def scale(x):\n    if x < 0:\n        raise ValueError(\"neg\")\n    return x * 3\n";
+    let owners = extract_owners(Path::new("src/app.py"), source);
+    let body = "    with pytest.raises(ValueError, match=\"neg\"):\n        scale(-1)\n    assert scale(2) > 0\n";
+    let tests = vec![parse_test(body)];
+    let finding = classify_change_with_old(
+        Path::new("src/app.py"),
+        4,
+        "    return x * 3",
+        Some("    return x * 2"),
+        &owners,
+        &tests,
+    )
+    .ok_or("return change must classify")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        finding.alignment_reason.as_deref(),
+        Some("other_behavior_assertion_passed_over")
+    );
+    assert_eq!(
+        finding.superseded_alignment_reason.as_deref(),
+        Some("strong_oracle_observes_different_sink")
+    );
+    Ok(())
+}
+
+fn exact_tie_finding(
+    source: &str,
+    old_line: &str,
+    imports: &str,
+    body: &str,
+) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let owners = extract_owners(file, source);
+    let tests = extract_tests(
+        Path::new("tests/test_subject.py"),
+        &format!("from src.subject import other\n{imports}\n\ndef test_multi():\n{body}"),
+    );
+    let changed = source.lines().nth(1).ok_or("missing changed line")?;
+    classify_change_with_source(
+        file,
+        2,
+        changed,
+        Some(old_line),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the owner edit must classify".to_owned())
+}
+
+#[test]
+fn an_exact_predicate_tie_reports_the_row_observer_in_either_order() -> Result<(), String> {
+    let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n\ndef other(value):\n    return 2\n";
+    let observer = "assert can_reserve(5, 3) == True";
+    let sibling = "assert other(1) == 2";
+    for (first, last) in [(observer, sibling), (sibling, observer)] {
+        let finding = exact_tie_finding(
+            source,
+            "    if qty > on_hand:",
+            "from src.subject import can_reserve",
+            &format!("    {first}\n    {last}\n"),
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+        assert_eq!(finding.observed_sink.as_deref(), Some(observer));
+        assert_eq!(finding.related_tests.len(), 1);
+        let row = &finding.related_tests[0];
+        assert_eq!(row.oracle.as_deref(), Some(observer));
+        assert_eq!(row.oracle_kind, OracleKind::ExactValue);
+        assert_eq!(row.oracle_strength, STRONG);
+        assert_eq!(row.miss, None);
+        if last == sibling {
+            assert_eq!(
+                finding.alignment_reason.as_deref(),
+                Some("other_behavior_assertion_passed_over")
+            );
+            assert_eq!(
+                finding.superseded_alignment_reason.as_deref(),
+                Some("strong_oracle_observes_owner_name")
+            );
+        }
+    }
+    Ok(())
+}
+
+const EXACT_RETURN_SOURCE: &str =
+    "def score(value):\n    return 8\n\ndef other(value):\n    return 2\n";
+
+#[test]
+fn exact_return_ties_follow_import_credit_and_ignore_failure_messages() -> Result<(), String> {
+    for (import, observer) in [
+        ("score", "assert score(1) == 8"),
+        ("score as calc", "assert calc(1) == 8"),
+    ] {
+        let sibling = "assert other(1) == 2, \"score(1)\"";
+        for (first, last) in [(observer, sibling), (sibling, observer)] {
+            let finding = exact_tie_finding(
+                EXACT_RETURN_SOURCE,
+                "    return 7",
+                &format!("from src.subject import {import}"),
+                &format!("    {first}\n    {last}\n"),
+            )?;
+            assert_eq!(finding.class, ExposureClass::Exposed);
+            assert_eq!(finding.observed_sink.as_deref(), Some(observer));
+            assert_eq!(finding.related_tests[0].oracle.as_deref(), Some(observer));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn two_credited_exact_assertions_keep_the_later_line_and_do_not_lend_credit() -> Result<(), String>
+{
+    let finding = exact_tie_finding(
+        EXACT_RETURN_SOURCE,
+        "    return 7",
+        "from src.subject import score",
+        "    assert score(1) == 8\n    assert score(3) == 8\n\ndef test_other():\n    score(0)\n    assert other(2) == 2\n    assert other(1) == 2\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(
+        finding.observed_sink.as_deref(),
+        Some("assert score(1) == 8")
+    );
+    assert_eq!(finding.related_tests.len(), 2);
+    for (name, expected) in [
+        ("test_multi", "assert score(3) == 8"),
+        ("test_other", "assert other(1) == 2"),
+    ] {
+        let row = finding
+            .related_tests
+            .iter()
+            .find(|row| row.name == name)
+            .ok_or("missing related test")?;
+        assert_eq!(row.oracle.as_deref(), Some(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_third_unrelated_assertion_preserves_the_later_of_two_observers() -> Result<(), String> {
+    let finding = exact_tie_finding(
+        EXACT_RETURN_SOURCE,
+        "    return 7",
+        "from src.subject import score",
+        "    assert score(1) == 8\n    assert score(3) == 8\n    assert other(1) == 2\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(
+        finding.observed_sink.as_deref(),
+        Some("assert score(1) == 8")
+    );
+    assert_eq!(
+        finding.related_tests[0].oracle.as_deref(),
+        Some("assert score(3) == 8")
+    );
+    Ok(())
 }

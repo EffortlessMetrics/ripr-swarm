@@ -95,9 +95,16 @@ const PLAIN_PHRASES: &[(&str, &str)] = &[
 /// digest and the Hidden list print a `missing` entry.
 const STRONG_DISCRIMINATOR_ENTRY: &str = "No strong discriminator was detected";
 const STRONG_ASSERTION_ENTRY: &str = "No strong assertion was detected";
+/// The error-path family's entry, plain-worded the same way.
+const ERROR_VARIANT_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
+const ERROR_VARIANT_ASSERTION_ENTRY: &str = "No assertion of the exact error variant was detected";
 
 pub(crate) fn plain_default_missing(text: &str) -> String {
     text.replace(STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY)
+        .replace(
+            ERROR_VARIANT_DISCRIMINATOR_ENTRY,
+            ERROR_VARIANT_ASSERTION_ENTRY,
+        )
 }
 
 /// The next-step phrases `exact_oracle_gap_next_step` uses when a related test
@@ -107,12 +114,38 @@ const EXACT_ASSERTION_PRESENT_PHRASES: [&str; 2] = [
     "already asserts an exact value",
 ];
 
+/// The banned snake_case state tokens (#10697). A classifier may lead a
+/// `missing` entry with one as a label (`propagation_unknown: changed value
+/// sinks ...`). JSON `missing` and `human-full` keep that label byte-for-byte;
+/// the default human line drops it and keeps the prose that follows, the same
+/// way [`plain_probe_family`] maps the catch-all family to `unclear`.
+const STATE_TOKEN_PREFIXES: [&str; 6] = [
+    "weakly_exposed: ",
+    "reachable_unrevealed: ",
+    "no_static_path: ",
+    "infection_unknown: ",
+    "propagation_unknown: ",
+    "static_unknown: ",
+];
+
+/// Drop a leading `<state token>: ` label from a default human line. Only the
+/// exact token-plus-separator form is rewritten; any other text is unchanged.
+fn strip_state_token_prefix(text: &str) -> &str {
+    for prefix in STATE_TOKEN_PREFIXES {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            return rest;
+        }
+    }
+    text
+}
+
 /// #13037: [`plain_default_missing`] for one finding. When the finding's own
 /// next step says a related test already has an exact assertion, "No strong
 /// assertion was detected" would contradict it, so the default line says what
 /// is actually missing: the link from that assertion to the changed value.
 /// JSON `missing` and `human-full` keep the classifier wording byte-for-byte.
 pub(crate) fn plain_default_missing_for(finding: &crate::domain::Finding, text: &str) -> String {
+    let text = strip_state_token_prefix(text);
     let exact_assertion_present = finding
         .recommended_next_step
         .as_deref()
@@ -147,7 +180,64 @@ pub(crate) fn plain_internal_wording(text: &str) -> String {
             plain = plain.replace(internal, replacement);
         }
     }
-    plain
+    plain_static_limit_labels(&plain)
+}
+
+/// The producer prefix that names a Python static limitation by its wire
+/// token (`Static limit `missing_import_graph`: ...`).
+const STATIC_LIMIT_LABEL_PREFIX: &str = "Static limit `";
+
+/// Plain words for a static-limitation wire token in human text. JSON
+/// `static_limit_kind`, `missing` and `evidence` keep the token; a reader of
+/// `ripr check` gets what ripr could not see instead of a snake_case code.
+/// Tokens without an entry fall back to their words with spaces.
+pub(crate) fn plain_static_limit(token: &str) -> String {
+    let plain = match token {
+        "dynamic_dispatch" => "call target chosen at run time",
+        "metaprogramming" => "code generated at run time",
+        "missing_import_graph" => "imports not followed",
+        "decorator_indirection" => "a decorator or framework wrapper in between",
+        "test_activation_unresolved" => "a skip mark or collection setting on the test",
+        "dynamic_route_registration" => "route registered at run time",
+        "mocked_module" => "a test mocks or replaces the module",
+        "opaque_custom_assertion_helper" => "a custom assertion helper ripr cannot read",
+        "property_based_test" => "test inputs generated at run time",
+        "unresolved_pytest_fixture" => "a pytest fixture ripr cannot read",
+        "unsupported_syntax" => "syntax ripr does not model",
+        other => return other.replace('_', " "),
+    };
+    plain.to_string()
+}
+
+/// Rewrite each `Static limit `token`` producer label to `Analysis limit
+/// (plain words)`. Display only: the text after the label is unchanged.
+fn plain_static_limit_labels(text: &str) -> String {
+    if !text.contains(STATIC_LIMIT_LABEL_PREFIX) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(STATIC_LIMIT_LABEL_PREFIX) {
+        let after = &rest[start + STATIC_LIMIT_LABEL_PREFIX.len()..];
+        let Some(end) = after.find('`') else {
+            break;
+        };
+        let token = &after[..end];
+        if token.is_empty()
+            || !token
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        {
+            out.push_str(&rest[..start + STATIC_LIMIT_LABEL_PREFIX.len()]);
+            rest = after;
+            continue;
+        }
+        out.push_str(&rest[..start]);
+        out.push_str(&format!("Analysis limit ({})", plain_static_limit(token)));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Render-only plain wording for a repair-route stop condition (#12214).
@@ -249,17 +339,27 @@ pub(super) fn evidence_path_lines(finding: &Finding, wording: JsonPointerWording
     evidence_path_lines_with_files(finding, wording, None)
 }
 
+/// The files of the source values a finding's block shows, in value order.
+/// `None` when the run recorded no unambiguous files for this finding.
+pub(crate) fn shown_value_files<'a>(
+    origins: &'a crate::value_origins::ValueOrigins,
+    finding: &Finding,
+) -> Option<Vec<Option<&'a std::path::Path>>> {
+    origins.leading_files(finding, MAX_OBSERVED_VALUES_SHOWN)
+}
+
+/// `files` holds one entry per shown source value, from [`shown_value_files`].
 pub(super) fn evidence_path_lines_with_files(
     finding: &Finding,
     wording: JsonPointerWording,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
 ) -> Vec<String> {
     evidence_path(finding, wording, files, |text, _| text)
 }
 pub(super) fn evidence_path_entries(
     finding: &Finding,
     with_keys: bool,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
 ) -> Vec<EvidenceEntry> {
     evidence_path(
         finding,
@@ -284,7 +384,7 @@ pub(super) fn evidence_path_entries(
 fn evidence_path<T>(
     finding: &Finding,
     wording: JsonPointerWording,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
     mut project: impl FnMut(String, EvidenceSource<'_>) -> T,
 ) -> Vec<T> {
     let mut lines = vec![
@@ -457,11 +557,20 @@ fn evidence_path<T>(
     let related_tests_total = finding.related_tests_total();
     let related_tests_shown = finding.related_tests.len().min(MAX_RELATED_TESTS_SHOWN);
     if related_tests_total > related_tests_shown {
-        let json_pointer = if finding.related_tests.len() > related_tests_shown {
+        let kept = finding.related_tests.len();
+        let json_pointer = if kept > related_tests_shown {
             match wording {
                 JsonPointerWording::CheckFlag => "; more in --format json",
+                // #18348: `explain` lists every kept row under "Why this
+                // verdict" below, so point there rather than at check JSON.
+                // When ripr kept fewer rows than it matched, only the kept
+                // ones are listed there, so say so. No count: these are
+                // assertion rows, and Why this verdict groups them by test.
+                JsonPointerWording::ExplainNamesCheck if kept == related_tests_total => {
+                    "; the rest are under Why this verdict"
+                }
                 JsonPointerWording::ExplainNamesCheck => {
-                    "; more via ripr check, using its JSON format"
+                    "; the rest ripr kept are under Why this verdict"
                 }
             }
         } else {
@@ -481,20 +590,30 @@ fn evidence_path<T>(
         .collect::<Vec<_>>();
     // #8389: a bare `at line N` is only ambiguous when the shown window mixes
     // facts from more than one test file; then each line names its file.
-    let files = files.filter(|files| files.len() == observed_values_total);
+    let files = files.unwrap_or_default();
     let name_files = files
-        .map(|files| {
-            files
-                .iter()
-                .take(MAX_OBSERVED_VALUES_SHOWN)
-                .filter_map(|file| file.as_deref())
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                > 1
-        })
-        .unwrap_or(false);
+        .iter()
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
+    // #15421: `ripr explain` prints the Weakness reason's `observed <name>
+    // values: ...` right below, so a function-argument row it already lists is
+    // the same fact twice. Skipped only in explain wording and only while the
+    // window is not truncated, so `showing N of M` stays true.
+    let skip_restated = wording == JsonPointerWording::ExplainNamesCheck
+        && observed_values_total <= MAX_OBSERVED_VALUES_SHOWN;
+    // A skipped row still counts as a source-value row for the literal
+    // evidence fallback below, so dropping it never brings the literals back.
+    let mut skipped_restated = false;
     for (index, value) in shown_values.into_iter().enumerate() {
-        let file = files.and_then(|files| files[index].as_deref());
+        if skip_restated
+            && value_restated_by_discriminator(value, &finding.activation.missing_discriminators)
+        {
+            skipped_restated = true;
+            continue;
+        }
+        let file = files.get(index).copied().flatten();
         lines.push(project(
             if name_files {
                 crate::output::observed_values::source_value_evidence_line_with_file(value, file)
@@ -531,7 +650,7 @@ fn evidence_path<T>(
         ), EvidenceSource::Window));
     }
 
-    if lines.len() == 5 && !finding.evidence.is_empty() {
+    if lines.len() == 5 && !skipped_restated && !finding.evidence.is_empty() {
         lines.extend(
             finding
                 .evidence
@@ -555,6 +674,41 @@ fn evidence_path<T>(
     }
 
     lines
+}
+
+/// Whether a missing-discriminator reason already lists this function-argument
+/// fact as `observed <name> values: ..., <value>`. The fact's `name = value`
+/// spelling is the typed ValueFact value; the reason is the producer's prose,
+/// which carries no typed observed-value list, so only its fixed
+/// `observed <name> values:` segment is read, up to the next `;`.
+fn value_restated_by_discriminator(
+    fact: &crate::domain::ValueFact,
+    discriminators: &[crate::domain::MissingDiscriminatorFact],
+) -> bool {
+    if fact.context != crate::domain::ValueContext::FunctionArgument {
+        return false;
+    }
+    let Some((name, value)) = fact.value.split_once(" = ") else {
+        return false;
+    };
+    let (name, value) = (name.trim(), value.trim());
+    if name.is_empty() || value.is_empty() {
+        return false;
+    }
+    let needle = format!("observed {name} values: ");
+    discriminators.iter().any(|discriminator| {
+        discriminator
+            .reason
+            .match_indices(&needle)
+            .any(|(start, _)| {
+                let rest = &discriminator.reason[start + needle.len()..];
+                let segment = rest.split(';').next().unwrap_or(rest);
+                segment
+                    .trim_end_matches('.')
+                    .split(", ")
+                    .any(|item| item.trim() == value)
+            })
+    })
 }
 
 pub(super) fn weakness_lines(finding: &Finding) -> Vec<String> {
@@ -644,3 +798,6 @@ fn is_duplicate_discriminator_missing(missing: &str, discriminator_values: &[&st
     };
     discriminator_values.contains(&value)
 }
+
+#[cfg(test)]
+mod tests;

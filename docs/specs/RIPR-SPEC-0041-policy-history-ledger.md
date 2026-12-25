@@ -120,7 +120,7 @@ Input artifacts:
 | Current policy operations JSON | required | Current ceiling, safe and blocked promotion modes, blockers, grouped actions, warnings, unknowns, and input artifact status. |
 | Policy history JSONL | optional | Prior policy snapshots for trend comparison. Missing history produces a single-snapshot report. |
 | Commit | optional | Human-supplied revision identity for the current snapshot. Missing commit is an unknown, not a failure. |
-| PR number | optional | Human-supplied PR identity for the current snapshot. Missing PR number is an unknown, not a failure. |
+| PR number | optional | Human-supplied PR identity for the current snapshot. Missing PR number is an unknown, not a failure. A supplied `--pr-number` must be a positive integer; other values are refused (exit 2) and echoed (#15259). |
 
 The optional durable history input path is:
 
@@ -402,6 +402,11 @@ Malformed history:
   `--out-jsonl` may append a new snapshot line without editing prior records.
 
 ## Test Mapping
+
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_single_snapshot_marks_trends_unknown`
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_detects_waiver_pressure_regression`
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_marks_preview_boundary_still_advisory`
+- `crates/ripr/src/cli/commands/tests.rs::policy_history_out_jsonl_is_opt_in_and_feeds_non_null_trend`
 
 Current implementation coverage includes:
 

@@ -32,7 +32,7 @@ impl ConsumedInputHashes {
         resolved: &Path,
         display: &Path,
     ) -> Result<(Value, String), String> {
-        let bytes = crate::bounded_input::read(resolved).map_err(|err| {
+        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 format!("read {} failed: not found", display_path(display))
             } else {
@@ -40,7 +40,13 @@ impl ConsumedInputHashes {
             }
         })?;
         let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
-        let value = serde_json::from_slice(&bytes)
+        let text = crate::bounded_input::decode_artifact_text(&bytes).map_err(|err| {
+            format!(
+                "read {} failed: {err}; save the file as UTF-8, then rerun",
+                display_path(display)
+            )
+        })?;
+        let value = serde_json::from_str(&text)
             .map_err(|err| format!("parse {} failed: {err}; fix the JSON, or regenerate the input if a command wrote it (never regenerate a reviewed baseline), then rerun", display_path(display)))?;
         Ok((value, digest))
     }
@@ -52,12 +58,20 @@ impl ConsumedInputHashes {
         &self,
         resolved: &Path,
         display: &str,
+        flag: &str,
     ) -> Result<(String, String), String> {
-        let bytes = crate::bounded_input::read(resolved)
-            .map_err(|err| format!("failed to read exception policy `{display}`: {err}; check that the path exists and is readable, then rerun"))?;
+        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
+            format!(
+                "failed to read {flag} `{display}`: {}",
+                crate::bounded_input::unreadable_input_phrase(
+                    &err,
+                    "check that the path exists and is a readable TOML file, then rerun"
+                )
+            )
+        })?;
         let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
         let text = String::from_utf8(bytes)
-            .map_err(|err| format!("exception policy `{display}` is not valid UTF-8: {err}; save the policy file as UTF-8, then rerun"))?;
+            .map_err(|err| format!("{flag} `{display}` is not valid UTF-8: {err}; save the policy file as UTF-8, then rerun"))?;
         Ok((text, digest))
     }
 }
@@ -114,13 +128,14 @@ pub(super) fn read_gap_ledger_impl(
     consumed: &mut ConsumedInputHashes,
     coverage: &mut Option<Value>,
     refusal: &mut Vec<String>,
+    owner_opt_outs: &mut Option<Value>,
 ) -> Option<Vec<GapRecord>> {
     let path = input.gap_ledger.as_ref()?;
     let resolved = resolve_root_path(&input.root, path);
     // Read once: the subject hash is computed from exactly the bytes parsed
     // here, so the receipt cannot bind the decision to other contents
     // (review round 1, #5263).
-    let bytes = match crate::bounded_input::read(&resolved) {
+    let bytes = match crate::bounded_input::read_regular_bytes(&resolved) {
         Ok(bytes) => bytes,
         Err(error) => {
             config_errors.push(format!(
@@ -132,20 +147,20 @@ pub(super) fn read_gap_ledger_impl(
     };
     let consumed_hash = format!("sha256:{:x}", Sha256::digest(&bytes));
     consumed.gap_ledger = Some(consumed_hash);
-    let text = match String::from_utf8(bytes) {
+    let text = match crate::bounded_input::decode_artifact_text(&bytes) {
         Ok(text) => text,
         Err(error) => {
             config_errors.push(format!(
-                "required gap decision ledger input {} is invalid: not valid UTF-8: {error}",
+                "required gap decision ledger input {} is invalid: {error}",
                 display_path(path)
             ));
             return Some(Vec::new());
         }
     };
-    // RIPR-PROP-0019 decision 5: a ledger disclosing a `limited_partial_scope`
-    // producer run is not a valid gate input — fail closed rather than gating
-    // on a partial denominator.
     if let Ok(value) = serde_json::from_str::<Value>(&text) {
+        // RIPR-PROP-0019 decision 5: a ledger disclosing a `limited_partial_scope`
+        // producer run is not a valid gate input — fail closed rather than gating
+        // on a partial denominator.
         // #5203: a ledger built from a findings-bounded run hides omitted
         // findings — fail closed rather than gating on a bounded denominator.
         // Checked before the older limited states so a bounded document names
@@ -185,6 +200,35 @@ pub(super) fn read_gap_ledger_impl(
             config_errors.push(format!("required {refusal_error}"));
             return Some(Vec::new());
         }
+        // #19575: `reports gap-ledger` writes a `blocked` ledger with no
+        // records when its source cannot be used, then exits 2. That empty
+        // ledger is not a reading of zero gaps, so it is never a gate input.
+        // A `no_records` ledger (a clean source with nothing to record) stays
+        // admissible.
+        if value.get("kind").and_then(Value::as_str) == Some("gap_decision_ledger")
+            && value.get("status").and_then(Value::as_str) == Some("blocked")
+        {
+            config_errors.push(format!(
+                "required gap decision ledger input {} is a `blocked` ledger: \
+                 `ripr reports gap-ledger` could not use its source, so it holds \
+                 no records and is never a gate input; rebuild it from a valid \
+                 source and rerun the gate",
+                display_path(path),
+            ));
+            return Some(Vec::new());
+        }
+        // #16512: schema authority precedes every record and coverage field.
+        // It runs after the typed refusals above, which only ever refuse, so
+        // a bounded or partial document (for example `ripr check --json`
+        // output, which stamps its own schema) keeps its named repair instead
+        // of a misleading "regenerate the ledger" message.
+        if let Err(error) = gap_decision_ledger::validate_stamped_gap_ledger_schema(&value) {
+            config_errors.push(format!(
+                "required gap decision ledger input {} is invalid: {error}",
+                display_path(path)
+            ));
+            return Some(Vec::new());
+        }
     }
     match gap_decision_ledger::parse_gap_records_json(&text) {
         Ok(records) => {
@@ -201,15 +245,29 @@ pub(super) fn read_gap_ledger_impl(
             // #9599: a producer coverage disclosure counts only while it still
             // describes exactly this record set.
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                // #14898: seams the source withheld by an owner opt-out are
+                // absent from the records; the disclosure travels with them
+                // so a baseline consumer never reads them as resolved.
+                *owner_opt_outs = value.get("owner_opt_outs").cloned();
                 match gap_decision_ledger::verified_analysis_coverage(&value, &records) {
-                    Some(verified) => {
-                        let mismatched = ledger_coverage_mismatches(&input.root, &verified);
-                        if mismatched.is_empty() {
+                    Some(mut verified) => match ledger_coverage_admission(&input.root, &verified) {
+                        Ok(in_tree_only) => {
+                            // #10166: the marker is the gate's own finding, never
+                            // the ledger's: drop any copy the file carried.
+                            if let Some(object) = verified.as_object_mut() {
+                                object.remove(crate::output::gap_source_subject::IN_TREE_ONLY_KEY);
+                                if in_tree_only {
+                                    object.insert(
+                                        crate::output::gap_source_subject::IN_TREE_ONLY_KEY
+                                            .to_string(),
+                                        Value::Bool(true),
+                                    );
+                                }
+                            }
                             *coverage = Some(verified);
-                        } else {
-                            *refusal = mismatched;
                         }
-                    }
+                        Err(mismatched) => *refusal = mismatched,
+                    },
                     // A disclosure that no longer describes these records (or is
                     // malformed) is refused as such; no disclosure is no refusal.
                     None if value.get("analysis_coverage").is_some() => {
@@ -234,10 +292,14 @@ pub(super) fn read_gap_ledger_impl(
 /// Names the way forward for a mode that needs a baseline the run does not
 /// have (#11206): start non-blocking, then create the baseline from a real
 /// gate decision.
-const BASELINE_START_HINT: &str = "To start without blocking, use --mode visible-only \
-     (RIPR_GATE_MODE=visible-only). To adopt baseline-check, create a baseline from a \
-     gate decision with `ripr baseline create --from target/ripr/reports/gate-decision.json`, \
-     commit it, and pass it with --baseline (see docs/BASELINE_LEDGER_WORKFLOW.md)";
+fn baseline_start_hint(mode: &str) -> String {
+    format!(
+        "To start without blocking, use --mode visible-only \
+         (RIPR_GATE_MODE=visible-only). To adopt {mode}, create a baseline from a \
+         gate decision with `ripr baseline create --from target/ripr/reports/gate-decision.json`, \
+         commit it, and pass it with --baseline (see docs/BASELINE_LEDGER_WORKFLOW.md)"
+    )
+}
 
 /// A `--gap-ledger` that is not a gap decision ledger usually is the
 /// repo-exposure report or another full-repo document. Say which input the
@@ -262,14 +324,23 @@ fn gap_ledger_source_hint(text: &str) -> String {
 /// inputs must still be the tree being gated. A ledger from an older tree, an
 /// unreadable workspace or a missing/unloadable config keeps the ledger
 /// fail-closed (`gap_ledger_artifact`); the returned classes name why.
-fn ledger_coverage_mismatches(root: &std::path::Path, coverage: &Value) -> Vec<String> {
+/// `Ok(true)` when coverage was admitted only on in-tree inputs (#10166).
+fn ledger_coverage_admission(
+    root: &std::path::Path,
+    coverage: &Value,
+) -> Result<bool, Vec<String>> {
+    use crate::output::gap_source_subject::CoverageAdmission;
     let Ok(config) = crate::config::load_for_root(root) else {
-        return vec!["config_unloadable".to_string()];
+        return Err(vec!["config_unloadable".to_string()]);
     };
-    crate::output::gap_source_subject::rust_workspace_coverage_mismatches(root, coverage, &config)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
+    match crate::output::gap_source_subject::rust_workspace_coverage_admission(
+        root, coverage, &config,
+    ) {
+        CoverageAdmission::Admitted { in_tree_only } => Ok(in_tree_only),
+        CoverageAdmission::Refused(classes) => {
+            Err(classes.into_iter().map(str::to_string).collect())
+        }
+    }
 }
 
 pub(super) fn read_recommendation_calibration_impl(
@@ -329,11 +400,14 @@ pub(super) fn read_mutation_calibration_impl(
         return index;
     };
     let resolved = resolve_root_path(&input.root, path);
-    let value = match consumed.read_json_and_record(&resolved, path) {
-        Ok((v, digest)) => {
-            consumed.mutation_calibration = Some(digest);
-            v
-        }
+    let calibration = consumed
+        .read_json_and_record(&resolved, path)
+        .and_then(|(value, digest)| {
+            crate::output::mutation_calibration::check_calibration_context_shape(&value)?;
+            Ok((value, digest))
+        });
+    let (value, digest) = match calibration {
+        Ok(calibration) => calibration,
         Err(error) => {
             warnings.push(format!(
                 "optional mutation_calibration {} is unavailable: {error}",
@@ -342,6 +416,7 @@ pub(super) fn read_mutation_calibration_impl(
             return index;
         }
     };
+    consumed.mutation_calibration = Some(digest);
     for item in value
         .get("matches")
         .and_then(Value::as_array)
@@ -409,8 +484,9 @@ pub(super) fn read_baseline_impl(
     if input.mode.requires_baseline() && input.baseline.is_none() {
         config_errors.push(format!(
             "{} mode requires an explicit --baseline artifact (RIPR_GATE_BASELINE in the \
-             generated workflow). {BASELINE_START_HINT}",
-            input.mode.as_str()
+             generated workflow). {}",
+            input.mode.as_str(),
+            baseline_start_hint(input.mode.as_str())
         ));
         return BaselineIndex::default();
     }
@@ -471,8 +547,9 @@ pub(super) fn read_baseline_impl(
         }
         Err(error) if input.mode.requires_baseline() => {
             config_errors.push(format!(
-                "required baseline {} is invalid: {error}. {BASELINE_START_HINT}",
-                display_path(path)
+                "required baseline {} is invalid: {error}. {}",
+                display_path(path),
+                baseline_start_hint(input.mode.as_str())
             ));
             BaselineIndex::default()
         }

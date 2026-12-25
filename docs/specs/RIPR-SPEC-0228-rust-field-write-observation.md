@@ -183,9 +183,174 @@ name is not evidence. Histories compare source text, so equivalent spellings
 of an argument (`10 + 10` against `20`) read as different and keep the
 credit; chained sides refuse whatever their arguments. The owner call is
 found as a
-`binding.owner(..)` statement by method name only: a twin built through another
-helper or builder, or fed by a same-named method of another type, is not
-recognised as fed (a missed refusal or a missed credit respectively).
+`binding.owner(..)` statement by method name only, so a twin cannot be shown
+fed when it is built any other way. For whole-field equality, an inline helper result or a local
+initialized from the result’s field must also be independent of the owner.
+Each owner-fed side's history starts at its last unconditional full rewrite of
+the compared field (#19220): `b.items.clear()`, `b.items = rhs`, `b = rhs` or
+`*b = rhs`, at the declaring block's brace depth, so a rewrite inside an `if`, loop
+or closure (or any nested block, even one that always runs) does not count, and
+a rewrite that reads the binding or another compared binding does not either.
+A `b.items = rhs` rewrite stays in the restarted history as its own text, so it
+restarts a match only against a side that writes the same text. An owner
+reassignment `b = rhs` (or `*b = rhs`) instead restarts the history as a new
+declaration `let b = rhs`, so it matches a side declared with the same `rhs`
+that was never reassigned;
+`truncate`, `mem::take`, aliases and rebinding `let` are not read as rewrites.
+A `clear()` or `b.items = rhs` erases only back to the
+declaration, and only when every statement it erases touched nothing but that
+field: a `b.items…` statement, or a bare owner call that is the whole
+statement (no chained call after it) and whose every workspace body names no
+`self` state but `self.items` (returning `self` for chaining is allowed). An
+owner that also sets a counter or scale, another method, or an owner whose body
+cannot be read keeps the full history. A `clear()` also needs the declaration
+to be a no-argument `Type::new()` / `Type::default()` whose every workspace body
+is a single struct literal setting the field to an empty std sequence
+(`Vec::new()`, `Vec::default()`, `vec![]`, `VecDeque::new()`,
+`VecDeque::default()`), closing at the body's end with the field at its top
+level; a seeded,
+delegating or derived constructor, or one that pushes after building the
+value, is not proof. Interior mutability and statics stay outside this reading,
+as for the rest of the twin rule. `b = rhs` replaces the whole owner
+and with it the declaration. A twin that clears and runs
+the owner again then matches one that only ran it, and the credit is withheld;
+histories that still differ after the rewrite keep it. The pair is refused
+when either the full histories or the restarted ones match, so a rewrite
+honoured on one side only (the other guarded by an `if`) never turns a refused
+pair into a credited one: the restart only withholds.
+Both operand orders use the same rule (#18413). A helper result
+wrapped in a struct-literal field initialiser (`Bag { items: make_bag(20).items }.items`)
+or a wrapper call (`Ok::<_, ()>(make_bag(20)).unwrap().items`) is the same
+operand, and a whole receiver compared as one value (`assert_eq!(c, Bag { .. })`)
+is judged the same way; the whole-object effect observer applies this rule
+too, so it cannot credit what the field read refuses. A turbofish generic
+list is one argument group, so its comma does not split the operands (#19097).
+Operands wrapped alike on both sides are judged as the unwrapped operands
+(#19582): `format!("{:?}", X)` against `format!("{:?}", Y)`, the same with
+`{:#?}` or `{}`, `X.as_slice()` against `Y.as_slice()`, and the lossy
+readers `X.len()`, `X[N]` with the same integer literal `N`, and
+`X.iter().collect::<Vec<_>>()` (#19658). The same pure reader of equal or
+co-moving values keeps them so, which is enough for a refusal, and the forms
+may nest eight deep. When the owner-fed side is a count read (`.len()` or
+`.is_empty()`), the same refusal applies if the other side reaches the owner
+through a helper inside a block, `if` or `match`
+(`assert_eq!(c.items.len(), { make_bag(20).items.len() })`,
+`assert_eq!(c.items.len(), (if true { make_bag(20).items.len() } else { 0 }))`,
+#19093). A side that is a local the test binds once with a
+plain `let NAME = ..;` (no `mut`, no pattern, no shadowing) is read as its
+initializer, so `let exp = format!("{:?}", make_bag(20).items);` then
+`assert_eq!(format!("{:?}", c.items), exp)` is judged like the inline form
+(#19658). Only a refusal is added, wherever the assertion sits in the test:
+a later assertion does not lift it, and the wrapped operands do not read as a
+rewrite of the binding for a later pin, because a later argument of a
+formatting or assertion macro (`format!("{:?}", c.items)`), `.as_slice()` and
+a literal index (`c.items[0]`) are reads in rule 3's window (#19658). A
+wrapped comparison a same-file test helper holds (`check(&c)` with
+`fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names the
+helper's parameter, which no owner call in the test binds, so it is refused
+unless the other side holds only literals (`vec![21]`, numbers, strings)
+(#19658). An expected side that is another parameter of that helper
+(`fn check(b: &Bag, want: &[u32])`) counts as literals when every free call of
+the helper in the test passes a literal-only argument at that position with
+the same argument count (`check(&c, &[21])`); a non-literal argument, a
+rebinding of the parameter in the helper, or a second body under the helper's
+name keeps the refusal (#20007). A
+wrapper on one side
+only, a different or unreadable format, an operand calling a function through
+a module path (`other::make_bag(20)`, which may not be the helper that runs
+the owner), and every other wrapper (`.first()`, a variable index) keep the plain
+verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is
+still credited. The whole-object effect observer credits no comparison whose
+operands the owner cannot have written (#20020): literals, struct literals of
+literals, `vec!`/`format!` around them, an empty std constructor
+(`String::new()`), and field reads of a local the test binds once with a plain
+`let NAME = ..;` to such a value and names nowhere else, so `let other = Bag
+{ items: vec![20] };` then `assert_eq!(format!("{:?}", other.items),
+format!("{:?}", vec![20]))` stays below `exposed`. A call, a method, a path, a
+constant, `self`, a struct-update spread, an inline format capture, an
+annotated or `mut` binding, and a local the test also names elsewhere (a move
+`let d = c;`) keep the plain verdict. The same comparison inside the one
+same-file test helper the test calls is read the same way (#20024): the
+helper's parameters resolve at their call sites, so a parameter every call
+binds to an owner-independent argument (a literal, or a fresh local like
+`other`) reads as that value, and a parameter the helper names outside the
+assertion, a helper with a second body, or a call of a different arity
+keeps the plain verdict. Fail closed (#18003): when one compared
+side is owner-fed and the other side is a binding that is not, the comparison
+refuses and the credit is withheld unless ripr can show that other side
+independent of the owner. The binding is judged by its live `let` and by any
+later plain reassignment (`d = make_bag(20)`) of that same binding. A
+definition at another block depth (an inner-block shadow, a write inside an
+`if` or a loop) leaves the live value unresolved, so the comparison refuses.
+An alias reads the value visible at its initializer. Parentheses preserve the
+enclosed value.
+A whole-object assertion that holds a block, `if`, `match` or other
+control-flow expression (`assert_eq!(c.items, { make_bag(20).items })`) cannot
+confirm the write: ripr does not follow the value a block builds (#18413
+follow-up). The check is syntactic over the whole equality assertion, so a
+braced closure body, a block in a message argument, a generic struct literal or
+a control-flow keyword (`if`, `match`, `const`, `move`, a loop) also refuses;
+that over-narrowing never credits. Mock and snapshot observers are not
+equalities and keep their own route.
+The binding is independent only when
+its right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
+`0..n`), a struct or array literal, `vec![..]` or a call whose callee
+is resolvable and owner-free: every same-named same-crate body (a same-file
+fixture helper `expected()`, `Bag::with_items(vec![21])`) contains no call or
+bare path (a function pointer such as `Bag::add`) naming the owner and calls
+only owner-free callees (two levels deep; beyond that it is unresolved). A
+callee with no body in the crate (an import alias `use pa::make_bag as mb`, an
+external or trait-provided function) is unresolved, except an explicit std
+allow-list (`new`, `default`, `from`, `with_capacity`, `from_iter`, `Some`,
+`Ok`, `Err`, `to_string`, `to_owned`, `into`, `to_vec`, `clone`, `expect`,
+`unwrap_or`, `parse` and common collection mutators); a call through a local
+closure is unresolved too, also when it receives a `&mut` borrow of the twin.
+A std method that dispatches to a crate trait impl under another name
+(`collect` runs `from_iter`, `into` runs `from`, `parse` runs `from_str`) is
+owner-free only when every same-crate body of that name is. An operator that
+touches the twin, in the test or in a helper body (`d += 20`,
+`Bag::new() << 20`), is judged by every same-crate body of its operator-trait
+method (`add_assign`, `shl`, ...). A macro other than a std macro (`vec!`,
+`format!`, `assert*!`, ...) in the right-hand side, in a statement that touches
+the twin or in a helper body hides its expansion and refuses. A right-hand side
+holding a closure or a value read from a string literal (`"20".parse()`)
+refuses too (an over-narrowing that never credits). Every argument
+and receiver binding and every alias (`let e = d;`) must itself be
+independent, transitively, and not owner-fed. A call written inline in an
+argument of a statement that touches the twin (`d.items.extend(make_bag(20).items)`,
+`d.items.push(items_of(20)[0])`, also through a local such as `make_bag(n)`) is
+judged like a let-bound value: its callee must be resolvable and owner-free,
+otherwise the twin is dependent and the credit is withheld (#19377). A
+parenthesized callee (`(make_bag)(20)`, `((make_bag))(20)`) is the same call
+(#19677); a name inside a call's argument list (`apply(make_bag)(20)`) is not
+its callee. A
+CamelCase name with no crate body (`EmbSku(..)`, `Some(..)`) is read as a
+tuple-struct or variant constructor whose arguments are judged in turn; a local
+closure or an all-caps name (a static fn pointer) is not. Known limits: an
+import renamed to a CamelCase name (`use make_bag as Make`) passes as a
+constructor, and an owner-free std free function outside the recognized std
+names (`drop`, `std::mem::take`) withholds. Any later statement that mentions the twin together with an owner-fed binding
+(`std::mem::swap(&mut d, &mut c)`, `mem::replace`, `d.items.extend(c.items..)`,
+`d.items = c.items.clone()`) or with the owner's name makes it dependent, and
+a struct update `Bag { ..c.clone() }` or field `items: c` is a use of `c` (only
+a single `.` or `::` path or field step is skipped). A pattern `let` that binds it
+(`let (d, _k) = ..`), a declaration without a value, a block, `if`/`match`, a
+closure or a `&mut` borrow handed to a call that reaches the owner (or to no
+call) refuses. A later shadowing `let` replaces an earlier owner-fed one, so
+`let d = Bag::with_items(..)` after an owner-fed `d` is judged by the new
+declaration. A call resolves by its path qualifier: a std-type path (`Vec::new()`,
+`String::from`, `Box::new`) is the std function and never a same-named crate body,
+a crate-type path (`Bag::new()`) resolves to that type's associated function, and
+a call already being judged adds nothing; a method call resolves by name, and a
+method called in a statement that touches the twin must itself never reach the
+owner. The owner is matched by method name, not by type: a same-named
+method of another type (`Other::add`) is a call of the owner's name inside a
+helper, so a helper that calls it refuses, and a binding of that type driven by
+`d.add(..)` is owner-fed by name (a pre-existing name-based limit; the class is
+pinned weak, never exposed). Argument values are compared as text: a
+variable argument (`d.add(n)`) or a looped driving statement keeps the
+pre-existing textual-history limits of #7135 and is not claimed to fail
+closed. A parameter or loop binding with no `let` in the test is not judged.
 
 A read of a sibling field keeps a `FieldValue` missing discriminator for `f`,
 as for constructed fields (RIPR-SPEC-0005). A test that reaches the owner and
@@ -280,7 +445,8 @@ rejected alternative. Any can be reversed later without touching the rest.
    so no read of that binding confirms the write. Such a write stays unjudged;
    ripr cannot yet confirm it through the value the call chain returns. `fixtures/rust_copy_builder_field_write`
    pins this in the RIPR-SPEC-0108 honesty corpus. The guidance follows the receiver: for a borrowed
-   receiver the hover, the agent packet's `missing_oracle_shape` and the
+   receiver the hover, the agent packet's `missing_oracle_shape`, a related
+   test's evidence-record `upgrade_suggestion` (#11726) and the
    hand-written step say to assert the field on the value the method was called
    on; for a by-value receiver they say to assert it on the value the call
    returns (the stub refusal is `field_written_by_value`, not
@@ -380,7 +546,7 @@ changes `self.count += 2` to `self.count += 1`.
 6. `self.state = State::Done` (changed from `State::Idle`), test
    `c.finish(); assert_eq!(c.state, State::Done)`: `exposed`; a test
    asserting only `State::Idle` on another field: not `exposed`.
-7. `fn set(p: &mut u32, v: u32) { *p = v; }` (changed from `v + 1`), test
+7. [abstain] `fn set(p: &mut u32, v: u32) { *p = v; }` (changed from `v + 1`), test
    `set(&mut x, 5); assert_eq!(x, 5)`: `static_unknown`,
    `rust_mut_reference_alias_unresolved`.
 8. `self.items.push(x)` with argument changed, test
@@ -466,6 +632,23 @@ changes `self.count += 2` to `self.count += 1`.
     The equality may ignore the changed field, and the static reading cannot
     evaluate `eq`.
 
+## Amendment (#15274 repro 6): a field write that makes a call
+
+A changed field write whose right-hand side makes a call
+(`self.balance += n;` to `self.balance += n.max(0);`) is a `call_deletion`
+probe, not a `field_construction` one: the call is the change point, and the
+operator mutates the whole statement away (`docs/MUTATION_OPERATORS.md`).
+The removed line keeps its base-side `static_unknown` twin (#7807), since no
+added probe models the replaced value.
+
+The field read rule above now confirms a `call_deletion` probe as it confirms
+a `field_construction` one, with the same direct-owner-call, import and
+cross-package refusals. Deleting the statement leaves the field at its
+seeded value, so a test that pins the field after a call whose result moves
+it (`deposit(3)` from `5`, expecting `8`) tells the written statement from
+its deletion. A test whose expected value restates the seeded field
+(`deposit(-3)` from `5`, expecting `5`) cannot, and stays `weakly_exposed`.
+
 ## Test Mapping
 
 - Existing: `fixtures/python_field_assignment_shape` (parity reference),
@@ -485,7 +668,7 @@ changes `self.count += 2` to `self.count += 1`.
 - Non-public fields (#11870): `classify/field_reach/tests.rs`
   (`a_declared_field_reads_its_own_visibility`,
   `an_undeclared_ambiguous_or_tuple_field_has_no_reach`,
-  `a_test_names_a_field_only_where_its_visibility_reaches`), `seam_inventory.rs`
+  `a_test_names_a_field_only_where_its_visibility_reaches`), `crates/ripr/src/analysis/seam_inventory/tests.rs`
   `a_private_field_write_is_graded_only_when_declared_here_and_read_weakly`
   (declared here and read weakly; struct declared in another file, unread field
   and a same-named second struct are ungraded), and the real-binary
@@ -499,12 +682,20 @@ changes `self.count += 2` to `self.count += 1`.
   receiver, a non-direct call through a helper, an alias UFCS path, an
   inferred-type runner, a turbofish call, a method value, a four-hop helper
   chain and a `macro_rules!` body each withhold, for private and plain `pub`
-  fields), and `seam_inventory.rs`
+  fields), and `crates/ripr/src/analysis/seam_inventory/tests.rs`
   `any_other_mention_of_the_owner_name_withholds_a_private_field_seam`, `field_reach/tests.rs`
   `mentions_count_every_use_of_the_name_but_not_its_definition` and
   `a_cancelled_inventory_reports_the_cancellation_from_field_admission`.
+- Unread write beside neighbours and loop-held receiver calls (#6485):
+  `crates/ripr/tests/field_write_loop_and_unread.rs` (positive
+  `reachable_unrevealed`, the abstaining controls including a reference
+  alias, a moved-in binding and a consumed result, loop reach, plain and
+  tuple loop patterns that bind the receiver, and no credit for an exact read
+  after a loop that may not run), `field_write_seam.rs`
+  `no_read_beside_an_asserting_neighbour_is_not_a_repair_start`, and the
+  verdict corpus `grid-delete-*` cells.
 - Planned: probe extraction unit tests for `=` and `op=` on field paths.
-- Probe boundary (#6676, #6675): `lexical.rs`
+- Probe boundary (#6676, #6675): `crates/ripr/src/analysis/probes/lexical/tests.rs`
   `let_binding_type_annotations_are_not_field_construction` and
   `struct_literal_fields_keep_field_construction_beside_let_bindings` keep a
   `let` binding's `: Type` annotation out of `field_construction` while real
@@ -513,7 +704,7 @@ changes `self.count += 2` to `self.count += 1`.
   a colon inside a string or comment (`format!("{:<8}{:>6}\n", ..)`,
   `println!("total: {}", t)`) out of `field_construction`, so a spurious
   field probe cannot turn a credited format-call line into a gap
-  (verdict corpus `lib-pretty-render-shadowed-assert-eq`); `diff.rs`
+  (verdict corpus `lib-pretty-render-shadowed-assert-eq`); `crates/ripr/src/analysis/probes/diff/tests.rs`
   `reordered_replacement_does_not_repeat_the_removed_static_unknown` drops the
   removed side's `static_unknown` for a pure operand reorder only when the
   added side's probe carries the removed text as its `before`.
@@ -768,11 +959,28 @@ changes `self.count += 2` to `self.count += 1`.
 - When no related test holds any assertion, the finding reads
   `reachable_unrevealed` (Decision 3). Every weaker reading (`assert!(c.f
   == ..)`, `assert_ne!`, projections, helper assertions, whole-value or
-  `Debug` comparisons of the receiver, a sibling-field read, a later read
-  through another method) reads `static_unknown` with
-  `static_probe_unknown` instead of the `weakly_exposed` that Behavior
-  describes (`ClassifiedProbeEvidence::class` in `classifier/evidence.rs`),
-  failing closed until those reads are established. Writes through `*p`, a
+  `Debug` comparisons of the receiver, a later read through another method)
+  reads `static_unknown` with `static_probe_unknown` instead of the
+  `weakly_exposed` that Behavior describes
+  (`ClassifiedProbeEvidence::class` in `classifier/evidence.rs`), failing
+  closed until those reads are established. Two reads are established and
+  keep `weakly_exposed`: a relational read under the #11870 start policy,
+  and (#12771, examples 3, 4 and 6) a test with at least one `assert_eq!`,
+  `assert_ne!` or `assert!` that reads only other declared fields of the
+  receiver that ran the owner (`assert_eq!(c.label, "x")`), or a getter
+  whose body plainly returns another field (`c.count()` returning
+  `self.other`), under the same policy's guards: every reaching test calls
+  the owner directly and exactly once on that receiver (a second run could
+  carry the first write into a sibling), the field is named nowhere else in
+  the test, the receiver is used only as `<binding>.<declared field>` or
+  such a getter call in that assertion, no other method or `&mut` use of it
+  comes between the call and the read, no assertion macro is rebound, and
+  the owner's name is mentioned nowhere else. A test with any assertion on the
+  receiver that this scan does not place (a method on a sibling, a chained
+  projection, a float or range literal beside the binding) keeps abstaining (`assigned_field_gap_is_placed` and
+  `sibling_field_read` in `classify/activation.rs`). Such a read holds no
+  weak read of the field to strengthen, so it starts no repair, like a test
+  with no assertion. Writes through `*p`, a
   local binding or a non-`self` receiver are not probed.
 - Known limits shared with other probe families (#8051, #7638): a test
   whose only oracle is a manual `if .. { panic!(..) }`, a
@@ -782,6 +990,81 @@ changes `self.count += 2` to `self.count += 1`.
   branch, an empty loop or a `#[should_panic]` test still credits; and a
   non-default pre-call value equal to the asserted one
   (`self.count = self.count.max(1)` with `count` already 5) still credits.
+  #14407 narrows that limit: the exact read refuses when the test's latest
+  `let` struct literal for the receiver gives the field the expected value
+  (or a shorthand or `..base` value it cannot read), or a plain
+  `recv.f = <expected>;` precedes the read. Reveal's use of this read (the
+  confirmation that needs no token match on the field name) also requires
+  the receiver's single `let` to be a visible struct literal: a constructor
+  or helper initializer (`Counter::new()`) may already leave the expected
+  value, so it gets no such credit. That literal must name the field with a
+  plain literal, the assertion's expected operand must be a plain literal of
+  a different value (a `const`, variable, expression or another binding's
+  field may equal the seed), and before the read the receiver may appear
+  only in its `let` and as the receiver of bare `recv.<owner>(..);`
+  statements; a setter, reassignment, `&mut recv` alias, `mem::replace` or
+  earlier assertion refuses, and an owner call inside a branch never counts
+  as the call that precedes the read. The owner must touch its receiver
+  only through plain field accesses and name the written field once (the
+  changed write): an earlier write of that field, a `self` method call or a
+  bare `self` refuses, since it may already leave the asserted value. Activation and the repository seam keep
+  reading constructor-built receivers and do not read the constructor's
+  field values. The
+  same read also refuses when a test outside the owner's file declares or
+  aliases a type named like the owner's impl type anywhere in that file, or
+  when a test in the owner's own file shares it with a second declaration,
+  alias or `use .. as` rename of that name. Reveal's short-field credit also
+  needs the test to bind the owner's own type by name: the owner's `impl`
+  is a top-level item of a file that declares the name once, before the
+  owner; an import of the name spells `super::Name` or
+  `crate::<owner module path>::Name` in the owner's file and
+  `krate::<owner module path>::Name` elsewhere (or `krate::Name` when the
+  library root declares it or re-exports it from the owner's module); a glob
+  is `super::*` or `crate::<owner module path>::*` in the owner's file, or
+  `krate::*` elsewhere when the root binds no other type of the name; any
+  other glob refuses, in-crate ones included, since the module it reaches may
+  re-export (`pub use dep::*;`) another type of the name; a test in another
+  file that imports neither the name nor a glob spells the name only
+  path-qualified (a bare name there may be a macro-made type); and
+  `krate::Name { .. }` is spelled only when the root names the owner's type.
+  A raw spelling (`r#n`, `r#Counter`) is the same identifier for every one of
+  these scans. The owner's module is read from its file path, so any
+  `path = ..` attribute in the indexed sources (plain or inside `cfg_attr`)
+  withdraws the module-path routes. When the owner writes a plain literal (`self.n = 1;`), the expected
+  literal must not differ from it, since such an assertion fails with or
+  without the write. A workspace with a visible non-empty `Drop` impl, or a
+  source that does not parse cleanly, gets no such credit, since a `Drop` that
+  ends the process during unwinding can turn the failing assertion into a
+  pass; a macro-generated `Drop` impl is not read. A same-named type elsewhere in
+  the workspace that the test does not bind does not withdraw the credit. A
+  crate-qualified struct literal receiver (`krate::Ty { .. }`) is typed by
+  its latest `let` and refused when the test holds a second `let` of that
+  binding name, whose block scope the text reading cannot place.
+- Example 5 beside asserting neighbours is implemented (#6485):
+  `assigned_field_is_unread` and `runs_owner_and_reads_nothing` in
+  `activation.rs` place a write whose every reaching test holds no assertion
+  fact, invokes no macro outside the transparent set, names the written field
+  nowhere, and ends with one bare `binding.owner(..);` whose result nothing
+  consumes (no `.unwrap()`, `.expect(..)` or `?`) on a binding declared once
+  by an owned type-path construction that borrows nothing. The classifier
+  then reads observe and discriminate as `no`, so the class is
+  `reachable_unrevealed` (Decision 3) even when file neighbours assert on
+  other fields; those neighbours are not a weak discriminator (verdict corpus
+  `grid-delete-none`). It is never a repair start: the seam's
+  missing-discriminator fact stays with `assigned_field_weak_read_start`. A
+  later statement (a helper taking the binding or an alias's target), a
+  reference or moved-in binding, a consumed result, a format capture, a field
+  read, an opaque macro or a second owner call keeps the abstention.
+- A receiver call inside a `for` loop whose pattern does not bind the
+  receiver name relates as `direct_owner_call` through the binding visible
+  around the loop (`visible_receiver_binding_names_type` in
+  `related_tests.rs`, #6485). This changes reach only: observation rule 1
+  still needs an owner call that runs before the read at the test body's top
+  level, so `grid-delete-table` (the call runs `0..times` times over table
+  rows ripr does not evaluate) and `grid-delete-property` (a relational
+  read after a `let before = stats.reads` snapshot inside the loop) stay
+  abstained, and `grid-delete-helper` (the call sits in a looping
+  `check_*` helper) is not yet reached.
 
 ## Metrics
 

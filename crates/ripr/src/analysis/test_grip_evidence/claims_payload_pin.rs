@@ -84,6 +84,7 @@ impl<'a> ClaimsPayloadPin<'a> {
         // A private input to the existing owner-pin authority, as
         // `BooleanBoundaryPin` builds one; not a diff claim.
         let probe = Probe {
+            before_condition: None,
             id: ProbeId(format!("repo-claims-payload:{}", seam.id().as_str())),
             location: SourceLocation::new(seam.file().to_path_buf(), seam.display_line(), 1),
             owner: Some(owner.id.clone()),
@@ -96,7 +97,7 @@ impl<'a> ClaimsPayloadPin<'a> {
             required_oracles: Vec::new(),
         };
         let pin = OwnerReturnPin::establish(&probe, owner, index)?
-            .with_current_owner_literal_check(owner);
+            .with_current_owner_literal_check(owner, index);
         Some(Self {
             owner,
             probe,

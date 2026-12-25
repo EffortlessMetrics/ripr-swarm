@@ -1,4 +1,4 @@
-//! Real stdio cancellation controls for #9895/#9979. This binary has one
+//! Real stdio cancellation controls for #9895/#9979 and the idle-signal exit of #14102. This binary has one
 //! Linux test so its subreaper owns only this fixture's descendants. Signals
 //! use pinned pidfds; no cleanup signals a remembered numeric PID.
 #![cfg(all(target_os = "linux", feature = "lang-rust"))]
@@ -13,7 +13,6 @@ use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -346,6 +345,24 @@ struct Session {
 
 impl Session {
     fn spawn(root: &Path, control: &Path, logs: &Path) -> Result<Self, String> {
+        let mut session = Self::spawn_unstarted(root, control, logs)?;
+        let init = session.exchange(
+            "init",
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "ripr-interrupt-control", "version": "1" }
+            }),
+        )?;
+        if init.get("result").is_none() || init.get("error").is_some() {
+            return Err(format!("initialize failed: {init}"));
+        }
+        session.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        Ok(session)
+    }
+
+    /// A server process with no handshake sent yet.
+    fn spawn_unstarted(root: &Path, control: &Path, logs: &Path) -> Result<Self, String> {
         let stdout_path = logs.join("stdout.jsonl");
         let stderr = logs.join("stderr.log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
@@ -360,27 +377,14 @@ impl Session {
         let mut process = OwnedChild::spawn(command, "MCP server")?;
         let stdin = process.child.stdin.take().ok_or("server stdin missing")?;
         let output = File::open(stdout_path).map_err(|error| error.to_string())?;
-        let mut session = Self {
+        Ok(Self {
             process,
             stdin: Some(stdin),
             output,
             stderr,
             pending: Vec::new(),
             read_bytes: 0,
-        };
-        let init = session.exchange(
-            "init",
-            "initialize",
-            json!({
-                "protocolVersion": "2025-11-25", "capabilities": {},
-                "clientInfo": { "name": "ripr-interrupt-control", "version": "1" }
-            }),
-        )?;
-        if init.get("result").is_none() || init.get("error").is_some() {
-            return Err(format!("initialize failed: {init}"));
-        }
-        session.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-        Ok(session)
+        })
     }
 
     fn send(&mut self, request: Value) -> Result<(), String> {
@@ -467,6 +471,38 @@ impl Session {
         completed_document(self.receive(id)?)
     }
 
+    fn cancel(&mut self, request_id: &str) -> Result<(), String> {
+        self.send(json!({
+            "jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":request_id,"reason":"fixture cancel"}
+        }))
+    }
+
+    /// Polls `ripr_workspace_status` until the attempt leaves `in_flight`,
+    /// bounded by `REAP_BUDGET`, and returns the settled status document.
+    fn settled_status(&mut self, label: &str) -> Result<Value, String> {
+        let deadline = Instant::now() + REAP_BUDGET;
+        for round in 0.. {
+            let reply = self.exchange(
+                &format!("{label}-status-{round}"),
+                "tools/call",
+                json!({"name":"ripr_workspace_status","arguments":{}}),
+            )?;
+            let document = reply
+                .pointer("/result/structuredContent/session")
+                .cloned()
+                .ok_or_else(|| format!("status lost its session document: {reply}"))?;
+            if document["attempt_state"] != "in_flight" {
+                return Ok(document);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("{label}: attempt still in flight after cancel"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err("unreachable".into())
+    }
+
     fn ping(&mut self, id: &str) -> Result<(), String> {
         let response = self.exchange(id, "ping", json!({}))?;
         if response.get("result") != Some(&json!({})) {
@@ -475,14 +511,40 @@ impl Session {
         Ok(())
     }
 
-    fn close_eof(&mut self) -> Result<(), String> {
-        self.stdin = None;
-        let status = bounded_wait(&mut self.process.child, REAP_BUDGET)?
-            .ok_or("server did not settle on stdin EOF")?;
-        if !status.success() {
-            return Err(format!("server EOF exit was {status}"));
+    /// #14102: a signal delivered while no request is admitted ends the
+    /// session cleanly. Stdin stays open throughout, so the exit cannot be
+    /// the transport's EOF path, and the signal must add no output.
+    fn require_idle_signal_exit(&mut self, signal: Signal) -> Result<(), String> {
+        if self.stdin.is_none() {
+            return Err("idle signal control requires an open stdin".into());
         }
+        let stderr_before = std::fs::metadata(&self.stderr)
+            .map_err(|error| error.to_string())?
+            .len();
+        self.process.pinned.signal(signal)?;
+        let status = bounded_wait(&mut self.process.child, REAP_BUDGET)?
+            .ok_or("idle signal did not end the server while stdin stayed open")?;
         self.process.pinned.reaped = true;
+        if !status.success() {
+            return Err(format!("idle signal exit was {status}"));
+        }
+        let stdout_len = self
+            .output
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .len();
+        if stdout_len != self.read_bytes || !self.pending.is_empty() {
+            return Err(format!(
+                "idle signal exit wrote unrequested output: {} bytes beyond the consumed replies",
+                stdout_len.saturating_sub(self.read_bytes) + self.pending.len() as u64
+            ));
+        }
+        let stderr_after = std::fs::metadata(&self.stderr)
+            .map_err(|error| error.to_string())?
+            .len();
+        if stderr_after != stderr_before {
+            return Err("idle signal exit wrote to stderr".into());
+        }
         Ok(())
     }
 }
@@ -892,6 +954,58 @@ impl Harness {
             }
             Self::trace_children(&mut self.trace, &format!("after-{name}-recoveries"));
         }
+        // #18022: `notifications/cancelled` for the running refresh aborts the
+        // analysis through the bounded cancellation a signal uses. The blocked
+        // git tree is terminated and reaped by the product, the attempt
+        // settles as failed (cancelled) with the last-good snapshot kept, a
+        // following status reports it, and the same session recovers.
+        arm(&self.control, "block")?;
+        session.begin_refresh("cancel", json!({}))?;
+        self.trees.push(FixtureTree {
+            primary: pin_marker(&self.control, "primary", &session.process.pinned)?,
+            descendant: None,
+        });
+        let tree = self.trees.last_mut().ok_or("cancel tree missing")?;
+        tree.descendant = Some(pin_marker(&self.control, "descendant", &tree.primary)?);
+        let cancelled_at = Instant::now();
+        session.cancel("cancel")?;
+        tree.require_product_settlement()?;
+        let status = session.settled_status("cancel")?;
+        if cancelled_at.elapsed() > REAP_BUDGET + Duration::from_secs(2) {
+            return Err("cancel did not abort the analysis within its bound".into());
+        }
+        if status["attempt_state"] != "failed"
+            || status.pointer("/last_failure/code") != Some(&json!("analysis_failed"))
+            || !status
+                .pointer("/last_failure/detail")
+                .and_then(Value::as_str)
+                .is_some_and(|detail| detail.contains("cancelled"))
+            || status
+                .pointer("/last_known_good/snapshot_id")
+                .and_then(Value::as_str)
+                != Some(baseline.as_str())
+        {
+            return Err(format!(
+                "status did not report the cancelled attempt: {status}"
+            ));
+        }
+        std::fs::remove_file(self.control.join("mode")).map_err(|error| error.to_string())?;
+        successful_snapshot(&session.refresh("cancel-recovery", json!({}))?)?;
+        // Control: a cancellation naming another request stops nothing; the
+        // refresh commits unchanged.
+        arm(&self.control, "early")?;
+        session.begin_refresh("other-cancel", json!({}))?;
+        self.trees.push(FixtureTree {
+            primary: pin_marker(&self.control, "primary", &session.process.pinned)?,
+            descendant: None,
+        });
+        let tree = self.trees.last_mut().ok_or("other-cancel tree missing")?;
+        tree.descendant = Some(pin_marker(&self.control, "descendant", &tree.primary)?);
+        session.cancel("someone-else")?;
+        release_primary(&self.control)?;
+        successful_snapshot(&completed_document(session.receive("other-cancel")?)?)?;
+        tree.require_product_settlement()?;
+        std::fs::remove_file(self.control.join("mode")).map_err(|error| error.to_string())?;
         arm(&self.control, "early")?;
         session.begin_refresh("early-primary", json!({}))?;
         self.trees.push(FixtureTree {
@@ -904,18 +1018,12 @@ impl Harness {
         successful_snapshot(&completed_document(session.receive("early-primary")?)?)?;
         tree.require_product_settlement()?;
         std::fs::remove_file(self.control.join("mode")).map_err(|error| error.to_string())?;
-        let previous = successful_snapshot(&session.refresh("before-idle", json!({}))?)?;
-        session.process.pinned.signal(Signal::TERM)?;
-        session.ping("idle-signal-observed")?;
-        cancelled_snapshot(&session.refresh("consume-idle", json!({}))?, &previous)?;
-        successful_snapshot(&session.refresh("after-idle", json!({}))?)?;
-        // A configuration refusal is also a terminal attempt. Its original
-        // diagnostic wins, but it must consume the pending idle signal so
-        // fixing the configuration restores this same session immediately.
+        let previous = successful_snapshot(&session.refresh("before-config", json!({}))?)?;
+        // A configuration refusal is also a terminal attempt: its typed
+        // diagnostic and the last-good snapshot survive, and fixing the
+        // configuration restores this same session immediately.
         std::fs::write(self.root.join("repo/ripr.toml"), "invalid = [\n")
             .map_err(|error| error.to_string())?;
-        session.process.pinned.signal(Signal::INT)?;
-        session.ping("config-idle-observed")?;
         let invalid = session.refresh("invalid-config", json!({}))?;
         if invalid["attempt"]["state"] != "failed"
             || invalid["attempt"]["failure"]["code"] != "config_invalid"
@@ -937,38 +1045,127 @@ impl Harness {
             .ok_or("sentinel missing")?
             .pinned
             .require_live()?;
-        session.close_eof()?;
-        Self::trace_children(&mut self.trace, "after-close-eof");
+        // #14102: with no attempt in flight nothing else consumes a signal,
+        // so it stops the server itself. The settled refreshes above prove the
+        // signals they consumed did not; this one ends the session cleanly
+        // while stdin stays open, and no later refresh inherits it.
+        session.require_idle_signal_exit(Signal::TERM)?;
+        Self::trace_children(&mut self.trace, "after-idle-terminate");
 
-        // Repeated native escape is exercised only with no refresh children.
-        // First-signal survival has an actual same-session ping acknowledgment.
-        let repeated_logs = self.root.join("repeated");
-        std::fs::create_dir(&repeated_logs).map_err(|error| error.to_string())?;
-        self.stderr_paths.push(repeated_logs.join("stderr.log"));
+        // The Ctrl-C a person presses after starting the server by hand:
+        // a first idle SIGINT, before any refresh, is also a clean exit.
+        let interrupted_logs = self.root.join("interrupted");
+        std::fs::create_dir(&interrupted_logs).map_err(|error| error.to_string())?;
+        self.stderr_paths.push(interrupted_logs.join("stderr.log"));
         self.session = Some(Session::spawn(
             &self.root.join("repo"),
             &self.control,
-            &repeated_logs,
+            &interrupted_logs,
         )?);
-        let session = self.session.as_mut().ok_or("repeat session missing")?;
-        session.process.pinned.signal(Signal::INT)?;
-        session.ping("first-signal-session-live")?;
-        Self::trace_children(&mut self.trace, "after-escape-ping");
-        session.process.pinned.signal(Signal::TERM)?;
-        let status = bounded_wait(&mut session.process.child, REAP_BUDGET)?
-            .ok_or("repeated signal did not terminate the server")?;
-        if status.signal() != Some(Signal::TERM.as_raw()) {
-            return Err(format!(
-                "repeated signal lost native SIGTERM status: {status}"
-            ));
-        }
-        session.process.pinned.reaped = true;
-        Self::trace_children(&mut self.trace, "after-escape");
+        let session = self.session.as_mut().ok_or("interrupt session missing")?;
+        session.ping("before-idle-interrupt")?;
+        session.require_idle_signal_exit(Signal::INT)?;
+        Self::trace_children(&mut self.trace, "after-idle-interrupt");
         self.sentinel
             .as_ref()
             .ok_or("sentinel missing")?
             .pinned
             .require_live()?;
+
+        // #18022: end of input during a running refresh aborts the analysis
+        // and the process exits promptly instead of computing past the close.
+        let eof_logs = self.root.join("eof");
+        std::fs::create_dir(&eof_logs).map_err(|error| error.to_string())?;
+        self.stderr_paths.push(eof_logs.join("stderr.log"));
+        self.session = Some(Session::spawn(
+            &self.root.join("repo"),
+            &self.control,
+            &eof_logs,
+        )?);
+        let session = self.session.as_mut().ok_or("eof session missing")?;
+        arm(&self.control, "block")?;
+        session.begin_refresh("eof", json!({}))?;
+        self.trees.push(FixtureTree {
+            primary: pin_marker(&self.control, "primary", &session.process.pinned)?,
+            descendant: None,
+        });
+        let tree = self.trees.last_mut().ok_or("eof tree missing")?;
+        tree.descendant = Some(pin_marker(&self.control, "descendant", &tree.primary)?);
+        let closed_at = Instant::now();
+        session.stdin = None;
+        let status = bounded_wait(&mut session.process.child, REAP_BUDGET)?
+            .ok_or("end of input did not end the server while a refresh ran")?;
+        session.process.pinned.reaped = true;
+        if !status.success() || closed_at.elapsed() > REAP_BUDGET {
+            return Err(format!(
+                "end-of-input exit was {status} after {:?}",
+                closed_at.elapsed()
+            ));
+        }
+        tree.require_product_settlement()?;
+        let reply = completed_document(session.receive("eof")?)?;
+        if reply["attempt"]["state"] != "failed" {
+            return Err(format!(
+                "end of input did not settle the attempt as failed: {reply}"
+            ));
+        }
+        Self::trace_children(&mut self.trace, "after-eof");
+
+        // #18022: a pipelined client (`initialize`, `initialized`, refresh,
+        // then immediate end of input) closes stdin before the refresh handler
+        // has started. The transport reads EOF with the refresh only admitted;
+        // the recorded cancellation applies when the handler begins, so the
+        // blocked analysis is aborted and the server exits instead of
+        // computing past the close.
+        let early_logs = self.root.join("early-eof");
+        std::fs::create_dir(&early_logs).map_err(|error| error.to_string())?;
+        self.stderr_paths.push(early_logs.join("stderr.log"));
+        arm(&self.control, "block")?;
+        self.session = Some(Session::spawn_unstarted(
+            &self.root.join("repo"),
+            &self.control,
+            &early_logs,
+        )?);
+        let session = self.session.as_mut().ok_or("early eof session missing")?;
+        let mut pipelined = Vec::new();
+        for frame in [
+            json!({"jsonrpc":"2.0","id":"init","method":"initialize","params":{
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "ripr-interrupt-control", "version": "1" }
+            }}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":"early-eof","method":"tools/call","params":{
+                "name":"ripr_refresh","arguments":{}
+            }}),
+        ] {
+            pipelined.extend(serde_json::to_vec(&frame).map_err(|error| error.to_string())?);
+            pipelined.push(b'\n');
+        }
+        let closed_at = Instant::now();
+        session
+            .stdin
+            .take()
+            .ok_or("early eof stdin missing")?
+            .write_all(&pipelined)
+            .map_err(|error| error.to_string())?;
+        // The handle is dropped here: one write, then end of input.
+        let status = bounded_wait(&mut session.process.child, REAP_BUDGET)?
+            .ok_or("pipelined end of input did not abort the blocked refresh")?;
+        session.process.pinned.reaped = true;
+        if !status.success() || closed_at.elapsed() > REAP_BUDGET {
+            return Err(format!(
+                "pipelined end-of-input exit was {status} after {:?}",
+                closed_at.elapsed()
+            ));
+        }
+        session.receive("init")?;
+        let reply = completed_document(session.receive("early-eof")?)?;
+        if reply["attempt"]["state"] != "failed" {
+            return Err(format!(
+                "pipelined end of input did not settle the attempt as failed: {reply}"
+            ));
+        }
+        Self::trace_children(&mut self.trace, "after-early-eof");
         Ok(())
     }
 

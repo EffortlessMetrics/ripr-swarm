@@ -15,7 +15,12 @@
     "infection_unknown",
     "propagation_unknown"
   ],
+  "stop_reasons": [
+    "infection_evidence_unknown",
+    "propagation_evidence_unknown"
+  ],
   "outcome": "abstained",
+  "abstention_expected": true,
   "contradictions": [],
   "findings_scored": 2,
   "findings_contradicted": 0,

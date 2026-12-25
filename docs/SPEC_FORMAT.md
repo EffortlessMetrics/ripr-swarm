@@ -130,4 +130,17 @@ checker folds the fragments into `.ripr/traceability.toml` before it validates,
 and an `[[extend]]` that names no behavior fails. Fragments exist so parallel
 PRs do not append to the same shared arrays and conflict.
 
+For a spec-only registration, give each semantic example under `## Acceptance
+Examples` a stable HTML anchor, such as `<a id="intent-negative-skipped-test"></a>`.
+List each anchor and its state as a space-separated string in the behavior's
+`semantic_intent` array. Positive and negative examples use `planned_fixture`,
+explicit non-claims use `intent-non-claim-… not_proven`, and inapplicable cases
+use `intent-not-applicable-… not_applicable`. The behavior ID and anchor identify
+the case across file moves. Missing and stale mappings fail validation.
+
+Keep current code and fixture arrays empty for these registrations. List any
+document-format tests in both `tests` and `spec_format_only` so existing readers
+retain their references. An `implemented_fixture` claim requires separate runtime
+qualification. A registration cannot grant it.
+
 A PR registers a new document artifact (spec, proposal, plan) in `policy/doc-artifacts.d/<id>.toml`, one or more `[[artifact]]` entries with the same fields as `policy/doc-artifacts.toml`. `check-doc-artifacts` reads the fragments after the main ledger, in file-name order, and names the fragment file in any violation. A fragment must not set `schema_version`, and only an absent directory is optional (#9859).

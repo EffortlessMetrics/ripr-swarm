@@ -1,5 +1,8 @@
 //! Probe-shape classification for the TypeScript preview adapter.
 
+mod return_grouping;
+pub(crate) use return_grouping::ungrouped_return_expression;
+
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -150,7 +153,10 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
 /// the historical `Predicate` / `Control` fallback but are marked
 /// non-specific so later repair guidance does not invent discriminators.
 pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeShape {
-    let trimmed = one_line_function_body(line_text).trim_start();
+    // A one-line function is read by its first statement without the
+    // function's closing brace: `return a >= 1; }` is the returned comparison
+    // `return a >= 1;`, as it would be on its own line (#17361).
+    let trimmed = one_line_function_first_statement(line_text).trim_start();
     // Strip a leading `} ` (e.g., `} else if (...)`, `} else {`) so the
     // dedicated-keyword check still fires on close-brace-continuation
     // shapes that are common in JavaScript-style if/else ladders.
@@ -214,6 +220,16 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     {
         return TypeScriptProbeShape::new(ProbeFamily::Predicate, DeltaKind::Control);
     }
+    // A line that opens with a logical operator continues a condition
+    // (`|| Array.isArray(value)`): no statement starts that way, so a call
+    // in it is an operand of the condition, not a side-effect statement
+    // (#18982).
+    if ["||", "&&", "??"]
+        .iter()
+        .any(|operator| leading.starts_with(operator) && !leading[2..].starts_with('='))
+    {
+        return TypeScriptProbeShape::new(ProbeFamily::Predicate, DeltaKind::Control);
+    }
     if is_object_literal_field_line(leading) {
         return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
     }
@@ -235,6 +251,27 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
         let looks_like_declaration =
             lhs.starts_with("const ") || lhs.starts_with("let ") || lhs.starts_with("var ");
         if looks_like_assignment && !looks_like_declaration {
+            // `module.exports = function pad(s, w, ch = ' ') {` and
+            // `exports.range = (a, b) => {` define a function; they write no
+            // field a test observes. Read the assigned function as its own
+            // declaration would be, so a changed default parameter or
+            // signature keeps the conservative fallback instead of crediting
+            // an exact-value oracle as a field write (#17743).
+            let mut assigned = leading[eq_idx + 3..].trim();
+            while let Some((target, value)) = assigned.split_once('=')
+                && !value.starts_with(['=', '>'])
+                && is_safe_javascript_member_path(target)
+            {
+                assigned = value.trim_start();
+            }
+            if assigned_function_header(assigned) {
+                // An Allman function signature ends in `)` and would
+                // otherwise be read as a call statement.
+                if assigned.ends_with(')') {
+                    return TypeScriptProbeShape::ambiguous_fallback();
+                }
+                return classify_probe_shape_detail(assigned);
+            }
             return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
         }
     }
@@ -269,6 +306,228 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     // so flagging it as a generic predicate-control change avoids committing
     // to a more specific family the preview surface cannot confirm.
     TypeScriptProbeShape::ambiguous_fallback()
+}
+
+/// Whether the right side of an assignment opens a function value: a
+/// `function` expression (optionally `async`, a generator, named or not) or
+/// an arrow ending at `=>` or `=> {`. The parameters must start the assigned
+/// value, so `register(x => {` still reads as an assignment of a call result.
+fn assigned_function_header(assigned: &str) -> bool {
+    let value = assigned
+        .strip_prefix("async ")
+        .map_or(assigned, str::trim_start);
+    if let Some(rest) = value.strip_prefix("function")
+        && rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(')
+    {
+        return true;
+    }
+    let head = assigned.strip_suffix('{').unwrap_or(assigned).trim_end();
+    if !head.ends_with("=>") {
+        return false;
+    }
+    // Complete just the block for the line-text fallback. Parsing the whole
+    // right side distinguishes a curried arrow from a callback return type,
+    // and handles delimiters inside regexes, comments and generic arguments.
+    let expression = format!("{head} {{}}");
+    // The fragment has no source path. Use the JSX nesting budget as a
+    // default value can itself be JSX, then try the two dialects.
+    parse_on_worker(Path::new("header.tsx"), &expression, |_, text, allocator| {
+        let parsed = Parser::new(allocator, text, SourceType::ts())
+            .parse_expression()
+            .or_else(|_| Parser::new(allocator, text, SourceType::tsx()).parse_expression());
+        matches!(
+            parsed,
+            Ok(Expression::ArrowFunctionExpression(arrow))
+                if !arrow.expression && arrow.span.start == 0 && arrow.span.end as usize == text.len()
+        )
+    })
+    // A worker refusal cannot justify field credit for a possible header.
+    .unwrap_or(true)
+}
+
+/// The shape a finding presents (#14381). Analysis keeps the conservative
+/// ambiguous fallback, `(Predicate, Control)` with `specific: false`, for a
+/// changed line it does not recognise, because its gates, oracle admission and
+/// credit are calibrated on it. Only what the finding says about itself (probe
+/// family and delta) reads as a value, and only for a plain single-name
+/// `const`/`let`/`var` declaration whose right side carries no condition, so a
+/// declaration such as `const desc = Object.getOwnPropertyDescriptor(raw, key);`
+/// is no longer described as "a condition or comparison changed". A
+/// recognised (specific) shape is returned unchanged.
+pub(crate) fn presented_typescript_shape(
+    probe_shape: &TypeScriptProbeShape,
+    line_text: &str,
+) -> (ProbeFamily, DeltaKind) {
+    if !probe_shape.specific
+        && matches!(probe_shape.family, ProbeFamily::Predicate)
+        && matches!(probe_shape.delta, DeltaKind::Control)
+        && is_typescript_plain_value_declaration(line_text)
+    {
+        (ProbeFamily::ReturnValue, DeltaKind::Value)
+    } else {
+        (probe_shape.family.clone(), probe_shape.delta.clone())
+    }
+}
+
+/// A single-name `const`/`let`/`var` declaration whose initializer is a plain
+/// value expression (#14381): `const desc = Object.getOwnPropertyDescriptor(raw,
+/// key);`, `let total: number = base - bonus;`. The recognizer is closed: the
+/// target is one identifier with at most a simple type annotation, the whole
+/// statement ends on the line with `;`, and any initializer that could carry a
+/// comparison, boolean or nullish operator, conditional, negation, membership
+/// or type test, arrow function, `await` or `yield` keeps the conservative
+/// predicate default. Quoted text is ignored when looking for those markers.
+pub(crate) fn is_typescript_plain_value_declaration(line_text: &str) -> bool {
+    let trimmed = line_text.trim();
+    // `export const x = ...;` declares the same plain value (#14391 review).
+    let trimmed = trimmed
+        .strip_prefix("export ")
+        .map_or(trimmed, str::trim_start);
+    let Some(rest) = ["const ", "let ", "var "]
+        .iter()
+        .find_map(|keyword| trimmed.strip_prefix(keyword))
+    else {
+        return false;
+    };
+    let Some((target, initializer)) = rest.split_once('=') else {
+        return false;
+    };
+    let target = match target.split_once(':') {
+        Some((name, annotation)) => {
+            let annotation = annotation.trim();
+            let clean = !annotation.is_empty()
+                && annotation.chars().all(|ch| {
+                    ch.is_ascii_alphanumeric()
+                        || matches!(
+                            ch,
+                            '_' | '$' | '.' | '[' | ']' | '<' | '>' | ',' | '|' | ' '
+                        )
+                });
+            if !clean {
+                return false;
+            }
+            name.trim()
+        }
+        None => target.trim(),
+    };
+    let is_identifier = target
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+        && target
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$');
+    if !is_identifier {
+        return false;
+    }
+    // The statement must end on this line with `;`. Without it the
+    // initializer may continue (`const message = isError` followed by
+    // `? "x" : "y";`, or a leading `&&`/`||`/`??` continuation), so the
+    // changed condition could sit on a later line. A trailing comment or a
+    // further `;` joins more text and is refused too.
+    let Some(initializer) = initializer.trim().strip_suffix(';') else {
+        return false;
+    };
+    let initializer = initializer.trim_end();
+    if initializer.is_empty()
+        || initializer.ends_with(',')
+        || bracket_depth_outside_quotes(initializer) != Some(0)
+    {
+        return false;
+    }
+    // A template interpolation runs code the quote blanking would hide
+    // (`${ready ? 'yes' : 'no'}`), so any `${` keeps the fallback.
+    if initializer.contains("${") {
+        return false;
+    }
+    // Brackets are spaced out and any whitespace run (tabs included) reads
+    // as one space, so the word-bounded markers below see `key\tin\tobj`,
+    // `key in(obj)` and `typeof(value)` as their spaced forms.
+    let code = without_quoted_text(initializer)
+        .replace("?.", ".")
+        .replace('(', " ( ")
+        .replace(')', " ) ")
+        .replace('[', " [ ")
+        .replace(']', " ] ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let padded = format!(" {code} ");
+    ![
+        "<",
+        ">",
+        "=",
+        "!",
+        "?",
+        "&&",
+        "||",
+        ";",
+        "//",
+        "/*",
+        " in ",
+        " instanceof ",
+        "typeof ",
+        "await ",
+        "yield",
+        "function",
+    ]
+    .iter()
+    .any(|marker| padded.contains(marker))
+}
+
+/// Net bracket depth of `text` outside quoted strings, or `None` when a closer
+/// appears before its opener or a string never closes.
+fn bracket_depth_outside_quotes(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if let Some(opener) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == opener {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    quote.is_none().then_some(depth)
+}
+
+/// `text` with the contents of `"…"`, `'…'` and `` `…` `` literals blanked, so
+/// an operator inside a string is not read as code.
+fn without_quoted_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if let Some(opener) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == opener {
+                quote = None;
+                out.push(ch);
+                continue;
+            }
+            out.push(' ');
+            continue;
+        }
+        if matches!(ch, '"' | '\'' | '`') {
+            quote = Some(ch);
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// Returns `true` for an added TypeScript/JavaScript line that carries no
@@ -424,9 +683,37 @@ pub(crate) fn typescript_boundary_discriminator(line_text: &str) -> Option<Strin
 pub(crate) fn typescript_boundary_discriminator_with_shape(
     line_text: &str,
 ) -> Option<(String, bool)> {
+    match typescript_boundary_comparison_parts(line_text)? {
+        TsBoundaryComparison::Kind(kind_test) => kind_test.map(|boundary| (boundary, false)),
+        TsBoundaryComparison::Operands {
+            left,
+            right,
+            nullish,
+            ..
+        } => Some((format!("{left} == {right}"), nullish)),
+    }
+}
+
+/// The changed comparison read by [`typescript_boundary_discriminator_with_shape`]:
+/// a `typeof` kind test, or its two simple operands with the operator between
+/// them.
+pub(crate) enum TsBoundaryComparison {
+    Kind(Option<String>),
+    Operands {
+        left: String,
+        operator: &'static str,
+        right: String,
+        nullish: bool,
+    },
+}
+
+/// The comparison a changed predicate line names, with its operator (#18978).
+pub(crate) fn typescript_boundary_comparison_parts(
+    line_text: &str,
+) -> Option<TsBoundaryComparison> {
     // Only the condition of `return cond ? a : b` is the boundary; a
     // comparison inside an arm is not what selects the branch.
-    let line_text = one_line_function_body(line_text);
+    let line_text = one_line_function_first_statement(line_text);
     let expression = return_predicate_condition(line_text.trim())
         .map(str::to_string)
         .unwrap_or_else(|| strip_typescript_control_prefix(line_text));
@@ -445,7 +732,7 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
         operators
             .iter()
             .find(|(_, found)| found == operator)
-            .copied()
+            .map(|(idx, _)| (*idx, *operator))
     })?;
     let left_raw = expression.get(..idx)?.trim();
     let right_raw = expression.get(idx + operator.len()..)?.trim();
@@ -456,14 +743,19 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
     // `input == "function"` would name a value the guard never
     // compares (#11196). Name the kind test or name nothing.
     if let Some(kind_test) = typeof_kind_test(&expression, idx, operator) {
-        return kind_test.map(|boundary| (boundary, false));
+        return Some(TsBoundaryComparison::Kind(kind_test));
     }
     let left = comparison_operand_before(&expression, idx)?;
     let right = comparison_operand_after(&expression, idx + operator.len())?;
-    if is_simple_typescript_discriminator_operand(&left)
-        && is_simple_typescript_discriminator_operand(&right)
+    if is_simple_typescript_discriminator_operand(unsigned_operand(&left))
+        && is_simple_typescript_discriminator_operand(unsigned_operand(&right))
     {
-        return Some((format!("{left} == {right}"), nullish));
+        return Some(TsBoundaryComparison::Operands {
+            left,
+            operator,
+            right,
+            nullish,
+        });
     }
     None
 }
@@ -850,6 +1142,7 @@ pub(crate) fn typescript_return_value_discriminator(line_text: &str) -> Option<S
     if expression.is_empty() || expression == "{" || expression == "({" {
         None
     } else {
+        let expression = return_grouping::grouped_return_expression(expression);
         Some(format!("return value == {expression}"))
     }
 }
@@ -895,10 +1188,9 @@ fn typescript_error_value(prefix: &str, expression: &str) -> Option<String> {
             return None;
         }
         callee
-    } else if let Some(message) = first_typescript_string_literal(expression) {
-        return Some(format!("{prefix} error matching {message}"));
     } else {
-        return None;
+        let message = first_typescript_string_literal(expression)?;
+        return Some(format!("{prefix} error matching {message}"));
     };
     if error_type.is_empty() {
         return None;
@@ -1263,47 +1555,169 @@ fn trailing_string_literal(text: &str) -> Option<&str> {
     text.get(open?..)
 }
 
+fn is_comparison_operand_delimiter(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '(' | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ':'
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '%'
+                | '&'
+                | '|'
+                | '^'
+                | '<'
+                | '>'
+        )
+}
+
+/// Whether `rest`, the text right after an operand, continues that operand
+/// into arithmetic, a bitwise operation, a call or an index. A logical
+/// `&&`/`||` or a closing bracket ends the operand.
+fn continues_computed_operand(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.starts_with(['+', '-', '*', '/', '%', '^', '~', '(', '['])
+        || rest.starts_with("<<")
+        || rest.starts_with(">>")
+        || (rest.starts_with('&') && !rest.starts_with("&&"))
+        || (rest.starts_with('|') && !rest.starts_with("||"))
+}
+
+/// Whether `prefix`, the text right before an operand, makes that operand
+/// the right side of arithmetic or a bitwise operation.
+fn ends_computed_operand(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    prefix.ends_with(['+', '-', '*', '/', '%', '^', '~'])
+        || prefix.ends_with("<<")
+        || prefix.ends_with(">>")
+        || (prefix.ends_with('&') && !prefix.ends_with("&&"))
+        || (prefix.ends_with('|') && !prefix.ends_with("||"))
+}
+
+/// The operand directly left of a comparison operator, keeping a unary minus
+/// (`-1 < n` reads `-1`, #17329). `None` when the operand is part of a larger
+/// expression (`b - 1 < n`, `2 * n < 10`, `f(x) < n`): naming only its last
+/// token would name an input the guard never compares.
 fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<String> {
     let left = expression.get(..operator_start)?.trim_end();
     // A quoted literal is one operand whatever it holds; splitting it at an
     // embedded `-` or space would name a truncated value (#11256).
+    // A literal that ends a concatenation (`prefix + "a" === kind`) is part
+    // of a larger operand, so it names nothing (#17365).
     if let Some(literal) = trailing_string_literal(left) {
+        let prefix = left.get(..left.len() - literal.len())?;
+        if ends_computed_operand(prefix) {
+            return None;
+        }
         return Some(literal.to_string());
     }
-    let operand = left
-        .rsplit(|ch: char| {
-            ch.is_whitespace()
-                || matches!(
-                    ch,
-                    '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | '+' | '-' | '*' | '/' | '%'
-                )
-        })
-        .find(|part| !part.is_empty())?;
-    Some(operand.trim().to_string())
+    let start = left
+        .rfind(is_comparison_operand_delimiter)
+        .map_or(0, |idx| idx + 1);
+    let operand = left.get(start..)?.trim();
+    if operand.is_empty() {
+        return None;
+    }
+    let prefix = left.get(..start)?.trim_end();
+    let (sign, prefix) = match prefix.strip_suffix('-') {
+        Some(rest) if typescript_minus_is_unary(rest) => ("-", rest.trim_end()),
+        Some(_) => return None,
+        None => ("", prefix),
+    };
+    if ends_computed_operand(prefix) {
+        return None;
+    }
+    Some(format!("{sign}{operand}"))
 }
 
+/// The operand directly right of a comparison operator, keeping a unary
+/// minus (`n < -1` reads `-1`, not `1`, #17329). `None` when the operand
+/// continues into arithmetic, a call or an index (`n < b - 1`, `n < f(x)`).
 fn comparison_operand_after(expression: &str, operator_end: usize) -> Option<String> {
     let right = expression.get(operator_end..)?.trim_start();
     if right.starts_with(['"', '\'']) {
-        return leading_string_literal(right).map(str::to_string);
+        let literal = leading_string_literal(right)?;
+        // `kind === "a" + suffix` compares the concatenation, not `"a"` (#17365).
+        if continues_computed_operand(right.get(literal.len()..)?) {
+            return None;
+        }
+        return Some(literal.to_string());
     }
-    let operand = right
-        .split(|ch: char| {
-            ch.is_whitespace()
-                || matches!(
-                    ch,
-                    '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | '+' | '-' | '*' | '/' | '%'
+    let (sign, unsigned) = match right.strip_prefix('-') {
+        Some(rest) => ("-", rest.trim_start()),
+        None => ("", right),
+    };
+    let end = unsigned
+        .find(is_comparison_operand_delimiter)
+        .unwrap_or(unsigned.len());
+    let operand = unsigned.get(..end)?.trim();
+    if operand.is_empty() {
+        return None;
+    }
+    if continues_computed_operand(unsigned.get(end..)?) {
+        return None;
+    }
+    Some(format!("{sign}{operand}"))
+}
+
+/// Whether a `-` that follows `before` is a sign rather than subtraction.
+fn typescript_minus_is_unary(before: &str) -> bool {
+    let before = before.trim_end();
+    match before.chars().next_back() {
+        None => true,
+        Some(ch)
+            if ch.is_alphanumeric()
+                || matches!(ch, '_' | '$' | ')' | ']' | '}' | '.' | '"' | '\'' | '`') =>
+        {
+            let word = before
+                .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+                .next()
+                .unwrap_or("");
+            // `foo.delete - 1` subtracts from a property that shares a
+            // keyword's name; only a bare keyword makes the `-` a sign.
+            let property = before
+                .get(..before.len() - word.len())
+                .is_some_and(|head| head.trim_end().ends_with('.'));
+            !property
+                && matches!(
+                    word,
+                    "return"
+                        | "typeof"
+                        | "case"
+                        | "in"
+                        | "of"
+                        | "void"
+                        | "yield"
+                        | "await"
+                        | "else"
+                        | "delete"
+                        | "instanceof"
+                        | "throw"
                 )
-        })
-        .find(|part| !part.is_empty())?;
-    Some(operand.trim().to_string())
+        }
+        Some(_) => true,
+    }
+}
+
+/// An operand without its unary minus, for the simple-operand check.
+fn unsigned_operand(value: &str) -> &str {
+    value.strip_prefix('-').unwrap_or(value)
 }
 
 fn is_simple_typescript_discriminator_operand(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().all(|ch| {
-            ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '"' || ch == '\''
-        })
+    oxc_syntax::identifier::is_identifier_name(value)
+        || (!value.is_empty()
+            && value
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '"' | '\'')))
 }
 
 fn is_simple_typescript_object_key(value: &str) -> bool {
@@ -1317,7 +1731,7 @@ fn operand_looks_like_call(value: &str) -> bool {
     value.contains('(') || value.contains(')')
 }
 
-fn typescript_call_parts(line_text: &str) -> Option<(String, String)> {
+pub(super) fn typescript_call_parts(line_text: &str) -> Option<(String, String)> {
     let mut text = line_text
         .trim()
         .strip_prefix("await ")
@@ -1456,44 +1870,436 @@ pub(crate) struct TypeScriptChangedField {
     pub(crate) key: String,
     /// The new value's source text.
     pub(crate) value: String,
+    /// The old value's source text.
+    pub(crate) old_value: String,
 }
 
-/// The changed field of `return { a: 1, b: 2 }` against the old line: both
-/// lines return a literal of simple `key: value` fields with the same keys
-/// in the same order, and exactly one value differs. A shorthand or spread
-/// member, a computed key, a different key list or two changed values read
-/// `None`, so the caller keeps the first-field reading.
-pub(crate) fn ts_changed_object_field(
+/// #14858: members a number or boolean primitive answers through
+/// `Number.prototype`, `Boolean.prototype` and `Object.prototype`.
+const PRIMITIVE_PROTOTYPE_MEMBERS: &[&str] = &[
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toExponential",
+    "toFixed",
+    "toLocaleString",
+    "toPrecision",
+    "toString",
+    "valueOf",
+    "__proto__",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+];
+
+/// #14858: a literal whose evaluation has no effect and depends on nothing:
+/// a number, a quoted string without interpolation, `true`, `false`, `null`
+/// or `undefined`.
+fn is_plain_literal_value(text: &str) -> bool {
+    let text = text.trim();
+    if matches!(text, "null" | "undefined") || is_number_or_boolean_literal(text) {
+        return true;
+    }
+    let mut chars = text.chars();
+    match (chars.next(), text.chars().last()) {
+        (Some(open @ ('"' | '\'')), Some(close)) if open == close && text.len() >= 2 => text
+            .get(1..text.len() - 1)
+            .is_some_and(|inner| !inner.contains(open) && !inner.contains('\\')),
+        _ => false,
+    }
+}
+
+/// #14858: a decimal number literal (`3`, `-1.5`, `1_000`) or `true`/`false`.
+fn is_number_or_boolean_literal(text: &str) -> bool {
+    if matches!(text, "true" | "false") {
+        return true;
+    }
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    !digits.is_empty()
+        && digits.starts_with(|character: char| character.is_ascii_digit())
+        && digits
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == '.' || character == '_')
+}
+
+impl TypeScriptChangedField {
+    /// #14858: the child keys of this field's value that the change moves, when
+    /// the new value is an object literal of simple `key: value` members.
+    /// `None` when the new value is not such a literal, so the caller cannot
+    /// say which children moved and keeps the existing credit.
+    ///
+    /// A child moved when its value differs from the old literal's same key.
+    /// A key the old literal had and the new one dropped is moved too.
+    ///
+    /// When the old value is a number or boolean literal, every new child is
+    /// new, and so is every member the old primitive answered through its
+    /// prototype (`toFixed`, `valueOf`, ...): such a read changed from that
+    /// member to the new child. Any other old value (a string, an array,
+    /// `null`, an expression) has members or behavior this check does not
+    /// model (`.length`, a throw), so it reads `None` and keeps the credit.
+    ///
+    /// Every member of each literal must be a plain literal value (a number, a
+    /// string, `true`, `false`, `null`, `undefined`) and none may be
+    /// `__proto__`: an initializer with effects (`n: (counter = 5)`) or a
+    /// prototype entry can change a child whose text is unchanged, so either
+    /// reads `None` and keeps the credit.
+    pub(crate) fn changed_children(&self) -> Option<Vec<String>> {
+        let members = |value: &str| {
+            let fields = returned_object_fields(&format!("return {value}"))?;
+            fields
+                .iter()
+                .all(|(key, value)| key != "__proto__" && is_plain_literal_value(value))
+                .then_some(fields)
+        };
+        let new = members(self.value.as_str())?;
+        if returned_object_fields(&format!("return {}", self.old_value)).is_some()
+            && members(self.old_value.as_str()).is_none()
+        {
+            return None;
+        }
+        let Some(old) = members(self.old_value.as_str()) else {
+            if !is_number_or_boolean_literal(self.old_value.trim()) {
+                return None;
+            }
+            let mut moved: Vec<String> = new.into_iter().map(|(key, _)| key).collect();
+            moved.extend(
+                PRIMITIVE_PROTOTYPE_MEMBERS
+                    .iter()
+                    .map(|name| (*name).to_string()),
+            );
+            return Some(moved);
+        };
+        let mut moved: Vec<String> = new
+            .iter()
+            .filter(|(key, value)| {
+                old.iter()
+                    .find(|(old_key, _)| old_key == key)
+                    .is_none_or(|(_, old_value)| old_value != value)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        moved.extend(
+            old.iter()
+                .filter(|(key, _)| !new.iter().any(|(new_key, _)| new_key == key))
+                .map(|(key, _)| key.clone()),
+        );
+        Some(moved)
+    }
+}
+
+/// Every field of `return { a: 1, b: 2 }` whose value changed against the old
+/// line: both lines return a literal of simple `key: value` fields with the
+/// same keys in the same order. A shorthand or spread member, a computed key,
+/// a different key list or fewer than two fields read `None`, so the caller
+/// keeps the first-field reading. `Some(vec![])` means the shapes match and no
+/// value differs.
+///
+/// #14857: the caller needs the whole set, not just the single-field case, so
+/// a change that moves two values on one line can still tell a read of a
+/// changed field from a read of an untouched sibling.
+pub(crate) fn ts_changed_object_fields(
     old_line: Option<&str>,
     new_line: &str,
-) -> Option<TypeScriptChangedField> {
+) -> Option<Vec<TypeScriptChangedField>> {
     let old = returned_object_fields(old_line?)?;
     let new = returned_object_fields(new_line)?;
     if old.len() != new.len() || old.len() < 2 {
         return None;
     }
-    let mut changed = None;
-    for ((old_key, old_value), (new_key, new_value)) in old.iter().zip(&new) {
+    let mut changed = Vec::new();
+    for ((old_key, old_value), (new_key, new_value)) in old.into_iter().zip(new) {
         if old_key != new_key {
             return None;
         }
         if old_value != new_value {
-            if changed.is_some() {
-                return None;
-            }
-            changed = Some(TypeScriptChangedField {
-                key: new_key.clone(),
-                value: new_value.clone(),
+            changed.push(TypeScriptChangedField {
+                key: new_key,
+                value: new_value,
+                old_value,
             });
         }
     }
-    changed
+    Some(changed)
 }
 
-/// `(key, value)` per field of the object literal a `return` line returns,
-/// split at top-level commas; `None` when the line is not exactly one
-/// literal of simple `key: value` fields.
-fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
+/// #17981: [`ts_changed_object_fields`] for a literal written over several
+/// lines, one field per line (the common formatter layout). The changed line
+/// holds one field of `return {` ... `}` (or of an arrow's `=> ({` ... `})`
+/// body); the statement's lines are joined into the one-line spelling, once
+/// with the old line and once with the new, and read by the same rule, so
+/// both layouts name the same changed field.
+///
+/// `changed_index` is the changed line's 0-indexed offset in `owner_source`.
+/// `None` (the caller keeps the existing credit) when:
+///
+/// - the changed line is not one whole direct field of such a literal;
+/// - the literal is not the owner's own result: anything but the owner's body
+///   and plain control-flow blocks encloses the `return` (a nested function's
+///   literal can be remapped before it leaves the owner);
+/// - the changed value, old or new, may have an effect (a call, `(role =
+///   "x")`, `n++`): a later field can read what it wrote;
+/// - a block comment sits in the statement, or the joined text is not a
+///   literal of simple `key: value` fields.
+pub(crate) fn ts_changed_multiline_object_fields(
+    owner_source: Option<&str>,
+    changed_index: Option<usize>,
+    old_line: Option<&str>,
+    new_line: &str,
+) -> Option<Vec<TypeScriptChangedField>> {
+    let old_line = old_line?;
+    let changed = changed_index?;
+    let lines: Vec<&str> = owner_source?.lines().collect();
+    if lines.get(changed).map(|line| line.trim()) != Some(new_line.trim()) {
+        return None;
+    }
+    if field_text_may_write(old_line) || field_text_may_write(new_line) {
+        return None;
+    }
+    // One whole field on the changed line, before and after.
+    let whole_field = |line: &str| {
+        returned_object_fields(&format!("return {{ {} }}", line.trim()))
+            .is_some_and(|fields| fields.len() == 1)
+    };
+    if !whole_field(old_line) || !whole_field(new_line) {
+        return None;
+    }
+    // Scan the owner's text: open brackets with the line that opened each,
+    // quote state, and each line's text without its `//` comment.
+    let mut open: Vec<(char, usize)> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut code: Vec<&str> = Vec::with_capacity(lines.len());
+    // (first line, bracket depth outside the literal, arrow-body form)
+    let mut statement: Option<(usize, usize, bool)> = None;
+    let mut end = None;
+    'owner: for (index, line) in lines.iter().enumerate() {
+        if index == changed {
+            if quote.is_some() {
+                return None;
+            }
+            statement = Some(multiline_literal_statement(&open, &code)?);
+        }
+        let mut escaped = false;
+        let mut previous = None;
+        let mut code_end = line.len();
+        for (offset, character) in line.char_indices() {
+            if let Some(opened) = quote {
+                if escaped {
+                    escaped = false;
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == opened {
+                    quote = None;
+                }
+                previous = None;
+                continue;
+            }
+            match character {
+                '/' if previous == Some('/') => {
+                    code_end = offset.checked_sub(1)?;
+                    break;
+                }
+                '*' if previous == Some('/') => return None,
+                '"' | '\'' | '`' => quote = Some(character),
+                '(' | '[' | '{' => open.push((character, index)),
+                ')' | ']' | '}' => {
+                    open.pop()?;
+                    if let Some((_, outside, _)) = statement
+                        && open.len() == outside
+                    {
+                        end = Some(index);
+                        code.push(line.get(..code_end)?.trim());
+                        break 'owner;
+                    }
+                }
+                _ => {}
+            }
+            previous = Some(character);
+        }
+        // Only a template literal runs past the end of its line.
+        if quote.is_some_and(|opened| opened != '`') {
+            return None;
+        }
+        code.push(line.get(..code_end)?.trim());
+    }
+    let (start, _, arrow_body) = statement?;
+    let end = end?;
+    if end <= changed {
+        return None;
+    }
+    // The literal ends its statement: nothing is chained onto it.
+    let closes: &[&str] = if code.get(start)?.ends_with("({") {
+        &["})", "});"]
+    } else {
+        &["}", "};"]
+    };
+    if !closes.contains(code.get(end)?) {
+        return None;
+    }
+    let joined = |replacement: &str| {
+        (start..=end)
+            .map(|index| {
+                if index == changed {
+                    replacement.trim()
+                } else if index == start && arrow_body {
+                    "return ({"
+                } else {
+                    code.get(index).copied().unwrap_or_default()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    ts_changed_object_fields(Some(&joined(old_line)), &joined(new_line))
+}
+
+/// #17981: the statement whose literal holds the changed line as a direct
+/// field, from the brackets open at that line's start: the line that opened
+/// the literal, the bracket depth outside the statement's literal, and
+/// whether it is an arrow's `=> ({` body rather than a `return`.
+///
+/// `None` unless the literal is the owner's own result: a `return {` /
+/// `return ({` enclosed only by the owner's body and plain control-flow
+/// blocks, or the `=> ({` body of the owner's own single arrow.
+fn multiline_literal_statement(
+    open: &[(char, usize)],
+    code: &[&str],
+) -> Option<(usize, usize, bool)> {
+    let (&(bracket, start), outer) = open.split_last()?;
+    if bracket != '{' {
+        return None;
+    }
+    let text = *code.get(start)?;
+    let wrapped = |outer: &[(char, usize)]| match outer.split_last() {
+        Some((&('(', line), rest)) if line == start => Some(rest.len()),
+        _ => None,
+    };
+    let (outside, arrow_body) = if text == "return {" {
+        (outer.len(), false)
+    } else if text == "return ({" {
+        (wrapped(outer)?, false)
+    } else if text.ends_with("=> ({") && text.matches("=>").count() == 1 {
+        let outside = wrapped(outer)?;
+        if outside != 0 {
+            return None;
+        }
+        (outside, true)
+    } else {
+        return None;
+    };
+    if arrow_body {
+        return Some((start, outside, true));
+    }
+    // The owner's body first, then only control-flow blocks.
+    let (body, blocks) = open.get(..outside)?.split_first()?;
+    if body.0 != '{' {
+        return None;
+    }
+    const BLOCK_HEADS: &[&str] = &[
+        "if ",
+        "if(",
+        "} else",
+        "else ",
+        "else{",
+        "for ",
+        "for(",
+        "while ",
+        "while(",
+        "try ",
+        "try{",
+        "} catch",
+        "} finally",
+        "switch ",
+        "switch(",
+        "do ",
+        "do{",
+    ];
+    // Each block is the one bracket its head line leaves open, and the head
+    // opens no function: `if (c) inner = () => {` is not a control-flow block.
+    let mut previous_line = body.1;
+    for (bracket, line) in blocks {
+        let head = *code.get(*line)?;
+        if *bracket != '{'
+            || *line == previous_line
+            || !head.ends_with('{')
+            || head.contains("=>")
+            || head.contains("function")
+            || !BLOCK_HEADS.iter().any(|word| head.starts_with(word))
+        {
+            return None;
+        }
+        previous_line = *line;
+    }
+    Some((start, outside, false))
+}
+
+/// #17981: whether evaluating a field's text may have an effect a sibling
+/// field can read: a call or any other parenthesis (`set("x")`, `new X()`),
+/// `++`, `--`, or an `=` that is not part of a comparison or an arrow.
+/// Text-level, so a quoted `(` or `=` counts too; the caller then keeps the
+/// existing credit.
+fn field_text_may_write(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.iter().enumerate().any(|(index, byte)| {
+        let previous = index.checked_sub(1).and_then(|at| bytes.get(at)).copied();
+        let next = bytes.get(index + 1).copied();
+        match byte {
+            b'(' => true,
+            b'+' | b'-' => next == Some(*byte),
+            b'=' => {
+                !matches!(previous, Some(b'=' | b'!' | b'<' | b'>'))
+                    && !matches!(next, Some(b'=' | b'>'))
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The one changed field of `return { a: 1, b: 2 }` against the old line.
+/// `None` when the shape is not a simple literal, or when two or more values
+/// differ (the caller then reads [`ts_changed_object_fields`]).
+///
+/// Production reads the whole set; this single-field form is kept for the
+/// unit tests that pin the shape contract.
+#[cfg(test)]
+pub(crate) fn ts_changed_object_field(
+    old_line: Option<&str>,
+    new_line: &str,
+) -> Option<TypeScriptChangedField> {
+    let mut changed = ts_changed_object_fields(old_line, new_line)?;
+    if changed.len() == 1 {
+        changed.pop()
+    } else {
+        None
+    }
+}
+
+/// The unchanged shorthand in an ordinary two-member return. A numeric literal
+/// cannot mutate the binding read by the shorthand as the object is built.
+pub(crate) fn ts_unchanged_shorthand_sibling<'a>(
+    old_line: Option<&str>,
+    new_line: &'a str,
+) -> Option<&'a str> {
+    fn pair(line: &str) -> Option<(&str, &str, &str)> {
+        let (field, sibling) = returned_object_body(line)?.split_once(',')?;
+        let (key, value) = field.split_once(':')?;
+        let (key, value, sibling) = (key.trim(), value.trim(), sibling.trim());
+        (value_hiding_guard::is_plain_identifier(key)
+            && key != "__proto__"
+            && value_hiding_guard::is_plain_identifier(sibling)
+            && key != sibling
+            && !value.is_empty()
+            && value.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some((key, value, sibling))
+    }
+
+    let (old_key, old_value, old_sibling) = pair(old_line?)?;
+    let (key, value, sibling) = pair(new_line)?;
+    (key == old_key && sibling == old_sibling && value != old_value).then_some(sibling)
+}
+
+fn returned_object_body(line: &str) -> Option<&str> {
     let text = line.trim().trim_end_matches(';').trim();
     let expression = text.strip_prefix("return ")?.trim();
     let expression = expression
@@ -1501,8 +2307,13 @@ fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
         .and_then(|inner| inner.strip_suffix(')'))
         .unwrap_or(expression)
         .trim();
-    let body = expression.strip_prefix('{')?.strip_suffix('}')?;
-    let mut fields = Vec::new();
+    expression.strip_prefix('{')?.strip_suffix('}')
+}
+
+/// The top-level comma-separated members of the object literal a `return`
+/// line returns; `None` when the line is not one balanced literal.
+fn returned_object_pieces(line: &str) -> Option<Vec<&str>> {
+    let body = returned_object_body(line)?;
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -1534,6 +2345,15 @@ fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
         return None;
     }
     pieces.push(&body[start..]);
+    Some(pieces)
+}
+
+/// `(key, value)` per field of the object literal a `return` line returns,
+/// split at top-level commas; `None` when the line is not exactly one
+/// literal of simple `key: value` fields.
+fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
+    let pieces = returned_object_pieces(line)?;
+    let mut fields = Vec::new();
     for piece in pieces {
         let piece = piece.trim();
         if piece.is_empty() {
@@ -1547,4 +2367,142 @@ fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
         fields.push((key.to_string(), value.trim().to_string()));
     }
     Some(fields)
+}
+
+/// #18007: the fields of a one-line returned object literal that an edit
+/// adding, removing or renaming a key, or adding, removing or changing a
+/// spread member, provably leaves alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TypeScriptObjectKeyChange {
+    /// Keys present in both versions with the same value that no changed
+    /// spread member can override: each sits after every spread member
+    /// that changed.
+    pub(crate) untouched: Vec<String>,
+    /// Keys added, removed, renamed or given a new value.
+    pub(crate) touched: Vec<String>,
+}
+
+/// One member of a returned object literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ObjectMember {
+    /// `key: value`, or a shorthand `key` (value = key).
+    Field(String, String),
+    /// `...expr`, as written.
+    Spread(String),
+}
+
+fn returned_object_members(line: &str) -> Option<Vec<ObjectMember>> {
+    let mut members = Vec::new();
+    for piece in returned_object_pieces(line)? {
+        let piece = piece.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        if let Some(spread) = piece.strip_prefix("...") {
+            let spread = spread.trim();
+            if spread.is_empty() {
+                return None;
+            }
+            members.push(ObjectMember::Spread(spread.to_string()));
+            continue;
+        }
+        let (key, value) = match piece.split_once(':') {
+            Some((key, value)) => (key.trim(), value.trim()),
+            None => (piece, piece),
+        };
+        if !is_simple_typescript_object_key(key) || value.is_empty() {
+            return None;
+        }
+        members.push(ObjectMember::Field(key.to_string(), value.to_string()));
+    }
+    Some(members)
+}
+
+/// The key-level change between two one-line returned literals. `None` when
+/// either line is not such a literal, a key repeats, the key list and
+/// spread members are the same (a value-only edit, read by
+/// [`ts_changed_object_fields`]), or no field is provably untouched.
+pub(crate) fn ts_object_key_change(
+    old_line: Option<&str>,
+    new_line: &str,
+) -> Option<TypeScriptObjectKeyChange> {
+    let old = returned_object_members(old_line?)?;
+    let new = returned_object_members(new_line)?;
+    let keys = |members: &[ObjectMember]| -> Vec<String> {
+        members
+            .iter()
+            .filter_map(|member| match member {
+                ObjectMember::Field(key, _) => Some(key.clone()),
+                ObjectMember::Spread(_) => None,
+            })
+            .collect()
+    };
+    let spreads = |members: &[ObjectMember]| -> Vec<String> {
+        members
+            .iter()
+            .filter_map(|member| match member {
+                ObjectMember::Spread(text) => Some(text.clone()),
+                ObjectMember::Field(..) => None,
+            })
+            .collect()
+    };
+    let (old_keys, new_keys) = (keys(&old), keys(&new));
+    let unique = |keys: &[String]| {
+        let mut sorted = keys.to_vec();
+        sorted.sort();
+        sorted.windows(2).all(|pair| pair[0] != pair[1])
+    };
+    if !unique(&old_keys) || !unique(&new_keys) {
+        return None;
+    }
+    let spreads_changed = spreads(&old) != spreads(&new);
+    if old_keys == new_keys && !spreads_changed {
+        return None;
+    }
+    let value_of = |members: &[ObjectMember], key: &str| {
+        members.iter().find_map(|member| match member {
+            ObjectMember::Field(field, value) if field == key => Some(value.clone()),
+            _ => None,
+        })
+    };
+    // The spread expressions that follow a key in a literal, in order; any
+    // of them may override it. `None` when the key is absent.
+    let spreads_after = |members: &[ObjectMember], key: &str| {
+        let position = members
+            .iter()
+            .position(|member| matches!(member, ObjectMember::Field(field, _) if field == key))?;
+        Some(
+            members[position..]
+                .iter()
+                .filter_map(|member| match member {
+                    ObjectMember::Spread(text) => Some(text.clone()),
+                    ObjectMember::Field(..) => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut untouched = Vec::new();
+    let mut touched = Vec::new();
+    for key in old_keys.iter().chain(new_keys.iter()) {
+        if untouched.contains(key) || touched.contains(key) {
+            continue;
+        }
+        let same_value = matches!(
+            (value_of(&old, key), value_of(&new, key)),
+            (Some(old_value), Some(new_value)) if old_value == new_value
+        );
+        // A field that moves across any spread changes which value wins even
+        // when the spread text itself is the same, so the spreads that follow
+        // it must match in both literals; when the spread members changed,
+        // only a field no spread follows is left alone.
+        let (old_after, new_after) = (spreads_after(&old, key), spreads_after(&new, key));
+        let shielded = old_after == new_after
+            && (!spreads_changed || new_after.as_ref().is_some_and(Vec::is_empty));
+        if same_value && shielded {
+            untouched.push(key.clone());
+        } else {
+            touched.push(key.clone());
+        }
+    }
+    (!untouched.is_empty()).then_some(TypeScriptObjectKeyChange { untouched, touched })
 }

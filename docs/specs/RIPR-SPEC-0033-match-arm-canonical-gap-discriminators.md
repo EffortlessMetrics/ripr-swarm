@@ -25,6 +25,22 @@ discriminating text:
 - match arms use the arm pattern plus fat arrow, such as `"kind" =>`;
 - whitespace is normalized to single spaces.
 
+A match head whose edit lies wholly inside its scrutinee
+(`match name.rfind(..)` to `match name.find(..)`) changed no arm, so an
+assertion naming an arm is not its discriminator (#14722). When another shape
+inside the scrutinee, such as a comparison, itself holds the whole edit, that
+shape is the finding; otherwise the head reads as an unclassified change, as
+the same expression edit does on a plain line. A `=>` inside a string literal
+in the scrutinee (`match t.find("=>")`) is not an arm. When the head stands
+for the edit this way, a shape inside it that did not change (its old cut
+equals its text, or it owns no locatable cut and the old line still holds its
+text, with no operand syntax extending it, at least as often as the new line
+does, so `total > limit` is not found inside `subtotal > limit` or
+`total > limit.max`) is no finding of its own; the head's unclassified finding
+is the conservative reading. A shape that did change keeps its finding beside
+the head's. A head edit that also reaches past the scrutinee keeps the
+match-arm probe.
+
 The source location remains anchored to the existing match token or fat-arrow
 token range. The discriminating text changes the missing-discriminator input to
 canonical gap identity; it does not change source mapping, output schemas, or
@@ -77,11 +93,11 @@ size `1`; it must not regress to a generic `=>` group.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/rust_index.rs::tests::parser_adapter_extracts_probe_shapes_from_syntax`
+- `crates/ripr/src/analysis/rust_index/tests.rs::parser_adapter_extracts_probe_shapes_from_syntax`
   pins parser-backed match expression and match-arm probe text.
-- `crates/ripr/src/analysis/canonical_gap.rs::tests::canonical_gap_id_distinguishes_different_match_arm_discriminators`
+- `crates/ripr/src/analysis/canonical_gap/tests.rs::canonical_gap_id_distinguishes_different_match_arm_discriminators`
   pins identity separation for different match-arm discriminators.
-- `crates/ripr/src/analysis/canonical_gap.rs::tests::canonical_gap_id_groups_same_match_arm_across_line_movement`
+- `crates/ripr/src/analysis/canonical_gap/tests.rs::canonical_gap_id_groups_same_match_arm_across_line_movement`
   pins line-movement tolerance for the same match-arm discriminator.
 - `xtask::tests::lane1_evidence_quality_failure_corpus_is_valid` validates the
   updated suppressions fixture case.

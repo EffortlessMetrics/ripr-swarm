@@ -53,6 +53,17 @@ fn finding_with_files(
     family: &str,
     extra_files: &[(&str, &str)],
 ) -> Result<Value, String> {
+    finding_with_files_in(Mode::Draft, source, diff, expression, family, extra_files)
+}
+
+fn finding_with_files_in(
+    mode: Mode,
+    source: &str,
+    diff: &str,
+    expression: &str,
+    family: &str,
+    extra_files: &[(&str, &str)],
+) -> Result<Value, String> {
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-sibling-effect-{}-{}",
         std::process::id(),
@@ -81,7 +92,7 @@ fn finding_with_files(
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
         diff_file: Some(patch),
-        mode: Mode::Draft,
+        mode,
         format: OutputFormat::Json,
         include_unchanged_tests: true,
         ..CheckInput::default()
@@ -124,6 +135,14 @@ fn parser_only_decoys_cannot_supply_aggregation_discrimination() -> Result<(), S
         "let expected =",
         "let expected: Option<Vec<(String, String)>> =",
     );
+    // The decoy test's `for malformed in [format!(..), ..]` loop runs its
+    // smoke assertion (#14116, non-empty array loops), which would lift the
+    // control on its own; drop it too so the control keeps no admitted
+    // assertion.
+    let without = without.replace_checked(
+        "assert!(parse_note(&malformed).is_none(), \"{malformed}\");",
+        "let _ = parse_note(&malformed);",
+    );
     let control = effect(&without, DIFF, ".or_default()")?;
     let rows = with["related_tests"]
         .as_array()
@@ -133,9 +152,11 @@ fn parser_only_decoys_cannot_supply_aggregation_discrimination() -> Result<(), S
         .filter(|r| r["name"] == "module_note_orientation_sentence_accepts_optional_next_step")
         .collect();
     assert_eq!(decoys.len(), 2, "{with}");
+    // #17469: the parser-only decoys never call the owner and reach it only
+    // through unindexed std calls, so they keep their rows but supply no oracle.
     for row in decoys {
         assert_eq!(row["relation_reason"], "same_test_file", "{row}");
-        assert_eq!(row["miss"], "observation_unconfirmed", "{row}");
+        assert_eq!(row["miss"], "no_call_path", "{row}");
     }
     for caller in [
         "module_note_line_byte_boundary_excludes_line_terminators",
@@ -155,8 +176,10 @@ fn parser_only_decoys_cannot_supply_aggregation_discrimination() -> Result<(), S
             "missing retained control caller: {control}"
         );
     }
-    assert_eq!(with["classification"], "weakly_exposed", "{with}");
-    assert_eq!(with["ripr"]["discriminate"]["state"], "weak", "{with}");
+    // #17469: with the decoys supplying no oracle, the finding equals the
+    // control below; a credited decoy would lift it.
+    assert_eq!(with["classification"], "reachable_unrevealed", "{with}");
+    assert_eq!(with["ripr"]["discriminate"]["state"], "no", "{with}");
     // The control drops the two parser-only equalities. The retained callers'
     // own assertions stay refused (the `if`-branch aggregation assertion is not
     // admitted), so without the decoys nothing is admitted at all
@@ -273,6 +296,148 @@ fn changed_effect(source: &str, expression: &str) -> String {
 }
 
 #[test]
+fn implicit_observer_distinguishes_an_unrelated_drop_from_receiver_cleanup() -> Result<(), String> {
+    let expression = "self.sink.set(1)";
+    let unrelated = "struct Marker; impl Drop for Marker { fn drop(&mut self) {} }";
+    // The generated destructor writes the expected value even with the changed
+    // call removed. The loop and assertion alone cannot distinguish the call.
+    let cleanup = r#"
+macro_rules! impl_cleanup {
+    ($ty:ty) => { impl Drop for $ty { fn drop(&mut self) { self.sink.set(1); } } };
+}
+impl_cleanup!(super::Counter);
+"#;
+    for (suffix, classification, discrimination) in [
+        ("", "exposed", "yes"),
+        ("mod cleanup;", "weakly_exposed", "weak"),
+        (unrelated, "weakly_exposed", "weak"),
+    ] {
+        let mut files = vec![
+            ("src/sensors/mod.rs", "mod ripr_limits; mod bookkeeping;"),
+            ("src/sensors/bookkeeping.rs", unrelated),
+        ];
+        if suffix == "mod cleanup;" {
+            files.push(("src/sensors/ripr_limits/cleanup.rs", cleanup));
+        }
+        let source = format!("{ITERATOR_OBSERVER}\n{suffix}");
+        let row = finding_with_files(
+            &source,
+            &changed_effect(&source, expression),
+            expression,
+            "call_deletion",
+            &files,
+        )?;
+        assert_eq!(row["classification"], classification, "{row}");
+        assert_eq!(
+            row["ripr"]["discriminate"]["state"], discrimination,
+            "{row}"
+        );
+        let observer = row["related_tests"]
+            .as_array()
+            .ok_or("missing related tests")?
+            .iter()
+            .find(|test| test["name"] == "implicit_observer")
+            .ok_or("missing observer")?;
+        assert_eq!(observer["miss"].is_null(), discrimination == "yes", "{row}");
+    }
+    Ok(())
+}
+
+/// #9407: a `macro_rules!` definition in an unrelated module, made visible by
+/// `#[macro_use] mod`, no longer withholds implicit-observer credit, because
+/// it expands only where it is invoked and every invocation is checked. An
+/// invocation of it anywhere, nested in an allowlisted macro's arguments, or
+/// a definition that shadows an allowlisted macro still refuses.
+#[test]
+fn an_unused_macro_definition_elsewhere_keeps_implicit_observer_credit() -> Result<(), String> {
+    let expression = "self.sink.set(1)";
+    let twice = "macro_rules! twice { ($e:expr) => { $e; $e } }\n";
+    for (module, classification) in [
+        (twice.to_string(), "exposed"),
+        // Logical negation of a parenthesised operand is not a macro call.
+        (
+            "fn f() { assert!(!(1 > 2)); let _ = format!(\"{}\", !(true)); }\n".to_string(),
+            "exposed",
+        ),
+        // A struct-field `:` is not a path separator.
+        (
+            "fn f() { assert_eq!(V { xs: vec![1] }, V { xs: vec![1] }); }\n".to_string(),
+            "exposed",
+        ),
+        (
+            format!("{twice}fn f() {{ twice!(1); }}\n"),
+            "weakly_exposed",
+        ),
+        (
+            format!("{twice}fn f() {{ assert!(twice!(true)); }}\n"),
+            "weakly_exposed",
+        ),
+        (
+            "macro_rules! vec { ($($t:tt)*) => { Vec::<u8>::new() } }\n".to_string(),
+            "weakly_exposed",
+        ),
+    ] {
+        let files = [
+            ("src/lib.rs", "#[macro_use]\nmod macros;\nmod sensors;\n"),
+            ("src/macros.rs", module.as_str()),
+        ];
+        let row = finding_with_files(
+            ITERATOR_OBSERVER,
+            &changed_effect(ITERATOR_OBSERVER, expression),
+            expression,
+            "call_deletion",
+            &files,
+        )?;
+        assert_eq!(row["classification"], classification, "{module}: {row}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unindexed_macro_use_module_keeps_its_assertion_unadmitted() -> Result<(), String> {
+    // Instant mode indexes the changed file and its module parents, not an
+    // unchanged `#[macro_use]` child, whose definitions could shadow
+    // `assert_eq!` unseen. Gap admission refuses the assertion there, so the
+    // #9407 surface admission cannot credit it (CodeRabbit on #19491).
+    let expression = "self.sink.set(1)";
+    let diff = changed_effect(ITERATOR_OBSERVER, expression);
+    let shadow = "macro_rules! twice { ($e:expr) => { $e; $e } }\n";
+    let root = ("src/lib.rs", "#[macro_use]\nmod macros;\nmod sensors;\n");
+    let files = [root, ("src/macros.rs", shadow)];
+    let instant = finding_with_files_in(
+        Mode::Instant,
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &files,
+    )?;
+    assert_eq!(instant["classification"], "static_unknown", "{instant}");
+    assert_eq!(
+        instant["related_tests"][1]["miss"], "assertion_admission_unproven",
+        "{instant}"
+    );
+    let draft = finding_with_files(
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &files,
+    )?;
+    assert_eq!(draft["classification"], "exposed", "{draft}");
+    let plain = finding_with_files_in(
+        Mode::Instant,
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &[("src/lib.rs", "mod sensors;\n")],
+    )?;
+    assert_eq!(plain["classification"], "exposed", "{plain}");
+    Ok(())
+}
+
+#[test]
 fn implicit_trait_effect_observers_retain_strong_credit() -> Result<(), String> {
     for source in [
         ITERATOR_OBSERVER.to_string(),
@@ -316,9 +481,17 @@ fn free_and_inherent_trait_method_names_do_not_admit_decoys() -> Result<(), Stri
         let source = source.replace_checked("for _ in counter {}", "let _ = counter;").replace_checked("Cell::new(1)", "Cell::new(0)");
         let expression = if source.contains("self.sink.set(1)") { "self.sink.set(1)" } else { "counter.sink.set(1)" };
         let finding = finding(&source, &changed_effect(&source, expression), expression, "call_deletion")?;
-        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
-        assert_eq!(finding["ripr"]["discriminate"]["state"], "weak", "{finding}");
-        assert!(finding["related_tests"].as_array().ok_or("missing decoy rows")?.iter().any(|r| r["name"] == "implicit_observer" && r["miss"] == "observation_unconfirmed"), "{finding}");
+        // #17469: an inherent or free `next` is reachable from the decoy's
+        // implicit iteration only while some trait impl named `next` exists
+        // (here `Other`'s); without one the decoy supplies no oracle at all.
+        let (class, state, miss) = if source.contains("impl Iterator for Other") {
+            ("weakly_exposed", "weak", "observation_unconfirmed")
+        } else {
+            ("reachable_unrevealed", "no", "no_call_path")
+        };
+        assert_eq!(finding["classification"], class, "{finding}");
+        assert_eq!(finding["ripr"]["discriminate"]["state"], state, "{finding}");
+        assert!(finding["related_tests"].as_array().ok_or("missing decoy rows")?.iter().any(|r| r["name"] == "implicit_observer" && r["miss"] == miss), "{finding}");
     }
     }
     Ok(())
@@ -831,13 +1004,24 @@ fn free_inherent_and_wrong_receiver_push_matrix_stays_weak() -> Result<(), Strin
     let wrong = iterator
         .replace_checked("for _ in counter {}", "let _=counter; for _ in [()] {}")
         .replace_checked("vec![1]", "vec![]");
-    for source in [inherent, free, wrong] {
-        for source in [
-            source.clone(),
-            format!(
-                "{source}\nstruct Other; impl Iterator for Other {{ type Item=(); fn next(&mut self)->Option<()> {{ None }} }}\n"
+    for (source, trait_next) in [(inherent, false), (free, false), (wrong, true)] {
+        for (source, trait_next) in [
+            (source.clone(), trait_next),
+            (
+                format!(
+                    "{source}\nstruct Other; impl Iterator for Other {{ type Item=(); fn next(&mut self)->Option<()> {{ None }} }}\n"
+                ),
+                true,
             ),
         ] {
+            // #17469: with no trait impl named `next`, the decoy's implicit
+            // iteration cannot run an inherent or free `next`, so it supplies
+            // no oracle; any trait `next` keeps the weak floor. Never exposed.
+            let (class, state) = if trait_next {
+                ("weakly_exposed", "weak")
+            } else {
+                ("reachable_unrevealed", "no")
+            };
             for family in ["side_effect", "call_deletion"] {
                 let expression = "output.borrow_mut().push(1)";
                 let row = finding(
@@ -846,8 +1030,8 @@ fn free_inherent_and_wrong_receiver_push_matrix_stays_weak() -> Result<(), Strin
                     expression,
                     family,
                 )?;
-                assert_eq!(row["classification"], "weakly_exposed", "{row}");
-                assert_eq!(row["ripr"]["discriminate"]["state"], "weak", "{row}");
+                assert_eq!(row["classification"], class, "{row}");
+                assert_eq!(row["ripr"]["discriminate"]["state"], state, "{row}");
             }
         }
     }

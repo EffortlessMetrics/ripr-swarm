@@ -12,20 +12,29 @@
 //! - truthiness of a bare `NAME`, and `not` over any form below;
 //! - `NAME in <literal display>` / `NAME not in <literal display>`;
 //! - `isinstance(NAME, int | float | str | bool)` or a tuple of those, while
-//!   the builtins are not rebound;
-//! - `len(NAME) > 0`, which is how a `for ... in NAME:` header reads.
+//!   the builtins are not rebound. `bytes`, `bytearray`, `complex`, `list`,
+//!   `tuple`, `dict`, `set` and `frozenset` are read too: a scalar literal is
+//!   an instance of none of them;
+//! - `len(NAME) > 0`, which is how a `for ... in NAME:` header reads, and
+//!   `len(NAME) <op> N` for a non-negative integer literal `N` (#17965);
+//! - a top-level `or` of conjunctions of the forms above (#17965): false
+//!   when every operand is provably false, true at the first provably true
+//!   operand when every operand before it was readable.
 //!
 //! Like the comparison reader it only ever EXCLUDES a row, so everything it
-//! cannot read (`or`, a computed operand, a non-literal binding, a rebound
+//! cannot read (a computed operand, a non-literal binding, a rebound
 //! name, a container the owner may have changed, any other shape) answers
 //! `None` and keeps the existing verdict. An `except` arm is not a guard this
 //! reader can evaluate: whether a test raises is not a literal input.
 
 use super::PythonOwner;
 use super::arm_activation::{ScalarKind, builtin_names_intact, scalar_kind};
-use super::boundary::{CallRow, canonical_decimal, literal_elements, resolve_operand};
+use super::boundary::{
+    CallRow, PARAMETRIZE_ROW_MARKER, canonical_decimal, literal_elements, resolve_operand,
+};
 use super::guard_activation::{
-    compare_literal_values, condition_holds, keyword_outside_quotes, parameter_rebound_before,
+    compare_literal_values, condition_holds, conjunct_can_rebind, keyword_outside_quotes,
+    parameter_rebound_before,
 };
 use super::module_constants::{PythonModuleConstant, mentions_identifier};
 
@@ -40,14 +49,69 @@ pub(super) fn guard_condition_holds(
     constants: &[PythonModuleConstant],
     owner_source: &str,
 ) -> Option<bool> {
-    // `or` and conditional expressions change when the whole condition is
-    // true, so they are refused before any conjunct is read.
-    if ["or", "if", "else"]
+    // A conditional expression changes when the whole condition is true, so
+    // it is refused before any conjunct is read.
+    if ["if", "else"]
         .iter()
         .any(|keyword| keyword_outside_quotes(condition, keyword))
     {
         return None;
     }
+    if !keyword_outside_quotes(condition, "or") {
+        return conjunction_holds(
+            owner,
+            condition,
+            condition_line,
+            row,
+            constants,
+            owner_source,
+        );
+    }
+    // `or` binds looser than `and`, so the condition is a disjunction of
+    // conjunctions. An `or` left inside an operand sits in brackets, where
+    // this split does not reach; such a condition is refused whole. So is one
+    // holding a call or walrus, which can change what a later operand reads.
+    let disjuncts = split_top_level(condition, " or ");
+    if disjuncts.len() < 2
+        || disjuncts.iter().any(|disjunct| {
+            keyword_outside_quotes(disjunct, "or")
+                || split_top_level(disjunct, " and ")
+                    .iter()
+                    .any(|conjunct| conjunct_can_rebind(conjunct))
+        })
+    {
+        return None;
+    }
+    for disjunct in disjuncts {
+        // An unreadable operand ends the read: it may hold, and it may raise
+        // before a later operand is evaluated.
+        if conjunction_holds(
+            owner,
+            disjunct.trim(),
+            condition_line,
+            row,
+            constants,
+            owner_source,
+        )? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// [`guard_condition_holds`] for a condition without a top-level `or`.
+fn conjunction_holds(
+    owner: &PythonOwner,
+    condition: &str,
+    condition_line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+) -> Option<bool> {
+    let conjuncts = split_top_level(condition, " and ");
+    // A call or walrus can mutate a parameter used by another conjunct, so a
+    // partial truth value cannot exclude the row (#14273). The two call-shaped
+    // atoms above are evaluated explicitly and do not discard that fact.
     let reader = Reader {
         owner,
         condition_line,
@@ -55,7 +119,19 @@ pub(super) fn guard_condition_holds(
         constants,
         owner_source,
     };
-    let conjuncts = split_top_level(condition, " and ");
+    if let Some(first_call) = conjuncts
+        .iter()
+        .position(|conjunct| conjunct_can_rebind(conjunct))
+    {
+        // Python evaluates the operands in order and stops at the first false
+        // one. An operand ahead of the first call or walrus is read with its
+        // call-time values, so a false one there still excludes the row; a
+        // true or unread one leaves the condition to the call (#17965).
+        return conjuncts[..first_call]
+            .iter()
+            .any(|conjunct| reader.conjunct(conjunct.trim()) == Some(false))
+            .then_some(false);
+    }
     if conjuncts.iter().all(|conjunct| {
         let conjunct = conjunct.trim();
         // Plain comparisons keep the existing reader unchanged.
@@ -123,8 +199,26 @@ impl Reader<'_> {
             return Some(self.isinstance(inner));
         }
         if let Some(rest) = text.strip_prefix("len(") {
-            let name = rest.strip_suffix(") > 0")?.trim();
-            return Some(self.non_empty(name));
+            if let Some(name) = rest.strip_suffix(") > 0") {
+                // A loop header's non-emptiness test arrives in this spelling
+                // too and calls nothing, but a real `len(x) > 0` calls
+                // whatever `len` names; the two are not told apart here, so
+                // a shadowed `len` leaves both unread.
+                if !builtin_names_intact(self.owner, self.owner_source, &["len"]) {
+                    return Some(None);
+                }
+                return Some(self.non_empty(name.trim()));
+            }
+            let (name, comparison) = rest.split_once(')')?;
+            return Some(self.length_comparison(name.trim(), comparison.trim()));
+        }
+        if let Some(affix) = super::str_affix_guard::affix_atom(text) {
+            // `scalar` reads a binding the owner leaves alone; a value that
+            // is not a plain string leaves the atom unread.
+            return Some(
+                self.scalar(affix.name)
+                    .and_then(|value| affix.holds(&value)),
+            );
         }
         for (needle, negated, is_identity) in [
             (" is not ", true, true),
@@ -161,6 +255,11 @@ impl Reader<'_> {
     /// The literal elements bound to `name` when it is a container display.
     fn elements(&self, name: &str) -> Option<&Vec<String>> {
         if self.row.bindings.contains_key(name) {
+            return None;
+        }
+        // A parametrized container is one object the test body may grow or
+        // shrink before the call, so only a display the call spells is read.
+        if self.row.text.contains(PARAMETRIZE_ROW_MARKER) {
             return None;
         }
         let elements = self.row.elements.get(name)?;
@@ -280,6 +379,63 @@ impl Reader<'_> {
         Some(value.len() > 2)
     }
 
+    /// `len(NAME) <op> N` for a literal display or an escape-free string
+    /// bound to `NAME` and a non-negative integer literal `N`.
+    fn length_comparison(&self, name: &str, comparison: &str) -> Option<bool> {
+        let (operator, bound) = ["==", "!=", "<=", ">=", "<", ">"]
+            .iter()
+            .find_map(|operator| Some((*operator, comparison.strip_prefix(operator)?)))?;
+        // A decimal literal, with Python's single `_` between digits
+        // (`1_024`).
+        let bound = bound.trim();
+        if bound.starts_with('_') || bound.ends_with('_') || bound.contains("__") {
+            return None;
+        }
+        let bound = bound.replace('_', "");
+        if bound.is_empty() || bound.len() > 9 || !bound.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let bound: usize = bound.parse().ok()?;
+        if !self.stable(name) || !builtin_names_intact(self.owner, self.owner_source, &["len"]) {
+            return None;
+        }
+        let length = match self.elements(name) {
+            // A set display drops equal elements, so the count stands only
+            // when the elements are provably distinct.
+            Some(elements) => {
+                let mut seen: Vec<String> = Vec::with_capacity(elements.len());
+                for element in elements {
+                    let key = match scalar_kind(element)? {
+                        ScalarKind::Str => format!("s{}", &element[1..element.len() - 1]),
+                        ScalarKind::Int => format!("i{}", canonical_decimal(element)?),
+                        _ if elements.len() == 1 => String::new(),
+                        _ => return None,
+                    };
+                    if seen.contains(&key) {
+                        return None;
+                    }
+                    seen.push(key);
+                }
+                elements.len()
+            }
+            None => {
+                let value = self.scalar(name)?;
+                if scalar_kind(&value)? != ScalarKind::Str {
+                    return None;
+                }
+                value.get(1..value.len().checked_sub(1)?)?.chars().count()
+            }
+        };
+        Some(match operator {
+            "==" => length == bound,
+            "!=" => length != bound,
+            "<=" => length <= bound,
+            ">=" => length >= bound,
+            "<" => length < bound,
+            _ => length > bound,
+        })
+    }
+
     fn membership(&self, left: &str, right: &str) -> Option<bool> {
         let value = self.scalar(left)?;
         let members = literal_display(right)?;
@@ -300,31 +456,67 @@ impl Reader<'_> {
         let [subject, classes] = parts.as_slice() else {
             return None;
         };
-        let value = self.scalar(subject.trim())?;
-        if !builtin_names_intact(
-            self.owner,
-            self.owner_source,
-            &["isinstance", "int", "float", "str", "bool"],
-        ) {
-            return None;
-        }
-        let kind = scalar_kind(&value)?;
+        let subject = subject.trim();
+        // A list, tuple, set or dict display is an instance of none of the
+        // scalar classes, whatever its elements are and whether or not the
+        // owner later mutates it; only a rebinding (`stable`) could change
+        // its type before the guard (#17393).
+        let kind = if self.container_display(subject) {
+            None
+        } else {
+            Some(scalar_kind(&self.scalar(subject)?)?)
+        };
         let classes = classes.trim();
         let names: Vec<&str> = match classes.strip_prefix('(') {
             Some(tuple) => tuple.strip_suffix(')')?.split(',').map(str::trim).collect(),
             None => vec![classes],
         };
+        let names: Vec<&str> = names.into_iter().filter(|name| !name.is_empty()).collect();
+        // Only the names this guard reads must still be the builtins: a
+        // `-> list` annotation elsewhere says nothing about `str`.
+        let mut read = vec!["isinstance"];
+        read.extend(names.iter().copied());
+        if !builtin_names_intact(self.owner, self.owner_source, &read) {
+            return None;
+        }
         let mut matched = false;
-        for name in names.into_iter().filter(|name| !name.is_empty()) {
+        for name in names {
+            let Some(kind) = kind else {
+                // Which container class a display belongs to is not read
+                // here, so only the classes no display belongs to are
+                // answered.
+                match name {
+                    "int" | "float" | "str" | "bool" | "bytes" | "bytearray" | "complex" => {
+                        continue;
+                    }
+                    _ => return None,
+                }
+            };
             matched |= match name {
                 "int" => matches!(kind, ScalarKind::Int | ScalarKind::Bool),
                 "float" => kind == ScalarKind::Float,
                 "str" => kind == ScalarKind::Str,
                 "bool" => kind == ScalarKind::Bool,
+                // No scalar literal this reader binds is one of these.
+                "bytes" | "bytearray" | "complex" | "list" | "tuple" | "dict" | "set"
+                | "frozenset" => false,
                 _ => return None,
             };
         }
         Some(matched)
+    }
+
+    /// Whether this row binds the owner parameter `name` to a literal list,
+    /// tuple, set or dict display.
+    fn container_display(&self, name: &str) -> bool {
+        self.stable(name)
+            && self
+                .owner
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == name)
+            && !self.row.bindings.contains_key(name)
+            && (self.row.elements.contains_key(name) || self.row.dict_keys.contains_key(name))
     }
 }
 
@@ -409,7 +601,7 @@ fn literal_display(text: &str) -> Option<Vec<String>> {
 
 /// Splits `text` at every top-level occurrence of `separator`, outside quotes
 /// and brackets.
-fn split_top_level<'a>(text: &'a str, separator: &str) -> Vec<&'a str> {
+pub(super) fn split_top_level<'a>(text: &'a str, separator: &str) -> Vec<&'a str> {
     let mut parts = Vec::new();
     let mut last = 0;
     let mut position = 0;

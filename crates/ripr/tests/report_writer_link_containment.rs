@@ -33,6 +33,12 @@ impl Fixture {
         fs::create_dir_all(repo.join("target/ripr")).map_err(|e| e.to_string())?;
         fs::create_dir_all(&victim).map_err(|e| e.to_string())?;
         fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        // Without `--root`, the command resolves the workspace root by walking
+        // up from the current directory, as `ripr check` does (#17768). Make
+        // the fixture its own workspace so that walk stops here and never
+        // reaches an enclosing checkout (TMPDIR may sit inside one).
+        fs::write(repo.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+            .map_err(|e| e.to_string())?;
         std::os::unix::fs::symlink(&victim, repo.join("target/ripr").join(linked_child))
             .map_err(|e| e.to_string())?;
         Ok(Self {

@@ -19,6 +19,22 @@ const HELPER: &str = "    fn check_tip(b: u64, t: u64, want: u64) {\n        ass
 
 const CALLS: &str = "check_tip(40, 6, 46);\n        check_tip(10, 0, 10);";
 
+/// The shared fixture index plus one resolved `include!` parent, so the
+/// role-composition pass can build the Include edge the include-fragment
+/// tests need (#14537).
+fn index_with_include(files: &[(&str, &str)], child: &str, parent: &str) -> RustIndex {
+    let mut index = super::index(files);
+    index.include_parents.insert(
+        PathBuf::from(child),
+        crate::analysis::facts::ResolvedIncludeParent {
+            parent: PathBuf::from(parent),
+            requires_test: true,
+        },
+    );
+    crate::analysis::facts::compose_fixture_source_roles(&mut index, Path::new(""));
+    index
+}
+
 fn module(helper: &str, body: &str) -> String {
     format!(
         "{TIP_LIB}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{helper}\n    #[test]\n    fn tip_is_added() {{\n        {body}\n    }}\n}}\n"
@@ -49,7 +65,7 @@ fn helper_assertion_admitted(source: &str) -> Result<(bool, bool), String> {
     let pin = OwnerReturnPin::establish(&probe, owner, &index)
         .ok_or("premise: the free owner establishes a pin")?;
     let syntax = OwnerPinSyntax::default();
-    let shared = syntax.admits_equality_assertion(&probe, test, &assertion, &index);
+    let shared = syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index);
     let pinned = pin.admits(test, &assertion, &index, &|_, _| false, &syntax);
     Ok((shared, pinned))
 }
@@ -81,6 +97,97 @@ fn an_eagerly_called_local_check_helper_lends_its_assertion() -> Result<(), Stri
         ))?,
         (true, true)
     );
+    Ok(())
+}
+
+/// #14116: a fallible check helper (`fn check(..) -> Result<..> { x?;
+/// assert_eq!(..); Ok(()) }`) lends its assertion when every eager call is
+/// `check(..)?` in a `Result` test. An error that skips the assertion then
+/// fails the test, so the assertion cannot be skipped while the test passes.
+#[test]
+fn a_fallible_helper_whose_errors_fail_the_test_lends_its_assertion() -> Result<(), String> {
+    let result_test = |helper: &str, body: &str| {
+        module(helper, body).replace(
+            "fn tip_is_added() {",
+            "fn tip_is_added() -> Result<(), String> {",
+        )
+    };
+    let fallible = |early: &str| {
+        format!(
+            "    fn check_tip(b: u64, t: u64, want: u64) -> Result<(), String> {{\n        {early}\n        assert_eq!(with_tip(b, t), want);\n        Ok(())\n    }}\n"
+        )
+    };
+    let helper = fallible("Ok::<(), String>(())?;");
+    let propagated = "check_tip(40, 6, 46)?;\n        check_tip(10, 0, 10)?;\n        Ok(())";
+    assert_eq!(
+        helper_assertion_admitted(&result_test(&helper, propagated))?,
+        (true, true)
+    );
+    for body in [
+        // A loop over a non-empty array still runs each propagated call.
+        "for (b, t, w) in [(40, 6, 46)] { check_tip(b, t, w)?; }\n        Ok(())",
+        // A deferred call that discards the error lends nothing and refuses
+        // nothing.
+        "check_tip(40, 6, 46)?;\n        if false { let _ = check_tip(1, 1, 3); }\n        Ok(())",
+    ] {
+        assert_eq!(
+            helper_assertion_admitted(&result_test(&helper, body))?,
+            (true, true),
+            "{body}"
+        );
+    }
+    // An eager call whose error does not leave the test refuses the loan:
+    // the helper's `?` could skip the assertion there and the test still
+    // pass. A call whose result feeds a method or another call is not eager
+    // and lends nothing, as for any helper.
+    for body in [
+        "let _ = check_tip(40, 6, 46);\n        check_tip(10, 0, 10)?;\n        Ok(())",
+        "check_tip(40, 6, 46);\n        check_tip(10, 0, 10)?;\n        Ok(())",
+        "check_tip(40, 6, 46).ok();\n        Ok(())",
+        "check_tip(40, 6, 46).unwrap_or(());\n        Ok(())",
+        "(check_tip(40, 6, 46))?;\n        Ok(())",
+        "drop(check_tip(40, 6, 46));\n        Ok(())",
+    ] {
+        assert_eq!(
+            helper_assertion_admitted(&result_test(&helper, body))?,
+            (false, false),
+            "{body}"
+        );
+    }
+    // An argument runs before the helper is entered: a `return` there
+    // leaves the test without calling it, for a plain helper too.
+    for (helper, body) in [
+        (
+            helper.as_str(),
+            "check_tip(match Some(40) { Some(b) => b, None => return Ok(()) }, 6, 46)?;\n        Ok(())",
+        ),
+        (
+            HELPER,
+            "check_tip(match Some(40) { Some(b) => b, None => return Ok(()) }, 6, 46);\n        Ok(())",
+        ),
+        (
+            HELPER,
+            "for b in [40] { check_tip(if b > 0 { b } else { continue }, 6, 46); }\n        Ok(())",
+        ),
+    ] {
+        assert_eq!(
+            helper_assertion_admitted(&result_test(helper, body))?,
+            (false, false),
+            "{body}"
+        );
+    }
+    // A `return` skips the assertion without an error, and a closure's `?`
+    // leaves only the closure: both still refuse, even when propagated.
+    for early in [
+        "if b == 40 { return Ok(()); }",
+        "let _ = (|| -> Result<(), String> { Err(String::new())?; Ok(()) })();",
+    ] {
+        assert_eq!(
+            helper_assertion_admitted(&result_test(&fallible(early), propagated))?,
+            (false, false),
+            "{early}"
+        );
+    }
     Ok(())
 }
 
@@ -271,7 +378,7 @@ fn the_indexed_helper_assertion_is_the_admitted_one() -> Result<(), Box<dyn Erro
     let pin = OwnerReturnPin::establish(&probe, owner, &index)
         .ok_or("premise: the free owner establishes a pin")?;
     let syntax = OwnerPinSyntax::default();
-    assert!(syntax.admits_equality_assertion(&probe, test, assertion, &index));
+    assert!(syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index));
     assert!(pin.admits(test, assertion, &index, &|_, _| false, &syntax));
     Ok(())
 }
@@ -310,7 +417,7 @@ fn returned_helpers_lend_the_indexed_panic_assertion_and_exact_loan() -> Result<
         let owner = owner(&index, "with_tip");
         let probe = return_probe(owner, "tip + bill");
         let pin = OwnerReturnPin::establish(&probe, owner, &index).ok_or("premise: owner pin")?;
-        assert!(syntax.admits_equality_assertion(&probe, test, assertion, &index));
+        assert!(syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index));
         assert!(pin.admits(test, assertion, &index, &|_, _| false, &syntax));
     }
     Ok(())
@@ -352,6 +459,30 @@ fn indexed(source: &str) -> Result<RustIndex, String> {
     fs::create_dir_all(root.0.join("src")).map_err(|err| err.to_string())?;
     fs::write(root.0.join(LIB), source).map_err(|err| err.to_string())?;
     build_index(&root.0, &[PathBuf::from(LIB)]).map_err(|err| err.to_string())
+}
+
+/// `files` as the sources of one `demo` package with a manifest, indexed
+/// through the production path. The scratch root is returned because the
+/// manifest proof for a `std`-rooted macro is read at admission time.
+fn indexed_package(files: &[(&str, &str)]) -> Result<(TempRoot, RustIndex), String> {
+    let root = TempRoot(std::env::temp_dir().join(format!(
+        "ripr-owner-pin-helper-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    )));
+    fs::create_dir_all(root.0.join("src")).map_err(|err| err.to_string())?;
+    fs::write(
+        root.0.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nlang-python = []\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let mut paths = Vec::new();
+    for &(path, source) in files {
+        fs::write(root.0.join(path), source).map_err(|err| err.to_string())?;
+        paths.push(PathBuf::from(path));
+    }
+    let index = build_index(&root.0, &paths).map_err(|err| err.to_string())?;
+    Ok((root, index))
 }
 
 /// Removes the scratch workspace on every exit, including a failed write
@@ -397,7 +528,8 @@ fn the_loan_maps_only_plain_parameters_and_lone_eager_calls() -> Result<(), Stri
     // A further deferred call keeps the eager call's credit but adds no
     // call line, so pairing never reads the loop's or closure's input.
     for deferred in [
-        "for _ in 0..1 { check_tip(10, 0, 10); }",
+        "for _ in 0..rounds() { check_tip(10, 0, 10); }",
+        "for _ in 0..0 { check_tip(10, 0, 10); }",
         "let _later = || check_tip(10, 0, 10);",
     ] {
         let mixed = loan(&module(
@@ -407,6 +539,14 @@ fn the_loan_maps_only_plain_parameters_and_lone_eager_calls() -> Result<(), Stri
         .ok_or("the eager call still lends the assertion")?;
         assert_eq!(mixed.call_lines, plain.call_lines[..1], "{deferred}");
     }
+    // A call in a `for` over a non-empty literal range runs on every run, so
+    // it is an eager call with its own line (#17829).
+    let looped = loan(&module(
+        HELPER,
+        "check_tip(40, 6, 46);\n        for _ in 0..1 { check_tip(10, 0, 10); }",
+    ))?
+    .ok_or("the eager calls still lend the assertion")?;
+    assert_eq!(looped.call_lines, plain.call_lines);
     for helper in [
         // A rebound parameter no longer holds the call's argument.
         "    fn check_tip(b: u64, t: u64, want: u64) {\n        let b = b + 1;\n        assert_eq!(with_tip(b, t), want);\n    }\n",
@@ -455,7 +595,7 @@ fn a_helper_scoped_assert_eq_binding_refuses_the_loan() -> Result<(), String> {
         // The disclosure names the helper's own binding, a real rebinding,
         // not a site-less analyzer limit.
         match helper_assertion_refusal(&module(&helper, CALLS))? {
-            Some(AssertionRefusal::MacroBinding { name, site }) => {
+            Some(AssertionRefusal::MacroBinding { name, site, .. }) => {
                 assert_eq!(name, "assert_eq", "{shadow}");
                 let (_, site) = site.ok_or("the helper's binding is disclosed")?;
                 assert_eq!(site.line, 10, "{shadow}");
@@ -509,8 +649,15 @@ fn helper_assertion_refusal(source: &str) -> Result<Option<AssertionRefusal>, St
         .into_iter()
         .find(|oracle| oracle.text.starts_with("assert_eq!(with_tip("))
         .ok_or("premise: the helper's assert_eq! parses")?;
-    let probe = return_probe(owner(&index, "with_tip"), "tip + bill");
-    Ok(OwnerPinSyntax::default().equality_assertion_refusal(&probe, test, &assertion, &index))
+    let owner = owner(&index, "with_tip");
+    let probe = return_probe(owner, "tip + bill");
+    Ok(OwnerPinSyntax::default().equality_assertion_refusal(
+        &probe,
+        Some(owner),
+        test,
+        &assertion,
+        &index,
+    ))
 }
 
 /// Whether the owner pin admits the first `assert_eq!` in `check_tip` for
@@ -707,5 +854,562 @@ fn a_short_circuit_tail_reads_helper_calls_by_parameter() -> Result<(), String> 
             "{helper}{body}"
         );
     }
+    Ok(())
+}
+
+/// #14537: a predicate `assert_eq!` is admitted like the bare `assert!` for
+/// the same family, under the #14463 shared-gate rule: the owner is reached
+/// only through the gated `mod` declaration, so the gate cannot separate the
+/// test from the owner. The bare `assert!` was already ungated for
+/// `Predicate`; the equality took the context gate and was refused, so a
+/// discriminating test credited the bare `assert!` instead of the equality.
+#[test]
+fn a_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "a predicate assert_eq! is admitted like the bare assert! when the owner is reached only through the gated mod"
+    );
+    Ok(())
+}
+
+/// #14613: the root-qualified spelling reaches targeted source provenance, which
+/// must apply the same #14537 gated-`mod` skip the bare `assert_eq!` uses.
+///
+/// A `std`-rooted call is admitted only with the manifest proof that no
+/// dependency takes the `std` name, so this premise needs a package on disk:
+/// the in-memory [`index`] has no manifest and refuses the root before the
+/// gated-`mod` skip is ever consulted.
+#[test]
+fn a_qualified_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        std::assert_eq!(gate(10), true);\n    }\n}\n";
+    let (_root, index) = indexed_package(&[(LIB, lib), ("src/python.rs", python)])?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|assertion| assertion.text.starts_with("std::assert_eq!(gate("))
+        .ok_or("premise: the test's std::assert_eq! is indexed")?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index),
+        "a qualified predicate assert_eq! is admitted like the bare assert! when the owner is reached only through the gated mod"
+    );
+    Ok(())
+}
+
+/// #14613: the qualified path must stay fail-closed on provably-disabled modules.
+#[test]
+fn a_qualified_predicate_assert_eq_in_a_known_disabled_module_is_still_refused()
+-> Result<(), String> {
+    let lib =
+        "#[cfg(any())]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        std::assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = owner(&index, "gate");
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|assertion| assertion.text.starts_with("std::assert_eq!(gate("))
+        .ok_or("premise: the test's std::assert_eq! is indexed")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, assertion, &index);
+    assert!(
+        matches!(refusal, Some(AssertionRefusal::ModuleDeclaration { .. })),
+        "a qualified predicate assert_eq! in a `#[cfg(any())]` module keeps the \
+         module-declaration refusal (refusal={refusal:?})"
+    );
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index),
+        "a qualified predicate assert_eq! in a module no build compiles is not admitted"
+    );
+    Ok(())
+}
+
+/// #14537 repair: the shared-gate rule is not a blanket skip of the Module
+/// edge. An owner the crate compiles without the gated declaration (an
+/// ungated `lib.rs` item) is not reached only through it, so the
+/// module-declaration refusal stays and the equality is not credited
+/// (RIPR-SPEC-0197: an unknown gate grants no credit on its own).
+#[test]
+fn a_predicate_assert_eq_reaching_an_ungated_owner_through_a_gated_mod_is_refused()
+-> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(crate::gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = owner(&index, "gate");
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(crate::gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        matches!(refusal, Some(AssertionRefusal::ModuleDeclaration { .. })),
+        "an ungated owner reached through a gated mod keeps the module-declaration refusal (refusal={refusal:?})"
+    );
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "a predicate assert_eq! that reaches an ungated owner through a gated mod is not admitted"
+    );
+    Ok(())
+}
+
+/// #14537 repair: the module-declaration exception is about the test's build
+/// availability only. A predicate equality whose test shadows `assert_eq!`
+/// with a local `macro_rules!` is still refused even though the owner is
+/// reached only through the `cfg`-gated module that composes the test.
+#[test]
+fn a_gated_predicate_assert_eq_is_still_refused_when_it_is_shadowed() -> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        macro_rules! assert_eq { ($($tokens:tt)*) => {{}}; }\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        matches!(
+            &refusal,
+            Some(AssertionRefusal::MacroBinding { name, site: Some((path, _)), .. })
+                if name == "assert_eq" && path.as_path() == Path::new("src/python.rs")
+        ),
+        "a shadowed predicate assert_eq! is still refused as MacroBinding (refusal={refusal:?})"
+    );
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "a shadowed predicate assert_eq! is not admitted"
+    );
+    Ok(())
+}
+
+/// #14537 repair: the gated `mod` exception skips only that Module edge. An
+/// include fragment further up the chain still refuses as `IncludedFile`, so
+/// the exception cannot admit a fragment whose execution context is unknown.
+#[test]
+fn a_gated_predicate_assert_eq_in_an_include_fragment_is_still_refused() -> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let python = "include!(\"frag.rs\");\n";
+    let frag = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index_with_include(
+        &[(LIB, lib), ("src/python.rs", python), ("src/frag.rs", frag)],
+        "src/frag.rs",
+        "src/python.rs",
+    );
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = owner(&index, "gate");
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    // The retry skips the refused declaration's own edge; here the refusal sits
+    // above an include fragment, so the skip is the include's parent.
+    let outer = syntax
+        .context_refusal(test, &assertion, &index, false)
+        .ok_or("premise: the include fragment refuses")?;
+    let skip = syntax.module_edge_child_for_test(&outer, test, &index);
+    let refusal =
+        syntax.context_refusal_without_provenance(test, &assertion, &index, false, skip.as_deref());
+    assert!(
+        matches!(refusal, Some(AssertionRefusal::IncludedFile { .. })),
+        "an include-fragment predicate assert_eq! is still refused as IncludedFile (refusal={refusal:?})"
+    );
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "an include-fragment predicate assert_eq! is not admitted"
+    );
+    Ok(())
+}
+
+/// #14537 repair: the gated `mod` exception is only for an unknown build
+/// availability. A module no build compiles (`#[cfg(any())]`) keeps the
+/// refusal, so a test that never runs cannot credit the equality.
+#[test]
+fn a_predicate_assert_eq_in_a_known_disabled_module_is_still_refused() -> Result<(), String> {
+    let lib =
+        "#[cfg(any())]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = owner(&index, "gate");
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        matches!(refusal, Some(AssertionRefusal::ModuleDeclaration { .. })),
+        "a `#[cfg(any())]` module keeps the module-declaration refusal (refusal={refusal:?})"
+    );
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "a predicate assert_eq! in a module no build compiles is not admitted"
+    );
+    Ok(())
+}
+
+/// #14537 review: a value guard does not convert a provably-off module's
+/// refusal into a ripr limit. Skipping the disabled declaration reads code no
+/// build compiles, so what it finds is not this assertion's limit and cannot
+/// withhold a gap (RIPR-SPEC-0240). The guard is `>` against an integer
+/// expected operand, which is the shape `value_guard_subject` converts to
+/// `ValueGuard`; the boolean cases above never reach the conversion.
+#[test]
+fn a_value_guarded_predicate_assert_eq_in_a_disabled_module_is_still_refused() -> Result<(), String>
+{
+    let lib = "#[cfg(any())]\nmod python;\n\npub fn gate(value: u32) -> u32 {\n    value + 1\n}\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        if gate(10) > 11 {\n            return;\n        }\n        assert_eq!(gate(10), 11);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = owner(&index, "gate");
+    let probe = super::predicate_probe(owner, "value + 1");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        matches!(refusal, Some(AssertionRefusal::ModuleDeclaration { .. })),
+        "a value-guarded predicate assert_eq! in a `#[cfg(any())]` module keeps the \
+         module-declaration refusal (refusal={refusal:?})"
+    );
+    assert!(
+        refusal
+            .as_ref()
+            .is_none_or(|refusal| !refusal.is_analyzer_limit()),
+        "a disabled module's refusal is not a limit of ripr's reading (refusal={refusal:?})"
+    );
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "a value-guarded predicate assert_eq! in a module no build compiles is not admitted"
+    );
+    Ok(())
+}
+
+/// #14537 review: the retry skips the refused declaration's own edge, so a test
+/// in an ungated child module of the gated `mod` still shares the bare
+/// `assert!`'s admission. The inline shape was the only one covered before.
+#[test]
+fn a_predicate_assert_eq_in_an_ungated_child_module_of_a_gated_mod_is_admitted()
+-> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\nmod tests;\n";
+    let tests = "use super::*;\n\n#[test]\nfn pins() {\n    assert_eq!(gate(10), true);\n}\n";
+    let index = index(&[
+        (LIB, lib),
+        ("src/python.rs", python),
+        ("src/python/tests.rs", tests),
+    ]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    // The owner lives inside the gated module, so the gate is the only path to it.
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        refusal.is_none(),
+        "a test in an ungated child module of the gated mod is admitted (refusal={refusal:?})"
+    );
+    assert!(
+        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "the shared-gate rule reaches a test composed through a nested `mod tests;`"
+    );
+    Ok(())
+}
+
+/// #14614: a vacuously-true `cfg_attr` that introduces the same unevaluable
+/// feature `cfg` atom as a direct gate is admitted under the #14537 shared-gate
+/// rule, not refused as an unreadable provably-off gate.
+#[test]
+fn a_predicate_assert_eq_in_a_cfg_attr_feature_gated_module_is_admitted_like_direct_cfg()
+-> Result<(), String> {
+    let lib = "#[cfg_attr(all(), cfg(feature = \"lang-python\"))]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "cfg_attr(all(), cfg(feature)) module gates admit predicate assert_eq! like direct cfg"
+    );
+    Ok(())
+}
+
+/// #14537 repair: only an unevaluable `cfg` atom is admitted. A `cfg_attr`
+/// that is always applied and always turns the module off
+/// (`#[cfg_attr(all(), cfg(any()))]`) is a provably-off gate, so the
+/// module-declaration refusal stays and the equality is not credited. This is
+/// the shape that discriminates: a reader that only inspects `Meta::CfgMeta`
+/// sees no `cfg` here and admits, while the availability reader refuses.
+#[test]
+fn a_predicate_assert_eq_in_a_cfg_attr_disabled_module_is_still_refused() -> Result<(), String> {
+    let lib = "#[cfg_attr(all(), cfg(any()))]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = owner(&index, "gate");
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        matches!(refusal, Some(AssertionRefusal::ModuleDeclaration { .. })),
+        "a `cfg_attr(all(), cfg(any()))` module keeps the module-declaration refusal (refusal={refusal:?})"
+    );
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "a predicate assert_eq! in a module no build compiles is not admitted"
+    );
+    Ok(())
+}
+
+/// #14614: an unestablished outer `cfg_attr` condition stays refused even when
+/// the introduced predicate looks like an admissible feature atom.
+#[test]
+fn a_predicate_assert_eq_in_a_cfg_attr_with_unestablished_outer_condition_is_refused()
+-> Result<(), String> {
+    let lib = "#[cfg_attr(unix, cfg(feature = \"lang-python\"))]\nmod python;\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::gate;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "unestablished cfg_attr conditions do not inherit the direct-cfg admission (refusal={refusal:?})"
+    );
+    Ok(())
+}
+
+/// #14537 repair: the gated `mod` exception is only about build availability.
+/// A dead `if false` branch and an `#[ignore]` test inside the same gated
+/// module still refuse, so the new arm is exercised by all three shapes.
+#[test]
+fn a_gated_predicate_assert_eq_in_a_dead_branch_or_ignored_test_is_still_refused()
+-> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        if false {\n            assert_eq!(gate(10), true);\n        }\n    }\n\n    #[test]\n    #[ignore]\n    fn ignored() {\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let syntax = OwnerPinSyntax::default();
+    for (name, expected) in [
+        (
+            "pins",
+            "a dead `if false` branch refuses as ConditionalPath",
+        ),
+        ("ignored", "an `#[ignore]`d test refuses as TestAttribute"),
+    ] {
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.name == name)
+            .ok_or_else(|| format!("premise: `{name}` is indexed"))?;
+        let assertion = parser_oracles_for_function(&test.body, test.start_line)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+            .ok_or_else(|| format!("premise: `{name}`'s assert_eq! parses"))?;
+        let refusal =
+            syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+        // Assert the variant, not just `is_some()`: `ModuleDeclaration` is also
+        // `Some`, so `is_some()` would pass whether the arm skipped the module
+        // edge, skipped nothing, or skipped the whole provenance step.
+        let matched = match name {
+            "pins" => matches!(
+                refusal,
+                Some(AssertionRefusal::Syntax(
+                    AssertionContextRefusal::ConditionalPath("an `if` branch")
+                ))
+            ),
+            "ignored" => matches!(
+                refusal,
+                Some(AssertionRefusal::Syntax(
+                    AssertionContextRefusal::TestAttribute(ref attr)
+                )) if attr == "#[ignore]"
+            ),
+            _ => false,
+        };
+        assert!(matched, "{name}: {expected} (refusal={refusal:?})");
+        assert!(
+            !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+            "{name}: a dead or ignored predicate assert_eq! is not admitted"
+        );
+    }
+    Ok(())
+}
+
+/// #14537 repair: a retry after the shared Module edge still converts a
+/// value-dependent early return into the analyzer-limit ValueGuard disclosure.
+#[test]
+fn a_gated_predicate_assert_eq_value_guard_is_an_analyzer_limit() -> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n\npub fn gate(value: u32) -> u32 {\n    value\n}\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use crate::gate;\n\n    #[test]\n    fn pins() {\n        if gate(10) == 11 {\n            return;\n        }\n        assert_eq!(gate(10), 10);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = owner(&index, "gate");
+    let probe = super::predicate_probe(owner, "value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate(10), 10)"))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let refusal = OwnerPinSyntax::default().equality_assertion_refusal(
+        &probe,
+        Some(owner),
+        test,
+        &assertion,
+        &index,
+    );
+    assert!(
+        matches!(
+            &refusal,
+            Some(AssertionRefusal::ValueGuard { condition, subject, .. })
+                if condition == "gate(10) == 11" && subject == "gate(10)"
+        ),
+        "the gated-mod retry must preserve the expected-value guard, not report a false gap (refusal={refusal:?})"
+    );
+    assert!(
+        refusal
+            .as_ref()
+            .is_some_and(AssertionRefusal::is_analyzer_limit),
+        "an expected-value guard is an analyzer limit, not a true false gap (refusal={refusal:?})"
+    );
     Ok(())
 }

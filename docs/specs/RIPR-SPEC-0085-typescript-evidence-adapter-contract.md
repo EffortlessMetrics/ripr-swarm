@@ -55,24 +55,15 @@ RIPR already ships a TypeScript adapter. It is **not** greenfield and it is
 0008), and it already performs *preview-grade* test discovery, oracle
 extraction (`toBe` / `toEqual` / `toThrow` / `rejects.toThrow`), owner and
 related-test inference, a Bun cross-language bridge, static limits, and
-actionability classification. Today every TypeScript finding is emitted as
-`preview_advisory_only` with `repair_packet_ready: false` — that is, the
-adapter is already fail-closed, but it cannot yet produce an *actionable*
-result.
+actionability classification. A complete native packet can carry
+`repair_packet_ready: true` while its authority remains
+`preview_advisory_only`. Incomplete evidence requires a named limitation.
+RIPR-SPEC-0087 and RIPR-SPEC-0088 govern validation and projection. The
+configured Bun cross-language route has its own advisory limits under
+RIPR-SPEC-0071.
 
-What is missing is not a parser and not a from-scratch analyzer. What is
-missing is a **single contract** that says, for any TypeScript/JavaScript
-test surface a diff touches:
-
-> Produce exactly one of two things — a bounded repair packet that is safe
-> to delegate, or a named limitation that explains precisely why it is not
-> — and never anything in between.
-
-Without that contract, the capability work (runner inference, package-root
-discovery, the limitation taxonomy, the preview→actionable jump) has no
-shared acceptance bar, and each surface is free to invent its own notion of
-"actionable", which is how fake authority leaks in. This spec is the
-umbrella contract the downstream capability PRs each implement a slice of.
+This umbrella contract defines the shared acceptance criteria for runner
+inference, package ownership, limitations and packet readiness.
 It complements, and does not duplicate:
 
 - [RIPR-SPEC-0027](RIPR-SPEC-0027-typescript-preview-static-facts.md) — the
@@ -139,7 +130,7 @@ oracle extraction: expect toBe/toEqual/toStrictEqual/toThrow, rejects.toThrow (p
 ownership:         owner + related-test inference (preview)
 cross-language:    Bun bridge states (preview)
 limits:            generic StaticLimitKind buckets
-actionability:     always preview_advisory_only + repair_packet_ready=false
+actionability:     preview_advisory_only, with readiness subject to packet validation
 ```
 
 ### Repair-packet field contract
@@ -183,13 +174,26 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
-<launch> jest <file>
+<launch> jest --coverage=false <file>
 <launch> ava <file>
+<launch> mocha <file>
 node --test <file>
 npm test -- <file>
 pnpm test -- <file>
 yarn test <file>
 ```
+
+For JavaScript suites under a dispatcher or a chained script, a registration
+through `node:test` supports `node --test <file>`. A finding uses the related
+test's registration. Workspace readiness counts the file once when it finds
+a registered test with the same runner evidence. A quoted pattern such as
+`'a|b'` remains an argument to a single runner; an unquoted pipeline or
+command separator prevents the package-script file fallback (#17146).
+
+Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
+global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
+every test passes. That is the one runner option a producer emits, and the
+command validators accept it only directly after `jest`.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
@@ -199,6 +203,16 @@ resolved runner), `pnpm exec` (pnpm), `yarn` (Yarn), or `bun run` (Bun). A bare
 the package root. Each launcher runs only the installed binary: `npx` without
 `--no-install` and `bunx` fetch a missing package from the registry (npx skips
 its prompt in a non-interactive shell), which would run an unlocked version.
+
+`npm test -- <file>`, `pnpm test -- <file>` and `yarn test <file>` run the
+manifest's `scripts.test`, so they are never emitted when that script is the
+`npm init` placeholder (`echo "Error: no test specified" && exit 1`).
+
+Choose the verification route from package runner evidence. An import in a
+related test cannot establish that the entire file runs directly under Node.
+File startup still evaluates skipped registration calls, which may rely on a
+package script to supply their runner. Retain the package route when test
+extraction is the only evidence for a direct Node command.
 
 An unresolved or ambiguous runner becomes the named limitation
 `typescript_test_runner_unresolved`. No command is ever synthesized from
@@ -217,6 +231,32 @@ t.equal / t.deepEqual              -> exact_value
 ```
 
 #### Execution-context (`t.*`) assertion shapes
+
+The bounded node-tap profile (#9187) admits the named `test` export from
+`require('tap').test`, destructured `{ test }`, and named ESM imports. A
+default or namespace ESM import also registers through a direct `.test(...)`
+call while the runner object is used only for those calls. The bounded
+reader withholds registration when the object is passed elsewhere, its
+method is replaced or its name is shadowed. Multiple registrations also need
+callbacks with bounded uses of their contexts. A subtest can use its parent
+to replace the runner before a later call. Another Tap import can expose
+the same runner. Jest-style registration chains are outside this profile.
+An inline callback may supply two-argument `equal` / `strictEqual` evidence
+only when its context is used solely for those calls and completion: a
+synchronous callback needs one final `t.end()`, while an async callback can
+return its lifetime without `end`. Rebinding, matcher replacement, context
+escape, opaque code, early completion, skipped assertion options and other
+methods (including `same`) withhold oracle credit. Existing registration
+skip/todo and detached-callback fences still apply. This profile does not
+establish general tap coverage, runtime adequacy, or a support-tier change.
+Tap callbacks without a modeled oracle keep unresolved assertion admission;
+the profile does not establish absence of runner plan/completion checks.
+Tap registration arguments with ambiguous option or callback roles withhold
+oracle credit. A uniquely bound, preceding top-level `const` string literal
+remains a supported computed name; literal options must be simple data and
+may not supply a prototype.
+Tap does not establish an ambient Jest `expect`; assertion-library imports
+retain their independently verified bindings.
 
 AVA, tape, and `node:test` do not use the global `expect(...)`; they assert
 on the execution context passed as the test callback's first parameter
@@ -242,7 +282,7 @@ t.notEqual / t.notStrictEqual       -> relational_check (weak)   # tape / node:t
 t.deepEqual                         -> exact_value (strong)      # shared
 t.notDeepEqual                      -> relational_check (weak)   # shared
 t.truthy / t.falsy / t.pass / t.fail / t.assert / t.ok / t.notOk -> smoke_only (smoke)
-t.throws / t.throwsAsync / t.notThrows / t.notThrowsAsync -> broad_error (weak)  # except RIPR-SPEC-0243 rule 10 (AVA message object)
+t.throws / t.throwsAsync / t.notThrows / t.notThrowsAsync -> broad_error (weak)  # except RIPR-SPEC-0243 rule 10 (AVA message object, optionally with instanceOf)
 t.regex / t.notRegex / t.like / t.notLike -> relational_check (weak)
 <any other t.method>                -> not an oracle (fail-closed)
 ```
@@ -382,13 +422,14 @@ output: limitation typescript_test_runner_unresolved (NOT a packet, NOT an inven
 
 ## Test Mapping
 
-This is a proposed contract spec; its acceptance is realized incrementally
-by the downstream capability PRs, each of which adds its own fixtures and
-tests under this contract. The current preview behavior the contract
-extends is already covered by the adapter's in-tree tests
-(`crates/ripr/src/analysis/language/typescript/tests.rs`) and the
-TypeScript fixtures under `fixtures/`. No new tests are introduced by this
-spec itself.
+- `crates/ripr/src/output/gap_decision_ledger/tests.rs::check_output_typescript_repair_packet_becomes_agent_packet_gap_record`
+  checks the complete native route.
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::typescript_gap_repair_packet_stays_fail_closed`
+  checks the refusal boundary. The
+  [complete packet fixture](../../fixtures/ts_repair_packet_complete/SPEC.md)
+  records the advisory authority carried through public output.
+- Real downstream attempts and TypeScript route-quality measurements
+  remain separate acceptance conditions.
 
 ## Implementation Mapping
 
@@ -422,9 +463,19 @@ PR 13 reports          TypeScript limitation leaderboard + route-quality slice
 - `typescript_limitation_leaderboard_reports` — `ripr reports ts-limitations`
   can aggregate existing check-output limitation evidence by kind without
   rerunning analysis or promoting TypeScript/JavaScript preview authority.
+  For each limitation, JSON lists up to three samples in ascending order by
+  finding ID, language, file and numeric line. Missing locations sort first
+  within their key. Markdown shows the first sample in that order (#9040).
   A findings-bounded input must disclose incomplete counts and rankings in
   both report formats, retain the supplied findings as its denominator, and
   name `RIPR_CHECK_FINDINGS_BYTES=0` as the full-document recovery route.
+  Both Markdown reports (`ts-limitations` and `ts-false-actionable`) render
+  imported text (paths, finding and case ids, limitation kinds, sources, risk
+  classes) through the shared Markdown helpers: `<` does not open raw HTML,
+  `@name` (a Next.js `app/@modal/...` path, for example) does not notify an
+  account, a `|` or line ending does not split a row, and a backtick does not
+  close a code span. The leaderboard's sample location is one code span, so a
+  `__tests__` directory keeps its underscores. JSON output is unaffected.
 - `language_adapter_typescript_false_actionable_audit` — the checked
   TypeScript-family preview false-actionable audit corpus and the dogfood/report
   projections track whether rows that must remain non-actionable accidentally
