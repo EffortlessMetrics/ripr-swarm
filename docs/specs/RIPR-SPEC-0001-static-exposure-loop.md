@@ -64,7 +64,9 @@ a braces-only added line outside every indexed function span (#10090, below).
 A changed Rust, TypeScript or Python line that only gains or loses the comma
 after a list element has no behavior of its own and creates no probe (#21212).
 The removed and added texts must be equal except for that one comma, and the
-reader must find the bracket that holds the element within 200 lines. A line
+reader must find the bracket that holds the element within 200 lines. On the
+side without the comma the next code must be a closing bracket: before another
+element a comma splits a value, as between two adjacent Python strings. A line
 keeps its probe when the comma could make a tuple (a parenthesis that is no
 call or parameter list, or a Python subscript), when the bracket belongs to a
 macro call, a line of a project's own macro or a TypeScript block (where a

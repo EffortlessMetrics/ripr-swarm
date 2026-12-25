@@ -39,7 +39,7 @@ fn a_comma_after_an_element_is_no_change() -> Result<(), String> {
         (Python, "def f(\n    a,\n    b=1~\n):\n    pass\n"),
         (Python, "names = [\n    \"a (\",  # one (\n    'b'~\n]\n"),
         (Python, "d = {\n    \"a\": f(1)~\n}\n"),
-        (Python, "x = add(\n    a~\n    # note\n    c\n)\n"),
+        (Python, "x = add(\n    a~\n    # note\n\n)\n"),
         (Python, "x = f(a)(\n    b~\n)\n"),
         (Rust, "    add(\n        a,\n        b~\n    )\n"),
         (Rust, "fn f<'a>(\n    a: &'a str~\n) {}\n"),
@@ -74,6 +74,12 @@ fn a_comma_that_can_change_the_value_keeps_its_finding() -> Result<(), String> {
         // A macro reads its own commas.
         (Rust, "    each!(\n        a~\n    );\n"),
         (Rust, "    each![\n        a~\n    ];\n"),
+        // Another element follows, so the comma splits a value.
+        (Python, "x = [\n    \"a\"~\n    \"b\",\n]\n"),
+        (Python, "x = f(\n    \"a\"~\n    # note\n    \"b\",\n)\n"),
+        (Python, "x = [\n    a~\n    - b\n]\n"),
+        (Rust, "    to(&[\n        a~\n        - b\n    ])\n"),
+        (TypeScript, "const x = [\n  a~\n  - b\n];\n"),
         // In a block a comma joins two statements.
         (TypeScript, "function f() {\n  return a~\n  b;\n}\n"),
         (TypeScript, "const f = () => {\n  return a~\n  b;\n};\n"),

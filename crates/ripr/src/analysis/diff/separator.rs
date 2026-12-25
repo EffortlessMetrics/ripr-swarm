@@ -14,13 +14,15 @@
 //! own.
 //!
 //! The reading fails closed. The two texts must be equal except for one comma
-//! at the end, the line must sit inside a bracket whose opening the reader
-//! finds, and a comma that could turn a value into a tuple (`(a,)`, `x[a,]`)
+//! at the end, and on the side without the comma the closing bracket must come
+//! next: before another element the comma splits a value (`"a"` above `"b"` is
+//! one Python string, `a` above `- b` one difference). The reader must find the
+//! opening bracket too, and a comma that could turn a value into a tuple (`(a,)`, `x[a,]`)
 //! keeps the finding. So does a macro call, which can read its own commas, a
 //! TypeScript block, where a comma joins two statements, and any text the reader cannot follow: a string or block comment that
 //! spans lines, or a `/` in TypeScript that could start a regular expression.
 
-use super::ChangedFile;
+use super::{ChangedFile, reconstruct_old_source};
 use crate::domain::LanguageId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -73,10 +75,22 @@ pub(crate) fn separator_only_lines(
     if pairs.is_empty() {
         return BTreeSet::new();
     }
-    let lines: Vec<&str> = new_source.lines().collect();
+    let Some(old_source) = reconstruct_old_source(new_source, changed) else {
+        return BTreeSet::new();
+    };
+    let old_lines: Vec<&str> = old_source.lines().collect();
+    let new_lines: Vec<&str> = new_source.lines().collect();
     pairs
         .into_iter()
-        .filter(|(line, _)| separates_elements(&lines, *line, language))
+        .filter(|(line, old_line)| {
+            // The side without the comma says whether the element is the last.
+            let (lines, line) = if comma_ends(added_text[line]) {
+                (&old_lines, *old_line)
+            } else {
+                (&new_lines, *line)
+            };
+            ends_the_list(lines, line, language)
+        })
         .collect()
 }
 
@@ -91,26 +105,31 @@ fn differ_by_one_comma(old: &str, new: &str) -> bool {
     !element.trim().is_empty() && !element.ends_with([',', '(', '[', '{', '<'])
 }
 
-/// Whether the comma that ends `line` (1-based) can only separate elements.
-fn separates_elements(lines: &[&str], line: usize, language: LanguageId) -> bool {
-    let Some(opening) = enclosing_bracket(lines, line, language) else {
-        return false;
-    };
-    if opening.before.ends_with('!')
-        || is_typescript(language) && opening.bracket == '{' && !opens_an_object(&opening.before)
-    {
-        return false;
-    }
+/// Whether `line` (1-based), which has no comma, is the last element of a
+/// list that a trailing comma does not change.
+fn ends_the_list(lines: &[&str], line: usize, language: LanguageId) -> bool {
     let next = lines
         .iter()
         .skip(line)
-        .filter_map(|text| code(text, language))
-        .find(|text| !text.trim().is_empty())
+        .map(|text| code(text, language))
+        .find(|text| text.as_ref().is_none_or(|text| !text.trim().is_empty()))
+        .flatten()
         .and_then(|text| text.trim_start().chars().next());
-    match (next, language) {
-        (None | Some('>'), _) => false,
-        (Some(')'), LanguageId::Python | LanguageId::Rust) => is_call(&opening.before),
-        (Some(']'), LanguageId::Python) => !is_value(&opening.before),
+    let Some(closing @ (')' | ']' | '}')) = next else {
+        return false;
+    };
+    let Some(opening) = enclosing_bracket(lines, line, language) else {
+        return false;
+    };
+    let before = &opening.before;
+    if before.ends_with('!')
+        || is_typescript(language) && opening.bracket == '{' && !opens_an_object(before)
+    {
+        return false;
+    }
+    match (closing, language) {
+        (')', LanguageId::Python | LanguageId::Rust) => is_call(before),
+        (']', LanguageId::Python) => !is_value(before),
         _ => true,
     }
 }
