@@ -523,9 +523,9 @@ impl Counter {
     },
     Row {
         name: "helper_value",
-        source: SETTER,
-        beside: "fn counter() -> Counter { Counter { count: 1 } }",
-        test: "let mut c = counter(); c.add(1); assert_eq!(c.count, 1);",
+        source: LEAP,
+        beside: "fn century() -> u32 { 1900 }",
+        test: "assert!(!own(century()));",
         credited: true,
     },
     Row {
