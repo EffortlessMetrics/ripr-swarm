@@ -117,6 +117,33 @@ fn a_macro_generated_test_reads_like_the_hand_written_test() -> Result<(), Strin
     Ok(())
 }
 
+const LABELLED: &str = "    macro_rules! gate_labelled {\n        ($name:ident, input = $input:literal, want = $want:expr,) => {\n            #[test]\n            fn $name() {\n                assert_eq!(gate($input), $want);\n            }\n        };\n    }\n\n";
+
+/// #21249: axum's `test!(root, uri = "/", expected = Some(""),)`.
+#[test]
+fn a_test_generated_from_labelled_arguments_reads_like_the_hand_written_test() -> Result<(), String>
+{
+    let cases = |ten: &str| {
+        format!(
+            "{LABELLED}    gate_labelled!(nine, input = 9, want = false,);\n    gate_labelled!(\n        ten,\n        {ten},\n    );\n"
+        )
+    };
+    let read = TempRepo::create(&cases("input = 10, want = true"))?.predicate()?;
+    assert_eq!(read.class, ExposureClass::Exposed, "{read:?}");
+    let mut names: Vec<_> = read
+        .related_tests
+        .iter()
+        .map(|test| (test.name.as_str(), test.line))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, vec![("nine", 18), ("ten", 19)], "{read:?}");
+
+    // Another label does not match the arm, so nothing tests the boundary.
+    let other = TempRepo::create(&cases("given = 10, want = true"))?.predicate()?;
+    assert_ne!(other.class, ExposureClass::Exposed, "{other:?}");
+    Ok(())
+}
+
 const TABLE: &str = "    macro_rules! gate_table {\n        ($($name:ident($input:expr, $want:expr))*) => {\n            $(\n                #[test]\n                fn $name() {\n                    assert_eq!(gate($input), $want);\n                }\n            )*\n        };\n    }\n\n";
 
 #[test]

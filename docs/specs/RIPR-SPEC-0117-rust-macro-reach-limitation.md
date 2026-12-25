@@ -410,11 +410,19 @@ the invocation (`::` is one token to rustc, so `:` and `: :` do not match it,
 and a matcher `::` is refused whole). An arrow-row table is indexed only when each substituted row (written in the transcriber or supplied by a bound `tt`) parses as exactly one top-level `#[test] fn`: no other attribute, generics, `where` clause, return type or parameters, and no sibling item such as a macro invocation beside it, and a body whose statements are all unqualified `assert!`, `assert_eq!`, `assert_ne!` or their `debug_` forms, with no macro call nested in an argument. A row that declares a `mod`, `use`, `let`, `static`, `const`, item keyword, `for`, `match`, a closure `|` or a second `fn` is refused too, because the registered test keeps
 no lexical scope and could call a different function of the same name (#9967). That scan skips the content of string, raw string, byte string and C string literals, which is data: `"ABCD!"` invokes no macro and `"let it"` binds nothing, so a row that passes such a string is still indexed, while a macro call, scope word or `|` beside the string is still refused (#18979). Full macro name resolution is not modeled. The existing context-ambiguity, generated-test refusal and macro-binding checks detect recognized rebinding of an admitted assertion name and withhold oracle credit; they do not establish complete macro resolution or remove the remaining legacy generated-test scope limits tracked in #9967. Any other
 row layout (`=>` as the repetition separator, nested repetition, a trailing
-separator, a leftover token, a group of the wrong arity) indexes nothing. A
-matcher that ends in a literal `,`, or an invocation that ends in one the
-matcher does not take, indexes nothing for
-that arm, because rustc would match a different arm. A row group is the same:
+separator, a leftover token, a group of the wrong arity) indexes nothing. An
+invocation that ends in a `,` the matcher does not take, or lacks the one the
+matcher requires, indexes nothing, because rustc would match a different arm. A
+row group may not end in one:
 `edge(10,)` does not fit `($v:expr)`.
+
+A plain arm may put one literal label before a variable (#21249): axum's
+`test!(root, uri = "/", expected = Some(""),)` fits `($name:ident, uri =
+$uri:literal, expected = $expected:expr,)`. A label is one identifier followed
+by `=` or `:`. An argument with another label, or with none, does not fit the
+arm, and a comment beside the label or a joined sign (`==`, `=>`, `::`) indexes
+nothing. A comma that ends the matcher must then end the invocation, one the
+matcher does not end with must not, and `$(,)?` or `$(,)*` takes either.
 
 A one-row matcher is the table row without the repetition (#18064), heck's
 `($t:ident : $s1:expr => $s2:expr)` invoked as `t!(test1: "CamelCase" =>

@@ -1,0 +1,13 @@
+# A local test macro may label its arguments and end with a comma (#21249).
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/src/analysis/syntax/local_test_macros/argument_matcher/tests.rs::labelled_arguments_are_bound_without_their_labels",
+  "crates/ripr/src/analysis/syntax/local_test_macros/argument_matcher/tests.rs::an_argument_without_its_label_does_not_match",
+  "crates/ripr/src/analysis/syntax/local_test_macros/argument_matcher/tests.rs::an_optional_trailing_comma_may_be_written_or_not",
+  "crates/ripr/src/analysis/syntax/local_test_macros/argument_matcher/tests.rs::a_label_mismatch_leaves_the_later_arm",
+  "crates/ripr/tests/macro_generated_tests.rs::a_test_generated_from_labelled_arguments_reads_like_the_hand_written_test",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/local_test_macros/argument_matcher.rs::argument_matcher",
+]
