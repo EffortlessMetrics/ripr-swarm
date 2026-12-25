@@ -109,7 +109,10 @@ fn cold_file_budget_preserves_complete_cache_hits() -> TestResult {
     let repeated = run("1")?;
     super::assert_failure(&repeated);
     let trace = String::from_utf8_lossy(&repeated.stderr);
-    assert!(trace.contains("no usable classified cache entry"), "{trace}");
+    assert!(
+        trace.contains("no usable classified cache entry"),
+        "{trace}"
+    );
     assert!(!trace.contains("phase=index_"), "{trace}");
 
     let built = run("2")?;
