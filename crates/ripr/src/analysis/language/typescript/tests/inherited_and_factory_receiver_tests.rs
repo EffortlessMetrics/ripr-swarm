@@ -957,7 +957,7 @@ fn subclass_chain_that_does_not_bind_the_owner_class_stays_unreached() -> Result
 fn subclass_chain_past_the_bound_is_undecided() -> Result<(), String> {
     let label = "recv-neg-chain-past-bound";
     let base = base_cart();
-    let files = [
+    let files: [(&str, &str); 5] = [
         ("src/cart.ts", &base),
         (
             "src/a.ts",
