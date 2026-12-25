@@ -512,12 +512,16 @@ const SHARED_ID_LIB: &str = "pub fn twice(level: u32) -> u32 {
     total
 }
 
-pub fn limit(level: u32) -> bool {
-    level > 7
+pub fn limit(level: u32) -> u32 {
+    if level > 7 {
+        1
+    } else {
+        0
+    }
 }
 ";
 
-const SHARED_ID_TESTS: &str = "#[test]\nfn far_from_boundary() {\n    assert_eq!(fx::twice(10), 3);\n    assert!(fx::limit(10));\n}\n";
+const SHARED_ID_TESTS: &str = "#[test]\nfn far_from_boundary() {\n    assert_eq!(fx::twice(10), 3);\n    assert_eq!(fx::limit(10), 1);\n}\n";
 
 /// #20367: a commit that only adds the missing test changes no production
 /// file, so the repo route is the one that can retire the entry. The two gaps
@@ -537,7 +541,7 @@ fn a_test_only_fix_retires_its_entry_through_the_repo_route() -> Result<(), Stri
     repo.write(
         SHARED_ID_LIB,
         &format!(
-            "{SHARED_ID_TESTS}\n#[test]\nfn at_the_boundary() {{\n    assert!(!fx::limit(7));\n    assert!(fx::limit(8));\n}}\n"
+            "{SHARED_ID_TESTS}\n#[test]\nfn at_the_boundary() {{\n    assert_eq!(fx::limit(7), 0);\n}}\n"
         ),
     )?;
     repo.commit("test only")?;
