@@ -3015,6 +3015,7 @@ fn run_exporter_probe(
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {
     let mut command = std::process::Command::new(candidate);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command.args(args);
     crate::git::collect_output_with_deadline_and_limit(
         command,

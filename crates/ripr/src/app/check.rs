@@ -1208,6 +1208,9 @@ fn invoke_perl_lsp_producer(
         ))
     })?;
     let mut command = Command::new(&executable);
+    // The exporter runs inside the checkout, so what it starts by name (a
+    // `#!/usr/bin/env perl` line included) must not resolve there (#17514).
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command
         .args(&argv)
         .current_dir(&input.root)

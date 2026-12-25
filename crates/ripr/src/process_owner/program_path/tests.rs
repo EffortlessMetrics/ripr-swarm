@@ -94,9 +94,8 @@ fn only_absolute_path_entries_reach_a_child_when_one_is_relative() -> Result<(),
     let second = std::env::temp_dir().join("ripr-second-bin");
     let join = |entries: &[&Path]| std::env::join_paths(entries).map_err(|e| e.to_string());
     let absolute = join(&[&first, &second])?;
-    // An ordinary PATH is left alone, and so is an unset one.
+    // An ordinary PATH is left alone.
     assert_eq!(absolute_path_entries(&absolute), None);
-    assert_eq!(absolute_path_entries(std::ffi::OsStr::new("")), None);
     for relative in ["", ".", "node_modules/.bin"] {
         let relative = Path::new(relative);
         for entries in [
@@ -114,6 +113,11 @@ fn only_absolute_path_entries_reach_a_child_when_one_is_relative() -> Result<(),
     // Nothing absolute is left: the child must not search its own directory.
     assert_eq!(
         absolute_path_entries(&join(&[Path::new("."), Path::new("bin")])?),
+        Some(std::ffi::OsString::from("/"))
+    );
+    // A PATH that is set but empty is that same directory, not the default.
+    assert_eq!(
+        absolute_path_entries(std::ffi::OsStr::new("")),
         Some(std::ffi::OsString::from("/"))
     );
     Ok(())
