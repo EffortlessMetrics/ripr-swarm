@@ -3763,7 +3763,8 @@ a literal-bound string of printable ASCII characters (#17985),
 arguments (a non-empty pattern, a replacement without `$`) and
 `slice(start)` / `slice(start, end)` with integer bounds of magnitude at
 most 1e9 on such a string
-(#19680),
+(#19680), `substring` / `substr` with the same bounds and `as`, `satisfies`
+or `!` on a read value (#20446),
 literal arrays of these values (a spread of an evaluated array included,
 no holes, at most 16 elements) with `sort()` / `toSorted()`, with no
 argument (by plain-ASCII string form, which needs integer numbers) or one
@@ -3801,6 +3802,14 @@ holding only the discarded call and the tautology, with no other test, reads
 the test body is read, so an assertion count declared in a hook or setup file
 is not seen. A test that fails by another unlisted means (a `done` that is
 never called, a helper that throws) is also a limit.
+
+A one-line replacement inside an `if` arm is judged only on the calls that can
+run it (#20446). A call whose literal arguments provably leave the arm untaken,
+by the same reading as the unentered-guard rule (#8569), passes on both
+versions, so it neither keeps nor withdraws credit; at least one other call
+must agree. A condition on `const type = typeof input;` is read as
+`typeof input` when the owner declares no other `type`. The owner's module must
+not name the owner again, and an unreadable condition keeps the verdict.
 
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
@@ -3870,7 +3879,8 @@ still reads unexercised (#9436). An operator edit changes no number, so it
 keeps the boundary-witness reading. A boolean argument is also probed at its
 negation, and a printable-ASCII string argument in upper case, in lower case,
 padded with a space on each side, empty (#17985), doubled, and repeated past
-64 characters (#19680); an array argument is probed reversed and with an
+64 characters (#19680) and past each whole number up to 10,000 that the edit
+adds or removes (#20446, an added `.slice(0, 100)`); an array argument is probed reversed and with an
 element below every other appended (#19680), so `a && b` changed to
 `a || b` with only the `(true, true)` and `(false, false)` rows, and
 `s.toLowerCase()` changed to `s` with only a lower-case input,
