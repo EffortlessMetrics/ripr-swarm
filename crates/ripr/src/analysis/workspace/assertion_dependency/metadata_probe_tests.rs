@@ -211,11 +211,19 @@ fn host_metadata_keeps_declarations_for_other_platforms() -> Result<(), String> 
             .map_err(|failure| failure.to_string())?;
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())
     };
-    let resolved =
-        |metadata: &serde_json::Value| metadata["resolve"]["nodes"].as_array().map_or(0, Vec::len);
+    // A path dependency stays a workspace member, so the owner's edge is what
+    // the platform filter removes.
+    let edges = |metadata: &serde_json::Value| {
+        metadata["resolve"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|node| node["deps"].as_array().into_iter().flatten())
+            .count()
+    };
     let full = read(None)?;
     let narrow = read(Some(&host))?;
-    assert_eq!((resolved(&full), resolved(&narrow)), (2, 1));
+    assert_eq!((edges(&full), edges(&narrow)), (1, 0));
     let declared = |metadata: &serde_json::Value| {
         metadata["packages"]
             .as_array()
