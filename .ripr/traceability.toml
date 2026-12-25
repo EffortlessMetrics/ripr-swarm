@@ -23883,6 +23883,12 @@ tests = [
   "crates/ripr/tests/self_type_respelling.rs::a_spelling_the_files_do_not_prove_equivalent_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed",
   "crates/ripr/tests/self_type_respelling.rs::a_bare_value_path_needs_the_struct_that_owns_the_name",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_new_condition_is_reported_without_the_body_it_wraps",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_header_that_spans_lines_still_answers_for_its_body",
+  "crates/ripr/tests/typescript_reindented_lines.rs::an_edited_line_inside_the_wrapped_body_keeps_its_finding",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_line_that_moves_between_unreported_blocks_keeps_its_finding",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_new_else_answers_for_the_line_it_took",
+  "crates/ripr/tests/typescript_reindented_lines.rs::reindented_template_text_keeps_its_finding",
 ]
 fixtures = []
 code = [

@@ -200,6 +200,31 @@ all of these hold on each side:
 Non-claim: a type declared in another file than its `impl` is not read, so
 its respelling stays probed.
 
+### Rule 6: a TypeScript or JavaScript line that was only re-indented has no finding (#21326)
+
+Wrapping code in a block re-indents its lines, and git reports each of them as
+removed and added again. The wrapper is the change, so a line inside it whose
+text is otherwise unchanged gets no finding, neither on the new side nor on the
+old side. Unwrapping code is the same change in reverse.
+
+The adapter drops such a finding only when all of these hold:
+
+- within its replaced block the line pairs with an old line of the same trimmed
+  text, and the pairs keep their order (a longest common subsequence);
+- every bracket that encloses it on one side only was opened by a changed line
+  that has a finding of its own. A header wrapped over several lines counts as
+  one: a finding on any of its lines answers for its body;
+- the line before it is the same on both sides, or does not decide whether the
+  next line runs (an `if (ready)` without braces does), or has a finding of
+  its own;
+- neither line sits in a template literal, block comment or string that crosses
+  a line break, where indentation is content. JSX text does not count, because
+  JSX drops its leading whitespace;
+- both files parse, and the old file can be rebuilt from the diff.
+
+A line that moved into a block ripr reports nothing about, or across a closing
+brace, therefore keeps its finding.
+
 ## Required Evidence
 
 - Unit: `is_behavior_neutral_rewrap` accepts `["let a = b;"]` against
@@ -279,6 +304,9 @@ its respelling stays probed.
   `a_spelling_the_files_do_not_prove_equivalent_stays_probed`,
   `a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed` and
   `a_bare_value_path_needs_the_struct_that_owns_the_name` (example 9).
+- `crates/ripr/tests/typescript_reindented_lines.rs` (Rule 6): the wrapped and
+  unwrapped body, a wrapped header, an edited line inside the body, and the
+  controls that keep their finding.
 
 ## Implementation Mapping
 
@@ -293,6 +321,9 @@ its respelling stays probed.
 - `crates/ripr/src/analysis/probes/self_type_respelling.rs`:
   `self_type_respelled_lines` (Rule 5), applied in
   `probes_for_file_with_relations` after the rename filter.
+- `crates/ripr/src/analysis/language/typescript/reindented_lines.rs`:
+  `drop_reindented_line_findings` (Rule 6), applied after a changed file's
+  new-side and old-side findings are known.
 
 ## Metrics
 
