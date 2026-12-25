@@ -733,6 +733,7 @@ impl ClassifiedProbeEvidence {
             .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
             .map(|owner| {
                 crate::analysis::test_grip_evidence::FoldHelpers::for_owner(owner, context.index)
+                    .with_sole_change(context.owner_sole_change.is_some())
             });
         // #17347: an owner that casts its enum receiver is folded at each
         // asserted variant's declared discriminant.

@@ -5,4 +5,8 @@ tests = [
   "crates/ripr/tests/recursive_owner_same_value.rs::inputs_that_agree_on_both_versions_are_not_exposed",
   "crates/ripr/tests/recursive_owner_same_value.rs::an_input_that_tells_the_versions_apart_stays_exposed",
   "crates/ripr/tests/recursive_owner_same_value.rs::an_owner_the_fold_cannot_run_keeps_its_verdict",
+  "crates/ripr/tests/recursive_owner_same_value.rs::an_owner_with_two_changed_lines_keeps_its_verdict",
+  "crates/ripr/tests/recursive_owner_same_value.rs::an_owner_that_also_calls_a_helper_keeps_its_verdict",
+  "crates/ripr/tests/recursive_owner_same_value.rs::a_call_past_the_depth_limit_keeps_its_verdict",
+  "crates/ripr/tests/recursive_owner_same_value.rs::a_large_owner_keeps_its_verdict",
 ]

@@ -62,6 +62,9 @@ pub(in crate::analysis) struct FoldHelpers {
     bodies: BTreeMap<String, String>,
     /// #20229: the owner itself, when its body calls it.
     owner: Option<SelfCalls>,
+    /// #20229: whether the changed line is the only line of the owner the
+    /// diff changes.
+    sole_change: bool,
 }
 
 impl FoldHelpers {
@@ -111,7 +114,7 @@ impl FoldHelpers {
             let Some(source) = source.as_ref() else {
                 return Self {
                     bodies,
-                    owner: None,
+                    ..Self::default()
                 };
             };
             if !same_module(source, owner.start_line, helper.start_line)
@@ -123,7 +126,7 @@ impl FoldHelpers {
         }
         Self {
             bodies,
-            owner: None,
+            ..Self::default()
         }
     }
 
@@ -151,8 +154,24 @@ impl FoldHelpers {
             .collect();
         Self {
             bodies,
-            owner: None,
+            ..Self::default()
         }
+    }
+
+    /// These helpers, for an owner of which the diff changes one line only
+    /// when `sole_change`.
+    pub(in crate::analysis) fn with_sole_change(self, sole_change: bool) -> Self {
+        Self {
+            sole_change,
+            ..self
+        }
+    }
+
+    /// Whether a call of the owner by itself may be read: the owner has no
+    /// other changed line, and calls no helper, which the same diff could
+    /// change.
+    pub(super) fn reads_self_calls(&self) -> bool {
+        self.sole_change && self.bodies.is_empty()
     }
 
     /// These helpers, also reading a call of the owner by itself (#20229).

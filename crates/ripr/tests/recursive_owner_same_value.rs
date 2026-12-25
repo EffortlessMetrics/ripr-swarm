@@ -12,31 +12,33 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// `n * cut(n - 1)` changed to `n + cut(n - 1)`: the versions agree at 0, 1
 /// and 3 (6 on both) and differ at 2 and from 4 up.
-const EARLY_RETURN: Owner = Owner {
+const EARLY_RETURN: Owner<'static> = Owner {
     before: "pub fn cut(n: u32) -> u32 {\n    if n <= 1 {\n        return 1;\n    }\n",
     old: "    n * cut(n - 1)",
     new: "    n + cut(n - 1)",
     after: "}\n",
 };
-const BRANCHES: Owner = Owner {
+const BRANCHES: Owner<'static> = Owner {
     before: "pub fn cut(n: u32) -> u32 {\n    if n <= 1 {\n        1\n    } else {\n",
     old: "        n * cut(n - 1)",
     new: "        n + cut(n - 1)",
     after: "    }\n}\n",
 };
 /// Two exits and two calls of itself: the versions agree at 0, 1 and 2.
-const TWO_CALLS: Owner = Owner {
+const TWO_CALLS: Owner<'static> = Owner {
     before: "pub fn cut(n: u32) -> u32 {\n    if n == 0 {\n        return 0;\n    }\n    if n <= 2 {\n        return 1;\n    }\n",
     old: "    cut(n - 1) + cut(n - 2)",
     new: "    cut(n - 1) + 2 * cut(n - 2)",
     after: "}\n",
 };
 
-struct Owner {
-    before: &'static str,
-    old: &'static str,
-    new: &'static str,
-    after: &'static str,
+/// `old` and `new` have the same number of lines; each line that differs is
+/// one hunk of the diff.
+struct Owner<'a> {
+    before: &'a str,
+    old: &'a str,
+    new: &'a str,
+    after: &'a str,
 }
 
 struct Scratch(PathBuf);
@@ -66,14 +68,23 @@ impl Drop for Scratch {
     }
 }
 
-fn class(owner: &Owner, test_body: &str) -> Result<String, String> {
+/// `exposed` when any finding is, else the first finding's class.
+fn class(owner: &Owner<'_>, test_body: &str) -> Result<String, String> {
     let Owner {
         before,
         old,
         new,
         after,
     } = owner;
-    let line = before.lines().count() + 1;
+    let first = before.lines().count() + 1;
+    let mut diff =
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n".to_string();
+    for (offset, (old, new)) in old.lines().zip(new.lines()).enumerate() {
+        if old != new {
+            let line = first + offset;
+            diff.push_str(&format!("@@ -{line},1 +{line},1 @@\n-{old}\n+{new}\n"));
+        }
+    }
     let scratch = Scratch::create()?;
     let write = |path: &str, text: String| {
         std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())
@@ -88,12 +99,7 @@ fn class(owner: &Owner, test_body: &str) -> Result<String, String> {
         "tests/t.rs",
         format!("use app::cut;\n\n#[test]\nfn t() {{\n    {test_body}\n}}\n"),
     )?;
-    write(
-        "change.diff",
-        format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{old}\n+{new}\n"
-        ),
-    )?;
+    write("change.diff", diff)?;
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
         diff_file: Some(scratch.0.join("change.diff")),
@@ -104,16 +110,21 @@ fn class(owner: &Owner, test_body: &str) -> Result<String, String> {
     })?;
     let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
         .map_err(|error| error.to_string())?;
-    json["findings"]
+    let classes: Vec<&str> = json["findings"]
         .as_array()
         .ok_or("missing findings")?
         .iter()
-        .find_map(|finding| finding["classification"].as_str())
-        .map(str::to_string)
+        .filter_map(|finding| finding["classification"].as_str())
+        .collect();
+    classes
+        .iter()
+        .find(|class| **class == "exposed")
+        .or(classes.first())
+        .map(|class| (*class).to_string())
         .ok_or_else(|| format!("no finding: {json}"))
 }
 
-fn expect_class(cases: &[(&Owner, &str)], expected: &str) -> Result<(), String> {
+fn expect_class(cases: &[(&Owner<'_>, &str)], expected: &str) -> Result<(), String> {
     for (owner, body) in cases {
         let found = class(owner, body)?;
         if found != expected {
@@ -165,21 +176,21 @@ fn an_input_that_tells_the_versions_apart_stays_exposed() -> Result<(), String> 
 #[test]
 fn an_owner_the_fold_cannot_run_keeps_its_verdict() -> Result<(), String> {
     // The argument and the result have two integer types.
-    const TWO_TYPES: Owner = Owner {
+    const TWO_TYPES: Owner<'static> = Owner {
         before: "pub fn cut(n: u8) -> u32 {\n    if n <= 1 {\n        return 1;\n    }\n",
         old: "    2 * cut(n - 1)",
         new: "    3 * cut(n - 1)",
         after: "}\n",
     };
     // A compiled-out exit is not an exit.
-    const GATED_EXIT: Owner = Owner {
+    const GATED_EXIT: Owner<'static> = Owner {
         before: "pub fn cut(n: u32) -> u32 {\n    #[cfg(any())]\n    if n == 4 {\n        return 1;\n    }\n    if n <= 1 {\n        return 1;\n    }\n",
         old: "    n * cut(n - 1)",
         new: "    n + cut(n - 1)",
         after: "}\n",
     };
     // It calls itself until it overflows the stack, so it has no value.
-    const NO_EXIT: Owner = Owner {
+    const NO_EXIT: Owner<'static> = Owner {
         before: "pub fn cut(n: u32) -> u32 {\n    if n == 0 {\n        return 1;\n    }\n",
         old: "    n * cut(n)",
         new: "    n + cut(n)",
@@ -190,6 +201,83 @@ fn an_owner_the_fold_cannot_run_keeps_its_verdict() -> Result<(), String> {
             (&TWO_TYPES, "assert_eq!(cut(1), 1);"),
             (&GATED_EXIT, "assert_eq!(cut(4), 24);"),
             (&NO_EXIT, "assert_eq!(cut(3), 1);"),
+        ],
+        "exposed",
+    )
+}
+
+/// With another line of the owner changed, the owner with one line put back
+/// is not its old version: here it returns 2 at 1 as the new one does, and
+/// the real old version returns 1, so the assertion tells them apart.
+#[test]
+fn an_owner_with_two_changed_lines_keeps_its_verdict() -> Result<(), String> {
+    let owner = Owner {
+        before: "pub fn cut(n: u32) -> u32 {\n    if n <= 1 {\n",
+        old: "        return 1;\n    }\n    n * cut(n - 1)",
+        new: "        return 2;\n    }\n    n + cut(n - 1)",
+        after: "}\n",
+    };
+    expect_class(&[(&owner, "assert_eq!(cut(1), 2);")], "exposed")
+}
+
+/// A helper the owner calls may change in the same diff, so an owner that
+/// calls one is not read.
+#[test]
+fn an_owner_that_also_calls_a_helper_keeps_its_verdict() -> Result<(), String> {
+    let owner = Owner {
+        before: "fn base(n: u32) -> u32 {\n    n * 2\n}\n\npub fn cut(n: u32) -> u32 {\n    if n <= 1 {\n        return base(n);\n    }\n",
+        old: "    n * cut(n - 1)",
+        new: "    n + cut(n - 1)",
+        after: "}\n",
+    };
+    expect_class(&[(&owner, "assert_eq!(cut(1), 2);")], "exposed")
+}
+
+/// Even inputs reach the exit at 0 on both versions, one call per two. The
+/// reading stops at 16 nested calls and then says nothing.
+#[test]
+fn a_call_past_the_depth_limit_keeps_its_verdict() -> Result<(), String> {
+    let owner = Owner {
+        before: "pub fn cut(n: u32) -> u32 {\n    if n == 0 {\n        return 0;\n    }\n    if n == 1 {\n        return 1;\n    }\n",
+        old: "    2 * cut(n - 2)",
+        new: "    3 * cut(n - 2)",
+        after: "}\n",
+    };
+    expect_class(&[(&owner, "assert_eq!(cut(32), 0);")], "weakly_exposed")?;
+    expect_class(&[(&owner, "assert_eq!(cut(34), 0);")], "exposed")
+}
+
+/// Bodies past the size limits are not run, and do not exhaust the stack.
+#[test]
+fn a_large_owner_keeps_its_verdict() -> Result<(), String> {
+    let exits: String = (0..80)
+        .map(|n| format!("    if n == {n} {{\n        return {n};\n    }}\n"))
+        .collect();
+    let exits = format!("pub fn cut(n: u32) -> u32 {{\n{exits}");
+    let nested = (0..100).fold("cut(n - 1)".to_string(), |inner, _| {
+        format!("(1 + {inner}).min(9)")
+    });
+    let (nested_old, nested_new) = (format!("    {nested}"), format!("    1 + {nested}"));
+    expect_class(
+        &[
+            (
+                &Owner {
+                    before: &exits,
+                    old: "    cut(n - 1)",
+                    new: "    cut(n - 1) + 1",
+                    after: "}\n",
+                },
+                "assert_eq!(cut(5), 5);",
+            ),
+            (
+                &Owner {
+                    before: "pub fn cut(n: u32) -> u32 {\n    if n == 0 {\n        return 0;\n    }\n",
+                    old: &nested_old,
+                    new: &nested_new,
+                    after: "}\n",
+                },
+                "assert_eq!(cut(0), 0);",
+            ),
         ],
         "exposed",
     )

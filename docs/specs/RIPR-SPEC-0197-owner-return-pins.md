@@ -5047,9 +5047,11 @@ assertions. This repair shares the existing callback without that larger migrati
     and `for n in [0, 1] { assert_eq!(cut(n), 1); }` read `weakly_exposed`,
     and `assert_eq!(cut(4), 24);` stays `exposed`. The owner is a free
     function without generics whose parameters and result have one integer
-    type, whose leading statements are `if C { return E; }` and whose body
-    holds no attribute. A body that needs more than 24 nested or 256 calls
-    in all has no value, and the reading stays what it was.
+    type, that calls no other function and of which the diff changes one
+    line. Its leading statements are `if C { return E; }`, and its body holds
+    no attribute, at most 160 tokens, 8 `if`s and 8 nested brackets. An owner
+    call that needs more than 16 nested or 64 calls in all has no value. Any
+    other owner keeps the reading it had.
 
 ## Test Mapping
 

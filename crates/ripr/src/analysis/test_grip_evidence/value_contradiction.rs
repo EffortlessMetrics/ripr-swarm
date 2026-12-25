@@ -927,12 +927,14 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         peeled.unwrap_or_else(|| (current.to_string(), baseline.clone()));
     // #20229: an owner that calls itself is run again at each such call.
     // Both versions must read that way, or neither does.
-    let recursive_forms = (!peeled_payload && discriminants.is_none())
-        .then(|| {
-            recursive_owner::fold_form(owner, &current_value)
-                .zip(recursive_owner::fold_form(owner, &baseline_value))
-        })
-        .flatten();
+    let recursive_forms = (!peeled_payload
+        && discriminants.is_none()
+        && helpers.is_some_and(FoldHelpers::reads_self_calls))
+    .then(|| {
+        recursive_owner::fold_form(owner, &current_value)
+            .zip(recursive_owner::fold_form(owner, &baseline_value))
+    })
+    .flatten();
     let recursive = recursive_forms.is_some();
     let (current_value, baseline_value) =
         recursive_forms.unwrap_or((current_value, baseline_value));

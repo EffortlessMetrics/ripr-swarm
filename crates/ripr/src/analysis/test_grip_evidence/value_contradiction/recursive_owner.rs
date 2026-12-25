@@ -12,6 +12,12 @@
 //! ([`super::change_is_invisible_at_receiver`]) sets a [`SelfCalls`]; it can
 //! withhold credit and never grants it, and a fold that runs out of calls
 //! has no value, which withholds nothing.
+//!
+//! The old version is the owner with one changed line put back. When the diff
+//! changes another line of the owner too, that text is neither version: a
+//! test can pass at it and at the new one and still fail on the real old one.
+//! So the reading needs the change to be the owner's only one
+//! ([`FoldHelpers::reads_self_calls`]).
 
 use super::helper_call::{block_tokens, every_occurrence_is_bare_call, plain_header};
 use super::{FoldHelpers, FoldPlan, Token, Value, declared_integer_range};
@@ -24,9 +30,16 @@ use std::rc::Rc;
 
 /// How many calls of itself one owner call may make in all, so that a body
 /// with two self calls does not grow without bound.
-const MAX_CALLS: usize = 256;
-/// How deep the calls may nest.
-const MAX_DEPTH: usize = 24;
+const MAX_CALLS: usize = 64;
+/// How deep the calls may nest. The fold is itself recursive, so this and the
+/// size limits below together bound the stack one owner call takes.
+const MAX_DEPTH: usize = 16;
+/// The largest body read, in tokens.
+const MAX_TOKENS: usize = 160;
+/// How deep the body's parentheses and braces may nest.
+const MAX_NESTING: usize = 8;
+/// How many `if`s the body may hold; each leading exit nests the rest.
+const MAX_BRANCHES: usize = 8;
 
 /// One owner version that calls itself, with the calls made so far.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,8 +98,9 @@ impl SelfCalls {
 /// The owner is a free function with a plain header (no generics, `async`,
 /// `unsafe` or `extern`) whose parameters and result all have one declared
 /// integer type, so that a call's argument is held to the width it is
-/// computed in. Its block holds no attribute, and every use of its name
-/// there is a bare call. Each leading `if C { return E; }` becomes the
+/// computed in. Its block is small ([`is_small`]), and every use of its name
+/// there is a bare call. An attribute does not tokenize, so a block that
+/// holds one is refused. Each leading `if C { return E; }` becomes the
 /// `if C { E } else { .. }` it stands for, since the fold reads no `return`.
 pub(super) fn fold_form(owner: &FunctionSummary, body: &str) -> Option<String> {
     if owner.item.container != FunctionContainer::Free
@@ -100,7 +114,7 @@ pub(super) fn fold_form(owner: &FunctionSummary, body: &str) -> Option<String> {
     let names_itself = tokens
         .iter()
         .any(|token| matches!(token, Token::Ident(name) if *name == owner.name));
-    if !names_itself || !every_occurrence_is_bare_call(&tokens, &owner.name) {
+    if !names_itself || !is_small(&tokens) || !every_occurrence_is_bare_call(&tokens, &owner.name) {
         return None;
     }
     let parse = parse_clean_source_file_memoized(body)?;
@@ -120,18 +134,42 @@ pub(super) fn fold_form(owner: &FunctionSummary, body: &str) -> Option<String> {
             .is_some_and(|ty| ty.syntax().text() == returned.as_str())
     });
     let block = function.body()?;
-    if !one_type
-        || block
-            .syntax()
-            .descendants()
-            .any(|node| ast::Attr::can_cast(node.kind()))
-    {
+    if !one_type {
         return None;
     }
     let range = block.syntax().text_range();
     let offset = usize::from(function.syntax().text_range().start());
     let before = body.get(offset..usize::from(range.start()))?;
     Some(format!("{before}{}", returns_as_branches(&block)?))
+}
+
+/// Whether the body `tokens` stay within the limits that keep the recursive
+/// fold's stack and time bounded. Two prefix operators in a row (`!!`) nest
+/// like parentheses do, and no body needs them.
+fn is_small(tokens: &[Token]) -> bool {
+    let mut open = 0usize;
+    let mut deepest = 0usize;
+    for token in tokens {
+        match token {
+            Token::Symbol("(" | "{") => {
+                open += 1;
+                deepest = deepest.max(open);
+            }
+            Token::Symbol(")" | "}") => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let branches = tokens
+        .iter()
+        .filter(|token| matches!(token, Token::Ident(word) if word == "if"))
+        .count();
+    let stacked_prefix = tokens
+        .windows(2)
+        .any(|pair| matches!(pair, [Token::Symbol("!" | "-"), Token::Symbol("!" | "-")]));
+    tokens.len() <= MAX_TOKENS
+        && deepest <= MAX_NESTING
+        && branches <= MAX_BRANCHES
+        && !stacked_prefix
 }
 
 /// `block` with its early returns written as branches; its own text when it
@@ -145,7 +183,10 @@ fn returns_as_branches(block: &ast::BlockExpr) -> Option<String> {
         Some(tail) => tail,
         None => returned_by(&statements.pop()?)?,
     };
-    let mut value = tail.syntax().text().to_string();
+    let mut value = format!("{{\n{}\n}}", tail.syntax().text());
+    if statements.is_empty() {
+        return Some(value);
+    }
     for statement in statements.iter().rev() {
         let ast::Stmt::ExprStmt(statement) = statement else {
             return None;
@@ -164,7 +205,7 @@ fn returns_as_branches(block: &ast::BlockExpr) -> Option<String> {
             _ => return None,
         };
         value = format!(
-            "if {} {{\n{}\n}} else {{\n{value}\n}}",
+            "if {} {{\n{}\n}} else {value}",
             exit.condition()?.syntax().text(),
             returned.syntax().text(),
         );
