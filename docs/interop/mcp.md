@@ -238,6 +238,12 @@ ripr_get_repair_card    → one item's bounded repair card, read-only
 ripr_list_repair_attempts → durable attempt discovery, before or after refresh
 ```
 
+Read one document per listed item (#21275): `ripr_get_repair_card` when the list
+says `repair_packet_ready: true`, otherwise `ripr_get_gap`. A card or a repair
+start for any other item is refused. When no item is ready, work by hand: where
+no existing test would fail if the line were wrong, add one exact test, run it,
+refresh once, and stop.
+
 Status and list calls never return the full evidence graph; read one item at
 a time through the tool or the resource.
 
@@ -963,7 +969,9 @@ The same applies to a seam whose inline test target has uncommitted changes:
 the shared repair gate refuses it (`seam_gate_refused`), `ripr_get_repair_card`
 refuses with `incomplete_inventory` naming the file instead of reporting
 `readiness.repair_ready` true, and `ripr_prepare_repair`'s `next` is
-`commit_then_refresh` (commit or stash that file, then refresh). An item whose
+`commit_then_refresh` (commit or stash that file, then refresh). Both also name
+the route that needs no commit: read the item's evidence and write the test by
+hand (#21275). An item whose
 `probe:` finding id names no seam is resolved once more by its readable gap id,
 the identity `ripr repair` and the card accept (#15307).
 

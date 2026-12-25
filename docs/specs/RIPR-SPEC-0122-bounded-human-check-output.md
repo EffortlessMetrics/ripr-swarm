@@ -1709,7 +1709,9 @@ differs from the previous printed row's, an `owner=NAME` line, the function the
 changed line belongs to (the explain grammar's `owner=`), so the row is
 identified without the JSON document. `stop=` rows without `missing=` are
 analyzer limits, not gaps. Records that carry a discriminator print
-first, so the cap drops the least actionable rows. The `next=ripr explain`
+first, so the cap drops the least actionable rows. The dropped rows are named by
+`FILE:LINE`, unconfirmed gaps (`unconfirmed_gaps=`) on one `+N more` line and
+the other limited findings on another (#21275). The `next=ripr explain`
 drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.

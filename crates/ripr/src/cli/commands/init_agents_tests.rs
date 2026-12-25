@@ -43,8 +43,8 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
     for needle in [
         "DONE",
         "STOP and report",
-        "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "verify is refused with no gap row left: only `limits=` remain",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND while a gap is neither tested nor already noticed by a test (none left: STOP)",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
@@ -343,8 +343,8 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         "`verify=refused`",
         "a missing `verify=` line",
         "empty scope, no changed behavior, partial analysis",
-        "verify is refused with no gap row: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND",
+        "verify is refused with no gap row left: only `limits=` remain",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND while a gap is neither tested nor already noticed by a test (none left: STOP)",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",

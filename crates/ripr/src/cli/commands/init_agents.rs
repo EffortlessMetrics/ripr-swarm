@@ -36,7 +36,7 @@ Loop (max 3 rounds per gap):
 1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
            `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it. Never force-add ignored generated files.
-2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
+2. DETAIL  Gap rows only, whatever `next=` names. Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
            only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
            Under `open=`, follow a printed `next=ripr context ...` as-is (JSON); skip it after `done=` or `stop=`. Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
@@ -48,21 +48,21 @@ Loop (max 3 rounds per gap):
            need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
-           `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND while a gap is neither tested nor already noticed by a test (none left: STOP); if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with no gap row left: make the LIMITS pass below once, then STOP; a missing `verify=` line or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused with no gap row: only `limits=` remain (analyzer limits; rows without `missing=` are limits, not gaps); report them and any `stop=` advice as unproven;
-- the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
+- verify is refused with no gap row left: only `limits=` remain, lines ripr could not judge (not a clean result). Make one LIMITS pass over the other rows and the `+N more` lines: would an existing test fail
+  if the line were wrong? Read the tests, or break the line in a throwaway copy. Where none would, add one exact test (step 3; at most 5 in all) and run it. Then report the tests, any line left, `limits=` and `stop=` as unproven;
+- an existing test already fails when a gap's line is broken in a throwaway copy (write nothing for that gap; name the test); the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
 Optional guided repair (Rust seams ripr can bind to one test file; commit the production change first, as above — tests stay editable):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
-Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
+Do not read target/ripr/pilot/*.json (2-4 MB). MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 "#;
 
 /// Languages the written instructions cover. A Rust-only (or undetected) root
@@ -230,7 +230,7 @@ Loop (max 3 rounds per gap):
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
            An `open=`, `stop=` or `done=` line saying preview evidence is advisory is expected.
            `unconfirmed_gaps=` rows are gaps too (advisory). `unanalyzed=`: `git add -N` a file only if your change needs it. Never force-add ignored generated files.
-2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
+2. DETAIL  Gap rows only, whatever `next=` names. Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` command as printed, then the
            `ripr context ...` it names, if any (JSON).
 3. WRITE   One focused test next to the related test. Pin what the changed code does now
@@ -243,22 +243,22 @@ Loop (max 3 rounds per gap):
            run's exit status before reading it; do not change inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
-           `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP.
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND while a gap is neither tested nor already noticed by a test (none left: STOP); if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with no gap row left: make the LIMITS pass below once, then STOP; a missing `verify=` line or a cut-off report means STOP.
            `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused with no gap row: only `limits=` remain (analyzer limits; rows without `missing=` are limits, not gaps); report them and any `stop=` advice as unproven;
-- the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
+- verify is refused with no gap row left: only `limits=` remain, lines ripr could not judge (not a clean result). Make one LIMITS pass over the other rows and the `+N more` lines: would an existing test fail
+  if the line were wrong? Read the tests, or break the line in a throwaway copy. Where none would, add one exact test (step 3; at most 5 in all) and run it. Then report the tests, any line left, `limits=` and `stop=` as unproven;
+- an existing test already fails when a gap's line is broken in a throwaway copy (write nothing for that gap; name the test); the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
 `ripr repair` and `--seam-id` are Rust only. If `ripr check` prints a
 `ripr agent repair --gap-id ...` start, run that exact command; otherwise use the manual loop
 (advice that a repair can start once the change is committed does not change this).
 
-Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
+Do not read target/ripr/pilot/*.json (2-4 MB). MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 "#,
             label = self.preview_label(),
             advice = self.assertion_advice(),

@@ -683,6 +683,11 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
 /// gives the item (`write_test_by_hand`).
 const GATE_REFUSED_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; the shared repair gate refuses this seam, so calling ripr_get_repair_card or ripr_prepare_repair again changes nothing";
 
+/// The recovery for an item whose repair start waits only on an uncommitted
+/// inline test target (#21275). An agent usually has uncommitted edits, so the
+/// manual route comes first: it needs no commit.
+const HELD_TARGET_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for the guided repair instead, commit or stash the file named above, run ripr_refresh, and read the card then";
+
 /// The recovery for a card read of an item several seams name (#18039).
 const AMBIGUOUS_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for one candidate's card, the CLI's agent card command takes --seam-id with a seam named above. Calling ripr_get_repair_card again with this id changes nothing";
 
@@ -854,17 +859,18 @@ impl WorkspaceSession {
         // after the drift check, so it never claims `repair_ready` where the
         // item is refused and list, prepare and card never disagree.
         if let Some(file) = item.repair_readiness.held_file.as_deref() {
-            return Err(agent_card_failure(AgentCardError::refusal(
-                AgentCardRefusalKind::IncompleteInventory,
+            return Err(AttemptFailure::new(
+                AgentCardRefusalKind::IncompleteInventory.as_str(),
                 format!(
-                    "repair card for canonical item {} was refused: {}. Commit or stash `{file}`, then run ripr_refresh again",
+                    "repair card for canonical item {} was refused: {}. A card needs `{file}` committed or stashed first; a test written by hand does not",
                     item.canonical_id,
                     item.repair_readiness
                         .seam_detail
                         .as_deref()
                         .unwrap_or("the shared repair gate refuses this seam")
                 ),
-            )));
+                HELD_TARGET_CARD_RECOVERY,
+            ));
         }
         let readiness = repair_packet_eligibility(entry).readiness;
         let seam_id = entry.seam.id().as_str().to_string();
