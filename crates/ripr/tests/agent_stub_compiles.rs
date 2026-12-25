@@ -1399,6 +1399,81 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
     scratch.cleanup()
 }
 
+/// #20912: a repair starts from the committed test file, so once the stub is
+/// in that file its start command is refused, and `agent stub` names none.
+#[test]
+fn a_stub_in_its_file_names_no_repair_start() -> Result<(), String> {
+    const OWNER: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+    const INLINE: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn small() {\n        assert_eq!(clamp_to(5), 5);\n    }\n}\n";
+    const INTEGRATION: &str = "use stub_in_file::clamp_to;\n\n#[test]\nfn small() {\n    assert_eq!(clamp_to(5), 5);\n}\n";
+    for (lib, integration, target) in [
+        (format!("{OWNER}{INLINE}"), None, "src/lib.rs"),
+        (OWNER.to_string(), Some(INTEGRATION), "tests/lib.rs"),
+    ] {
+        let scratch = Scratch::new()?;
+        let root = scratch.directory.clone();
+        let streams = scratch.directory.clone();
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(path, text).map_err(|error| error.to_string())
+        };
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"stub_in_file\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        write("src/lib.rs", &lib)?;
+        if let Some(text) = integration {
+            write("tests/lib.rs", text)?;
+        }
+        git(&streams, &root, &["init", "-q"])?;
+        git(&streams, &root, &["add", "Cargo.toml", "src/lib.rs"])?;
+        if integration.is_some() {
+            git(&streams, &root, &["add", "tests/lib.rs"])?;
+        }
+        git(&streams, &root, &["commit", "-qm", "base"])?;
+        let run = |args: &[&str]| -> Result<Output, String> {
+            let mut command = ripr_command();
+            isolate_from_outer_repo(&mut command)
+                .args(["agent", args[0], "--root"])
+                .arg(&root)
+                .args(&args[1..]);
+            run_bounded(command, &streams, args[0], Duration::from_mins(2))
+        };
+        let stub = |extra: &[&str]| -> Result<String, String> {
+            let args = [&["stub", "--at", "src/lib.rs:2"], extra].concat();
+            let output = run(&args)?;
+            assert!(output.status.success(), "{output:?}");
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+
+        // Control: before the write the start is named.
+        let before = stub(&[])?;
+        assert!(before.contains("Next repair: "), "{before}");
+
+        for (pass, extra) in [("written", &["--write"][..]), ("already present", &[][..])] {
+            let human = stub(extra)?;
+            assert!(!human.contains("Next repair"), "{pass}: {human}");
+            assert!(
+                human.contains("Then: fill it in, run it, and rerun `ripr check`."),
+                "{pass}: {human}"
+            );
+        }
+        let present = stub(&["--json"])?;
+        git(&streams, &root, &["checkout", "-q", "--", target])?;
+        for json in [present, stub(&["--write", "--json"])?] {
+            let json: serde_json::Value =
+                serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            assert_eq!(json["state"], "ready", "{json}");
+            assert!(json.get("next_repair").is_none(), "{json}");
+        }
+        scratch.cleanup()?;
+    }
+    Ok(())
+}
+
 /// #10683: a weak-oracle boundary finding must not advertise a stub command
 /// that `agent stub` now refuses. `check` prints the refusal reason instead,
 /// and running the stub at the finding's own location agrees with it.

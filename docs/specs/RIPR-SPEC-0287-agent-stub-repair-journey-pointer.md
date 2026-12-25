@@ -93,7 +93,11 @@ also establishes the repair route: the same fail-closed flip the pilot's
 offered repair start uses (`repair_packet_eligibility(entry).eligible()`
 plus `recommended_test_is_repair_edit_target(entry)`). When the flip does
 not hold, or no classified entry is found for a selected shape, the
-`next_repair` key stays absent rather than inventing a route. The projection
+`next_repair` key stays absent rather than inventing a route. The key is
+also absent once the stub is in its file, after `--write` or when an earlier
+write is found (#20912): the repair starts from the committed test file and
+adds the test itself, so its start would refuse that file as uncommitted, and
+after a commit the unfinished stub leaves it no test to add. The projection
 is computed from the
 classified entry the resolver already loaded; no second inventory pass is
 made and no packet file is read. For explicit `--at --kind`, the existing
@@ -108,7 +112,9 @@ classification grants no repair authority.
 ### Human output (#8727)
 
 After the existing `Write it:` / `Run it:` lines, the human output prints
-`Next repair: <start_command>`. When the placements diverge, a warning
+`Next repair: <start_command>`. Once the stub is in its file it prints
+`Then: fill it in, run it, and rerun` with the `ripr check` command instead
+(#20912). When the placements diverge, a warning
 line follows, naming both files and stating the consequence: writing the
 stub where the stub says makes the repair's before phase refuse the edit;
 the test belongs in the packet's admitted surface.
@@ -173,6 +179,7 @@ refusal is the honest resolution.
 - `crates/ripr/src/cli/commands/agent_stub_tests.rs::divergent_write_refuses_before_writing_with_actionable_guidance`
 - `crates/ripr/tests/agent_stub_compiles.rs::seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it`
   (past the cap the stub omits the pointer the capped before phase would refuse; in cap it runs)
+- `crates/ripr/tests/agent_stub_compiles.rs::a_stub_in_its_file_names_no_repair_start`
 - `crates/ripr/tests/proposal_only_repair_start.rs::printed_kind_stub_stays_inside_the_retained_repair_cage`
 - `crates/ripr/tests/agent_stub_compiles.rs::written_integration_stub_compiles_under_cargo_test_and_stops_at_its_own_todo`
 
