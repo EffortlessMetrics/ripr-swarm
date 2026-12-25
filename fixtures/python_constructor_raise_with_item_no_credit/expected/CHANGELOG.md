@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — python_constructor_raise_with_item_no_credit (1)
+
+Reason:
+RIPR-SPEC-0028: another with item beside the exception assertion earns no constructor raise credit (#20167)
+
+Command:
+`cargo xtask goldens bless python_constructor_raise_with_item_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
