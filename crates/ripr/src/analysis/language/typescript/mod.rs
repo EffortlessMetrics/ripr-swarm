@@ -145,6 +145,7 @@ mod push_argument_guard;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
+mod skipped_calls;
 mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
@@ -337,6 +338,7 @@ mod boolean_projection_guard_tests;
 mod close_to_guard;
 mod default_parameter_witness;
 mod implementation_tables;
+mod inert_new_lines;
 #[cfg(test)]
 mod issue16244_masker_tests;
 #[cfg(test)]
@@ -527,6 +529,9 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    /// The workspace's test files in path order, read to name a call that sits
+    /// only in a skipped test (#20706).
+    test_sources: &'r [(&'r PathBuf, &'r str)],
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -543,6 +548,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        test_sources,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -567,6 +573,15 @@ fn changed_owner_line_context<'a>(
             .map(|(load, module)| {
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
+    }
+    if context.related_candidates.is_empty() {
+        context.skipped_call = skipped_calls::skipped_call_of(
+            owner,
+            test_sources,
+            reexport_index,
+            module_graph.alias_map,
+            Some(workspace_root),
+        );
     }
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
@@ -1515,22 +1530,22 @@ impl TypeScriptAdapter {
         // #18359: a test that loads modules by a computed path may reach any
         // module under its directory, so an owner one of them imports reads
         // unknown instead of `no_static_path`. Sorted for a stable report.
-        let computed_load_reach = {
-            let mut sources: Vec<(&PathBuf, &str)> = source_cache
-                .iter()
-                .map(|(file, source)| (file, source.as_str()))
-                .collect();
-            sources.sort_by(|left, right| left.0.cmp(right.0));
-            computed_module_loads::ComputedLoadReach::build(
-                sources
-                    .iter()
-                    .copied()
-                    .filter(|(file, _)| is_test_file(file)),
-                // Fixture modules under a `test/` directory count as test
-                // files by path; a loader reaches them all the same.
-                sources.iter().copied(),
-            )
-        };
+        let mut sources: Vec<(&PathBuf, &str)> = source_cache
+            .iter()
+            .map(|(file, source)| (file, source.as_str()))
+            .collect();
+        sources.sort_by(|left, right| left.0.cmp(right.0));
+        let test_sources: Vec<(&PathBuf, &str)> = sources
+            .iter()
+            .copied()
+            .filter(|(file, _)| is_test_file(file))
+            .collect();
+        let computed_load_reach = computed_module_loads::ComputedLoadReach::build(
+            test_sources.iter().copied(),
+            // Fixture modules under a `test/` directory count as test
+            // files by path; a loader reaches them all the same.
+            sources.iter().copied(),
+        );
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
@@ -1894,6 +1909,34 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #21212: added lines that replaced nothing and do nothing by
+            // themselves would repeat the finding of the line they belong to.
+            let inert_lines = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| {
+                    let on_disk: Vec<&str> = source.lines().collect();
+                    let new_lines = changed
+                        .added_lines
+                        .iter()
+                        .filter(|added| !counterparts.contains_key(&added.line))
+                        // A diff that does not match the file reads no line.
+                        .filter(|added| {
+                            added
+                                .line
+                                .checked_sub(1)
+                                .and_then(|index| on_disk.get(index))
+                                .is_some_and(|text| text.trim() == added.text.trim())
+                        })
+                        .map(|added| added.line)
+                        .collect();
+                    inert_new_lines::inert_new_lines(
+                        &changed.path,
+                        source,
+                        new_lines,
+                        file_has_decorators,
+                    )
+                })
+                .unwrap_or_default();
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
@@ -1988,7 +2031,7 @@ impl TypeScriptAdapter {
                 if !is_probe_candidate(added.line, &added.text) {
                     continue;
                 }
-                if wrapped_header_lines.contains(&added.line) {
+                if wrapped_header_lines.contains(&added.line) || inert_lines.contains(&added.line) {
                     continue;
                 }
                 // New-declaration guard: the opening line of a NEW function,
@@ -2090,6 +2133,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    test_sources: &test_sources,
                                 },
                                 &module_graph,
                             );
@@ -2369,6 +2413,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                test_sources: &test_sources,
                             },
                             &module_graph,
                         );
