@@ -530,6 +530,14 @@ fn decision_json(decision: &GateDecision) -> Value {
             Value::String(canonical_gap_id.clone()),
         );
     }
+    if let Some(check_gap_id) = &decision.check_gap_id
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "check_gap_id".to_string(),
+            Value::String(check_gap_id.clone()),
+        );
+    }
     if let Some(delta) = &decision.causal_delta
         && let Some(object) = value.as_object_mut()
     {

@@ -210,6 +210,15 @@ If more than one current record matches one baseline identity, the report must
 mark the baseline entry `stale_baseline_entry` or `invalid_baseline_entry`
 instead of selecting a current record arbitrarily.
 
+A current decision may also carry `check_gap_id`, the id `ripr check` prints for
+the same gap. It joins at the same rank as `canonical_gap_id`, so an entry
+written by `ripr baseline create --from-check` stays joined (issue #20363). When
+both sides carry a canonical gap id, neither equals the other side's
+`check_gap_id`, and the ids differ, no lower rule may join them: the entry is
+`stale_baseline_entry` and the current decision is `new_policy_eligible` (issue
+#20364). When several gaps share one id, each entry covers one of them under the
+rules in RIPR-SPEC-0014 § Baseline Comparison (issue #20365).
+
 ## Canonical Identity Authority and Compatibility Window
 
 Canonical gap identity is the normal gate-baseline authority: `canonical_gap_id`
@@ -226,7 +235,7 @@ compatibility event that can never stay silent:
 - the report emits a warning per fallback-only join and counts all such items
   in `delta.legacy_fallback_match`, which generated CI summarizes;
 - when both sides carry a `canonical_gap_id` and they differ, the fallback
-  join is stale: the reviewed entry goes `stale_baseline_entry` and the current
+  join, like any other join below canonical identity, is stale: the reviewed entry goes `stale_baseline_entry` and the current
   decision stays unmatched, so a genuinely new canonical gap surfaces as
   `new_policy_eligible` instead of looking historical;
 - when the reviewed entry preserves a repository `root` that differs from the
@@ -282,6 +291,9 @@ bucket:
 - `resolved` - the baseline identity is absent from current evidence, no
   replacement identity was matched, and the two sides' producing analyzer
   builds do not disclose an identity discontinuity.
+  A gap-ledger row with `gap_state: "already_observed"` counts as absent: the
+  ledger lists every seam, and that state says the tests already catch this one
+  (issue #20367). The entry still needs a scope that covers its file.
 - `new_policy_eligible` - a current policy-eligible decision is not in the
   baseline.
 - `acknowledged` - a current decision is visible and acknowledged by label or

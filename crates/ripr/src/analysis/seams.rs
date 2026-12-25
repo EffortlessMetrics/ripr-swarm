@@ -74,11 +74,9 @@ impl SeamKind {
         }
     }
 
-    /// Test-only round-trip helper. The walker constructs `SeamKind`
-    /// values directly from probe shape strings via
-    /// `seam_inventory::seam_kind_from_probe_shape`; nothing in
-    /// production code parses kind discriminants back into the enum.
-    #[cfg(test)]
+    /// Read a kind back from the text a review card carries. The walker
+    /// constructs `SeamKind` values directly from probe shape strings via
+    /// `seam_inventory::seam_kind_from_probe_shape`.
     pub(crate) fn from_str(s: &str) -> Option<Self> {
         Some(match s {
             "predicate_boundary" => SeamKind::PredicateBoundary,
