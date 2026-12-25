@@ -38,7 +38,6 @@ mod release_targets;
 mod user_text;
 
 pub(crate) use release_targets::{CandidateAuthoritySnapshot, capture_candidate_authority};
-pub(crate) mod separate_test_programs;
 mod static_language;
 mod test_inventory;
 mod text_encoding;

@@ -14949,7 +14949,7 @@ fn check_workspace_shape() -> Result<(), String> {
     violations.extend(policy::unreached_sources::violations(&tracked)?);
     let ripr_manifest = fs::read_to_string("crates/ripr/Cargo.toml")
         .map_err(|error| format!("read crates/ripr/Cargo.toml: {error}"))?;
-    violations.extend(policy::separate_test_programs::violation(
+    violations.extend(repo_policy::test_file_layout::separate_program_violation(
         &tracked,
         &ripr_manifest,
     ));

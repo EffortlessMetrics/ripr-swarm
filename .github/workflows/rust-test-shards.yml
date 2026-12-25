@@ -239,7 +239,8 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 2
         run: |
-          { find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -printf '%s\n' | awk '{ n++; s += $1 } END { printf "test programs: %d, %.1f GiB\n", n, s / 1073741824 }'; } || true
+          # Cargo 1.100 keeps each program in target/debug/build/<package>/<hash>/out.
+          { find target/debug/build target/debug/deps -type f -perm -0100 -size +10M ! -name '*.so' -printf '%s\n' 2>/dev/null | awk '{ n++; s += $1 } END { printf "programs over 10 MB: %d, %.1f GiB\n", n, s / 1073741824 }'; } || true
           free_gib="$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" || true
           echo "free disk after the test build: ${free_gib:-unknown} GiB"
           if [ "${free_gib:-99}" -lt 15 ]; then echo "::warning::only ${free_gib} GiB of disk is left after the test build (#21160)"; fi
