@@ -38,6 +38,8 @@ use crate::domain::*;
 use ra_ap_syntax::{AstNode, SyntaxNode, WalkEvent, ast, ast::HasLoopBody};
 use std::ops::Range;
 
+mod propagated_error;
+
 const LIMIT: StaticLimitKind = StaticLimitKind::RustPinnedShapeUnresolved;
 const FIRST_UNRESOLVED_EDGE: &str =
     "whether the exact value the related test pins passes through the changed code";
@@ -49,6 +51,7 @@ enum Shape {
     ReturnedReceiver,
     LetElseExit,
     AccumulatedLocal,
+    PropagatedError,
 }
 
 impl Shape {
@@ -62,6 +65,9 @@ impl Shape {
             }
             Shape::LetElseExit => {
                 "the changed code is the `else` exit of a `let ... else`, and ripr does not decide whether the pinned input takes it"
+            }
+            Shape::PropagatedError => {
+                "the changed code calls a function whose error `?` returns, and ripr does not follow the changed arguments into that error"
             }
             Shape::AccumulatedLocal => {
                 "the changed statement adds into a local the call returns, and ripr cannot read that the pinned input walks the loop and totals to a nonzero value"
@@ -114,11 +120,15 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
     }) else {
         return false;
     };
-    let Some(shape) = unread_shape(
-        &owner.body,
-        changed_line - owner.start_line,
-        &finding.probe.family,
-    ) else {
+    let family = &finding.probe.family;
+    let Some(shape) =
+        unread_shape(&owner.body, changed_line - owner.start_line, family).or_else(|| {
+            (matches!(family, ProbeFamily::ErrorPath | ProbeFamily::ReturnValue)
+                && propagated_error::changed_callee(owner, changed_line - owner.start_line)
+                    .is_some())
+            .then_some(Shape::PropagatedError)
+        })
+    else {
         return false;
     };
     if loop_unestablished && shape != Shape::AccumulatedLocal {
@@ -151,7 +161,12 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
             // A call term's value is a function ripr may not read, so a related
             // direct test that does not credit it never reports a gap (the
             // pin check below is for the plain term).
-            (call_term || pins_owner_exactly(test, &owner.name, shape, walked)).then(|| {
+            let pinned = if shape == Shape::PropagatedError {
+                propagated_error::pins_the_error(test, owner, line_index, index)
+            } else {
+                call_term || pins_owner_exactly(test, &owner.name, shape, walked)
+            };
+            pinned.then(|| {
                 format!(
                     "`{}` ({}:{})",
                     related.name,

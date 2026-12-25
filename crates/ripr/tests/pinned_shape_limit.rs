@@ -674,6 +674,94 @@ pub fn render(line: &str) -> String {{
     )
 }
 
+/// The finding for `2 * i` becoming `i` as the index `val` puts in its error.
+fn passed_index(owner_guard: &str, second: &str, body: &str) -> Result<Finding, String> {
+    let line = "    let byte = val(d[2 * i], i)?;";
+    let lib = owner_with_test(
+        &format!(
+            "#[derive(Debug, PartialEq)]
+pub enum E {{ Bad {{ c: char, index: usize }}, Odd }}
+fn val(c: u8, index: usize) -> Result<u8, E> {{
+    if c.is_ascii_digit() {{ Ok(c - b'0') }} else {{ Err(E::Bad {{ c: c as char, index }}) }}
+}}
+fn odd(d: &[u8]) -> Result<u8, E> {{
+    if d.len() % 2 == 0 {{ Ok(0) }} else {{ Err(E::Bad {{ c: '#', index: 9 }}) }}
+}}
+pub fn dec(d: &[u8], i: usize) -> Result<u8, E> {{
+    {owner_guard}
+{line}
+    {second}
+    Ok(byte)
+}}"
+        ),
+        "",
+        body,
+    );
+    finding(
+        &lib,
+        11,
+        "    let byte = val(d[2 * i], 2 * i)?;",
+        line,
+        ProbeFamily::ErrorPath,
+    )
+}
+
+/// #20932: the test already pins the exact error the changed `val(..)?` call
+/// builds, so the gap and its advice are withheld; no form gains credit.
+#[test]
+fn a_pinned_error_from_the_changed_call_is_not_a_gap() -> Result<(), String> {
+    let pin = "assert_eq!(dec(b\"12zz\", 1), Err(E::Bad { c: 'z', index: 2 }));";
+    for second in ["", "val(d[2 * i + 1], 2 * i + 1)?;"] {
+        let withheld = passed_index("", second, pin)?;
+        assert_eq!(withheld.class, ExposureClass::StaticUnknown, "{second}");
+        assert_eq!(limit(&withheld), Some("rust_pinned_shape_unresolved"));
+    }
+    // The same call inside the tail.
+    let tail = owner_with_test(
+        "#[derive(Debug, PartialEq)]
+pub enum E { Bad(usize) }
+fn val(c: u8, index: usize) -> Result<u8, E> {
+    if c == b'z' { Err(E::Bad(index)) } else { Ok(c) }
+}
+pub fn dec(d: &[u8], i: usize) -> Result<u8, E> {
+    Ok(val(d[2 * i], i)?)
+}",
+        "",
+        "assert_eq!(dec(b\"12zz\", 1), Err(E::Bad(2)));",
+    );
+    let tail = finding(
+        &tail,
+        7,
+        "    Ok(val(d[2 * i], 2 * i)?)",
+        "    Ok(val(d[2 * i], i)?)",
+        ProbeFamily::ReturnValue,
+    )?;
+    assert_eq!(tail.class, ExposureClass::StaticUnknown);
+    for (guard, second, body) in [
+        // The changed call succeeds under this pin.
+        ("", "", "assert_eq!(dec(b\"1234\", 1), Ok(3));"),
+        // The owner builds the pinned error itself, before the changed call.
+        (
+            "if d.len() % 2 == 1 { return Err(E::Odd); }",
+            "",
+            "assert_eq!(dec(b\"123\", 1), Err(E::Odd));",
+        ),
+        // Another function's `?` can return the pinned error.
+        ("odd(d)?;", "", pin),
+        // Index 0 is the same before and after the change.
+        (
+            "",
+            "",
+            "assert_eq!(dec(b\"zz\", 0), Err(E::Bad { c: 'z', index: 0 }));",
+        ),
+    ] {
+        let kept = passed_index(guard, second, body)?;
+        assert_eq!(kept.class, ExposureClass::WeaklyExposed, "{guard} {body}");
+        assert_eq!(limit(&kept), None, "{guard} {body}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_closure_the_tail_never_calls_keeps_the_gap() -> Result<(), String> {
     let lib = owner_with_test(
