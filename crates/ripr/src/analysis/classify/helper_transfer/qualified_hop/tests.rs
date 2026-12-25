@@ -282,18 +282,13 @@ fn a_glob_or_import_in_the_callers_own_module_still_declines() {
 }
 
 #[test]
-fn an_import_in_an_inline_module_around_the_caller_declines() {
-    let module = |import: &str| {
-        format!(
-            "pub mod a {{\n    pub mod eval;\n{import}    pub struct Req(u64);\n    impl Req {{\n        pub fn matches(&self, v: u64) -> bool {{\n            eval::matches_req(&self.0, v)\n        }}\n    }}\n}}\n"
-        )
-    };
-    for (import, binds) in [("", true), ("    use other::*;\n", false)] {
-        let source = module(import);
+fn an_import_binds_in_the_inline_module_that_holds_the_caller_only() {
+    let source = "pub mod a {\n    use other::*;\n    pub fn caller() -> u64 {\n        eval::f()\n    }\n}\npub fn below() -> u64 {\n    eval::f()\n}\n";
+    for (caller_line, rebinds) in [(4, true), (8, false)] {
         assert_eq!(
-            hop_names(&[("src/lib.rs", &source), ("src/a/eval.rs", EVAL)]).is_some(),
-            binds,
-            "{source}"
+            namespace_may_rebind(source, "eval", caller_line),
+            rebinds,
+            "caller at line {caller_line}"
         );
     }
 }

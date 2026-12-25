@@ -4,7 +4,7 @@ id = "RIPR-SPEC-0159"
 tests = [
   "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs::an_import_or_name_of_another_inline_module_keeps_the_hop",
   "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs::a_glob_or_import_in_the_callers_own_module_still_declines",
-  "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs::an_import_in_an_inline_module_around_the_caller_declines",
+  "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs::an_import_binds_in_the_inline_module_that_holds_the_caller_only",
   "crates/ripr/tests/module_qualified_hop_forwarding.rs::unit_tests_beside_the_wrapper_reach_the_helper",
   "crates/ripr/tests/module_qualified_hop_forwarding.rs::unit_tests_of_another_function_named_like_the_wrapper_gain_no_credit",
   "crates/ripr/tests/module_qualified_hop_forwarding.rs::a_glob_beside_the_wrapper_still_withholds_the_hop",
