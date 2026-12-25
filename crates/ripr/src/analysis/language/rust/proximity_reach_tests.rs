@@ -1247,7 +1247,8 @@ fn nested_scans_run_in_line_on_a_pool_worker_only() -> Result<(), String> {
 // #11481: an `infection_unknown` finding whose related tests are all
 // proximity-only names the transitive limit like a `weakly_exposed` one.
 // The private owner is reached only through `Version::parse` ->
-// `Version::from_str`; the test is related by name alone.
+// `<Self as FromStr>::from_str`, a spelling the caller chain does not follow;
+// the test is related by name alone.
 const PRIVATE_HELPER_BEHIND_PUBLIC_ENTRY: &str = r####"use std::str::FromStr;
 fn numeric_identifier(input: &str) -> Result<u64, String> {
     let mut value = 0u64;
@@ -1275,7 +1276,7 @@ impl FromStr for Req {
 }
 impl Version {
     pub fn parse(text: &str) -> Result<Self, String> {
-        Version::from_str(text)
+        <Self as FromStr>::from_str(text)
     }
 }
 #[cfg(test)]
@@ -1405,6 +1406,20 @@ fn an_infection_unknown_private_helper_behind_a_public_entry_names_the_limit() -
         "{:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+/// #21301: spelled `Version::from_str(..)`, the same entry is followed to the
+/// owner, so there is no untraced step left to name.
+#[test]
+fn a_private_helper_behind_a_plainly_spelled_entry_is_reached() -> Result<(), String> {
+    let lib = PRIVATE_HELPER_BEHIND_PUBLIC_ENTRY
+        .replace("<Self as FromStr>::from_str", "Version::from_str");
+    let fixture = Fixture::new("private-entry-plain", &lib)?;
+    let finding = fixture.boundary_finding()?;
+    assert_eq!(finding.class, ExposureClass::InfectionUnknown);
+    assert_eq!(finding.ripr.reach.state, StageState::Yes);
+    assert_eq!(finding.static_limit_kind, None);
     Ok(())
 }
 
@@ -1903,7 +1918,7 @@ impl FromStr for Version {
 }
 impl Version {
     pub fn parse(text: &str) -> Result<Self, String> {
-        Version::from_str(text)
+        <Self as FromStr>::from_str(text)
     }
 }
 #[cfg(test)]
