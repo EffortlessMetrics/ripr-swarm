@@ -3218,10 +3218,11 @@ impl Backend {
     }
 
     /// #14099: whether a watched-file event names a source the committed
-    /// snapshot analyzed, is not open, and no longer holds the bytes that
-    /// snapshot consumed (deleted, renamed away or rewritten outside the
-    /// editor). Such an event has no document-sync path, so without a refresh
-    /// the committed rows stay on a file that is gone or predates the rewrite.
+    /// snapshot analyzed that no longer holds the bytes that snapshot consumed:
+    /// deleted or renamed away (open or not), or rewritten outside the editor
+    /// while not open. Such an event has no document-sync path, so without a
+    /// refresh the committed rows stay on a file that is gone or predates the
+    /// rewrite.
     fn watched_events_drift_committed_sources(&self, changes: &[FileEvent]) -> bool {
         let Some(snapshot) = self
             .latest_analysis
@@ -3259,6 +3260,43 @@ impl Backend {
                 // A failed store lock reads as open: never refresh on a guess.
                 .map_or(true, |documents| documents.state_for_uri(uri).is_some())
         })
+    }
+
+    /// Apply watched-file events to the open documents' on-disk state. VS Code
+    /// sends no `didClose` when an open file vanishes, so this event is the
+    /// only signal. A vanished document withdraws its line-local diagnostics
+    /// now, and forgets its saved digest so that saving the buffer back is not
+    /// deduplicated away. Returns whether an open document's file came back:
+    /// the analysis that ran without it is stale even when its bytes equal the
+    /// buffer, and document sync reports nothing for that.
+    async fn observe_open_documents_on_disk(&self, changes: &[FileEvent]) -> bool {
+        let observed = {
+            let Ok(mut documents) = self.quarantine.documents.lock() else {
+                return false;
+            };
+            changes
+                .iter()
+                .flat_map(|event| {
+                    let deleted = event.typ == tower_lsp_server::ls_types::FileChangeType::DELETED;
+                    documents.observe_watched_disk_state(&event.uri, deleted)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut restored = false;
+        for change in observed {
+            if change.missing {
+                self.quarantine.forget_saved_content_digest(&change.uri);
+            } else {
+                restored = true;
+            }
+            self.handle_document_quarantine_transition(
+                &change.uri,
+                change.transition,
+                change.version,
+            )
+            .await;
+        }
+        restored
     }
 
     fn set_analysis_config(&self, config: LspAnalysisConfig) {
@@ -3545,6 +3583,9 @@ impl Backend {
                 }
                 DocumentStalenessReason::SavedContentNotYetAnalyzed => {
                     "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr.refresh` if it does not."
+                }
+                DocumentStalenessReason::DeletedOnDisk => {
+                    "The evidence returns when the file exists again; restore it, or close this editor."
                 }
                 DocumentStalenessReason::OutsideAnalyzedRoot => {
                     super::diagnostics::OUTSIDE_ANALYZED_ROOT_ROUTE
@@ -6203,6 +6244,8 @@ impl LanguageServer for Backend {
         self.invalidate_rust_index_keys_for_events(&params.changes);
         let mut changes = self.watched_file_change_kinds(&params.changes);
         changes.diagnostics_input_changed |= self.git_ref_input_changed(&params.changes).await;
+        changes.diagnostics_input_changed |=
+            self.observe_open_documents_on_disk(&params.changes).await;
         if changes.config_changed {
             self.reload_repository_config().await;
         }
@@ -6613,7 +6656,17 @@ impl LanguageServer for Backend {
                 .committed_served_diagnostics_for_uri(&params.text_document.uri)
                 .iter()
                 .any(is_empty_scope_marker);
-        if (pending_marker_was_tracked || marker_was_served) && !self.pull_diagnostics_enabled() {
+        // A push client keeps a closed file's published diagnostics. A
+        // deleted file is in no later publish plan, so clear its paused
+        // marker here.
+        let closing_deleted_file = self
+            .quarantine
+            .documents
+            .lock()
+            .is_ok_and(|documents| documents.is_missing_on_disk(&params.text_document.uri));
+        if (pending_marker_was_tracked || marker_was_served || closing_deleted_file)
+            && !self.pull_diagnostics_enabled()
+        {
             self.publish_diagnostics(
                 params.text_document.uri.clone(),
                 Vec::new(),
@@ -8560,6 +8613,9 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
         }
         DocumentStalenessReason::SavedContentNotYetAnalyzed => {
             "they return when ripr analyzes the saved file; run `ripr.refresh` if they do not"
+        }
+        DocumentStalenessReason::DeletedOnDisk => {
+            "they return when the file exists again; restore it, or close the editor"
         }
         DocumentStalenessReason::OutsideAnalyzedRoot => {
             "open this file's repository in its own editor window or session; saving or refreshing analyzes only the selected workspace root"
