@@ -150,6 +150,8 @@ mod typescript_no_config_detection;
 mod typescript_node_test_member_registration;
 #[path = "typescript_object_method_replacement.rs"]
 mod typescript_object_method_replacement;
+#[path = "typescript_object_sibling_member.rs"]
+mod typescript_object_sibling_member;
 #[path = "typescript_offpath_mocks.rs"]
 mod typescript_offpath_mocks;
 #[path = "typescript_one_line_method.rs"]

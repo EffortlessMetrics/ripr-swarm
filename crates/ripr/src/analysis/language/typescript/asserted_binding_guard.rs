@@ -24,6 +24,7 @@
 //! Reading an assertion weak takes credit away, so every use of the owner in
 //! the tests has to be known too; see [`uses`].
 
+mod sibling_member;
 mod uses;
 
 use super::classifier::{compares_content, ts_results_alike, ts_use_beside_may_notice};
@@ -36,6 +37,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
+use sibling_member::SiblingMembers;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -353,6 +355,62 @@ impl Canonical<'_> {
                     && self.owner.names.iter().any(|owner| owner == property)
             }
             _ => false,
+        }
+    }
+
+    /// Whether the assertion reads the owner object only through members the
+    /// edit cannot reach, and nothing else ripr cannot follow. `None` means
+    /// that something else is read; `Some(false)` that no member is.
+    fn reads_siblings(&self, read: &Read, siblings: &SiblingMembers, depth: usize) -> Option<bool> {
+        if depth > DEPTH_LIMIT {
+            return None;
+        }
+        let next = depth + 1;
+        let all = |reads: &mut dyn Iterator<Item = &Read>| {
+            let mut found = false;
+            for read in reads {
+                found |= self.reads_siblings(read, siblings, next)?;
+            }
+            Some(found)
+        };
+        if let Some(path) = self.owner_path(read) {
+            return siblings.holds(&path).then_some(true);
+        }
+        match read {
+            Read::Literal(_) => Some(false),
+            Read::Name(name, scope) => {
+                self.reads_siblings(self.file.single_value(name, *scope)?, siblings, next)
+            }
+            Read::Built(_, operands) => all(&mut operands.iter()),
+            Read::Array(items) => all(&mut items.iter()),
+            Read::Object(properties) => all(&mut properties.iter().map(|(_, value)| value)),
+            Read::Member(object, _) => self.reads_siblings(object, siblings, next),
+            Read::Call(callee, arguments, _) => {
+                // A call of a sibling, or of a method on what one returned.
+                let Read::Member(..) = callee.as_ref() else {
+                    return None;
+                };
+                let called = self.reads_siblings(callee, siblings, next)?;
+                Some(called | all(&mut arguments.iter())?)
+            }
+            Read::Function(..) | Read::Opaque => None,
+        }
+    }
+
+    /// `["x", "sub"]` for `api.x.sub` or `module.api.x.sub`.
+    fn owner_path(&self, read: &Read) -> Option<Vec<String>> {
+        let mut path = Vec::new();
+        let mut read = read;
+        loop {
+            if self.is_owner(read, &Vec::new()) {
+                path.reverse();
+                return Some(path);
+            }
+            let Read::Member(object, property) = read else {
+                return None;
+            };
+            path.push(property.clone());
+            read = object;
         }
     }
 
@@ -699,6 +757,15 @@ fn read_expression(expression: &Expression<'_>, scope: usize, depth: usize) -> R
             Box::new(read(&member.object)),
             member.property.name.to_string(),
         ),
+        // `api["sub"]` is `api.sub`.
+        Expression::ComputedMemberExpression(member) if !member.optional => {
+            match unwrapped(&member.expression) {
+                Expression::StringLiteral(name) => {
+                    Read::Member(Box::new(read(&member.object)), name.value.to_string())
+                }
+                _ => Read::Opaque,
+            }
+        }
         Expression::CallExpression(call) => read_call(call, scope, depth),
         Expression::ArrowFunctionExpression(arrow) => {
             match (parameter_names(&arrow.params), arrow.get_expression()) {
@@ -813,6 +880,23 @@ impl<'a> Visit<'a> for Collector {
         let scope = self.scope();
         let place = (name.name.to_string(), scope, name.span.start);
         self.file.uses.places.push(place);
+    }
+
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if matches!(
+            expression,
+            Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
+        ) && chain_root(expression).is_some()
+        {
+            let at = expression.span().start..expression.span().end;
+            let read = self.read(expression);
+            self.file.uses.members.push((at, read));
+        }
+        walk::walk_expression(self, expression);
+    }
+
+    fn visit_big_int_literal(&mut self, _: &oxc_ast::ast::BigIntLiteral<'a>) {
+        self.file.uses.big_numbers = true;
     }
 
     fn visit_expression_statement(&mut self, statement: &oxc_ast::ast::ExpressionStatement<'a>) {
@@ -1002,6 +1086,7 @@ impl<'a> Visit<'a> for Collector {
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
         if unary.operator == oxc_syntax::operator::UnaryOperator::Delete {
             self.touch(&unary.argument);
+            self.file.uses.deleted.insert(unary.argument.span().start);
         }
         walk::walk_unary_expression(self, unary);
     }
@@ -1321,6 +1406,8 @@ enum Reason {
     SameCall,
     /// The asserted name holds a value the test wrote.
     WrittenValue,
+    /// The assertion reads another member of the changed object.
+    OtherMember,
 }
 
 /// Per-change copies of the related tests that hold an assertion no version
@@ -1328,6 +1415,8 @@ enum Reason {
 #[derive(Default)]
 pub(crate) struct AssertedBindingDemotions {
     pub(crate) tests: Vec<(usize, TypeScriptTest)>,
+    /// The changed member of an object owner, for the message.
+    changed_member: Option<String>,
     first: Option<(Reason, String, String)>,
 }
 
@@ -1336,6 +1425,10 @@ impl AssertedBindingDemotions {
     pub(crate) fn missing(&self, owner_name: &str) -> Option<String> {
         let (reason, observed, expected) = self.first.as_ref()?;
         Some(match reason {
+            Reason::OtherMember => format!(
+                "`{observed}` reads another member of `{owner_name}`, and the change is in `{owner_name}.{}`, which that member does not use. The assertion passes on both versions. Assert a result of the changed member.",
+                self.changed_member.as_deref().unwrap_or_default()
+            ),
             Reason::SameCall => format!(
                 "The expected side `{expected}` comes from the same `{owner_name}(...)` call as `{observed}`, so both sides move with the change and the assertion passes on both versions. Compare the result with a written value."
             ),
@@ -1368,14 +1461,19 @@ pub(crate) fn asserted_binding_demotions(
         workspace_root,
         sources,
         old_line_text,
-        single_line_replacement
-            && matches!(
-                owner.owner_kind,
-                OwnerKind::Function | OwnerKind::ArrowFunction
-            ),
+        single_line_replacement,
     ) else {
         return demotions;
     };
+    let siblings = sibling_members(owner, line, line_text, root);
+    if siblings.is_none()
+        && !matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction
+        )
+    {
+        return demotions;
+    }
     let strong = |assertion: &TypeScriptAssertion| {
         assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
             && matches!(
@@ -1403,7 +1501,10 @@ pub(crate) fn asserted_binding_demotions(
         let test = candidate.test;
         if !candidate.relation.uses_oracle()
             || !test.assertions.iter().any(|assertion| {
-                strong(assertion) && (compares_dynamic(assertion) || redeclared(test, assertion))
+                strong(assertion)
+                    && (siblings.is_some()
+                        || compares_dynamic(assertion)
+                        || redeclared(test, assertion))
             })
         {
             continue;
@@ -1449,15 +1550,21 @@ pub(crate) fn asserted_binding_demotions(
                 {
                     return Some(Reason::WrittenValue);
                 }
-                if !compares_dynamic(assertion) {
-                    return None;
-                }
                 let canonical = Canonical {
                     file: &file,
                     owner: &judged.names,
                     followed: RefCell::default(),
                     work: &work,
                 };
+                if let Some(siblings) = &siblings {
+                    let reads = |side: &Read| canonical.reads_siblings(side, siblings, 0);
+                    return (reads(&compared.observed) == Some(true)
+                        && reads(&compared.expected).is_some())
+                    .then_some(Reason::OtherMember);
+                }
+                if !compares_dynamic(assertion) {
+                    return None;
+                }
                 let observed = canonical.text(&compared.observed, &Vec::new(), 0)?;
                 let expected = canonical.text(&compared.expected, &Vec::new(), 0)?;
                 let by_content = compares_content(&assertion.matcher);
@@ -1492,7 +1599,11 @@ pub(crate) fn asserted_binding_demotions(
     let mut accounted = Vec::new();
     for file in &mut judged {
         file.add_judged_assertions(candidates);
-        let Some(uses) = file.owner_uses(&result, &work) else {
+        let uses = match &siblings {
+            Some(siblings) => file.object_uses(siblings, line_text, &work),
+            None => file.owner_uses(&result, &work),
+        };
+        let Some(uses) = uses else {
             return demotions;
         };
         accounted.push((file.path.clone(), uses));
@@ -1528,7 +1639,43 @@ pub(crate) fn asserted_binding_demotions(
         }
         demotions.tests.push((index, copy));
     }
+    demotions.changed_member = siblings.map(|siblings| siblings.changed.join("."));
     demotions
+}
+
+/// The members of an object owner that the changed line cannot reach.
+fn sibling_members(
+    owner: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    root: &Path,
+) -> Option<SiblingMembers> {
+    // Cheap test first: a constant that holds something other than a function.
+    if owner.owner_kind != OwnerKind::ModuleFunction || owner.source_text.is_some() {
+        return None;
+    }
+    let source = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)?;
+    let start: usize = source
+        .split_inclusive('\n')
+        .take(line.checked_sub(1)?)
+        .map(str::len)
+        .sum();
+    let text = source.get(start..)?.lines().next()?;
+    if text.trim() != line_text.trim() || text.trim().is_empty() {
+        return None;
+    }
+    let indent = text.len() - text.trim_start().len();
+    let siblings = SiblingMembers::read(
+        &owner.file,
+        &source,
+        &owner.name,
+        start + indent,
+        start + text.trim_end().len(),
+    )?;
+    (!siblings.changed.is_empty()).then_some(siblings)
 }
 
 /// The identifier an expression starts with, unless it is called.

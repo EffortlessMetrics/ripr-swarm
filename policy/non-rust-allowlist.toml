@@ -1194,6 +1194,15 @@ reason = "RIPR-SPEC-0243 added-operand source, test and expected-credit rows rea
 covered_by = ["cargo test -p ripr --test suite_typescript typescript_added_operand::", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "crates/ripr/tests/data/typescript_object_sibling_member.json"
+kind = "typescript_object_sibling_member_rows"
+owner = "analysis/typescript"
+surface = "fixtures"
+classification = "fixture"
+reason = "RIPR-SPEC-0243 source, test and expected-credit rows for assertions on another object member, read by the integration test."
+covered_by = ["cargo test -p ripr --test suite_typescript typescript_object_sibling_member::", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/data/typescript_new_default_mock.json"
 kind = "typescript_new_default_mock_rows"
 owner = "analysis/typescript"
