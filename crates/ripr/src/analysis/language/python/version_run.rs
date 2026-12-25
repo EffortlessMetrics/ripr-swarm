@@ -14,8 +14,8 @@
 //! list are no concern. Text is ASCII, where Python's case and whitespace rules agree
 //! with Rust's.
 
+use super::module_constants::{ModuleBindingFacts, body_bound_names, walk_expr};
 use rustpython_parser::ast::{self, Constant, Expr, Ranged, Stmt};
-use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
