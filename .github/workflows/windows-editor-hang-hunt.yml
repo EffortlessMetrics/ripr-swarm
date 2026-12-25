@@ -181,6 +181,35 @@ jobs:
             "$command 2>&1 | Tee-Object -FilePath '$tee'; exit `$LASTEXITCODE" | Set-Content -Encoding utf8 $path
           }
           function Get-HuntExit($rows) { if (@($rows | Where-Object { $_.result -ne 0 }).Count -gt 0) { 1 } else { 0 } }
+          # Whether every process that inherited the launcher's redirected output has closed it.
+          # Start-Process gives the launcher inheritable write handles and closes its own copies
+          # after CreateProcess, so a descendant can keep writing after the launcher exits and a
+          # copy taken then is only a snapshot. Windows refuses a read-only open that denies
+          # write sharing while any write handle is open, so a successful open shows the files
+          # are complete. Other platforms do not enforce sharing, so they are never reported
+          # complete (#9526).
+          function Wait-OutputWritersClosed([string[]]$paths, [int]$timeoutMs) {
+            if (-not $IsWindows) { return $false }
+            $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+            foreach ($path in $paths) {
+              while ($true) {
+                try { [System.IO.File]::Open($path, 'Open', 'Read', 'Read').Dispose(); break }
+                catch [System.IO.IOException] {
+                  if ([DateTime]::UtcNow -ge $deadline) { Write-Host "an output writer still holds ${path}: $($_.Exception.Message)"; return $false }
+                  Start-Sleep -Milliseconds 100
+                }
+              }
+            }
+            return $true
+          }
+          # Signal the owned launcher's tree while its process handle is current.
+          function Stop-HungLauncher($process) {
+            try {
+              if (-not $process.HasExited) { $process.Kill($true) }
+              if ($process.WaitForExit(10000)) { return 'launcher_exited' }
+            } catch { Write-Host "iteration cleanup failed: $_" }
+            return 'unconfirmed'
+          }
           if ($env:RUN_MODE -eq 'pipe') {
             # Fault-path control: a harmless child that writes to both streams and exits 7 must come
             # back through the generated pipe script as exit 7 with both markers teed, and must make
@@ -193,8 +222,8 @@ jobs:
             $ctlTee = Join-Path $ctl 'tee.log'
             New-PipeScript "pwsh -NoProfile -File '$child'" $ctlTee $ctlScript
             $cp = Start-Process -FilePath 'pwsh' -ArgumentList '-NoProfile', '-File', $ctlScript -RedirectStandardOutput (Join-Path $ctl 'out.log') -RedirectStandardError (Join-Path $ctl 'err.log') -PassThru -NoNewWindow
-            if (-not $cp.WaitForExit(120000)) { taskkill /T /F /PID $cp.Id 2>&1 | Out-Null; throw 'fault control child did not exit' }
-            $cp.WaitForExit()
+            if (-not $cp.WaitForExit(120000)) { throw "fault control child did not exit; cleanup: $(Stop-HungLauncher $cp)" }
+            if (-not (Wait-OutputWritersClosed @((Join-Path $ctl 'out.log'), (Join-Path $ctl 'err.log')) 10000)) { throw 'fault control output writers did not close' }
             $teed = Get-Content -Raw $ctlTee
             $ctlRows = @([ordered]@{ result = $cp.ExitCode })
             $ctlProof = [ordered]@{
@@ -207,6 +236,32 @@ jobs:
             Write-Host ($ctlProof | ConvertTo-Json -Compress)
             if ($ctlProof.child_exit -ne 7 -or -not $ctlProof.tee_has_stdout -or -not $ctlProof.tee_has_stderr -or $ctlProof.final_decision -ne 1) {
               throw 'fault control did not preserve the nonzero child outcome'
+            }
+            # Held-writer control: the launcher exits 0 while a descendant it started still
+            # holds both inherited output files. The files must read as incomplete while it
+            # holds them, and complete, with its late markers, once it is released and exits.
+            $held = Join-Path $env:QUAL_TEMP_ROOT 'held-writer-control'
+            New-Item -ItemType Directory -Force -Path $held | Out-Null
+            $ready = Join-Path $held 'ready'
+            $release = Join-Path $held 'release'
+            $writer = Join-Path $held 'writer.ps1'
+            "[Console]::Out.WriteLine('WRITER-OPEN'); New-Item -ItemType File -Path '$ready' | Out-Null; while (-not (Test-Path '$release')) { Start-Sleep -Milliseconds 50 }; [Console]::Out.WriteLine('WRITER-LATE-OUT'); [Console]::Error.WriteLine('WRITER-LATE-ERR')" | Set-Content -Encoding utf8 $writer
+            $launcher = Join-Path $held 'launcher.ps1'
+            "Start-Process -FilePath 'pwsh' -ArgumentList '-NoProfile', '-File', '$writer' -NoNewWindow; while (-not (Test-Path '$ready')) { Start-Sleep -Milliseconds 50 }; exit 0" | Set-Content -Encoding utf8 $launcher
+            $heldOut = Join-Path $held 'out.log'
+            $heldErr = Join-Path $held 'err.log'
+            $hp = Start-Process -FilePath 'pwsh' -ArgumentList '-NoProfile', '-File', $launcher -RedirectStandardOutput $heldOut -RedirectStandardError $heldErr -PassThru -NoNewWindow
+            if (-not $hp.WaitForExit(120000)) { throw "held-writer launcher did not exit; cleanup: $(Stop-HungLauncher $hp)" }
+            $heldProof = [ordered]@{ launcher_exit = $hp.ExitCode; complete_while_held = Wait-OutputWritersClosed @($heldOut, $heldErr) 2000 }
+            New-Item -ItemType File -Path $release | Out-Null
+            $heldProof.complete_after_release = Wait-OutputWritersClosed @($heldOut, $heldErr) 30000
+            $heldProof.late_stdout = (Get-Content -Raw $heldOut) -match 'WRITER-LATE-OUT'
+            $heldProof.late_stderr = (Get-Content -Raw $heldErr) -match 'WRITER-LATE-ERR'
+            $hp.Dispose()
+            $heldProof | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $env:HUNT_ROOT "shard$($env:SHARD)-held-writer-control.json")
+            Write-Host ($heldProof | ConvertTo-Json -Compress)
+            if ($heldProof.launcher_exit -ne 0 -or $heldProof.complete_while_held -or -not $heldProof.complete_after_release -or -not $heldProof.late_stdout -or -not $heldProof.late_stderr) {
+              throw 'held-writer control did not separate a held output file from a complete one'
             }
           }
           $summary = @()
@@ -229,8 +284,8 @@ jobs:
               $p = Start-Process -FilePath 'npm.cmd' -ArgumentList 'run', 'test:e2e' -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
             }
             $finished = $p.WaitForExit(900000)
-            if ($finished) { $p.WaitForExit() }
             $hung = -not $finished
+            $nativeExit = if ($finished) { $p.ExitCode } else { $null }
             if ($hung) {
               Write-Host "iteration $i HUNG after 15 minutes; capturing process state"
               Get-Process | Where-Object { $_.ProcessName -match 'Code|ripr|node|electron' } | Select-Object Id, ProcessName, CPU, WorkingSet64, Responding | Format-Table | Out-String | Write-Host
@@ -238,15 +293,16 @@ jobs:
             }
             Save-HostLogs (Join-Path $artifactRoot 'vscode-test-user-data\logs') (Join-Path $env:HUNT_ROOT "shard$($env:SHARD)-iter$i-host-logs")
             Save-HostLogs (Join-Path $artifactRoot 'vscode-test-user-data\multiroot\logs') (Join-Path $env:HUNT_ROOT "shard$($env:SHARD)-iter$i-multiroot-host-logs")
-            if ($hung) {
-              taskkill /T /F /PID $p.Id 2>&1 | Out-Null
-              Get-Process | Where-Object { $_.ProcessName -match '^(Code|ripr)$' } | Stop-Process -Force -ErrorAction SilentlyContinue
-            }
+            $cleanup = if ($hung) { Stop-HungLauncher $p } else { 'not_requested' }
+            # Copy only after every inherited writer has closed, or record the copy as a snapshot.
+            $complete = Wait-OutputWritersClosed @($out, $err) 10000
             Copy-Redacted $out (Join-Path $env:HUNT_ROOT "shard$($env:SHARD)-iter$i.log")
             Copy-Redacted $err (Join-Path $env:HUNT_ROOT "shard$($env:SHARD)-iter$i.err.log")
-            $exit = if ($hung) { 'hung' } else { $p.ExitCode }
-            $summary += [ordered]@{ shard = $env:SHARD; iteration = $i; result = $exit; seconds = [int]((Get-Date) - $started).TotalSeconds }
+            $exit = if ($hung) { 'hung' } elseif (-not $complete) { 'output_writer_held' } else { $nativeExit }
+            $summary += [ordered]@{ shard = $env:SHARD; iteration = $i; result = $exit; native_exit = $nativeExit; output_complete = $complete; cleanup = $cleanup; seconds = [int]((Get-Date) - $started).TotalSeconds }
             Write-Host ("shard {0} iteration {1}: {2} in {3}s" -f $env:SHARD, $i, $exit, [int]((Get-Date) - $started).TotalSeconds)
+            $p.Dispose()
+            if ($cleanup -eq 'unconfirmed') { break }
           }
           $summary | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $env:HUNT_ROOT "shard$($env:SHARD)-summary.json")
           if ((Get-HuntExit $summary) -ne 0) { Write-Host "iterations failed or hung: $(($summary | ConvertTo-Json -Compress))"; exit 1 }
