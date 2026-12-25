@@ -334,7 +334,7 @@ terse document rewrites repeated content. Exactly what differs:
 | `related_tests[].oracle` and `related_tests[].why` (#13673) | each related-test row's assertion line and miss sentence, repeated across findings that list the same test | coded the same way; an oracle line shares the code of the identical `assertion_texts` value; every other row field stays verbatim |
 | Related-test row cores (#13673) | every finding's `related_tests` rows repeat the same test's `name`, `file`, `line`, `oracle`, `oracle_kind` and `oracle_strength` | a core that appears in two or more rows is emitted once in the document-level `related_test_table`; each row that used it omits those fields and carries `table_row`, the zero-based table index, next to its per-finding `relation_reason`, `relation_confidence`, `miss` and `why`. A core seen once stays verbatim. `table_row` is a reference only when `related_test_table` is present: if any producer row already has a `table_row` key, nothing is hoisted |
 | `evidence_legend` | absent | code → full template, emitted only when useful, in first-appearance order; codes avoid literal values on coded surfaces |
-| `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field |
+| `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field. `canonical_next_action.stop.repair_route` is likewise absent from terse |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
 | Activation aliases (#13673) | finding-level `observed_values` and `missing_discriminators` repeat `activation` | each is omitted only when it is non-empty and equal to the same-named array in that finding's `activation`; each dropped alias is listed once in `dropped_aliases` |
 | Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
@@ -3444,6 +3444,11 @@ The evidence-first fields are additive in schema `0.2`:
   `private_member_reach_unknown` names unmodeled reach through public callers
   into a TypeScript private method. It infers neither a related test nor a
   missing assertion; its preview card retains the reach investigation route.
+  `unrecognized_test_runner` marks a `static_unknown` finding whose package
+  declares a test runner ripr does not model (`qunit`, `zora`,
+  `@playwright/experimental-ct-*`) and no recognised one; no test was read, so
+  it infers neither a related test nor a missing assertion, and its preview
+  card keeps the inspect-the-suite route (#16962).
   When flipped, the actionability fields are rewritten to read as actionable
   (RIPR-SPEC-0088 §PR8) so they do not contradict the complete packet:
   `repair_route` names the actual repair action (the suggested assertion shape
@@ -11722,6 +11727,18 @@ the exclusion even when all recommendation lanes are empty. Rust comments in
 the same diff retain their identities. The field is omitted when there are no
 such exclusions and on guidance from older producers.
 
+When the diff includes unsupported source, `analysis_scope.diff_review_file_counts`
+reports the number of changed production
+files admitted to seam extraction and the number of changed files without an
+adapter, grouped by language. Only languages contributing to either measurement
+appear. For example, a diff with one reviewed Rust production file and two
+unsupported Go files reports one reviewed file for Rust and two unsupported files
+for Go. The reviewed count excludes test-only files and immediate callers. The unsupported
+count includes changed test files in those languages. The languages with a positive
+unsupported count must match the exclusion list. RIPR Zero treats a missing or
+inconsistent list with this breakdown as incomplete. Older guidance and ledger-only
+input can omit the breakdown.
+
 The command is a pure renderer. The default path joins existing static seam
 evidence with the changed-line diff, but it reports a scoped review input
 instead of full-repo truth: changed production files plus bounded immediate
@@ -13132,8 +13149,11 @@ Field contract:
   evaluated, so a nonzero or malformed value adds a gate warning and the status
   is never `pass` when that document is the candidate source. With
   `--gap-ledger` the ledger supplies the candidates and the coverage scope, so
-  the review's budget stop does not apply and is not carried over (only
-  `parser_declined_files` and `absent_changed_files` are). A gate decision without `analysis_scope` (a build before #9301),
+  the review's budget stop applies only to its own candidates. The gate carries
+  `parser_declined_files`, `absent_changed_files`, `excluded_languages` and
+  `diff_review_file_counts` from accompanying diff guidance. These disclosures
+  qualify downstream baseline and Zero reports while the ledger retains its own
+  coverage and candidate counts. A gate decision without `analysis_scope` (a build before #9301),
   or with a malformed one, makes every absent baseline entry `not_evaluated`.
 - `subject` - identity of the evaluation (#5263): `analyzer_version` (the
   writing binary's build identity, the same stamp `check --write-artifact`
@@ -19859,14 +19879,16 @@ Field contract:
   non-empty. While a changed line reaches every named seam (each
   `why_now.reason` is `changed_line_intersects_seam`), it says `expression`
   and `arm_result` are read from the changed code, so a new test asserts what
-  that code does now (an input whose behavior did not change keeps its
+  the change is meant to do and reports code that does otherwise instead of
+  asserting it (#20247; an input whose behavior did not change keeps its
   value), and that `candidate_values` are inputs or values to assert, not
   all of one kind (#15361). For any other named seam (a seam asked for by
   its ID, a repository fallback after a comment-only or an unrelated change,
   a seam chosen for its owner, its test or its file), it says the values are
   the current source's behavior, that a seam counts as changed code there
-  only where its `why_now.reason` is `changed_line_intersects_seam`, and the
-  same about `candidate_values` (#15361 review). The published
+  only where its `why_now.reason` is `changed_line_intersects_seam`, that a
+  test asserts what the code is meant to do and reports code that does
+  otherwise (#20247), and the same about `candidate_values` (#15361 review). The published
   schema does not declare this property: its
   root object accepts extra properties, and a newly declared property with a
   constraint counts as a breaking change under the schema-compatibility

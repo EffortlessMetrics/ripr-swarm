@@ -27,6 +27,7 @@
 //!
 //! Every other shape is `None` and keeps today's reading.
 
+use super::activation::UnreadItems;
 use super::owner_pin::{OwnerPinSyntax, builtin_type_unshadowed};
 use crate::analysis::diff::{ModuleDeclarations, OwnerChanges};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
@@ -96,7 +97,14 @@ pub(in crate::analysis) fn unary_tail_change(
     } = sole_replaced_line(owner, changed, line)?;
     let (operator, inserted) = one_prefix_operator_apart(&old_line, &current_line)?;
 
-    if !base_item_is_the_restored_owner(owner, changed, modules, line, &current_line, &old_line) {
+    if !base_item_is_the_restored_owner(
+        owner,
+        changed,
+        modules,
+        line,
+        (&current_line, &old_line),
+        UnreadItems::Refuse,
+    ) {
         return None;
     }
     let current = OwnerTail::read(owner.body.as_str(), offset)?;
@@ -121,7 +129,7 @@ pub(in crate::analysis) fn unary_tail_change(
     {
         return None;
     }
-    if another_definition_may_answer_the_name(owner, index) {
+    if another_definition_may_answer_the_name(owner, index, UnreadItems::Refuse) {
         return None;
     }
     Some(UnaryTailChange {
@@ -187,13 +195,17 @@ pub(super) fn sole_replaced_line(
 /// since a test may run a twin compiled in its place. The verified base item
 /// must then be exactly the current item with the one replaced tail line
 /// restored.
+///
+/// #16197: with [`UnreadItems::LookPast`] an `include!` whose file its tokens
+/// do not spell is no such gate, as in
+/// [`another_definition_may_answer_the_name`].
 pub(super) fn base_item_is_the_restored_owner(
     owner: &FunctionSummary,
     changed: &OwnerChanges<'_>,
     modules: &ModuleDeclarations,
     line: usize,
-    current_line: &str,
-    old_line: &str,
+    (current_line, old_line): (&str, &str),
+    unread: UnreadItems,
 ) -> bool {
     let Some(base) = crate::analysis::diff::verified_base_owner(
         changed,
@@ -205,7 +217,7 @@ pub(super) fn base_item_is_the_restored_owner(
     ) else {
         return false;
     };
-    if base.cfg_gated {
+    if base.cfg_gated && !(unread == UnreadItems::LookPast && base.gated_by_unread_include_alone) {
         return false;
     }
     let Some(offset) = line.checked_sub(base.new_first_line) else {
@@ -230,9 +242,14 @@ pub(super) fn base_item_is_the_restored_owner(
 /// a `macro_rules!` whose body emits a `mod`, a `fn $name` or a `fn` of the
 /// owner's name. A file that matches the lexical prefilter but does not parse
 /// refuses too.
+///
+/// #16197: with [`UnreadItems::LookPast`] an `include!` does not refuse. Only
+/// a reading that can do no more than withhold credit may ask it that way,
+/// where the owner-value pin already looks past the same `include!`.
 pub(super) fn another_definition_may_answer_the_name(
     owner: &FunctionSummary,
     index: &RustIndex,
+    unread: UnreadItems,
 ) -> bool {
     let name = owner.name.as_str();
     let mut same_name = index
@@ -261,11 +278,12 @@ pub(super) fn another_definition_may_answer_the_name(
                 return macro_body_may_emit(&rules, name);
             }
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                return call
-                    .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|macro_name| macro_name.text() == "include");
+                return unread == UnreadItems::Refuse
+                    && call
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|macro_name| macro_name.text() == "include");
             }
             ast::Rename::cast(node)
                 .is_some_and(|rename| rename.name().is_some_and(|renamed| renamed.text() == name))

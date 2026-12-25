@@ -41,6 +41,10 @@ pub(crate) struct BaseOwner {
     /// [`ModuleDeclarations`]. Identity holds regardless; a claim decides
     /// whether a gated function may be credited.
     pub(crate) cfg_gated: bool,
+    /// #16197: [`Self::cfg_gated`] holds for no other reason than an
+    /// `include!` whose file its tokens do not spell. A claim that credits
+    /// still refuses it; one that only withholds credit may look past it.
+    pub(crate) gated_by_unread_include_alone: bool,
 }
 
 /// The base-side counterpart of the function `name` whose new-side summary
@@ -113,15 +117,17 @@ pub(crate) fn verified_base_owner(
     {
         return None;
     }
+    let gated_beside_unread_include = cfg_gated(&new_fn)
+        || cfg_gated(&old_fn)
+        || modules.chain_gated_beside_unread_include(owner_file, &chain, &names)
+        || !modules.declares(owner_file);
     Some(BaseOwner {
         new_text: node_text(new_source, new_fn.syntax())?.to_string(),
         new_first_line: new_first,
         old_text: node_text(&old.text, old_fn.syntax())?.to_string(),
         old_first_line: old_span.0,
-        cfg_gated: cfg_gated(&new_fn)
-            || cfg_gated(&old_fn)
-            || modules.chain_gated(owner_file, &chain, &names)
-            || !modules.declares(owner_file),
+        cfg_gated: gated_beside_unread_include || modules.unread_include,
+        gated_by_unread_include_alone: modules.unread_include && !gated_beside_unread_include,
     })
 }
 

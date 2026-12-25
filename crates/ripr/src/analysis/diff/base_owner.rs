@@ -302,9 +302,11 @@ pub(crate) struct ModuleDeclarations {
     modules: BTreeSet<String>,
     /// Where some `macro_rules!` or `macro` body may emit a module.
     macro_scopes: BTreeSet<MacroScope>,
-    /// Some declaration carries `#[path]` (directly or through `cfg_attr`),
-    /// or some `include!` names a file that cannot be read from its tokens.
+    /// Some declaration carries `#[path]` (directly or through `cfg_attr`).
     retargeted: bool,
+    /// Some `include!` names a file that cannot be read from its tokens. It
+    /// may compile any owner's file, so it reaches every owner.
+    unread_include: bool,
     /// Module and item names a gated `use` rooted at a sysroot crate would
     /// gate, which count only when [`Self::sysroot_shadowed`].
     sysroot_gated: BTreeSet<String>,
@@ -506,10 +508,7 @@ impl ModuleDeclarations {
         reading.gated_names.extend(gates.names);
         reading.gated_files.extend(gates.files);
         reading.sysroot_gated.extend(gates.sysroot);
-        // An `include!` naming a file its tokens do not spell may
-        // compile any owner's file, so it reaches every owner.
-        reading.retargeted |= gates.opaque_include;
-        reading.retarget_opaque |= gates.opaque_include;
+        reading.unread_include |= gates.opaque_include;
         reading.sysroot_shadowed |= gates.shadows_sysroot;
         if gates.defines_concat {
             reading.concat_shadowed.insert(concat_scope(file, source));
@@ -534,6 +533,7 @@ impl ModuleDeclarations {
             modules,
             macro_scopes,
             retargeted,
+            unread_include,
             sysroot_gated,
             sysroot_shadowed,
             retarget_targets,
@@ -563,6 +563,7 @@ impl ModuleDeclarations {
         self.modules.extend(modules);
         self.macro_scopes.extend(macro_scopes);
         self.retargeted |= retargeted;
+        self.unread_include |= unread_include;
         self.sysroot_gated.extend(sysroot_gated);
         self.sysroot_shadowed |= sysroot_shadowed;
         self.retarget_targets.extend(retarget_targets);
@@ -679,7 +680,9 @@ impl ModuleDeclarations {
             .union(&reading.changed_concat_shadow)
             .cloned()
             .collect();
-        if (reading.retargeted || reading.changed_retarget) && !shadowed.is_empty() {
+        if (reading.retargeted || reading.unread_include || reading.changed_retarget)
+            && !shadowed.is_empty()
+        {
             shadowed.insert(MacroScope::Workspace);
             if !reading.changed_concat_shadow.is_empty() {
                 reading.changed_concat_shadow.insert(MacroScope::Workspace);
@@ -898,7 +901,7 @@ impl ModuleDeclarations {
     /// root is never such a child module), or the owner's path spells the
     /// declaration's name, whose default file it replaced.
     fn retarget_reaches(&self, owner_file: &Path, chain: &BTreeSet<String>) -> bool {
-        if self.retarget_opaque || !self.retarget_names.is_disjoint(chain) {
+        if self.retarget_opaque || self.unread_include || !self.retarget_names.is_disjoint(chain) {
             return true;
         }
         let Some(owner) = normalized(owner_file) else {
@@ -937,6 +940,16 @@ impl ModuleDeclarations {
     /// Whether a declaration on `chain`, `owner_file` itself, or a `use`
     /// naming one of the owner's `names`, may be compiled out or retargeted.
     fn chain_gated(
+        &self,
+        owner_file: &Path,
+        chain: &BTreeSet<String>,
+        names: &BTreeSet<String>,
+    ) -> bool {
+        self.unread_include || self.chain_gated_beside_unread_include(owner_file, chain, names)
+    }
+
+    /// [`Self::chain_gated`] for every reason but an unread `include!`.
+    fn chain_gated_beside_unread_include(
         &self,
         owner_file: &Path,
         chain: &BTreeSet<String>,
