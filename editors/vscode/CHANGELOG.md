@@ -70,6 +70,9 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- Copy Context names a line as `src/lib.rs:2` on Windows too, the way ripr
+  prints it, instead of `src\lib.rs:2`
+  ([#2769](https://github.com/EffortlessMetrics/ripr-swarm/issues/2769)).
 - Start or Continue Repair and Copy Repair Packet at Cursor say why the line
   has no repair instead of only "no repair gap". If a finding is there, they
   point at its hover and Quick Fix. If the actionable profile hides the line's
