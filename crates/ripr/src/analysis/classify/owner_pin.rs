@@ -1322,6 +1322,35 @@ impl OwnerPinSyntax {
         refusal
     }
 
+    /// #20164: the syntax reading of a branch-held bare `assert!` no exit
+    /// can skip, for a test read from its own file's text.
+    fn branch_runs_before_any_exit(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+    ) -> bool {
+        if index.proptest_source(test).is_some() || index.doctest_source(test).is_some() {
+            return false;
+        }
+        let facts = index.files().get(&test.file);
+        let Ok(ambiguous) =
+            self.context_ambiguities(test, facts.as_ref(), assertion.line, index, None)
+        else {
+            return false;
+        };
+        let Some(facts) = facts else {
+            return false;
+        };
+        self.file_admissions(test, &facts, index, false)
+            .branch_runs_before_any_exit(
+                (test.start_line, test.end_line, &test.name),
+                &test.body,
+                (assertion.line, &assertion.text),
+                &ambiguous,
+            )
+    }
+
     /// Whether the `mod` declaration behind `refusal` carries a `cfg` ripr
     /// cannot evaluate (so the shared-gate rule can apply), as opposed to a
     /// provably-off gate, a declaration it cannot read, or a plain module.
@@ -1432,11 +1461,26 @@ impl OwnerPinSyntax {
             // chose the branch, so it keeps the reading it had before this
             // gate, but only in a body with no `return`, `?`, `break` or
             // `continue` that could skip the branch first (the walk names
-            // the branch before it looks for an earlier exit). The
+            // the branch before it looks for an earlier exit), or (#20164)
+            // where every such exit is written after the assertion or in a
+            // closure, `async` block or `fn` that does not hold it. The
             // return-value context (`matches_context`) keeps refusing.
             Some(AssertionRefusal::Syntax(AssertionContextRefusal::ConditionalPath(
                 "an `if` branch" | "a `match` arm",
-            ))) if bare_predicate && body_has_no_early_exit(test.body.as_str()) => true,
+            ))) if bare_predicate
+                && (body_has_no_early_exit(test.body.as_str())
+                    || self.branch_runs_before_any_exit(test, assertion, index)) =>
+            {
+                true
+            }
+            // #20164: a closure elsewhere in the test that returns refuses
+            // the whole test before the branch is named; the same reading
+            // answers for a branch-held assertion.
+            Some(AssertionRefusal::Syntax(AssertionContextRefusal::ClosureExit))
+                if bare_predicate && self.branch_runs_before_any_exit(test, assertion, index) =>
+            {
+                true
+            }
             // #19988 review: the bare-`assert!` predicate gate is about
             // whether the assertion runs. A macro name some file may rebind
             // (`#[macro_use] extern crate`) keeps the reading it had before
