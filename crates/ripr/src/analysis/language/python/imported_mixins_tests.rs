@@ -464,6 +464,90 @@ fn a_consumer_in_a_module_no_runner_collects_earns_no_credit() -> Result<(), Str
     Ok(())
 }
 
+/// A conftest filter reads an inherited test under the module that collects
+/// it, and by the marks of both its classes and of its written body.
+#[test]
+fn a_conftest_item_filter_reads_an_inherited_test_where_it_is_collected() -> Result<(), String> {
+    const SLOW: &str = "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if 'slow' not in i.keywords]\n";
+    let by_name = |name: &str| {
+        format!(
+            "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if i.path.name != '{name}']\n"
+        )
+    };
+    let marked = |source: &str, before: &str| {
+        let at = source.find(before).unwrap_or(source.len());
+        let indent = before.len() - before.trim_start().len();
+        format!(
+            "import pytest\n{}{}@pytest.mark.slow\n{}",
+            &source[..at],
+            " ".repeat(indent),
+            &source[at..]
+        )
+    };
+    let mixin_method = marked(SIZE_MIXIN, "    def test_");
+    let mixin_class = marked(SIZE_MIXIN, "class ");
+    let consumer_class = marked(SIZE_CONSUMER, "class ");
+    let other = format!(
+        "{SIZE_CONSUMER}\n\nimport pytest\n\n\n@pytest.mark.slow\nclass Other:\n    pass\n"
+    );
+    let rows = [
+        ("no mark", SLOW.to_string(), SIZE_MIXIN, SIZE_CONSUMER, true),
+        ("other class", SLOW.to_string(), SIZE_MIXIN, &other, true),
+        (
+            "mixin method",
+            SLOW.to_string(),
+            &mixin_method,
+            SIZE_CONSUMER,
+            false,
+        ),
+        (
+            "mixin class",
+            SLOW.to_string(),
+            &mixin_class,
+            SIZE_CONSUMER,
+            false,
+        ),
+        (
+            "consumer class",
+            SLOW.to_string(),
+            SIZE_MIXIN,
+            &consumer_class,
+            false,
+        ),
+        (
+            "consumer file",
+            by_name("test_sizes.py"),
+            SIZE_MIXIN,
+            SIZE_CONSUMER,
+            false,
+        ),
+        (
+            "mixin file",
+            by_name("__init__.py"),
+            SIZE_MIXIN,
+            SIZE_CONSUMER,
+            true,
+        ),
+    ];
+    for (label, conftest, mixin, consumer, credited) in rows {
+        let finding = analyze_size(
+            &format!("mixin-filter-{}", label.replace(' ', "-")),
+            &[
+                ("tests/__init__.py", mixin),
+                ("tests/conftest.py", &conftest),
+                ("tests/test_sizes.py", consumer),
+            ],
+        )?;
+        if (finding.class == ExposureClass::Exposed) != credited {
+            return Err(format!(
+                "{label}: expected credit {credited}, got {:?}: {:?}",
+                finding.class, finding.evidence
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Controls the consumer's module spells without a class decorator call: a
 /// class-body `pytestmark`, a mark bound to a module name, and a base that is
 /// only named `TestCase` (#17880), so no runner collects the class.

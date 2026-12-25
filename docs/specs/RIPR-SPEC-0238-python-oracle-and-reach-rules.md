@@ -2469,7 +2469,29 @@ mutant calibrates the rule; ripr reports only the static shape.
     `python_functions` (pytest-style tests), `testpaths`, `norecursedirs`
     and `--ignore` / `--ignore-glob` in `addopts`, read from `pytest.ini`,
     `.pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`
-    `pytest.toml` and `.pytest.toml` on the test file's directory chain. The read is
+    `pytest.toml` and `.pytest.toml` on the test file's directory chain. A discovered
+    conftest can also filter the session's items, including siblings. In
+    an unadorned, uniquely named `pytest_collection_modifyitems`, the
+    adapter recognizes a single `items[:] = [i for i in items if ...]`
+    with `i.path.name != 'file.py'` or `'mark' not in i.keywords`. The
+    first form withholds only matching basenames. The second withholds
+    only a test that may carry the keyword: a mark on the test, its class,
+    a base class or its module, a mark called on the test after its
+    definition, a marked parametrize row or one whose id is the keyword, a
+    marker or base class from a project module, also star-imported, that has
+    the keyword or that this read cannot follow, the test's, class's, file's
+    or a folder's own name, or a conftest or project plugin whose
+    `add_marker` may add it. A filter applies only to tests under the same
+    pytest configuration folder, and only when `testpaths`, `norecursedirs`
+    and `--ignore` let pytest load its conftest. A test folder with its own
+    configuration file is therefore not covered by a filter above it, though
+    pytest run from the outer folder does apply that filter. Keywords an
+    installed plugin or a third-party decorator adds, marks and ids on rows
+    of an imported parametrize table, and parameter ids of a conftest
+    fixture are not read.
+    Reordering the list or notifying `pytest_deselected` alone leaves
+    credit intact. Other mutations and dynamic hook registration are
+    outside this read (#15635). The read is
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
