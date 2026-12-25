@@ -4211,7 +4211,9 @@ The reading covers literals, operators, templates, arrays, objects,
 destructuring, defaults, `const` and `let` locals, `if`, `switch`, `for`,
 `for..of`, `while`, callbacks, other functions and constants of the same
 file and of the files it imports by a relative path, common string, array,
-`Math`, `Number` and `Object` functions, `match`, and regular expressions
+`Math`, `Number` and `Object` functions, `instanceof` a built-in class, writes
+to a local array or object that no other name holds, `match`, and regular
+expressions
 without look-behind, named groups or back-references, over ASCII text.
 In the test it follows locals, module constants and tables: `for..of`,
 `for..in`, `forEach` and `it.each` run the assertion once for each row, and
