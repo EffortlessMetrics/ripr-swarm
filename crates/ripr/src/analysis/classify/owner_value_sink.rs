@@ -2511,9 +2511,7 @@ pub(in crate::analysis) fn helper_answer(source: &str, name: &str) -> Option<Hel
 /// `name(..)` in `source` runs, when nothing else in the file may supply the
 /// name.
 fn one_argument_helper(source: &str, name: &str) -> Option<(ast::Param, ast::BlockExpr)> {
-    let Some(parse) = parse_clean_source_file_memoized(source) else {
-        return None;
-    };
+    let parse = parse_clean_source_file_memoized(source)?;
     let tree = parse.tree();
     let mut helpers = tree
         .syntax()
@@ -2569,9 +2567,7 @@ fn one_argument_helper(source: &str, name: &str) -> Option<(ast::Param, ast::Blo
     {
         return None;
     }
-    let Some(params) = helper.param_list() else {
-        return None;
-    };
+    let params = helper.param_list()?;
     if params.self_param().is_some() {
         return None;
     }
@@ -2579,9 +2575,7 @@ fn one_argument_helper(source: &str, name: &str) -> Option<(ast::Param, ast::Blo
     let (Some(param), None) = (each.next(), each.next()) else {
         return None;
     };
-    let Some(body) = helper.body() else {
-        return None;
-    };
+    let body = helper.body()?;
     Some((param, body))
 }
 
