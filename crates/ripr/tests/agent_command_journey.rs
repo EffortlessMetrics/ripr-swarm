@@ -908,6 +908,76 @@ fn editor_commands_run_without_an_agent_directory() -> Result<(), String> {
 
 /// #7289: each artifact command in a brief must prepare its own redirect,
 /// even when pasted before the before-snapshot command from a foreign cwd.
+/// `--out` on `agent brief` and `agent packet` refuses to replace the file the
+/// document is made from, and leaves its bytes alone. Another path still works.
+#[test]
+fn agent_documents_refuse_to_replace_their_own_input() -> Result<(), String> {
+    let base = unique_temp_workspace("agent-out-input");
+    let root = base.join("workspace");
+    let result = (|| -> Result<(), String> {
+        init_producer_fixture_repo(&root)?;
+        let root_arg = root_arg_of(&root);
+        let source = std::fs::read_dir(root.join("src"))
+            .map_err(|error| error.to_string())?
+            .filter_map(Result::ok)
+            .map(|entry| format!("src/{}", entry.file_name().to_string_lossy()))
+            .min()
+            .ok_or("fixture has no source file")?;
+        std::fs::write(
+            root.join("change.patch"),
+            format!("--- a/{source}\n+++ b/{source}\n@@ -1,0 +1,1 @@\n+// a comment\n"),
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("ledger.json"), "{}\n").map_err(|error| error.to_string())?;
+
+        for (document, flag, input, extra) in [
+            ("brief", "--diff", "change.patch", None),
+            ("brief", "--files", source.as_str(), None),
+            ("packet", "--gap-ledger", "ledger.json", Some("gap:any")),
+        ] {
+            let path = root.join(input);
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let absolute = path.to_string_lossy().into_owned();
+            for out in [input, absolute.as_str()] {
+                let mut args = vec!["agent", document, "--root", &root_arg, flag, input];
+                if let Some(gap_id) = extra {
+                    args.extend(["--gap-id", gap_id]);
+                }
+                args.extend(["--json", "--out", out]);
+                let refused = run_ripr(&root, &args)?;
+                let stderr = String::from_utf8_lossy(&refused.stderr);
+                if refused.status.success()
+                    || !stderr.contains(&format!("names the same file as {flag}"))
+                {
+                    return Err(format!("{document} --out over {flag} ran: {stderr}"));
+                }
+                if std::fs::read(&path).map_err(|error| error.to_string())? != bytes {
+                    return Err(format!("{document} --out replaced its {flag} input"));
+                }
+            }
+        }
+        let other = run_ripr(
+            &root,
+            &[
+                "agent",
+                "brief",
+                "--root",
+                &root_arg,
+                "--diff",
+                "change.patch",
+                "--json",
+                "--out",
+                "brief.json",
+            ],
+        )?;
+        assert_success(&other, "brief to another path")?;
+        read_json(&root.join("brief.json"))?;
+        Ok(())
+    })();
+    cleanup(&base);
+    result
+}
+
 #[test]
 fn brief_artifact_command_inspect_packet_prepares_its_directory() -> Result<(), String> {
     brief_artifact_command_journey("/next/inspect_packet", "agent-seam-packets.json", "packets")

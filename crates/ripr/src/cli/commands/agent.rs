@@ -544,9 +544,45 @@ fn write_agent_start_with_report(
     })
 }
 
+/// `agent brief --out` must not replace the patch or a file that scopes the
+/// brief. Each input is anchored the way the brief reads it.
+fn refuse_brief_out_naming_input(options: &AgentBriefOptions) -> Result<(), String> {
+    let Some(out) = &options.out else {
+        return Ok(());
+    };
+    let out = resolve_agent_document_out_path(&options.root, out)?;
+    let (flag, inputs) = match &options.working_set {
+        // A patch that cannot be read is named by the brief's own refusal.
+        crate::cli::agent::AgentBriefWorkingSet::Diff(diff) => (
+            "--diff",
+            crate::cli::commands_agent_support::validate_agent_brief_diff_path(&options.root, diff)
+                .into_iter()
+                .collect(),
+        ),
+        crate::cli::agent::AgentBriefWorkingSet::Files(files) => (
+            "--files",
+            files
+                .iter()
+                .map(|file| resolve_agent_document_out_path(&options.root, file))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        _ => return Ok(()),
+    };
+    inputs.iter().try_for_each(|input| {
+        super::refuse_output_naming_input(
+            "agent brief",
+            &[("--out", &out)],
+            &[(flag, Some(input.as_path()))],
+        )
+    })
+}
+
 fn run_agent_brief(options: AgentBriefOptions) -> Result<(), String> {
     let json = options.json;
-    match render_agent_brief(&options) {
+    let rendered = refuse_brief_out_naming_input(&options)
+        .map_err(CoreError::from)
+        .and_then(|()| render_agent_brief(&options));
+    match rendered {
         Ok(rendered) => write_agent_document(
             &options.root,
             options.out.as_deref(),
@@ -796,7 +832,21 @@ fn run_agent_packet(options: AgentPacketOptions) -> Result<(), CommandError> {
         let message = refuse_agent_packet(&options, error, json).unwrap_or_else(|failure| failure);
         return Err(CommandError::Failure(message));
     }
-    match render_agent_packet(&options) {
+    // The ledger is read as typed; `--out` is anchored to the root.
+    let guard = match &options.out {
+        Some(out) => resolve_agent_document_out_path(&options.root, out).and_then(|out| {
+            super::refuse_output_naming_input(
+                "agent packet",
+                &[("--out", &out)],
+                &[("--gap-ledger", options.gap_ledger.as_deref())],
+            )
+        }),
+        None => Ok(()),
+    };
+    let rendered = guard
+        .map_err(CoreError::from)
+        .and_then(|()| render_agent_packet(&options));
+    match rendered {
         Ok(rendered) => write_agent_document(&options.root, options.out.as_deref(), &rendered)
             .map_err(CommandError::Failure),
         // #7331: a `--json` packet that fails after argv parsing writes the
