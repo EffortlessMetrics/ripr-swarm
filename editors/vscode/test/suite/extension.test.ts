@@ -21,7 +21,7 @@ import {
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
   withheldFindingsCodeActions
 } from '../../src/withheldFindingsAction';
-import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetIsRiprArtifact, serverShellArg } from '../../src/packetJson';
+import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetIsRiprArtifact, rootedTestRunnerVerifyCommandIsSafe, serverShellArg } from '../../src/packetJson';
 import {
   NO_RUNNING_SERVER_MESSAGE,
   messageClaimsHungServer
@@ -6440,6 +6440,36 @@ suite('Extension Smoke', () => {
       body("'a$' --x 'b > c'")
     ]) {
       assert.ok(hasUnsafeShellMetacharacter(bad, true), JSON.stringify(bad));
+    }
+  });
+
+  test('a rooted test-runner verify command is accepted only as the server writes it', () => {
+    const root = process.platform === 'win32' ? 'C:/work/repo' : '/work/repo';
+    const spaced = `${root} & co`;
+    const wrap = (dir: string, inner: string) => `(cd -P -- ${dir} && ${inner})`;
+    const accepts = (command: string) => rootedTestRunnerVerifyCommandIsSafe(command, [root, spaced]);
+
+    assert.ok(accepts(wrap(root, 'python -m pytest tests/test_a.py::test_b')));
+    assert.ok(accepts(wrap(serverShellArg(spaced), "npx --no-install vitest run 'src/a b.test.ts'")));
+
+    const runner = 'python -m pytest tests/test_a.py';
+    for (const command of [
+      wrap(`${root}x`, runner),
+      wrap(`${root}; touch pwned`, runner),
+      wrap(`${root} && touch pwned`, runner),
+      wrap(root, `${runner} && touch pwned`),
+      wrap(root, `${runner}; touch pwned`),
+      wrap(root, `${runner} | tee log`),
+      wrap(root, `${runner} $(touch pwned)`),
+      wrap(root, `${runner} > target/ripr/out.txt`),
+      wrap(root, `${runner} < tests/input`),
+      wrap(root, `${runner}) && (touch pwned`),
+      wrap(root, 'python -m pytest ../other/test_a.py'),
+      wrap(root, 'touch pwned'),
+      `${wrap(root, runner)} && touch pwned`,
+      `${wrap(root, runner)}\ntouch pwned`
+    ]) {
+      assert.ok(!accepts(command), command);
     }
   });
 

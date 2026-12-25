@@ -70,6 +70,9 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- Copy Gap Verify Command and the first-PR summary accept a verify command the
+  server wrote as `(cd -P -- <workspace> && <test runner> ...)`. The check
+  refused the wrapper's own `&&`, so no such command was ever accepted.
 - Copying a gap's verify or receipt command works when the command saves its
   output with one `>` redirect under the selected workspace's `target/ripr/`.
   Before, the extension refused every redirect the server wrote. A second

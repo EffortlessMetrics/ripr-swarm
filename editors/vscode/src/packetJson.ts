@@ -156,10 +156,13 @@ export function rootedTestRunnerVerifyCommandIsSafe(
   if (!match) {
     return false;
   }
-  if (hasUnsafeShellMetacharacter(trimmed, isWindowsHost())) {
+  // Only the runner is scanned. The wrapper's own `(`, `&&` and `)` are fixed
+  // by the pattern, and the root token must equal the server's quoting of a
+  // selected root below, so neither can carry an operator of its own.
+  const [, rootToken, inner] = match;
+  if (hasUnsafeShellMetacharacter(inner, isWindowsHost()) || inner.includes('<') || inner.includes('>')) {
     return false;
   }
-  const [, rootToken, inner] = match;
   const rootMatches = redirectRoots.some((root) => {
     if (!path.isAbsolute(root)) {
       return false;
