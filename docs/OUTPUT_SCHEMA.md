@@ -11903,6 +11903,10 @@ Field contract:
   the optional `strongly_gripped_omitted_seams` (present only when nonzero;
   #18050) counts its `strongly_gripped` part, which ripr evaluated and which
   baseline diff therefore does not count as dropped,
+  the optional `unresolved_omitted_seams_by_owner` (present when 1 to 1,000
+  functions hold the rest of `omitted_by_policy`; #21190) counts that rest per
+  function (`file::function`), and baseline diff keeps absent entries in those
+  functions only,
   a warning says the same, and the brief-cap
   warning reads "at least N" because it counts evaluated seams only. When the
   review budget runs out while related-test and same-file seams are still being

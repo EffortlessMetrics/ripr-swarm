@@ -1,7 +1,6 @@
 //! Bounded full-payload retention for the review-comments consumer.
 //! Ranking and omission meaning stay in the parent agent-brief authority.
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
 
 struct OwnedCandidate {
     ordinal: usize,
@@ -46,6 +45,7 @@ pub(crate) struct BoundedAgentBrief<'a> {
     candidates: Vec<OwnedCandidate>,
     named_omissions: Vec<(usize, AgentBriefOmission, String)>,
     omission_counts: Vec<OmissionCount>,
+    unresolved_owners: BTreeMap<String, usize>,
     // Changed-scope gap seams withheld as static limitations (#13892);
     // fixed-size identity and message only, bounded by the changed scope.
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
@@ -76,6 +76,7 @@ struct FirstStageSelection {
     candidates: usize,
     named_omissions: Vec<(usize, AgentBriefOmission, String)>,
     omission_counts: Vec<OmissionCount>,
+    unresolved_owners: BTreeMap<String, usize>,
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
     visible_error_variants: BTreeSet<String>,
     visible_return_values: BTreeMap<String, usize>,
@@ -106,6 +107,7 @@ impl<'a> BoundedAgentBrief<'a> {
             candidates: Vec::new(),
             named_omissions: Vec::new(),
             omission_counts: Vec::new(),
+            unresolved_owners: BTreeMap::new(),
             withheld_changed_gaps: Vec::new(),
             seen_ids: BTreeSet::new(),
             visible_error_variants: BTreeSet::new(),
@@ -148,6 +150,7 @@ impl<'a> BoundedAgentBrief<'a> {
             candidates: self.candidates.len(),
             named_omissions: self.named_omissions.clone(),
             omission_counts: self.omission_counts.clone(),
+            unresolved_owners: self.unresolved_owners.clone(),
             withheld_changed_gaps: self.withheld_changed_gaps.clone(),
             visible_error_variants: self.visible_error_variants.clone(),
             visible_return_values: self.visible_return_values.clone(),
@@ -175,6 +178,7 @@ impl<'a> BoundedAgentBrief<'a> {
         self.visible_candidates = first.visible_candidates;
         self.named_omissions = first.named_omissions;
         self.omission_counts = first.omission_counts;
+        self.unresolved_owners = first.unresolved_owners;
         self.withheld_changed_gaps = first.withheld_changed_gaps;
         self.visible_error_variants = first.visible_error_variants;
         self.visible_return_values = first.visible_return_values;
@@ -356,6 +360,7 @@ impl<'a> BoundedAgentBrief<'a> {
         entry: &ClassifiedSeam,
         kind: AgentBriefOmission,
     ) -> Result<(), String> {
+        count_unresolved_owner(&mut self.unresolved_owners, entry, kind);
         let position = self
             .omission_counts
             .iter()
@@ -487,6 +492,7 @@ impl<'a> BoundedAgentBrief<'a> {
                 sort_withheld_changed_gaps(&mut gaps);
                 gaps
             },
+            omitted_unresolved_owners: self.unresolved_owners.clone(),
             omitted_static_limited: self
                 .omission_counts
                 .iter()

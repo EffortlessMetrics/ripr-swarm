@@ -726,6 +726,16 @@
           "type": "integer",
           "minimum": 1
         },
+        "unresolved_omitted_seams_by_owner": {
+          "description": "How many of the omitted_by_policy seams other than the strongly_gripped ones each function holds, keyed by owner (`file::function`). ripr did not judge or list these seams, so baseline diff keeps an absent baseline entry in one of these functions and may resolve one in any other function of an analyzed file (#21190). Absent when there are none, and when more than 1000 functions hold them; baseline diff then resolves nothing.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1000,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
         "strongly_gripped_omitted_seams": {
           "description": "The part of omitted_by_policy whose class is strongly_gripped (configured off, the default, or visible but not a gap). ripr evaluated these seams and found a discriminating test, so baseline diff does not count them as dropped: when they are the only policy omissions, an absent baseline entry in an analyzed file reads as resolved (#18050). Present only when at least one such seam was omitted.",
           "type": "integer",

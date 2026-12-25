@@ -6,7 +6,7 @@ use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
 use crate::analysis::{ClassifiedSeam, RepoSeam};
 use crate::config::{ConfigSeverity, RiprConfig};
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -300,6 +300,12 @@ pub(crate) struct AgentBriefSelection<'a> {
     /// these seams and found a discriminating test, so a baseline gap whose
     /// seam is now among them was resolved, not dropped unread (#18050).
     pub(crate) omitted_strongly_gripped: usize,
+    /// How many of the other policy omissions each owner function holds:
+    /// everything in `omitted_by_policy` except the strongly gripped part.
+    /// ripr did not judge these seams a tested or listed gap, so a baseline
+    /// entry in one of these functions may be among them, and an entry in any
+    /// other function is not (#21190).
+    pub(crate) omitted_unresolved_owners: BTreeMap<String, usize>,
     /// The gap-class seams among `omitted_by_policy` that sit on a changed
     /// line or in a changed owner and were withheld as static limitations,
     /// itemized so PR guidance discloses each one by name (#13892).
@@ -507,6 +513,7 @@ pub(crate) fn select_agent_brief_seams<'a>(
         withheld_changed_gaps: direct.withheld_changed_gaps,
         omitted_static_limited: direct.omitted_static_limited,
         omitted_strongly_gripped: direct.omitted_strongly_gripped,
+        omitted_unresolved_owners: direct.omitted_unresolved_owners,
     }
 }
 
@@ -634,6 +641,7 @@ struct AgentBriefCandidateSelection<'a> {
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
     omitted_static_limited: usize,
     omitted_strongly_gripped: usize,
+    omitted_unresolved_owners: BTreeMap<String, usize>,
 }
 
 fn direct_candidates<'a>(
@@ -650,6 +658,7 @@ fn direct_candidates<'a>(
             withheld_changed_gaps: Vec::new(),
             omitted_static_limited: 0,
             omitted_strongly_gripped: 0,
+            omitted_unresolved_owners: BTreeMap::new(),
         };
     }
 
@@ -660,6 +669,7 @@ fn direct_candidates<'a>(
     let mut withheld_changed_gaps = Vec::new();
     let mut omitted_static_limited = 0usize;
     let mut omitted_strongly_gripped = 0usize;
+    let mut omitted_unresolved_owners = BTreeMap::new();
     let mut more_omissions: Vec<(AgentBriefOmission, usize)> = Vec::new();
     let mut named_groups: Vec<(AgentBriefOmission, String)> = Vec::new();
     let normalized_working_set = NormalizedAgentBriefWorkingSet::new(working_set);
@@ -677,6 +687,7 @@ fn direct_candidates<'a>(
             ));
             omitted_static_limited += usize::from(omission.is_static_limited());
             omitted_strongly_gripped += usize::from(omission.is_strongly_gripped());
+            count_unresolved_owner(&mut omitted_unresolved_owners, entry, omission);
             // A large diff can match thousands of hidden seams; name
             // the first few and count the rest per reason.
             if named_omissions < AGENT_BRIEF_MAX_NAMED_OMISSIONS {
@@ -717,6 +728,19 @@ fn direct_candidates<'a>(
         withheld_changed_gaps,
         omitted_static_limited,
         omitted_strongly_gripped,
+        omitted_unresolved_owners,
+    }
+}
+
+/// Counts a policy omission under its owner function, unless the seam was
+/// evaluated and found strongly gripped.
+fn count_unresolved_owner(
+    owners: &mut BTreeMap<String, usize>,
+    entry: &ClassifiedSeam,
+    omission: AgentBriefOmission,
+) {
+    if !omission.is_strongly_gripped() {
+        *owners.entry(entry.seam.owner().to_string()).or_default() += 1;
     }
 }
 

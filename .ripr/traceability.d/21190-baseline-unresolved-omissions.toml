@@ -1,0 +1,15 @@
+# A policy omission keeps absent baseline entries only in its own function
+# (#21190).
+[[extend]]
+id = "RIPR-SPEC-0016"
+tests = [
+  "crates/ripr/src/output/baseline_delta/tests.rs::policy_omissions_block_only_their_own_functions",
+  "crates/ripr/src/output/review_comments/tests.rs::review_comments_scope_lists_functions_with_unresolved_omissions",
+  "crates/ripr/tests/baseline_unresolved_omissions.rs::a_fixed_gap_resolves_beside_a_seam_ripr_cannot_judge",
+  "crates/ripr/tests/baseline_unresolved_omissions.rs::a_deleted_gap_resolves_beside_a_seam_ripr_cannot_judge",
+  "crates/ripr/tests/baseline_unresolved_omissions.rs::a_gap_ripr_can_no_longer_judge_stays_in_the_baseline",
+]
+code = [
+  "crates/ripr/src/app/agent_brief.rs",
+  "crates/ripr/src/output/review_comments/mod.rs",
+]

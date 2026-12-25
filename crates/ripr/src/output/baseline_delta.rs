@@ -567,6 +567,7 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                         None => match absence_not_evaluated_reason(
                             &absence_scope,
                             baseline_record.path.as_deref(),
+                            baseline_record.changed_owner.as_deref(),
                         ) {
                             // ISSUE #9301 F2: absence outside the analyzed
                             // scope is not evidence of resolution.
@@ -900,7 +901,7 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
                 out.push_str(&format!("  Reason: {reason}\n"));
             }
             out.push_str(
-                "  Action: run an analysis that covers this file before treating the entry as fixed; it is neither resolved nor removable.\n",
+                "  Action: check the entry by hand, or run an analysis that covers it, before treating it as fixed; it is neither resolved nor removable.\n",
             );
         }
     }
@@ -1778,16 +1779,21 @@ fn comparable_path(path: &str) -> String {
 pub(super) fn absence_not_evaluated_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
+    entry_owner: Option<&str>,
 ) -> Option<String> {
-    absence_reason(analysis_scope, entry_path, PolicyOmissions::Refuse)
+    absence_reason(
+        analysis_scope,
+        entry_path,
+        PolicyOmissions::RefuseIn(entry_owner),
+    )
 }
 
 /// [`absence_not_evaluated_reason`] for a posted inline comment whose gap the
 /// review guidance no longer lists (#17596). Returns `Some(reason)` when the
 /// comment may not be called no longer reported.
 ///
-/// It differs in one place. A baseline entry can be any seam, so any policy
-/// omission leaves its absence unexplained. A posted comment was an
+/// It differs in one place. A baseline entry can be any seam, so a policy
+/// omission in its own function leaves its absence unexplained. A posted comment was an
 /// actionable gap on a changed line, and the moment its test is added the
 /// seam is judged, found not actionable, and counted in `omitted_by_policy`;
 /// refusing on that count would refuse every fixed gap. So the count must be
@@ -1807,18 +1813,74 @@ pub(super) fn reported_gap_absence_not_evaluated_reason(
 
 /// How [`absence_reason`] reads `analysis_scope.omitted_by_policy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PolicyOmissions {
-    /// Any policy omission leaves absence unexplained.
-    Refuse,
+enum PolicyOmissions<'a> {
+    /// A policy omission leaves absence unexplained, unless the scope says
+    /// which functions hold the omitted seams and this owner is none of them
+    /// (#21190).
+    RefuseIn(Option<&'a str>),
     /// Omissions ripr judged (configured off, not a gap) are allowed; ones it
     /// could not judge are not.
     AllowJudged,
 }
 
+/// Why `omitted` policy-omitted seams leave this entry's absence unexplained
+/// (#21190); `None` when all of them are in other functions.
+///
+/// `unresolved_omitted_seams_by_owner` counts them per owner function. A seam
+/// id moves with its byte offset, so the function is compared, not the id. A
+/// `#<n>` suffix tells same-named functions apart and is renumbered when one
+/// is added, so it is ignored. An entry that records no function is compared
+/// by file. A disclosure that is missing, malformed, or does not add up to
+/// `omitted` establishes nothing.
+fn policy_omission_reason(
+    scope: &Value,
+    omitted: u64,
+    entry_path: Option<&str>,
+    entry_owner: Option<&str>,
+) -> Option<String> {
+    let Some(disclosure) = scope.get("unresolved_omitted_seams_by_owner") else {
+        return Some(
+            "the current analysis dropped seams (`omitted_by_policy` > 0) and does not say which functions they are in, so absence is not evidence of resolution"
+                .to_string(),
+        );
+    };
+    let owners = disclosure.as_object().and_then(|owners| {
+        let mut total = 0u64;
+        for (owner, seams) in owners {
+            let seams = seams.as_u64().filter(|seams| *seams > 0)?;
+            owner.split_once("::")?;
+            total = total.checked_add(seams)?;
+        }
+        (total == omitted).then_some(owners)
+    });
+    let Some(owners) = owners else {
+        return Some(
+            "the current gate decision's analysis scope has a malformed `unresolved_omitted_seams_by_owner`, or one that does not add up to `omitted_by_policy`, so coverage is not established"
+                .to_string(),
+        );
+    };
+    let base = |owner: &str| {
+        comparable_owner(crate::output::outcome::duplicate_owner_base(owner).unwrap_or(owner))
+    };
+    let path = entry_path.map(comparable_path);
+    let entry_owner = entry_owner.filter(|owner| owner.contains("::")).map(base);
+    let (owner, seams) = owners.iter().find(|(owner, _)| match &entry_owner {
+        Some(entry_owner) => base(owner) == *entry_owner,
+        None => path.as_deref().is_none_or(|path| {
+            base(owner)
+                .split_once("::")
+                .is_some_and(|(file, _)| file == path)
+        }),
+    })?;
+    Some(format!(
+        "the current analysis left out {seams} seam(s) in `{owner}` that it could not judge or that are configured off, and this entry may be one of them, so absence is not evidence of resolution"
+    ))
+}
+
 fn absence_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
-    policy_omissions: PolicyOmissions,
+    policy_omissions: PolicyOmissions<'_>,
 ) -> Option<String> {
     let Some(scope) = analysis_scope.scope.filter(|scope| scope.is_object()) else {
         return Some(
@@ -1912,9 +1974,16 @@ fn absence_reason(
                     "the current gate decision's analysis scope reports more `strongly_gripped_omitted_seams` than `{key}`, so coverage is not established"
                 ));
             }
-            Some(Some(_))
-                if key == "omitted_by_policy"
-                    && policy_omissions == PolicyOmissions::AllowJudged => {}
+            Some(Some(count)) if key == "omitted_by_policy" => {
+                let PolicyOmissions::RefuseIn(owner) = policy_omissions else {
+                    continue;
+                };
+                if let Some(reason) =
+                    policy_omission_reason(scope, count - not_dropped, entry_path, owner)
+                {
+                    return Some(reason);
+                }
+            }
             Some(Some(_)) => {
                 return Some(format!(
                     "the current analysis dropped seams (`{key}` > 0), so absence is not evidence of resolution"

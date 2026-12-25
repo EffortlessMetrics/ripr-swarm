@@ -56,6 +56,9 @@ pub(crate) const PACKAGE_ROOT_RECOVERY: &str =
 pub(crate) const REVIEW_COMMENTS_SCHEMA_VERSION: &str = "0.1";
 pub(crate) const DEFAULT_REVIEW_MAX_INLINE_COMMENTS: usize = 3;
 pub(crate) const DEFAULT_REVIEW_MAX_SUMMARY_ITEMS: usize = 10;
+/// Owner functions listed in `unresolved_omitted_seams_by_owner`. Above this
+/// the key is left out.
+const MAX_UNRESOLVED_OMISSION_OWNERS: usize = 1000;
 
 // Closed selection-reason vocabulary (SPEC-0068). No free-text reason outside this set
 // may ship on the working-set selection path without amending the spec.
@@ -282,6 +285,13 @@ pub(crate) fn render_review_comments_json_with_scope(
     // it is the only policy omission. Emitted only when nonzero.
     if selection.omitted_strongly_gripped > 0 {
         scope_json["strongly_gripped_omitted_seams"] = json!(selection.omitted_strongly_gripped);
+    }
+    // #21190: which functions hold the other policy omissions, so baseline
+    // diff can resolve an absent entry in any other function. Left out when
+    // there are too many to list; baseline diff then resolves nothing.
+    let owners = &selection.omitted_unresolved_owners;
+    if !owners.is_empty() && owners.len() <= MAX_UNRESOLVED_OMISSION_OWNERS {
+        scope_json["unresolved_omitted_seams_by_owner"] = json!(owners);
     }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
