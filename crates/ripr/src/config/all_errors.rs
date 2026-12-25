@@ -105,8 +105,10 @@ fn contains(outer: Range<usize>, inner: &Range<usize>) -> bool {
 /// nested table, because a header-defined table's own span does not contain
 /// its entries.
 ///
-/// Removing a whole array for one bad element leaves its later elements
-/// unchecked, so `complete` is cleared and the count becomes a lower bound.
+/// A bad array element is removed on its own, so the elements after it are
+/// still checked. When the error's span matches no element, the whole array
+/// goes instead: later elements stay unchecked, so `complete` is cleared and
+/// the count becomes a lower bound.
 fn prune(table: &mut DeTable<'_>, span: &Range<usize>, complete: &mut bool) -> bool {
     remove_by_key_span(table, span) || remove_by_value_span(table, span, complete)
 }
@@ -132,10 +134,21 @@ fn remove_by_key_span(table: &mut DeTable<'_>, span: &Range<usize>) -> bool {
 fn remove_by_value_span(table: &mut DeTable<'_>, span: &Range<usize>, complete: &mut bool) -> bool {
     let nested = table.iter_mut().any(|(_, value)| match value.get_mut() {
         DeValue::Table(inner) => remove_by_value_span(inner, span, complete),
-        DeValue::Array(items) => items.iter_mut().any(|item| match item.get_mut() {
-            DeValue::Table(inner) => remove_by_value_span(inner, span, complete),
-            _ => false,
-        }),
+        DeValue::Array(items) => {
+            // Keep the other elements so they can each report their own type error.
+            if items.iter().any(|item| item.span() == *span) {
+                let original = std::mem::replace(items, toml::de::DeArray::new());
+                *items = original
+                    .into_iter()
+                    .filter(|item| item.span() != *span)
+                    .collect();
+                return true;
+            }
+            items.iter_mut().any(|item| match item.get_mut() {
+                DeValue::Table(inner) => remove_by_value_span(inner, span, complete),
+                _ => false,
+            })
+        }
         _ => false,
     });
     if nested {
@@ -159,8 +172,8 @@ fn remove_by_value_span(table: &mut DeTable<'_>, span: &Range<usize>, complete: 
     else {
         return false;
     };
-    // An error on one element of an array: removing the array leaves the
-    // elements after it unchecked.
+    // The error sits inside an array but on no element's own span: removing
+    // the array leaves its other elements unchecked.
     if is_array {
         *complete = false;
     }
