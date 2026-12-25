@@ -89,6 +89,46 @@ const READS_CAPACITY: &[Row] = &[(
     "assert_eq!(F(4), Vec::<u8>::new());\n        assert_eq!(F(4).capacity(), 5);",
 )];
 
+/// A crate's own `Vec`, declared in another file, whose capacity the assertion
+/// compares.
+const OWN_VEC: &[Row] = &[
+    (
+        Apart,
+        "(n: usize) -> Vec",
+        "@",
+        ["Vec::with_capacity(n)", "Vec::with_capacity(n + 1)"],
+        "assert_eq!(F(3), 4);",
+    ),
+    (
+        Apart,
+        "(n: usize) -> ring::Vec",
+        "@",
+        [
+            "ring::Vec::with_capacity(n)",
+            "ring::Vec::with_capacity(n + 1)",
+        ],
+        "assert_eq!(F(3), 4);",
+    ),
+];
+
+const RING: &str = "#[derive(Debug)]
+pub struct Vec {
+    pub cap: usize,
+}
+
+impl Vec {
+    pub fn with_capacity(cap: usize) -> Vec {
+        Vec { cap }
+    }
+}
+
+impl PartialEq<usize> for Vec {
+    fn eq(&self, other: &usize) -> bool {
+        self.cap == *other
+    }
+}
+";
+
 const TYPES: &str = "#[derive(Clone, Debug, PartialEq)]
 pub struct S {
     pub a: u8,
@@ -97,8 +137,8 @@ pub struct S {
 
 ";
 
-fn library(rows: &[Row], version: usize) -> String {
-    let mut source = String::from(TYPES);
+fn library(types: &str, rows: &[Row], version: usize) -> String {
+    let mut source = String::from(types);
     for (index, (_, signature, body, change, _)) in rows.iter().enumerate() {
         let body = body.replace('@', change[version]);
         source.push_str(&format!(
@@ -139,21 +179,27 @@ fn patch(before: &str, after: &str) -> String {
 
 #[test]
 fn a_moved_capacity_is_not_credited_by_an_equality() -> Result<(), String> {
-    check("contents", ROWS)
+    check("contents", TYPES, ROWS)
 }
 
 #[test]
 fn a_test_that_reads_the_capacity_keeps_its_credit() -> Result<(), String> {
-    check("capacity", READS_CAPACITY)
+    check("capacity", TYPES, READS_CAPACITY)
 }
 
-fn check(name: &str, rows: &[Row]) -> Result<(), String> {
+#[test]
+fn a_vec_of_another_module_keeps_its_credit() -> Result<(), String> {
+    check("own-vec", "mod ring;\nuse ring::Vec;\n\n", OWN_VEC)
+}
+
+fn check(name: &str, types: &str, rows: &[Row]) -> Result<(), String> {
     let root = std::env::temp_dir().join(format!("ripr-{name}-21272-{}", std::process::id()));
-    let (before, after) = (library(rows, 0), library(rows, 1));
+    let (before, after) = (library(types, rows, 0), library(types, rows, 1));
     write(
         &root.join("Cargo.toml"),
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
+    write(&root.join("src/ring.rs"), RING)?;
     write(&root.join("src/lib.rs"), &after)?;
     write(&root.join("change.patch"), &patch(&before, &after))?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))

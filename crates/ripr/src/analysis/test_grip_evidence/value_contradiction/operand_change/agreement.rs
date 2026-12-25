@@ -16,7 +16,7 @@ use super::Operand;
 use super::float::{Float, Width};
 use super::{
     BodyOwner, Constants, OperandFiles, Reading, Receiver, baseline_text, compared_operands,
-    mask_comments_and_strings, parse_clean_source_file_memoized, versions,
+    count_name_tokens, mask_comments_and_strings, parse_clean_source_file_memoized, versions,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::domain::OracleStrength;
@@ -51,6 +51,20 @@ struct Seen {
     apart: bool,
     /// Whether it is an assertion that credits a change.
     strong: bool,
+    /// Whether it reads the result through a name that no reader follows to the
+    /// call: `let Some(got) = f(5) else { .. }`.
+    aside: bool,
+}
+
+impl Seen {
+    fn unread(strong: bool, aside: bool) -> Self {
+        Self {
+            agrees: None,
+            apart: false,
+            strong,
+            aside,
+        }
+    }
 }
 
 impl<'a> RelatedTests<'a> {
@@ -65,18 +79,21 @@ impl<'a> RelatedTests<'a> {
     }
 
     /// Hand `judge` what each assertion on the owner sees of the change, until
-    /// `judge` returns `false`. `both` is `None` when the owner's body is not
+    /// `judge` returns `false`. An assertion that is `aside` comes without its
+    /// reading. `both` is `None` when the owner's body is not
     /// read, and then no assertion is.
     fn each_assertion(
         &self,
         baseline: &str,
         both: Option<&(Option<Rc<Receiver>>, Rc<BodyOwner>)>,
-        mut judge: impl FnMut(Seen, Reading<'a>) -> bool,
+        mut judge: impl FnMut(Seen, Option<Reading<'a>>) -> bool,
     ) {
         for test in self.tests {
             // Read with the first assertion that needs them.
             let constants = OnceCell::new();
+            let results = OnceCell::new();
             for assertion in &test.assertions {
+                let strong = assertion.strength == OracleStrength::Strong;
                 let Some(mut reading) = Reading::of(
                     self.owner,
                     self.forwarders,
@@ -93,15 +110,9 @@ impl<'a> RelatedTests<'a> {
                         reading
                             .may_hold_call(operand.binding.as_deref().unwrap_or(&operand.text), 0)
                     });
-                let strong = assertion.strength == OracleStrength::Strong;
                 let Some((receiver, body)) = both else {
-                    let unread = Seen {
-                        agrees: None,
-                        apart: false,
-                        strong,
-                    };
                     if (holds_call || reading.call_tokens(&test.body) > 0)
-                        && !judge(unread, reading)
+                        && !judge(Seen::unread(strong, false), Some(reading))
                     {
                         return;
                     }
@@ -109,6 +120,13 @@ impl<'a> RelatedTests<'a> {
                 };
                 // #20986: an assertion after the call reads what the owner wrote.
                 if !holds_call && (!body.writes_any() || reading.call_tokens(&test.body) == 0) {
+                    let aside = results
+                        .get_or_init(|| names_of_results(&test.body, &reading.names))
+                        .iter()
+                        .any(|name| count_name_tokens(&assertion.text, name) > 0);
+                    if aside && !judge(Seen::unread(strong, true), None) {
+                        return;
+                    }
                     continue;
                 }
                 reading.body_owner = Some(Rc::clone(body));
@@ -121,6 +139,7 @@ impl<'a> RelatedTests<'a> {
                         agrees: reading.agree(&operands).filter(|_| !operands.is_empty()),
                         apart: reading.tells_apart(&operands),
                         strong,
+                        aside: false,
                     }
                 } else {
                     let agrees = reading.leaves_one_value(&operands);
@@ -128,9 +147,10 @@ impl<'a> RelatedTests<'a> {
                         agrees,
                         apart: agrees == Some(false),
                         strong,
+                        aside: false,
                     }
                 };
-                if !judge(seen, reading) {
+                if !judge(seen, Some(reading)) {
                     return;
                 }
             }
@@ -139,7 +159,8 @@ impl<'a> RelatedTests<'a> {
 }
 
 /// #21263: whether some assertion on the owner has another value with
-/// `baseline` as the owner's text. A strong one that is not read may have.
+/// `baseline` as the owner's text. A strong one that is not read may have, and
+/// so may a test that runs the owner through another function.
 pub(in crate::analysis) fn a_test_may_tell_apart(
     baseline: &str,
     related: &RelatedTests<'_>,
@@ -151,6 +172,12 @@ pub(in crate::analysis) fn a_test_may_tell_apart(
         !apart
     });
     apart
+        || run_by_another_name(
+            related.owner,
+            related.forwarders,
+            related.tests,
+            related.sources,
+        )
 }
 
 /// Whether some assertion of the tests calls the owner or a forwarder, none of
@@ -177,9 +204,13 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
     let mut agreeing = None;
     let mut all_agree = true;
     related.each_assertion(&baseline, Some(&both), |seen, reading| {
+        // Another assertion still has to be read and to agree.
+        if seen.aside {
+            return true;
+        }
         all_agree = seen.agrees == Some(true);
         if all_agree {
-            agreeing = Some(reading);
+            agreeing = reading;
         }
         all_agree
     });
@@ -203,6 +234,73 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
         let seeds = Seeds::read([current, baseline.as_str()].into_iter().chain(texts));
         body.separates(&reading, &seeds)
     })
+}
+
+/// The names of `body` that may hold a result of one of the functions in
+/// `names`: what a `let`, an `if let`, a `match` arm, a loop or a closure binds
+/// beside a call, or beside another such name.
+fn names_of_results(body: &str, names: &[&str]) -> Vec<String> {
+    let Some(parse) = parse_clean_source_file_memoized(body) else {
+        return Vec::new();
+    };
+    let tree = parse.tree();
+    let bound: Vec<(String, String)> = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter_map(|pattern| {
+            let from = pattern.syntax().ancestors().find_map(|node| {
+                let from = match &node {
+                    node if ast::LetStmt::can_cast(node.kind()) => {
+                        ast::LetStmt::cast(node.clone())?
+                            .initializer()?
+                            .syntax()
+                            .clone()
+                    }
+                    node if ast::LetExpr::can_cast(node.kind()) => {
+                        ast::LetExpr::cast(node.clone())?.expr()?.syntax().clone()
+                    }
+                    node if ast::ForExpr::can_cast(node.kind()) => {
+                        ast::ForExpr::cast(node.clone())?
+                            .iterable()?
+                            .syntax()
+                            .clone()
+                    }
+                    node if ast::MatchArm::can_cast(node.kind()) => {
+                        let choice = node.ancestors().find_map(ast::MatchExpr::cast)?;
+                        choice.expr()?.syntax().clone()
+                    }
+                    node if ast::ClosureExpr::can_cast(node.kind()) => node
+                        .ancestors()
+                        .find_map(ast::MethodCallExpr::cast)?
+                        .syntax()
+                        .clone(),
+                    _ => return None,
+                };
+                Some(from.text().to_string())
+            })?;
+            Some((pattern.name()?.text().to_string(), from))
+        })
+        .collect();
+    let mut held: Vec<String> = Vec::new();
+    loop {
+        let more: Vec<String> = bound
+            .iter()
+            .filter(|(name, from)| {
+                !held.contains(name)
+                    && names
+                        .iter()
+                        .copied()
+                        .chain(held.iter().map(String::as_str))
+                        .any(|name| count_name_tokens(from, name) > 0)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if more.is_empty() {
+            return held;
+        }
+        held.extend(more);
+    }
 }
 
 /// Whether the test in `body` does more with a result of one of the functions

@@ -123,6 +123,37 @@ const ROWS: &[Row] = &[
         "    let mut seats = Seats { left: 9 };\n    @\n    S { a: seats.left, b: 1 }",
         "assert_eq!(F(3), S { a: 6, b: 1 });",
     ),
+    // A result taken out by a pattern: no reader follows it to the call.
+    (
+        Apart,
+        ".saturating_mul(4)",
+        "    let max = n\n        @\n        .min(9000);\n    if n + 1 > max {\n        return S { a: 0, b: 0 };\n    }\n    S { a: n, b: 1 }",
+        "let Some(got) = Some(F(3)) else { panic!(\"none\") };\n        assert_eq!(got, S { a: 3, b: 1 });",
+    ),
+    (
+        Apart,
+        ".saturating_mul(4)",
+        "    let max = n\n        @\n        .min(9000);\n    if n + 1 > max {\n        return S { a: 0, b: 0 };\n    }\n    S { a: n, b: 1 }",
+        "let Some(got) = Some(F(3)) else { unreachable!() };\n        assert_eq!(got, S { a: 3, b: 1 });",
+    ),
+    (
+        Apart,
+        ".saturating_mul(4)",
+        "    let max = n\n        @\n        .min(9000);\n    if n + 1 > max {\n        return S { a: 0, b: 0 };\n    }\n    S { a: n, b: 1 }",
+        "let got = match Some(F(3)) { Some(got) => got, None => panic!() };\n        assert_eq!(got, S { a: 3, b: 1 });",
+    ),
+    (
+        Apart,
+        ".saturating_mul(4)",
+        "    let max = n\n        @\n        .min(9000);\n    if n + 1 > max {\n        return S { a: 0, b: 0 };\n    }\n    S { a: n, b: 1 }",
+        "let read = Some(F(3));\n        let Some(got) = read else { panic!(\"none\") };\n        assert_eq!(got, S { a: 3, b: 1 });",
+    ),
+    (
+        Apart,
+        ".saturating_mul(4)",
+        "    let max = n\n        @\n        .min(9000);\n    if n + 1 > max {\n        return S { a: 0, b: 0 };\n    }\n    S { a: n, b: 1 }",
+        "for got in [F(3)] {\n            assert_eq!(got, S { a: 3, b: 1 });\n        }",
+    ),
 ];
 
 const TYPES: &str = "#[derive(Clone, Debug, PartialEq)]

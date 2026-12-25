@@ -576,15 +576,18 @@ when all of these hold:
 - no assertion of a related test has another value without the call, or may
   have one. The function is run with and without it, as RIPR-SPEC-0197 does for
   a changed value. An exact assertion that calls the function and that ripr
-  cannot run keeps the credit; one that never calls it does not, whatever names
-  it shares with the changed line.
+  cannot run keeps the credit, and so does one on a result taken out by a
+  pattern (`let Some(got) = f(5) else { .. }`) and a test that runs the
+  function through another one. An assertion that never reaches it does not,
+  whatever names it shares with the changed line.
 
 `list.reserve(9);`, `reserve_exact`, `shrink_to_fit` and `shrink_to` follow the
 same rule when `list` is a standard collection the function itself made
 (`Vec::new()`, `vec![..]`, `items.to_vec()`): the capacity is not part of a
 comparison. For these calls, and for a local that is nothing but a capacity, no
 test is run. They keep the credit when the function's file or a related test's
-file reads `capacity()` or declares a type under a collection's name. On any other
+file reads `capacity()`, or declares a type under a collection's name or
+imports one from another crate or module. On any other
 receiver, where `reserve` may book a seat, Part C stands.
 
 A local that also reaches the returned value (`S { a: max }`) keeps the Part C
@@ -602,8 +605,8 @@ of `BytesMut`, `IndexMap`, `IndexSet` and `SmallVec`, when the function's two
 versions differ in nothing else. The old and the new argument are sums and
 products of names, numbers and methods such as `len` and `max`: `n - 1` panics
 for zero, which a test can notice. Credit stays when the function's file or a
-related test's file reads `capacity()` or declares a type under one of these
-names.
+related test's file reads `capacity()`, or declares a type under one of these
+names or imports one from elsewhere (`use ring::Vec;`).
 
 The tests are `crates/ripr/tests/capacity_change_21272.rs`.
 

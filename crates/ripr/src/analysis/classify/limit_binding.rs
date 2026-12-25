@@ -215,8 +215,47 @@ const COLLECTIONS: &[&str] = &[
     "VecDeque",
 ];
 
-/// Whether `source` declares a type of its own under one of these names.
+/// Where these types come from.
+fn is_a_collection_crate(name: &str) -> bool {
+    matches!(
+        name,
+        "std" | "alloc" | "hashbrown" | "bytes" | "indexmap" | "smallvec"
+    )
+}
+
+/// Whether `source` imports one of these names from anywhere else
+/// (`use ring::Vec;`), where it may be another type.
+fn imports_a_collection(source: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|leaf| {
+            leaf.path()
+                .and_then(|path| path.segment()?.name_ref())
+                .is_some_and(|name| COLLECTIONS.contains(&name.text()))
+        })
+        .any(|leaf| {
+            let root = leaf
+                .syntax()
+                .ancestors()
+                .filter_map(ast::UseTree::cast)
+                .last()
+                .and_then(|root| root.path()?.first_segment()?.name_ref());
+            !root.is_some_and(|root| is_a_collection_crate(root.text()))
+        })
+}
+
+/// Whether `source` declares a type of its own under one of these names, or
+/// imports one that may be.
 pub(in crate::analysis) fn declares_a_collection(source: &str) -> bool {
+    if COLLECTIONS.iter().any(|name| source.contains(name)) && imports_a_collection(source) {
+        return true;
+    }
     let mut words = source
         .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
         .filter(|word| !word.is_empty());
@@ -252,6 +291,12 @@ fn without_capacities(text: &str) -> Option<String> {
             };
             let path = callee.path()?;
             let of = path.qualifier()?.segment()?.name_ref()?;
+            // `ring::Vec::with_capacity(n)` may be another type's.
+            if let Some(from) = path.qualifier()?.qualifier()
+                && !is_a_collection_crate(from.first_segment()?.name_ref()?.text())
+            {
+                return None;
+            }
             let room = call.arg_list()?.args().next()?;
             (matches!(
                 path.segment()?.name_ref()?.text(),
