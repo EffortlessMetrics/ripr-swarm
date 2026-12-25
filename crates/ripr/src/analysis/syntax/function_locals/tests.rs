@@ -7,12 +7,12 @@ fn read(body: &str) -> Option<String> {
     let may_bind = may_bind_a_function(&text);
     let (parse, errors) = parse_source_file_checked(&text);
     assert_eq!(errors, 0, "{text}");
-    let named = with_function_locals_named(&parse.tree(), &text, |_| true)?;
+    let named = with_function_locals_named(&parse.tree(), &text, |_| true, |_| false)?;
     assert!(may_bind, "{text}");
     // Reading the result again changes nothing.
     let (again, _) = parse_source_file_checked(&named);
     assert_eq!(
-        with_function_locals_named(&again.tree(), &named, |_| true),
+        with_function_locals_named(&again.tree(), &named, |_| true, |_| false),
         None,
         "{named}"
     );
@@ -92,5 +92,44 @@ fn a_local_that_may_stand_for_anything_else_keeps_its_text() {
         "let f = cost;\nother::assert_eq!(f(2), 3);",
     ] {
         assert_eq!(read(body), None, "{body}");
+    }
+}
+
+/// A production function after the test would move in the text, and its seam
+/// id and its stub go by that place.
+#[test]
+fn a_test_above_production_code_keeps_its_own_text() {
+    let read = |text: &str| crate::analysis::syntax::text_as_read(text).into_owned();
+    let test = "#[test]\n    fn t() {\n        let alias = helper;\n        assert_eq!(alias(2), 2);\n    }\n";
+    let module = format!("#[cfg(test)]\nmod tests {{\n    use super::*;\n    {test}}}\n");
+    for (text, named) in [
+        (
+            format!("{module}fn first(n: i32) -> i32 {{ n + 41 }}\n"),
+            false,
+        ),
+        (
+            format!("{module}struct S;\nimpl S {{\n    fn first(&self) -> i32 {{ 41 }}\n}}\n"),
+            false,
+        ),
+        (
+            format!("{test}pub fn first(n: i32) -> i32 {{ n + 41 }}\n"),
+            false,
+        ),
+        // The usual places of a test: a module at the end, a test file with
+        // its helpers below, and one test module above another.
+        (
+            format!("fn first(n: i32) -> i32 {{ n + 41 }}\n{module}"),
+            true,
+        ),
+        (format!("{test}fn helper(n: i32) -> i32 {{ n }}\n"), true),
+        (
+            format!(
+                "{module}#[cfg(test)]\nmod more {{\n    fn helper(n: i32) -> i32 {{ n }}\n}}\n"
+            ),
+            true,
+        ),
+    ] {
+        assert_eq!(read(&text).contains("helper(2)"), named, "{text}");
+        assert_eq!(read(&text) == text, !named, "{text}");
     }
 }

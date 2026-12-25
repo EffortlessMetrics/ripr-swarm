@@ -910,7 +910,8 @@ pub fn summarize_file_with_parser(path: &Path, text: &str) -> Result<FileFacts, 
 
 /// The text ripr reads for a Rust file: its own, except that a test which
 /// binds a function to a local reads as if it called the function by its path
-/// (RIPR-SPEC-0197, #21498). Lines keep their numbers. Whoever compares an indexed
+/// (RIPR-SPEC-0197, #21498). Lines keep their numbers, and production functions
+/// keep their byte places. Whoever compares an indexed
 /// source with the file on disk puts the disk text through this first.
 pub(in crate::analysis) fn text_as_read(text: &str) -> std::borrow::Cow<'_, str> {
     if !super::function_locals::may_bind_a_function(text) || rust_nesting_refusal(text).is_some() {
@@ -920,8 +921,13 @@ pub(in crate::analysis) fn text_as_read(text: &str) -> std::borrow::Cow<'_, str>
     if error_count != 0 {
         return text.into();
     }
-    super::function_locals::with_function_locals_named(&parse.tree(), text, has_test_attribute)
-        .map_or(text.into(), Into::into)
+    super::function_locals::with_function_locals_named(
+        &parse.tree(),
+        text,
+        has_test_attribute,
+        is_cfg_test_module_member,
+    )
+    .map_or(text.into(), Into::into)
 }
 
 #[cfg(test)]

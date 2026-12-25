@@ -9,11 +9,15 @@
 //! in the outermost block of the test, to a path; no other name in the test
 //! can take its place or the path's; and every later mention is a call that
 //! ripr can see is one. Otherwise the test keeps its own text.
+//!
+//! The path is seldom as long as the local, so whatever follows the test moves
+//! in the text. Seam ids and `agent stub` go by the byte place of production
+//! functions, so a test with one of those after it keeps its own text too.
 
 use super::owner_pin::unraw;
 use ra_ap_syntax::{
-    AstNode, SyntaxKind, SyntaxToken, TextRange,
-    ast::{self, HasAttrs, HasName},
+    AstNode, SyntaxKind, SyntaxToken, TextRange, TextSize,
+    ast::{self, HasAttrs, HasName, HasVisibility},
 };
 
 /// Macros whose arguments are ordinary expressions, so `f(..)` in one is a
@@ -61,13 +65,19 @@ pub(super) fn with_function_locals_named(
     source: &ast::SourceFile,
     text: &str,
     is_test: impl Fn(&ast::Fn) -> bool,
+    in_test_module: impl Fn(&ast::Fn) -> bool,
 ) -> Option<String> {
-    let mut edits: Vec<(TextRange, String)> = source
+    let functions: Vec<ast::Fn> = source
         .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
-        .filter(is_test)
-        .flat_map(|function| edits_for(&function))
+        .collect();
+    let production = ProductionStarts::read(&functions, &is_test, &in_test_module);
+    let mut edits: Vec<(TextRange, String)> = functions
+        .iter()
+        .filter(|function| is_test(function))
+        .filter(|test| !production.any_after(test, in_test_module(test)))
+        .flat_map(edits_for)
         .collect();
     if edits.is_empty() {
         return None;
@@ -82,6 +92,46 @@ pub(super) fn with_function_locals_named(
     }
     named.push_str(text.get(copied..)?);
     Some(named)
+}
+
+/// Where the last functions outside the test code of a file start.
+struct ProductionStarts {
+    last: Option<TextSize>,
+    last_visible: Option<TextSize>,
+}
+
+impl ProductionStarts {
+    fn read(
+        functions: &[ast::Fn],
+        is_test: impl Fn(&ast::Fn) -> bool,
+        in_test_module: impl Fn(&ast::Fn) -> bool,
+    ) -> Self {
+        let start = |function: &ast::Fn| function.syntax().text_range().start();
+        let outside: Vec<&ast::Fn> = functions
+            .iter()
+            .filter(|function| !is_test(function) && !in_test_module(function))
+            .collect();
+        Self {
+            last: outside.iter().map(|function| start(function)).max(),
+            last_visible: outside
+                .iter()
+                .filter(|function| function.visibility().is_some())
+                .map(|function| start(function))
+                .max(),
+        }
+    }
+
+    /// Whether production code follows `test`. A test outside any test module
+    /// sits in a test file as a rule, where a private function is a helper,
+    /// so only a function with a visibility counts there.
+    fn any_after(&self, test: &ast::Fn, in_test_module: bool) -> bool {
+        let last = if in_test_module {
+            self.last
+        } else {
+            self.last_visible
+        };
+        last.is_some_and(|start| start >= test.syntax().text_range().end())
+    }
 }
 
 /// The edits that name each function local of one test.

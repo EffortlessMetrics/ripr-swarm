@@ -754,7 +754,11 @@ wrong credits.
    hold no other item and no glob import. Every later mention must be a call
    in code or in the arguments of a standard expression macro
    (`assert_eq!`, `matches!`, `vec!`, `format!` and the like). If any of this
-   fails, the test keeps its own text. Lines keep their numbers. ripr stores
+   fails, the test keeps its own text. So does a test with a production function
+   after it in the file, because that function's seam id and stub go by its
+   byte place: any function outside the test code when the test is in a test
+   module, and a function with a visibility when it is not (a private one below
+   a test in a test file is a helper). Lines keep their numbers. ripr stores
    the source as it reads it, so a comparison with the file on disk reads the
    disk text the same way first.
    A sync free function returning a primitive scalar may also be pinned through
