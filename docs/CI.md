@@ -334,7 +334,9 @@ Native `CHANGES_REQUESTED` remains a separate veto until its native decisive
 state is superseded. Review timestamp and native ID order these statements,
 independently of input-page order; missing submission timestamps still refuse.
 A negated change/repair phrase is resolved work, not a blocker: `no code change
-needed`, `no changes needed` and `without a change` admit, while `Code change
+needed`, `no changes needed` and `without a change` admit, as does a phrase with
+a subject word from the closed set in `review_disposition.py` such as `no cache
+version change is needed`, while `Code change
 needed`, `A change is needed`, `Changes required` and `Repairs required` still
 refuse. The phrase is stripped only when it ends a sentence and no recognized
 refutation cue appears before it in the same clause or after it in the same

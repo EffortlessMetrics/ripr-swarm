@@ -129,6 +129,13 @@ pub(super) fn apply_collection_config(
             found.retain(|(_, rules)| !rules.is_empty());
             found
         });
+        if test.constant_rebinding.builtin_monkeypatch
+            && chain
+                .iter()
+                .any(|(_, rules)| rules.configs.iter().any(|config| config.configures_plugins))
+        {
+            test.constant_rebinding.builtin_monkeypatch = false;
+        }
         // `--runxfail` runs a condition-free `xfail` row as an ordinary case,
         // so the cases that leave it out are not the input set: keep the
         // table unread (#17845 review).
@@ -881,31 +888,74 @@ fn inifile_matches_by_presence(name: &str) -> bool {
 
 fn read_directory_configs(root: &Path, dir: &Path) -> Vec<IniRules> {
     match select_directory_inifile(root, dir) {
-        Some(configs) => configs,
-        None => union_directory_configs(root, dir),
+        ConfigCandidate::Selected(configs) => configs,
+        ConfigCandidate::Absent => Vec::new(),
+        ConfigCandidate::Unsure => union_directory_configs(root, dir),
     }
 }
 
-/// The inifile pytest would pick in `dir`, or `None` when that choice is not
-/// established and the caller should union every present file.
-fn select_directory_inifile(root: &Path, dir: &Path) -> Option<Vec<IniRules>> {
+/// The first matching pytest config supplies pythonpath entries relative to
+/// its directory. Keep the empty inifile distinct from no inifile because the
+/// former stops the search for a parent config.
+fn select_directory_inifile(root: &Path, dir: &Path) -> ConfigCandidate {
     for (name, format) in CONFIG_FILES {
         match read_source(root, &dir.join(name)) {
             Source::Missing => {}
-            Source::Unreadable => return None,
+            Source::Unreadable => return ConfigCandidate::Unsure,
             Source::Text(text) => match format.consider(name, &text) {
                 ConfigCandidate::Absent => {}
-                ConfigCandidate::Unsure => return None,
-                ConfigCandidate::Selected(rules) => {
-                    if rules.iter().any(IniRules::rewrites_config_file) {
-                        return None;
-                    }
-                    return Some(rules);
+                ConfigCandidate::Selected(rules)
+                    if rules.iter().any(IniRules::rewrites_config_file) =>
+                {
+                    return ConfigCandidate::Unsure;
                 }
+                result => return result,
             },
         }
     }
-    Some(Vec::new())
+    ConfigCandidate::Absent
+}
+
+/// Workspace import locations applicable to a test's third-party imports.
+/// A regular test package is imported from above its top-level package.
+/// Configured paths outside the checkout or with an unreadable shape leave
+/// library identity unresolved.
+pub(super) fn library_import_roots(root: &Path, test_dir: &Path) -> Option<Vec<PathBuf>> {
+    let mut roots = vec![root.to_owned(), root.join("src")];
+    let module_dir = test_dir
+        .ancestors()
+        .find(|dir| !root.join(dir).join("__init__.py").is_file());
+    if let Some(dir) = module_dir {
+        roots.push(root.join(dir));
+    }
+    if let Some(project) = test_dir
+        .ancestors()
+        .find(|dir| super::verify_interpreter::owns_python_project(&root.join(dir)))
+    {
+        roots.extend([root.join(project), root.join(project).join("src")]);
+    }
+    for dir in test_dir.ancestors() {
+        match select_directory_inifile(root, dir) {
+            ConfigCandidate::Absent => continue,
+            ConfigCandidate::Unsure => return None,
+            ConfigCandidate::Selected(rules) => {
+                for rule in rules {
+                    if rule.unknown_import_path {
+                        return None;
+                    }
+                    roots.extend(
+                        rule.pythonpath
+                            .into_iter()
+                            .map(|entry| root.join(dir).join(entry)),
+                    );
+                }
+                break;
+            }
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    Some(roots)
 }
 
 fn union_directory_configs(root: &Path, dir: &Path) -> Vec<IniRules> {
@@ -1108,6 +1158,8 @@ fn split_args(value: &str) -> Option<Vec<String>> {
 /// The pytest options of one configuration section that decide collection.
 #[derive(Default)]
 struct IniRules {
+    pythonpath: Vec<String>,
+    unknown_import_path: bool,
     python_files: Option<Vec<String>>,
     python_classes: Option<Vec<String>>,
     python_functions: Option<Vec<String>>,
@@ -1122,6 +1174,8 @@ struct IniRules {
     /// `addopts` contains `--runxfail`: an `xfail` mark is ignored and the
     /// test reports like any other (#17845 review).
     runxfail: bool,
+    /// The fixture registry can be changed by a configured pytest plugin.
+    configures_plugins: bool,
 }
 
 impl IniRules {
@@ -1146,15 +1200,38 @@ impl IniRules {
         let mut rules = Self::default();
         for (key, words) in options {
             let slot = match key.as_str() {
+                "pythonpath" | "python_paths" => {
+                    match words {
+                        Some(entries)
+                            if entries.iter().all(|entry| {
+                                entry == "."
+                                    || (!entry.contains([':', '$', '{', '}'])
+                                        && normalize_entry(entry)
+                                            .is_some_and(|p| plain_relative_path(&p)))
+                            }) =>
+                        {
+                            rules.pythonpath.extend(entries)
+                        }
+                        _ => rules.unknown_import_path = true,
+                    }
+                    continue;
+                }
                 "python_files" => &mut rules.python_files,
                 "python_classes" => &mut rules.python_classes,
                 "python_functions" => &mut rules.python_functions,
                 "testpaths" => &mut rules.testpaths,
                 "norecursedirs" => &mut rules.norecursedirs,
+                "required_plugins" => {
+                    rules.configures_plugins = true;
+                    continue;
+                }
                 "addopts" => {
                     match words {
                         Some(words) => rules.scan_addopts(&words),
-                        None => rules.unevaluated = true,
+                        None => {
+                            rules.unknown_import_path = true;
+                            rules.unevaluated = true;
+                        }
                     }
                     continue;
                 }
@@ -1202,10 +1279,14 @@ impl IniRules {
     }
 
     fn scan_addopts(&mut self, words: &[String]) {
+        self.configures_plugins |= words.iter().any(|word| word.starts_with("-p"));
         let mut index = 0;
         while index < words.len() {
             let word = &words[index];
             index += 1;
+            if word.starts_with("-o") || word.starts_with("--override-ini") {
+                self.unknown_import_path = true;
+            }
             if let Some(long) = word.strip_prefix("--") {
                 let (name, inline) = match long.split_once('=') {
                     Some((name, value)) => (format!("--{name}"), Some(value.to_string())),

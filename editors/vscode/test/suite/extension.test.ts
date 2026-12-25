@@ -2352,6 +2352,48 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('typed analysis status keeps the enabled languages the refresh log reported', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      const completedLog = 'ripr analysis refresh completed in 42 ms: generation=1, diagnostics=0, files=0, findings=0, seam_diagnostics=0, enabled_languages=2, enabled_language_names=rust|python, published_files=0, cleared_files=0';
+      const typed = (state: string, runStatus: string) => ({
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state,
+        attempt_id: '1',
+        snapshot_id: state === 'succeeded' ? 'snapshot:1' : null,
+        run_status: runStatus
+      });
+
+      // The typed status owns the visible status and suppresses the refresh
+      // log while the attempt runs; the log's language list must survive both
+      // orders of arrival.
+      context.client.emitNotification('ripr/analysisStatus', typed('running', 'no_snapshot'));
+      assert.ok(String(context.status.tooltip).includes('Enabled languages: not reported yet'), String(context.status.tooltip));
+      context.client.emitNotification('window/logMessage', { message: completedLog });
+      context.client.emitNotification('ripr/analysisStatus', typed('succeeded', 'full'));
+      let tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('Enabled languages: rust, python'), tooltip);
+      assert.ok(!tooltip.includes('Enabled languages: not reported yet'), tooltip);
+
+      // A later refresh that reports a different list replaces it.
+      context.client.emitNotification('window/logMessage', {
+        message: completedLog.replace('enabled_languages=2, enabled_language_names=rust|python', 'enabled_languages=1, enabled_language_names=rust')
+      });
+      context.client.emitNotification('ripr/analysisStatus', typed('succeeded', 'full'));
+      tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('Enabled languages: rust\n'), tooltip);
+
+      // A stopped session forgets the list: it described the old server.
+      await context.controller.stop();
+      assert.ok(!String(context.status.tooltip).includes('Enabled languages: rust'), String(context.status.tooltip));
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('profile-filtered status reports a started server and current evidence (#17214 review)', async () => {
     const context = createControllerTestContext({});
     try {
