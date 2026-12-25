@@ -136,6 +136,8 @@ fn of_kind(result: &LanguageDiffResult, kind: AnalysisLimitationKind) -> Vec<&An
 /// The raw name is refused and named in a path-less limitation; a UTF-8 file
 /// literally named `src/bad%FF.rs` keeps its own plain path, so the two never
 /// share a `path` value.
+// APFS refuses a file name that is not valid UTF-8 (EILSEQ, os error 92).
+#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn changed_rust_file_with_non_utf8_name_is_named_by_a_limitation() -> Result<(), String> {
     let fixture = Fixture::new("named")?;
@@ -271,6 +273,8 @@ fn absent_non_utf8_changed_file_keeps_only_the_absent_limitation() -> Result<(),
 /// literal U+FFFD at the same position: all three share one lossy spelling.
 /// Each raw file is still named by its own limitation, and the absent UTF-8
 /// file keeps its own absent-file disclosure.
+// APFS refuses a file name that is not valid UTF-8 (EILSEQ, os error 92).
+#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn colliding_lossy_spellings_keep_each_raw_file_named() -> Result<(), String> {
     let fixture = Fixture::new("collide")?;
@@ -380,6 +384,8 @@ fn absent_raw_name_does_not_withhold_a_present_lossy_twin() -> Result<(), String
 
 /// A long raw name still yields a recovery inside the contract cap: the whole
 /// message is bounded, and the cut name carries a digest of its raw bytes.
+// APFS refuses a file name that is not valid UTF-8 (EILSEQ, os error 92).
+#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn long_non_utf8_name_keeps_the_recovery_inside_the_contract_cap() -> Result<(), String> {
     // 159 is the reported overflow shape; three 120-character directory
@@ -491,6 +497,8 @@ fn distinct_raw_names_keep_distinct_disclosures() -> Result<(), String> {
 /// Under a crate subroot the diff names repository-relative paths; presence
 /// of a raw name is decided by its raw components, never by its U+FFFD twin,
 /// in both directions.
+// APFS refuses a file name that is not valid UTF-8 (EILSEQ, os error 92).
+#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn crate_subroot_presence_uses_the_raw_name() -> Result<(), String> {
     for raw_present in [true, false] {

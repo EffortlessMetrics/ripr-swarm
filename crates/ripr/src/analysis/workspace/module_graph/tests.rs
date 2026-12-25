@@ -1326,10 +1326,6 @@ fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), Str
             ("a\\b/notes.txt", ""),
         ],
     )?;
-    let first = root.join(OsStr::from_bytes(b"raw\xff"));
-    let second = root.join(OsStr::from_bytes(b"raw\xfe"));
-    std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
     let link = |target: &Path| {
         let path = root.join("alias");
         let _ = std::fs::remove_file(&path);
@@ -1339,16 +1335,27 @@ fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), Str
     let two_components = workspace_symlink_identity(&root);
     link(&root.join("a\\b"))?;
     let one_component = workspace_symlink_identity(&root);
-    link(&first)?;
-    let first_raw = workspace_symlink_identity(&root);
-    link(&second)?;
-    let second_raw = workspace_symlink_identity(&root);
+    // APFS refuses a file name that is not valid UTF-8 (EILSEQ).
+    let raw = if cfg!(target_vendor = "apple") {
+        None
+    } else {
+        let first = root.join(OsStr::from_bytes(b"raw\xff"));
+        let second = root.join(OsStr::from_bytes(b"raw\xfe"));
+        std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
+        link(&first)?;
+        let first_raw = workspace_symlink_identity(&root);
+        link(&second)?;
+        Some((first_raw, workspace_symlink_identity(&root)))
+    };
     let _ = std::fs::remove_dir_all(&root);
 
     assert_eq!(two_components.as_deref(), Some("alias\0in\0a/b\0dir"));
     assert_eq!(one_component.as_deref(), Some("alias\0in\0a%5Cb\0dir"));
-    assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
-    assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    if let Some((first_raw, second_raw)) = raw {
+        assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
+        assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    }
     Ok(())
 }
 

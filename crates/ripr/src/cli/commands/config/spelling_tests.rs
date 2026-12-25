@@ -89,7 +89,8 @@ fn disk_spelling_reads_real_directory_entries() -> Result<(), String> {
 }
 
 /// An entry that is not valid UTF-8 must not blind the whole listing.
-#[cfg(unix)]
+/// APFS refuses such a name (EILSEQ), so there is no entry to list there.
+#[cfg(all(unix, not(target_vendor = "apple")))]
 #[test]
 fn a_non_utf8_sibling_does_not_hide_the_real_spelling() -> Result<(), String> {
     use std::ffi::OsStr;
