@@ -131,6 +131,8 @@ fn an_attribute_store_the_owner_cannot_reach_keeps_its_credit() -> Result<(), St
     for conftest in [
         "import sqlite3\n\n\ndef pytest_configure(config):\n    real = sqlite3.connect\n\n    def logging(*args, **kwargs):\n        return real(*args, **kwargs)\n\n    sqlite3.connect = logging\n",
         "import sqlite3\n\nsqlite3.connect = None\n",
+        "def pytest_configure(config):\n    import sqlite3\n\n    real = sqlite3.connect = None\n",
+        "import db\n\ndb.LIMIT, x = 1, 2\n",
         "import pytest\nfrom db import Database\n\n\n@pytest.fixture(autouse=True)\ndef _track():\n    real = Database.__init__\n    Database.__init__ = lambda self: real(self)\n    yield\n    Database.__init__ = real\n",
     ] {
         let finding = classify_kind(KIND, KIND_TEST, conftest)?;
@@ -161,6 +163,23 @@ fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String
         (KIND, "import pkg\n\npkg.utils = None\n"),
         // The owner leaves its file.
         (imported, "import sqlite3\n\nsqlite3.connect = print\n"),
+        // The store in another form (#21099).
+        (
+            KIND,
+            "def pytest_configure(config):\n    import utils\n\n    utils.kind = str\n",
+        ),
+        (
+            KIND,
+            "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef _stand_in():\n    from pkg import calc\n    import utils as u\n\n    calc.x = 1\n    u.kind = str\n    yield\n",
+        ),
+        (KIND, "import utils\n\nutils.kind, x = str, 1\n"),
+        (KIND, "import utils\n\n[x, *utils.kind] = 1, str\n"),
+        (KIND, "import utils\n\nx = utils.kind = str\n"),
+        (KIND, "import utils\n\nutils.kind: object = str\n"),
+        (
+            KIND,
+            "try:\n    import utils\n\n    utils.kind = str\nexcept ImportError:\n    pass\n",
+        ),
         // What imports, runs or reports the test.
         (KIND, "import sys\n\nsys.meta_path = []\n"),
         (KIND, "import builtins\n\nbuiltins.__import__ = None\n"),

@@ -1,0 +1,8 @@
+diff --git a/shipping.py b/shipping.py
+index 79a756c..cbf81be 100644
+--- a/shipping.py
++++ b/shipping.py
+@@ -1,2 +1,2 @@
+ def shipping(weight):
+-    return weight * 2 + 5
++    return weight * 3 + 5

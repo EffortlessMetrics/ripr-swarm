@@ -1472,7 +1472,9 @@ This order is the existing behavior and is normative:
      (for a test function outside a class), or a listed standard library
      module such as `sqlite3`. `sys.meta_path`, `builtins.__import__`,
      `pytest.Function.runtest`, a third-party module and a dunder other than
-     `__init__` keep the limit. When the limit stays because of a store, it names the file and
+     `__init__` keep the limit. A store counts alone, in a tuple, in a chain
+     or annotated, also when the code imports the name itself (#21099); a
+     changed `sys.path` is not followed. When the limit stays because of a store, it names the file and
      line of the store.
 
 ### Sink alignment

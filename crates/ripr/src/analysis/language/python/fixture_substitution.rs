@@ -25,7 +25,9 @@
 //! their credit. A helper a fixture calls that itself substitutes is not
 //! followed (a limit of this read, not a claim of absence).
 
-use super::attribute_store::{AttributeStore, binds_root, without_attribute_stores};
+use super::attribute_store::{
+    AttributeStore, binds_root, with_own_imports, without_attribute_stores,
+};
 use super::fixtures::conftest_chain;
 use super::module_constants::mentions_identifier;
 use super::owners_tests::decorator_names;
@@ -127,14 +129,15 @@ impl SubstitutionScope {
 /// The attribute stores that substituting code makes, or none when it also
 /// substitutes in another way.
 fn only_attribute_stores(
-    ctx: &ReadContext<'_>,
+    source: &str,
+    imports: &[PythonImport],
     decorators: &[String],
     text: &str,
     base: usize,
     body: &[Stmt],
 ) -> Vec<AttributeStore> {
-    let (stores, rest) = without_attribute_stores(ctx.source, text, base, body, ctx.imports);
-    if text_substitutes(decorators, &rest, ctx.imports) {
+    let (stores, rest) = without_attribute_stores(source, text, base, body, imports);
+    if stores.is_empty() || text_substitutes(decorators, &rest, imports) {
         Vec::new()
     } else {
         stores
@@ -253,19 +256,22 @@ pub(super) fn collect_substitution_scope(
                 // substitution forms count as ambient here.
                 let spelled =
                     !is_conftest && spelled_standin_assignment(other, &defs, module_imports);
+                let imports = with_own_imports(module_imports, std::slice::from_ref(other));
+                let stores = only_attribute_stores(
+                    source,
+                    &imports,
+                    &[],
+                    &text,
+                    usize::from(other.range().start()),
+                    std::slice::from_ref(other),
+                );
                 let substitutes = if spelled {
-                    text_substitutes_except_attribute(&text, module_imports)
+                    text_substitutes_except_attribute(&text, &imports)
                 } else {
-                    text_substitutes(&[], &text, module_imports)
+                    !stores.is_empty() || text_substitutes(&[], &text, &imports)
                 };
                 if substitutes {
-                    scope.add_ambient(only_attribute_stores(
-                        &ctx,
-                        &[],
-                        &text,
-                        usize::from(other.range().start()),
-                        std::slice::from_ref(other),
-                    ));
+                    scope.add_ambient(stores);
                 }
             }
         }
@@ -327,7 +333,9 @@ fn read_function(
         .unwrap_or_else(|| range.start());
     let text = text_for_range(source, TextRange::new(start, range.end()));
     let names = decorator_names(decorators);
-    let patches = text_substitutes(&names, &text, module_imports);
+    let imports = with_own_imports(module_imports, body);
+    let stores = only_attribute_stores(source, &imports, &names, &text, usize::from(start), body);
+    let patches = !stores.is_empty() || text_substitutes(&names, &text, &imports);
     let mark_names = usefixtures_names(decorators, source);
     let fixture_decorator = decorators.iter().find(|decorator| {
         decorator_names(std::slice::from_ref(*decorator))
@@ -352,11 +360,7 @@ fn read_function(
             autouse: decorator_text.contains("autouse=")
                 && !decorator_text.contains("autouse=False"),
             patches,
-            stores: if patches {
-                only_attribute_stores(ctx, &names, &text, usize::from(start), body)
-            } else {
-                Vec::new()
-            },
+            stores,
             requests,
         });
         return;
@@ -380,13 +384,7 @@ fn read_function(
             // A `pytest_*` hook can run around every test below a conftest;
             // a module setup hook around every test of the file.
             if patches && (name.starts_with("pytest_") || MODULE_SETUP_HOOKS.contains(&name)) {
-                scope.add_ambient(only_attribute_stores(
-                    ctx,
-                    &names,
-                    &text,
-                    usize::from(start),
-                    body,
-                ));
+                scope.add_ambient(stores);
             }
         }
     }

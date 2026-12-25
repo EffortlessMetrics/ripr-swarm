@@ -12,15 +12,18 @@
 //! touching the owner. So [`mark_harmless_stores`] accepts only an attribute of
 //! a workspace module, of a class it defines, or of a listed library module.
 //!
-//! Only `Imported.attr = value` with one target is read. Every store is
+//! Every assigned `Imported.attr` is read, alone, in a tuple, in a chain or
+//! annotated, also when the code imports the name itself (#21099). Every store is
 //! blanked from the text and the caller's own substitution test runs on the
 //! rest, so a form this read does not know keeps the limit.
 
 use super::expr_full_name;
 use super::module_constants::visit_statements;
+use super::owners_tests::collect_imports_from_statements;
 use super::related_tests::owner_module_paths;
 use super::{PythonImport, PythonOwner, PythonTest};
 use rustpython_parser::ast::{Expr, Ranged, Stmt};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -58,8 +61,29 @@ pub(super) fn binds_root(import: &PythonImport, root: &str) -> bool {
             && import.alias.split('.').next() == Some(root))
 }
 
+/// `imports` and the names that `statements` import themselves, at any depth.
+pub(super) fn with_own_imports<'a>(
+    imports: &'a [PythonImport],
+    statements: &[Stmt],
+) -> Cow<'a, [PythonImport]> {
+    let mut own = Vec::new();
+    visit_statements(statements, &mut |stmt| {
+        if matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
+            own.extend(collect_imports_from_statements(
+                Path::new("conftest.py"),
+                std::slice::from_ref(stmt),
+            ));
+        }
+    });
+    if own.is_empty() {
+        return Cow::Borrowed(imports);
+    }
+    own.extend_from_slice(imports);
+    Cow::Owned(own)
+}
+
 /// The attribute stores among `statements`, and `text` with their targets
-/// blanked. `text` starts at the byte `base` of `source`.
+/// blanked when there are any. `text` starts at the byte `base` of `source`.
 pub(super) fn without_attribute_stores(
     source: &str,
     text: &str,
@@ -69,14 +93,11 @@ pub(super) fn without_attribute_stores(
 ) -> (Vec<AttributeStore>, String) {
     let mut stores = Vec::new();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    visit_statements(statements, &mut |stmt| {
-        let Stmt::Assign(assign) = stmt else {
+    let mut read_target = |expr: &Expr| {
+        let Expr::Attribute(attribute) = expr else {
             return;
         };
-        let [Expr::Attribute(attribute)] = assign.targets.as_slice() else {
-            return;
-        };
-        let Some(target) = expr_full_name(&assign.targets[0]) else {
+        let Some(target) = expr_full_name(expr) else {
             return;
         };
         let root = target.split('.').next().unwrap_or_default();
@@ -111,7 +132,25 @@ pub(super) fn without_attribute_stores(
             origin,
             harmless: false,
         });
+    };
+    visit_statements(statements, &mut |stmt| {
+        let mut targets: Vec<&Expr> = match stmt {
+            Stmt::Assign(assign) => assign.targets.iter().collect(),
+            Stmt::AnnAssign(assign) if assign.value.is_some() => vec![&assign.target],
+            _ => return,
+        };
+        while let Some(target) = targets.pop() {
+            match target {
+                Expr::Tuple(tuple) => targets.extend(&tuple.elts),
+                Expr::List(list) => targets.extend(&list.elts),
+                Expr::Starred(starred) => targets.push(&starred.value),
+                _ => read_target(target),
+            }
+        }
     });
+    if stores.is_empty() {
+        return (stores, String::new());
+    }
     let rest = text
         .char_indices()
         .map(|(index, ch)| {
@@ -137,7 +176,6 @@ const LIBRARY_MODULES: &[&str] = &[
     "socket",
     "sqlite3",
     "ssl",
-    "urllib.request",
     "uuid",
     "webbrowser",
 ];
