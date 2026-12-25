@@ -131,6 +131,14 @@ const ROWS: &[Row] = &[
         ["x > 5", "x >= 5"],
         "assert_eq!(F(5, 3), 1);",
     ),
+    // `n:>4` is not an expression, and asking for one stopped the check here.
+    (
+        Apart,
+        "(n: u64) -> String",
+        "format!(\"{n:>4}{}\", @)",
+        ["n * 2", "n + 2"],
+        "assert_eq!(F(5), \"   57\");",
+    ),
     // The diff changes this constant too, so the old version returns 6.
     (
         Apart,
