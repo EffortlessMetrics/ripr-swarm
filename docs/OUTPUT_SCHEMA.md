@@ -1882,8 +1882,9 @@ findings. Empty input remains complete `no_scope`, rather than analyzed coverage
 `ripr diff` applies the same exit mapping to its original `ripr_diff` report
 (schema version `0.1`); its diagnostic prose stays on stderr.
 
-`identity.config_identity` (#5988) is the fingerprint of the exact
-`ripr.toml` text loaded for the run. It is non-null exactly when a config
+`identity.config_identity` (#5988) is the fingerprint of the `ripr.toml`
+text loaded for the run, with CRLF line endings read as LF, so a Windows
+checkout and a Linux checkout of one committed config agree. It is non-null exactly when a config
 file was actually loaded; a defaults-only run (no config file, or a bound
 `--candidate-tree` subject that must ignore the worktree config) keeps it
 `null`. Any change to the loaded config content therefore moves the identity
