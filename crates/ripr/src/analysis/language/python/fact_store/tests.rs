@@ -303,8 +303,6 @@ fn run_adapter(root: &Path) -> Result<LanguageDiffResult, String> {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
-        scip_index_path: None,
-        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -495,7 +493,7 @@ fn module_with_tests(tests: usize) -> String {
     );
     for n in 0..tests {
         source.push_str(&format!(
-            "def make_{n}():\n    return rules\n\n\ndef test_{n}():\n    rules.written_{n} = {n}\n    assert priced({n}) == {n}\n\n\n"
+            "CAP_{n} = {n}\n\n\ndef make_{n}():\n    return rules\n\n\ndef test_{n}():\n    rules.written_{n} = {n}\n    assert priced({n}) == {n}\n\n\n"
         ));
     }
     source
@@ -533,6 +531,10 @@ fn module_wide_test_facts_are_stored_once_per_file() -> Result<(), String> {
             .count(),
         1
     );
+    // `LIMIT` and the three `CAP_n` are one list, not one per function.
+    let constants = &stored.owner_module_constants;
+    assert!(constants.values.iter().any(|list| list.len() >= 4));
+    assert!(constants.values.len() <= 2, "{}", constants.values.len());
     assert_eq!(stored.test_value_helpers.tests, [[0], [0], [0]]);
     let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
     let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
