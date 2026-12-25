@@ -89,6 +89,7 @@ mod call_lexer;
 mod call_removal_guard;
 #[cfg(test)]
 mod call_removal_tests;
+mod caller_reach;
 #[cfg(test)]
 mod capability_disposition_tests;
 mod catch_arm_guard;
@@ -510,6 +511,7 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    caller_reach: &'r caller_reach::CallerReachIndex<'r>,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -526,6 +528,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        caller_reach,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -550,6 +553,10 @@ fn changed_owner_line_context<'a>(
             .map(|(load, module)| {
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
+    }
+    // #21293: read only for an owner that would say "no test found".
+    if context.related_candidates.is_empty() {
+        context.caller_reach = caller_reach.reach(owner);
     }
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
@@ -1494,6 +1501,7 @@ impl TypeScriptAdapter {
                 && alias_load_gap.is_none()
                 && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
         };
+        let caller_reach = caller_reach::CallerReachIndex::new(&module_graph, &all_tests);
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
             if owner.class_name.is_none()
@@ -1972,6 +1980,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    caller_reach: &caller_reach,
                                 },
                                 &module_graph,
                             );
@@ -2240,6 +2249,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                caller_reach: &caller_reach,
                             },
                             &module_graph,
                         );

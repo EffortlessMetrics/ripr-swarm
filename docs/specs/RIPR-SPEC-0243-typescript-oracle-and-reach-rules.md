@@ -661,6 +661,26 @@ confident negative. Both detections scan source text, so a file listing or
 computed load that appears only in a comment or string still triggers this
 unknown.
 
+**Rule 21b-2. A function that tested code leads to is unknown, not unreached (#21293).**
+The related-test graph follows a caller only over steps it can name. When it
+relates no test to a changed top-level function, ripr walks back from the
+function over every top-level declaration whose code names it (as a value, a
+callback, a call or a member of an object literal), then over whatever names
+that declaration, through imports, `require`, re-exports and barrels. When the
+walk meets a file with an asserting test that uses one of those declarations,
+the finding reads `static_unknown` with reach, observation and discrimination
+unknown, and names the test file and the declaration it uses. A file named
+after the changed module is preferred. A use in a type is no use, and neither
+is a name that a parameter or local of the same declaration hides. A method of
+a class counts when the test file names both the class and the method. A test
+file does not count when it mocks a module on the way or spies on a name on
+the way, and a module that writes `module.exports` twice exports nothing here.
+The walk ignores conditions and argument values, so it says only that the code
+leads there. The rule
+relates no test, credits no oracle and offers no repair. A method, a function
+no tested declaration leads to, and a walk past 4,000 declarations or 1,500
+modules keep `no_static_path`.
+
 **Rule 21c. A package whose tests run under an unmodelled runner is unknown, not unreached (#16962).**
 When the nearest `package.json` above the changed owner names a test runner
 ripr does not model (`qunit`, `zora`, `@playwright/experimental-ct-*`), as a
