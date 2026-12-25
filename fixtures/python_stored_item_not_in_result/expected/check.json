@@ -1,0 +1,124 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_stored_item_not_in_result/input",
+  "config_path": "<cwd>/fixtures/python_stored_item_not_in_result/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:685e7ea2214f2dc8546b460ec5d77f116337ba10e0fe7a08c90d1a85a3016f14","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:app_svc.py:python_preview:4558ed88",
+      "canonical_gap_id": "gap:python:app/svc.py:put:predicate_boundary:predicate:cache[last]=count+1",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:app/svc.py:put:predicate_boundary:predicate:cache[last]=count+1",
+        "language": "python",
+        "file": "app/svc.py",
+        "owner": "put",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "cache[last]=count+1"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:app_svc.py:python_preview:4558ed88",
+        "family": "predicate",
+        "delta": "control",
+        "file": "app/svc.py",
+        "line": 2,
+        "expression": "    cache[\"last\"] = count + 1",
+        "owner": "python:app/svc.py::put"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `put`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python expression can alter preview-classified predicate behavior: `cache[\"last\"] = count + 1`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `put`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `cache[\"last\"] = count + 1`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: cache[\"last\"] = count + 1 (line 2)", "related test tests/test_svc.py:4 test_put uses strong exact value oracle: assert put({}, 3) == 3"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"cache[\"last\"] = count + 1","line":2}
+      ],
+      "evidence": ["owner: put", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_svc.py", "suggested_test_name: test_put", "suggested_test_node_id: tests/test_svc.py::test_put", "suggested_verify_command: python -m pytest tests/test_svc.py::test_put", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_put)", "test_verify_command: python -m pytest tests/test_svc.py::test_put (test_put)", "related_test_relation: syntactic_call (test_put)", "test_oracle: exact_value strong (test_put)"],
+      "missing": ["A strong Python oracle reaches `put`, but the changed value is stored in `cache[\"last\"]`, which the result of `put` does not carry, so no assertion on that result can tell the two versions apart. Add an assertion that reads `cache[\"last\"]` after the call."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_put",
+          "file": "tests/test_svc.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert put({}, 3) == 3",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_svc.py",
+        "suggested_test_name": "test_put",
+        "suggested_test_node_id": "tests/test_svc.py::test_put",
+        "verify_command": "python -m pytest tests/test_svc.py::test_put",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "cache, last, count",
+      "observed_sink": "assert put({}, 3) == 3",
+      "oracle_alignment": "orthogonal",
+      "alignment_reason": "strong_oracle_observes_different_sink",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["app/svc.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/svc.py","digest":"sha256:a7eeecd2f3057fac96836c91b8b9d7907d8d0cc8ba17ab4b57f325ad7f57c515"}]}
+}
