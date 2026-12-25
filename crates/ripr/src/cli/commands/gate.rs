@@ -17,6 +17,10 @@ use std::path::{Path, PathBuf};
 
 use super::{non_empty_path_arg, non_empty_string_arg, write_text_file};
 use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR};
+use previous_decision::PreviousDecision;
+
+#[path = "gate/previous_decision.rs"]
+mod previous_decision;
 
 /// Map a failing gate-evaluate status onto the process exit contract.
 /// The producer tokens live on `output::gate`; `blocked` is a completed
@@ -54,15 +58,24 @@ pub(in crate::cli) fn gate(args: &[String]) -> Result<(), CommandError> {
     } else {
         "gate"
     };
-    match subcommand {
+    // #21223: only a run that ends early, on a usage error or before the
+    // evaluation, can leave an older decision in place.
+    let previous = PreviousDecision::read(rest);
+    let result = match subcommand {
         "evaluate" => gate_evaluate(rest, evaluate_label),
         "check" => gate_check(rest),
-        _ => Err(CommandError::from(unknown_value(
-            "gate subcommand",
-            subcommand,
-            GATE_SUBCOMMANDS,
-        ))),
+        _ => {
+            return Err(CommandError::from(unknown_value(
+                "gate subcommand",
+                subcommand,
+                GATE_SUBCOMMANDS,
+            )));
+        }
+    };
+    if result.is_err() {
+        previous.withdraw();
     }
+    result
 }
 
 const GATE_SUBCOMMANDS: &[&str] = &["evaluate", "check"];
@@ -143,6 +156,10 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
             output::gate::gate_decision_status(&report),
             message,
         ));
+    }
+    // #21220: exit 0 otherwise reads as "every changed file was judged".
+    for warning in output::gate::gate_decision_unjudged_files(&report) {
+        eprintln!("ripr gate: this result does not cover every changed file: {warning}");
     }
     Ok(())
 }
