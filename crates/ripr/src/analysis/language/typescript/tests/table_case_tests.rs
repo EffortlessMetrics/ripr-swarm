@@ -145,11 +145,11 @@ fn literal_table_rows_missing_the_boundary_stay_a_gap() -> Result<(), String> {
     Ok(())
 }
 
-/// A table that is not an inline array of literal rows keeps the row
-/// parameter, so the expected value stays dynamic and unresolved.
+/// A table that is neither an inline array of literal rows nor a constant
+/// holding one keeps the row parameter, so the expected value stays dynamic and unresolved.
 #[test]
 fn non_literal_table_stays_unresolved() -> Result<(), String> {
-    let source = "import { loyaltyTier } from \"../src/tier\";\n\nconst rows = [\n  [999, \"silver\"],\n  [1000, \"gold\"],\n];\ntest.each(rows)(\"%i points earn %s\", (points, tier) => {\n  expect(loyaltyTier(points)).toBe(tier);\n});\n";
+    let source = "import { loyaltyTier } from \"../src/tier\";\n\nlet rows = [\n  [999, \"silver\"],\n  [1000, \"gold\"],\n];\ntest.each(rows)(\"%i points earn %s\", (points, tier) => {\n  expect(loyaltyTier(points)).toBe(tier);\n});\n";
     assert_eq!(
         observed_and_expected(source),
         vec![(Some("loyaltyTier(points)".to_string()), None, true, 8)]
