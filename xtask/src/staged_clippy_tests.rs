@@ -398,7 +398,10 @@ fn a_finding_stays_when_the_other_pass_flags_an_enclosing_item() -> Result<(), S
             Some(line) => failed(&[line])?,
             None => None,
         };
-        let passes = [pass(failed(&[inner()])?, &[SHARED]), pass(silent, &[SHARED])];
+        let passes = [
+            pass(failed(&[inner()])?, &[SHARED]),
+            pass(silent, &[SHARED]),
+        ];
         assert!(
             failing_findings(&passes).contains(&"error: `inner` is never used".to_string()),
             "{passes:?}"
@@ -455,7 +458,10 @@ fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), Str
 fn a_file_has_one_name_however_its_path_is_spelled() -> Result<(), String> {
     let spelled = "crates/ripr/src/lsp/tests/sub/../open.rs";
     assert_eq!(super::normal_name(spelled), GATED);
-    assert_eq!(super::normal_name("crates\\ripr/./src/lib.rs"), "crates/ripr/src/lib.rs");
+    assert_eq!(
+        super::normal_name("crates\\ripr/./src/lib.rs"),
+        "crates/ripr/src/lib.rs"
+    );
     assert_eq!(super::normal_name("../outside/x.rs"), "../outside/x.rs");
     assert_eq!(super::normal_name("/abs/a/../b.rs"), "/abs/b.rs");
     let sources = dep_info_sources(&format!("out.rmeta: crates/ripr/src/lib.rs {spelled}\n"));
