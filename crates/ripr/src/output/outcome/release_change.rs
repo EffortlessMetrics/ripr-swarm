@@ -32,11 +32,27 @@ impl<'a> SnapshotRelease<'a> {
 
     fn describe(self) -> String {
         match (self.version, self.format) {
-            (Some(version), Some(format)) => format!("ripr {version}, format {format}"),
-            (Some(version), None) => format!("ripr {version}"),
-            (None, Some(format)) => format!("no ripr version, format {format}"),
+            (Some(version), Some(format)) => {
+                format!("ripr {}, format {}", printable(version), printable(format))
+            }
+            (Some(version), None) => format!("ripr {}", printable(version)),
+            (None, Some(format)) => format!("no ripr version, format {}", printable(format)),
             (None, None) => "no ripr version".to_string(),
         }
+    }
+}
+
+/// Snapshot text reaches stderr, so only a short version-shaped value is
+/// repeated. Anything else could pass for ripr's own output.
+fn printable(value: &str) -> &str {
+    let version_shaped = value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'));
+    if version_shaped {
+        value
+    } else {
+        "(unreadable)"
     }
 }
 

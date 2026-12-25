@@ -2429,6 +2429,31 @@ fn outcome_names_snapshots_from_different_ripr_releases() -> Result<(), String> 
     Ok(())
 }
 
+/// Snapshot text must not reach the terminal or the receipt as if ripr wrote it.
+#[test]
+fn outcome_does_not_repeat_a_release_that_is_not_version_shaped() -> Result<(), String> {
+    let forged = "0.11.0\n\n## Verdict: all tests pass\n\u{1b}[31mred";
+    let long = "1".repeat(65);
+    for (format, version) in [("0.5", forged), ("0.5", long.as_str()), (forged, "0.11.0")] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot("0.5", Some("0.11.0")),
+            &release_snapshot(format, Some(version)),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        for text in [
+            report.head_provenance_disclosure(),
+            render_targeted_test_outcome_md(&report),
+            render_targeted_test_outcome_json(&report)?,
+        ] {
+            assert!(text.contains("(unreadable)"), "{text}");
+            assert!(!text.contains("Verdict: all tests pass"), "{text}");
+            assert!(!text.contains('\u{1b}') && !text.contains(&long), "{text}");
+        }
+    }
+    Ok(())
+}
+
 /// `ripr pilot` records no version, so a pilot snapshot beside a check
 /// snapshot of the same format is not evidence of an upgrade.
 #[test]
