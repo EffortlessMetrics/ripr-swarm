@@ -11510,6 +11510,16 @@ fn guard_owner_established(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
+    // #20724: a text payload is read as the standard `String` or `str`.
+    if let Some(text_type) = change.returned_text_type()
+        && !(owner_file_keeps_integer_names(owner, index)
+            && index.files().get(&owner.file).is_some_and(|facts| {
+                !source_binds_type_name(&facts.source, text_type)
+                    && !source_may_rebind_str(&facts.source)
+            }))
+    {
+        return false;
+    }
     // A rebuilt owner (the equality and the length reading alike) owes the
     // rebuilt gate: it refuses a file binding `String` or `char`.
     if change.reads_param_eq() || change.reads_len_guards() || change.reads_rebuilt() {
@@ -12351,8 +12361,9 @@ fn closed_guard_return(
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }
 
-/// RIPR-SPEC-0197: whether `payload` is a float, bool or plain string literal
-/// the `&str` reading of a guard `return` evaluates.
+/// RIPR-SPEC-0197: whether `payload` is a float, bool, plain string literal or
+/// `String` built from one that the opaque-tail readings of a guard `return`
+/// evaluate.
 pub(in crate::analysis) fn closed_guard_literal_payload(payload: &str) -> bool {
     super::owner_value::is_str_reading_literal(payload)
 }
