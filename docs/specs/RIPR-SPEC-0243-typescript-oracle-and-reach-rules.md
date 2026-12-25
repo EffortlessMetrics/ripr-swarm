@@ -1198,7 +1198,8 @@ followed into the parent. `toMatchObject({ code: "E_BAD" })` with
 `code = "E_BAD"` as a class field stays the same when the message changes and
 reads `broad_error` / weak. A class of another file, a constructor this
 reading does not follow, and a payload with any other matcher keep the
-ladder's reading.
+ladder's reading. When a caller of the owner is tested, a payload that
+lists no moved field reads `static_unknown` instead ("Tested callers").
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
@@ -1283,7 +1284,9 @@ the assertion keeps its reading. So
 does an expected side written with literals, a comparison between two
 different calls (`expect(fee(2)).toBe(fee(1) + 1)`), and a nearest
 declaration that holds the owner's result. The finding names the assertion
-and the reason. Owner: `typescript/asserted_binding_guard.rs`.
+and the reason. Owner: `typescript/asserted_binding_guard.rs`. When a
+caller of the owner is tested, a finding this rule or rule 2 of
+RIPR-SPEC-0247 lowers reads `static_unknown` instead ("Tested callers").
 
 **Rule 9a. Partial-value equality is not exact (#11522).** A `toBe`,
 `toEqual` or `toStrictEqual` reads `relational_check` / weak, not
@@ -4228,6 +4231,8 @@ expected side that names the owner, a test that binds the owner's name, a read
 through `Math` or `parseInt` in a test file that declares, assigns, spies on or
 hands on that global, and a returned expression that names `String`, `JSON` or
 `Math`.
+When a caller of the owner is tested, the finding
+reads `static_unknown` instead ("Tested callers").
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple

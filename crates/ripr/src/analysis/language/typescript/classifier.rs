@@ -13030,6 +13030,25 @@ fn classify_resolved_owner_once(
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![unseen];
     }
+    // The step back for a tested caller, for the rules that read the owner's
+    // own assertions.
+    let callers_may_notice =
+        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    let own_tests_blind = inputs_hide_change
+        || projected_read_hides_change
+        || !loose_demoted.is_empty()
+        || !binding_demoted.tests.is_empty()
+        || error_facts.reads_moved_error_keys();
+    let mut tested_caller_unknown = tested_caller_unknown;
+    if own_tests_blind
+        && callers_may_notice
+        && !is_constant
+        && static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+    {
+        tested_caller_unknown = true;
+        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+    }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
     let loop_count_credit = if context.single_line_replacement
@@ -13082,6 +13101,10 @@ fn classify_resolved_owner_once(
         // for both defaults (`slugify("abc")` for a `lower` flag).
         if let Some(unseen) = unseen_by_tested_inputs() {
             verdict.missing = vec![unseen];
+            if callers_may_notice {
+                tested_caller_unknown = true;
+                ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+            }
         } else {
             verdict.class = ExposureClass::Exposed;
             verdict.observe_state = StageState::Yes;
@@ -13278,8 +13301,10 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            // What the tested inputs show is known: both versions were run.
-            && (shape.behavior_neutral || !inputs_hide_change)
+            // What the tested inputs show is known: both versions were run, or
+            // the read drops the difference whether or not the line runs.
+            && (shape.behavior_neutral
+                || !(inputs_hide_change || projected_read_hides_change))
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
@@ -14398,6 +14423,19 @@ struct TsLadderVerdict {
     /// A post-ladder rule withdrew the credit because no tested input
     /// activates the change (#17417); no changed-value target shape is safe.
     input_not_shown: bool,
+}
+
+/// Reads `verdict` as unknown and names the tested callers before its own
+/// missing line.
+fn ts_leave_to_tested_callers(verdict: &mut TsLadderVerdict, owner: &str, callers: &[String]) {
+    verdict.class = ExposureClass::StaticUnknown;
+    verdict.observe_state = StageState::Unknown;
+    verdict.discriminate_state = StageState::Unknown;
+    verdict.missing = vec![ts_tested_caller_summary(
+        owner,
+        callers,
+        verdict.missing.first().map_or("", String::as_str),
+    )];
 }
 
 /// What the post-ladder rules read besides the verdict.
