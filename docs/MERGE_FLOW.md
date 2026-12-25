@@ -278,7 +278,11 @@ process control or a `cfg`-gated branch can run the same selection on a native
 host with `-f 'inputs[runner]=windows-latest'` or
 `-f 'inputs[runner]=macos-latest'` (#5427). Those builds are cold, and a
 filter does not shrink a build, so name one package and one leg (`legs=lib`
-for `ripr` unit tests). Read the run with
+for `ripr` unit tests). Measured on 2026-12-24: the cold `ripr` unit-test build
+took 13.5 minutes on `windows-latest` (run 51687875302) and did not finish
+inside the step's 70 minutes on `macos-latest` (run 51687877839), so on macOS
+use this route for the smaller packages and integration targets, and leave
+`ripr` unit tests to the macOS advisory lane. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
 `head_sha` is the head you will enqueue. The branch must contain the workflow
 file, so a branch cut before it landed merges main first. This run is

@@ -33,7 +33,9 @@ run-name: ${{ format('Focused tests {0} [{1}] {2} ({3}, {4})', github.ref_name, 
 # the pinned toolchain into the runner's own rustup home and skip the
 # Linux-only disk and swap steps; they find no shard cache, so their build is
 # cold. A filter does not shrink the build, only `packages` and `legs` do, so
-# name one package and one leg there. On Windows the selection leaves out the
+# name one package and one leg there. The cold `ripr` unit-test build fits on
+# Windows (13.5 minutes, run 51687875302) but not on macOS, where it ran out
+# the 70-minute step (run 51687877839). On Windows the selection leaves out the
 # tests that need a real directory deny ACL: Git for Windows bash holds
 # backup and restore privileges that bypass the deny, so they fail closed
 # under it (#10621); the nightly lane runs them from PowerShell.
