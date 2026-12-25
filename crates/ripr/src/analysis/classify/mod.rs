@@ -287,8 +287,6 @@ pub(in crate::analysis) use reach::{
     owner_tested_through_production_caller, owner_unreferenced_in_workspace,
     reach_evidence_reading_macros, relation_establishes_reach,
 };
-#[cfg(test)]
-pub(in crate::analysis) use reach::{reach_evidence, reach_evidence_with_diff};
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,
 };
