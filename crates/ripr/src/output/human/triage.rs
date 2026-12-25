@@ -2499,6 +2499,9 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
         {
             "add a test input that exercises the changed behavior"
         }
+        _ if crate::output::gap_vocabulary::existing_check_unread(finding) => {
+            crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST
+        }
         _ => "add or strengthen a test by hand",
     };
     // Only the quoted reason is bounded; the routing and manual-step parts
@@ -2607,6 +2610,13 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
         (scope_reason, "add or strengthen a test by hand")
     } else if let Some(test) = uncredited_boundary_test(&finding.evidence) {
         uncredited_boundary_reason_and_step(&test)
+    } else if crate::output::gap_vocabulary::reached_only_through_helpers(&finding.missing) {
+        // #20570: the tests that reach this code may already notice the
+        // change; ripr just does not follow the chain to their assertions.
+        (
+            crate::output::gap_vocabulary::HELPER_ONLY_REASON.to_string(),
+            crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST,
+        )
     } else if finding.activation.missing_discriminators.is_empty() {
         // #11103: the boundary decline already names the equality in the
         // Missing check but cannot bind one operand to a test input, so no

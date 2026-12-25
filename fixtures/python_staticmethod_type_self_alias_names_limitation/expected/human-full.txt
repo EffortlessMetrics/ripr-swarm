@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_version.py:4 test_bump_prerelease uses exact value oracle, not graded against this probe: assert Version().bump_prerelease().prerelease == "rc.1"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - No related Python test calls `_increment_prerelease` directly; the related tests reach it only through helper calls (for example `test_bump_prerelease`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_increment_prerelease` with an exact-value assertion
+  - No related Python test calls `_increment_prerelease` directly; the related tests reach it only through helper calls (for example `test_bump_prerelease`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `_increment_prerelease` with an exact-value assertion only if none does
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_staticmethod_type_self_alias_names_limitation/input --diff <cwd>/fixtures/python_staticmethod_type_self_alias_names_limitation/diff.patch --mode fast probe:src_version.py:python_preview:993826eb

@@ -23,3 +23,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_deleted_guard_operand_not_side_effect (3)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless typescript_deleted_guard_operand_not_side_effect --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

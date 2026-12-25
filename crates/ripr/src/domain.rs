@@ -388,6 +388,11 @@ pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_c
 /// JSON severity are unchanged.
 pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
 
+/// The words of the Python missing line for a change every related test reaches
+/// only through helper calls (#18015). Readers match this shared phrase, so the
+/// producer and the advice stay in step.
+pub(crate) const PYTHON_HELPER_ONLY_REACH_MARKER: &str = "reach it only through helper calls";
+
 /// Whether `finding` is a `weakly_exposed` finding the producer marked with
 /// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later
 /// pass that changes the class drops the demotion with it.

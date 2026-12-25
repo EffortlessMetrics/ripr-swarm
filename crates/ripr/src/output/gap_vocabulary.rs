@@ -22,7 +22,9 @@
 //! invent one.
 
 use crate::analysis::seams::SeamGripClass;
-use crate::domain::StageState;
+use crate::domain::{
+    ExposureClass, Finding, PYTHON_HELPER_ONLY_REACH_MARKER, StageState, is_untied_strong_oracle,
+};
 
 /// The canonical sentence for the shared missing-discriminator state.
 /// `ripr check` renders it as the `WeaklyExposed` classification hint.
@@ -31,6 +33,53 @@ use crate::domain::StageState;
 /// [`MISSING_DISCRIMINATOR_LABEL`] without inferring that a test reaches it.
 pub(crate) const MISSING_DISCRIMINATOR_SENTENCE: &str =
     "a related test reaches this change but does not observe the exact changed value";
+
+/// The weak-class hint for a finding whose related test ripr could not read
+/// far enough to grade ([`existing_check_unread`]). It says what is unknown
+/// instead of [`MISSING_DISCRIMINATOR_SENTENCE`]'s "does not observe".
+pub(crate) const EXISTING_CHECK_UNREAD_SENTENCE: &str =
+    "a related test reaches this change, but ripr could not tell whether it would notice it";
+
+/// The manual step for a finding whose existing tests may already notice the
+/// change: look before writing a test.
+pub(crate) const CHECK_EXISTING_TESTS_FIRST: &str =
+    "check by hand whether a test observes this change, and add one only if none does";
+
+/// Whether a `weakly_exposed` TypeScript finding is weak because ripr could
+/// not follow an existing check, not because it read the check as too weak:
+/// a strong oracle it could not tie to the changed line, or an assertion whose
+/// expected value it could not resolve. Wording only: the class, counts and
+/// repair readiness never read this.
+pub(crate) fn existing_check_unread(finding: &Finding) -> bool {
+    finding.class == ExposureClass::WeaklyExposed
+        && (is_untied_strong_oracle(finding) || unresolved_expected_value_site(finding).is_some())
+}
+
+/// The `file:line` of the assertion whose expected value ripr could not
+/// resolve, from the producer's own limitation line.
+pub(crate) fn unresolved_expected_value_site(finding: &Finding) -> Option<&str> {
+    finding.evidence.iter().find_map(|line| {
+        line.strip_prefix("typescript_limitation_sample: ")
+            .and_then(|rest| {
+                rest.strip_prefix("typescript_dynamic_assertion_unresolved at ")
+                    .or_else(|| rest.strip_prefix("typescript_match_object_scalar_unresolved at "))
+            })
+            .map(str::trim)
+            .filter(|site| !site.is_empty())
+    })
+}
+
+/// Whether every related Python test reaches the changed code only through
+/// helper calls, a chain whose assertions ripr does not grade. Read back from
+/// the missing line the classifier writes only on a weak Python finding.
+pub(crate) fn reached_only_through_helpers(missing: &[String]) -> bool {
+    missing
+        .iter()
+        .any(|line| line.contains(PYTHON_HELPER_ONLY_REACH_MARKER))
+}
+
+/// Why a [`reached_only_through_helpers`] finding has no repair card.
+pub(crate) const HELPER_ONLY_REASON: &str = "the related tests reach this code only through helper calls, and ripr does not follow those to their assertions";
 
 /// A computed Python boundary with an existing strong test may already be checked.
 pub(crate) const INSPECT_BOUNDARY_INPUTS: &str =

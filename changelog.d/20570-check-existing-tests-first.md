@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check`: when ripr cannot follow an existing test's check (a TypeScript assertion it cannot tie to the changed line, an expected value it cannot read, or Python tests that reach the change only through helper calls), the output says it could not tell whether that test would notice the change and asks you to check it before adding a test, instead of saying the test does not observe the change (#20570).

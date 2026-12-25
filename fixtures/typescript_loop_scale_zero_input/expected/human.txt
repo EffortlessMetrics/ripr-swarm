@@ -38,8 +38,9 @@ Start here:
     observe it. Add a case whose array elements do not sum to zero
   Related test: test/m.test.ts:4 t
   Next step — TypeScript preview advisory: the related test's check is already strong, but ripr
-    cannot tie it to the changed line; exercise the changed branch with an input that flips it. No
-    actionable repair packet is emitted until the target shape is explicit
+    cannot tie it to the changed line; check by hand whether that test already notices this change,
+    and only if it does not, exercise the changed branch with an input that flips it. No actionable
+    repair packet is emitted until the target shape is explicit
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion weak
     - reach yes: 1 related test(s) found for owner `sum`
     - infection unknown: TypeScript preview adapter does not yet model infection

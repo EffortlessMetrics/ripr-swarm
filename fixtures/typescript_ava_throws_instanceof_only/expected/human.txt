@@ -9,37 +9,6 @@ Changed file(s) by language: javascript = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: preview language, advisory only
-  Safe next action: ripr cannot tell whether the test at `test.js:5` covers this change: its `.throws(...)` expects an object or array literal that contains variables, so the expected value is not fixed; pin the member values as literals, or check by hand that the test covers this change, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
-  File: index.js:3
-  Language: javascript
-  Language status: preview
-  Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Changed behavior: throw new TypeError('Mapper function required');
-  Missing check (1 of 2): Related test reaches `requireMapper` with broad error evidence; keep it
-    weak until JavaScript preview can establish the thrown or rejected payload and emit a bounded
-    error-path repair packet
-  Related test: test.js:4 requireMapper rejects a missing mapper (assertion too weak to tell the old behavior from the new)
-  Next step — JavaScript preview advisory: broad error evidence does not establish the missing check
-    `throws TypeError matching 'Mapper function required'`; give `t.throws` / `t.throwsAsync` an
-    expectation object with the exact `message` literal (optionally with `instanceOf`) and no
-    actionable repair packet is emitted until verify, receipt, and edit-boundary fields are
-    available
-  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 1 related test(s) found for owner `requireMapper`
-    - infection unknown: JavaScript preview adapter does not yet model infection
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_ava_throws_instanceof_only/input --diff <cwd>/fixtures/typescript_ava_throws_instanceof_only/diff.patch --mode fast probe:index.js:typescript_preview:09f471de
-  ripr context --root <cwd>/fixtures/typescript_ava_throws_instanceof_only/input --diff <cwd>/fixtures/typescript_ava_throws_instanceof_only/diff.patch --mode fast --at probe:index.js:typescript_preview:09f471de
-  no repair start offered: ripr has no complete repair packet for this JavaScript finding (ripr cannot tell whether the test at `test.js:5` covers this change: its `.throws(...)` expects an object or array literal that contains variables, so the expected value is not fixed); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -52,6 +21,36 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: ripr cannot tell whether the test at `test.js:5` covers this change: its `.throws(...)` expects an object or array literal that contains variables, so the expected value is not fixed; pin the member values as literals, or check by hand that the test covers this change, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
+  File: index.js:3
+  Language: javascript
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
+  Changed behavior: throw new TypeError('Mapper function required');
+  Missing check (1 of 2): Related test reaches `requireMapper` with broad error evidence; keep it
+    weak until JavaScript preview can establish the thrown or rejected payload and emit a bounded
+    error-path repair packet
+  Related test: test.js:4 requireMapper rejects a missing mapper (assertion too weak to tell the old behavior from the new)
+  Next step — JavaScript preview advisory: broad error evidence does not establish the missing check
+    `throws TypeError matching 'Mapper function required'`; give `t.throws` / `t.throwsAsync` an
+    expectation object with the exact `message` literal (optionally with `instanceOf`) and no
+    actionable repair packet is emitted until verify, receipt, and edit-boundary fields are
+    available
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    - reach yes: 1 related test(s) found for owner `requireMapper`
+    - infection unknown: JavaScript preview adapter does not yet model infection
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_ava_throws_instanceof_only/input --diff <cwd>/fixtures/typescript_ava_throws_instanceof_only/diff.patch --mode fast probe:index.js:typescript_preview:09f471de
+  ripr context --root <cwd>/fixtures/typescript_ava_throws_instanceof_only/input --diff <cwd>/fixtures/typescript_ava_throws_instanceof_only/diff.patch --mode fast --at probe:index.js:typescript_preview:09f471de
+  no repair start offered: ripr has no complete repair packet for this JavaScript finding (ripr cannot tell whether the test at `test.js:5` covers this change: its `.throws(...)` expects an object or array literal that contains variables, so the expected value is not fixed); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full

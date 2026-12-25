@@ -348,7 +348,7 @@ fn suggested_assertion_shape(
             Some(OracleKind::Snapshot | OracleKind::ExactValue)
         )
     {
-        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it."
+        return "The related test's check is already strong, but ripr cannot tie it to the changed line. Check by hand whether that test already notices this change; only if it does not, exercise the changed branch with an input that flips it."
             .to_string();
     }
 

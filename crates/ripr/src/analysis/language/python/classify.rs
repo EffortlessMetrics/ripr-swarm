@@ -2652,8 +2652,11 @@ fn classify_change_for_owner_inner<'a>(
                     }) =>
                 {
                     format!(
-                        "No related Python test calls `{}` directly; the related tests reach it only through helper calls (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
-                        owner.name, entry.test.name, owner.name
+                        "No related Python test calls `{}` directly; the related tests {} (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `{}` with an exact-value assertion only if none does.",
+                        owner.name,
+                        crate::domain::PYTHON_HELPER_ONLY_REACH_MARKER,
+                        entry.test.name,
+                        owner.name
                     )
                 }
                 _ => format!(

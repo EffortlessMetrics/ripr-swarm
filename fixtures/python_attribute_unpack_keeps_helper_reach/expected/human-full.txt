@@ -49,7 +49,7 @@ Evidence
   - related test tests/test_geo.py:11 test_out_of_range uses broad error oracle, not graded against this probe: pytest.raises(ValueError); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - No related Python test calls `_check_lat` directly; the related tests reach it only through helper calls (for example `test_boundary_ok`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_check_lat` with an exact-value assertion
+  - No related Python test calls `_check_lat` directly; the related tests reach it only through helper calls (for example `test_boundary_ok`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `_check_lat` with an exact-value assertion only if none does
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_attribute_unpack_keeps_helper_reach/input --diff <cwd>/fixtures/python_attribute_unpack_keeps_helper_reach/diff.patch --mode fast probe:src_geo___init__.py:python_preview:efc58d90

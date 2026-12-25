@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return token + \".2\"","line":8}
       ],
       "evidence": ["owner: Version._increment_prerelease", "owner_kind: class_method", "owner_decorators: staticmethod", "test_framework: pytest (test_bump_prerelease)", "test_verify_command: python -m pytest tests/test_version.py::test_bump_prerelease (test_bump_prerelease)", "related_test_relation: helper_owner_call (test_bump_prerelease)", "related_test_uncertain: helper_owner_call (test_bump_prerelease)", "helper_owner_call: Version.bump_prerelease calls _increment_prerelease (test_bump_prerelease)"],
-      "missing": ["No related Python test calls `_increment_prerelease` directly; the related tests reach it only through helper calls (for example `test_bump_prerelease`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `_increment_prerelease` with an exact-value assertion."],
+      "missing": ["No related Python test calls `_increment_prerelease` directly; the related tests reach it only through helper calls (for example `test_bump_prerelease`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `_increment_prerelease` with an exact-value assertion only if none does."],
       "assertion_texts": {
       },
       "activation": {
