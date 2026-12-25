@@ -142,7 +142,7 @@ finding) are unaffected — their stages carry `Medium` confidence and the cap i
 ### Unit tests (decision.rs)
 
 Three new controls added to
-`crates/ripr/src/analysis/classify/decision.rs::tests`:
+`crates/ripr/src/analysis/classify/decision/tests.rs`:
 
 | Test | Control |
 |---|---|
