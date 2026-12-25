@@ -1980,7 +1980,7 @@ fn assert_crowded_premises(finding: &Finding, proximity_tests: usize) {
     // test reaches the owner through `Version::parse` (#21301), and every
     // other row is file proximity.
     assert_eq!(
-        (finding.ripr.reach.state, finding.static_limit_kind),
+        (finding.ripr.reach.state.clone(), finding.static_limit_kind),
         (StageState::Yes, None),
         "{:?}",
         finding.evidence
