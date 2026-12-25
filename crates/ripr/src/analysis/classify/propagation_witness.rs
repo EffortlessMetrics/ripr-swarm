@@ -705,8 +705,8 @@ pub(in crate::analysis) fn changes_constant_owner_tail(
 /// [`early_return_literal_witness`], or a fixed-value whole-body tail such as
 /// `Ok(2)` or `u32::MAX` that [`current_path_witness_with_operators`] may
 /// complete). The classifier asks the shared `owner_may_be_swapped` decision
-/// for these probes the same way it does for a constant tail (#15104). A tail
-/// that computes its value is [`changes_computed_whole_body_tail`]'s.
+/// for these probes the same way it does for a constant tail (#15104). Any
+/// other probe asks it only beside a same-path twin (#20366).
 pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
@@ -731,19 +731,36 @@ pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
         || (whole_body_tail_line(owner, &identity).is_some() && fixed_value_tail(owner))
 }
 
-/// #15198: whether `probe` changes a whole-body tail that computes its value
-/// (`x + 7`, `x.map(double)`). A `cfg` gate alone says less about it than
-/// about a fixed value: other rules already read a gated owner of this shape,
-/// and with a stronger reason. The classifier withholds it only when the
-/// owner's file really holds a same-path twin a test may run instead.
-pub(in crate::analysis) fn changes_computed_whole_body_tail(
-    probe: &Probe,
-    owner: &crate::analysis::facts::FunctionSummary,
-) -> bool {
-    probe.family == ProbeFamily::ReturnValue
-        && probe.owner.as_ref() == Some(&owner.id)
-        && whole_body_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
-        && !fixed_value_tail(owner)
+/// #15198, #20366: whether `source` spells `fn <name>` at least twice, the
+/// cheap text test the classifier runs before it parses the owner's file for
+/// a same-path `cfg` twin a test may run instead
+/// ([`crate::analysis::diff::owner_has_same_path_twin`]). A raw `r#name`
+/// counts as `name`. It only saves the parse: a file that fails it holds no
+/// twin, and one that passes is still read by the parsed check.
+pub(in crate::analysis) fn names_function_twice(source: &str, name: &str) -> bool {
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let mut seen = 0;
+    let mut rest = source;
+    while let Some(at) = rest.find("fn ") {
+        let before_is_word = rest[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        rest = &rest[at + 3..];
+        let spelled = rest.trim_start();
+        let spelled = spelled.strip_prefix("r#").unwrap_or(spelled);
+        if !before_is_word
+            && spelled
+                .strip_prefix(name)
+                .is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        {
+            seen += 1;
+            if seen == 2 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether the owner's tail reads no parameter or local and runs nothing:
