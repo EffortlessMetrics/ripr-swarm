@@ -43,12 +43,12 @@
 
 mod beside_owner_type;
 mod call_term_fold;
-pub(super) mod constant_body;
 mod loop_range_bound;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
+pub(super) mod constant_body;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
