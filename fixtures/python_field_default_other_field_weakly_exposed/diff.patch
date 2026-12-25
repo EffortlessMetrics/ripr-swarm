@@ -1,0 +1,10 @@
+diff --git a/models.py b/models.py
+index 1111111..2222222 100644
+--- a/models.py
++++ b/models.py
+@@ -3,4 +3,4 @@ from pydantic import BaseModel
+ 
+ class Item(BaseModel):
+     name: str
+-    tag: str = "none"
++    tag: str = "nil"
