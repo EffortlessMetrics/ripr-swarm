@@ -1,7 +1,10 @@
 use super::annotation_only_header_lines;
 use std::path::Path;
 
-fn lines(old: &str, new: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+/// First and last line of each quiet header.
+type Headers = Vec<(usize, usize)>;
+
+fn lines(old: &str, new: &str) -> (Headers, Headers) {
     let (new, old) = annotation_only_header_lines(Path::new("w.py"), Some(new), Some(old));
     let pairs = |ranges: Vec<std::ops::RangeInclusive<usize>>| {
         ranges
