@@ -8931,6 +8931,11 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
             "needs a non-numeric glibc version that the ${GLIBC_FLOOR} floor cannot bound\"\n            exit 1\n          fi",
             "if grep -v -x -E '[0-9][0-9.]*' glibc-need-names.txt; then",
             "      - name: Verify Linux glibc floor\n        if: runner.os == 'Linux'\n",
+            "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
+            "CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:",
+            "if exist %SystemRoot%\\System32\\vcruntime140.dll exit 3",
+            "if ($cleanExit -ne 0 -or -not $cleanVersion -or $cleanVersion -ne $expectedVersion) { throw",
+            "if ($checkExit -ne 0 -or $findings.Count -eq 0) { throw",
         ] {
             if !candidate.contains(marker) {
                 return Err(format!(
@@ -9077,6 +9082,22 @@ fn server_archive_qualification_workflow_is_sha_bound_and_credential_free() -> R
         (
             "raised glibc floor",
             workflow.replacen("GLIBC_FLOOR: \"2.34\"", "GLIBC_FLOOR: \"2.39\"", 1),
+        ),
+        (
+            "clean Windows start skipped",
+            workflow.replacen(
+                "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: runner.os == 'Windows'\n",
+                "      - name: Start the extracted Windows binary without the Visual C++ runtime\n        if: false\n",
+                1,
+            ),
+        ),
+        (
+            "clean Windows image that carries the runtime",
+            workflow.replacen("vcruntime140.dll exit 3", "vcruntime140.dll exit 0", 1),
+        ),
+        (
+            "clean Windows start that cannot fail",
+            workflow.replacen("if ($cleanExit -ne 0 -or", "if ($false -and", 1),
         ),
         (
             "token credential",
