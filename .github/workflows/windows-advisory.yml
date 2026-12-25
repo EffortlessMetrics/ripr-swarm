@@ -80,8 +80,8 @@ concurrency:
 #
 #   - `windows-advisory-integration` (three jobs): every integration target of
 #     the workspace, by first letter of its name, twice;
-#   - `windows-advisory`: unit targets (`--lib --bins`, the one `test = true`
-#     example) and doctests, twice, then the verdict over all parts.
+#   - `windows-advisory`: unit targets (`--lib --bins`, the `test = true`
+#     examples) and doctests, twice, then the verdict over all parts.
 #
 # The three name patterns are complementary, so no integration target can
 # fall between them. The summarizer still does not take the split on trust:
@@ -418,7 +418,7 @@ jobs:
           # recompiles `ripr` after a `--no-run` here) in the retained log.
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 110 --log target/windows-run1.log --status target/windows-run1.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 110 --log target/windows-run1.log --status target/windows-run1.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session --example cargo_edit_report -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       - name: Run workspace tests (advisory, run 2)
         if: ${{ !cancelled() }}
@@ -429,7 +429,7 @@ jobs:
           # recompiles `ripr` after a `--no-run` here) in the retained log.
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session --example cargo_edit_report -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # The artifact upload retains file-policy.md with if-no-files-found: ignore,
       # so upload success alone cannot establish provenance. Run the real facade

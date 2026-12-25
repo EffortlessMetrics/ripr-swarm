@@ -1279,6 +1279,7 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
     let mut observed = CompletionCounts::default();
     let mut subjects = BTreeSet::new();
     let mut nested: Option<usize> = None;
+    let mut split: Option<SplitRow> = None;
     for raw_line in text.lines() {
         let line = strip_ansi(raw_line);
         let trimmed = line.trim();
@@ -1313,6 +1314,15 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
             outcome
                 .provenance_errors
                 .push("target header inside an unterminated failure block".to_string());
+        }
+        // Libtest writes nothing between a row's separator and its outcome, so
+        // any other harness line means the outcome is not coming.
+        if boundary
+            || trimmed == "failures:"
+            || trimmed.starts_with("test ")
+            || trimmed.starts_with("running ")
+        {
+            split = None;
         }
         if trimmed.starts_with("test result:") && block.is_some() {
             outcome
@@ -1482,7 +1492,13 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
             }
             continue;
         }
-        if let Some((name, failed)) = test_result_line(trimmed) {
+        let row = test_result_line(trimmed).or_else(|| {
+            let failed = bare_outcome(trimmed)?;
+            let row = split.take()?;
+            outcome.provenance_errors.remove(row.error);
+            Some((row.name, failed))
+        });
+        if let Some((name, failed)) = row {
             if let Some(target) = &current {
                 observed_rows += 1;
                 let subject = TestIdentity {
@@ -1509,6 +1525,12 @@ pub(crate) fn parse_log(text: &str) -> RunOutcome {
         } else if trimmed.starts_with("test ") && trimmed.contains(" ... ") {
             // Libtest's long-running progress notice also begins with `test`,
             // but has no outcome separator and supplies no additional subject.
+            if current.is_some() && announced.is_some() {
+                split = split_row_name(trimmed).map(|name| SplitRow {
+                    name,
+                    error: outcome.provenance_errors.len(),
+                });
+            }
             outcome
                 .provenance_errors
                 .push(format!("unrecognized test outcome: {trimmed}"));
@@ -1705,6 +1727,33 @@ fn test_result_line(line: &str) -> Option<(String, bool)> {
     };
     let name = name.trim();
     (!name.is_empty()).then(|| (name.to_string(), failed))
+}
+
+/// A row whose outcome was pushed to a later line by a child process that
+/// writes to the same log, such as
+/// `test a::b ... error: Unrecognized option` followed by a lone `ok`.
+///
+/// The row is an error until its outcome arrives, and `error` is that entry.
+/// Nothing here trusts the lone word: a child that printed its own `ok` over a
+/// failed test makes the harness totals contradict the observed rows, which is
+/// still incomplete evidence.
+struct SplitRow {
+    name: String,
+    error: usize,
+}
+
+fn split_row_name(line: &str) -> Option<String> {
+    let (name, _) = line.strip_prefix("test ")?.split_once(" ... ")?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn bare_outcome(line: &str) -> Option<bool> {
+    match line {
+        "ok" => Some(false),
+        "FAILED" => Some(true),
+        _ => None,
+    }
 }
 
 /// Admit Cargo test headers, keeping artifact hashes as identity. Absolute
@@ -2791,6 +2840,57 @@ mod tests {
         );
     }
 
+    /// `cargo test --workspace` builds every `test = true` example, and the
+    /// summary requires each built target to have started. An example missing
+    /// from the two unit commands therefore refuses the verdict every night,
+    /// as `cargo_edit_report` did from 2026-12-23.
+    #[test]
+    fn both_unit_runs_name_every_tested_workspace_example() -> Result<(), String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |path: &str| {
+            std::fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))
+        };
+        let workspace = read("Cargo.toml")?;
+        let members = workspace
+            .split_once("members = [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(members, _)| members)
+            .ok_or("the workspace manifest lists no members")?;
+        let mut examples = Vec::new();
+        for member in members.split('"').skip(1).step_by(2) {
+            let manifest = read(&format!("{member}/Cargo.toml"))?;
+            for table in manifest.split("[[example]]").skip(1) {
+                let table = table.split("\n[").next().unwrap_or(table);
+                if table.lines().any(|line| line.trim() == "test = true") {
+                    let name = table
+                        .lines()
+                        .find_map(|line| line.trim().strip_prefix("name = \"")?.strip_suffix('"'))
+                        .ok_or_else(|| format!("{member}: an example has no name"))?;
+                    examples.push(name.to_string());
+                }
+            }
+        }
+        assert!(
+            examples.iter().any(|name| name == "cargo_edit_report"),
+            "{examples:?}"
+        );
+        let workflow = read(".github/workflows/windows-advisory.yml")?;
+        for run in ["run1", "run2"] {
+            let status = format!("--status target/windows-{run}.status -- cargo test ");
+            let command = workflow
+                .lines()
+                .find(|line| line.contains(&status))
+                .ok_or_else(|| format!("no unit command writes the {run} status"))?;
+            for example in &examples {
+                assert!(
+                    command.contains(&format!("--example {example} ")),
+                    "{run} does not select {example}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The summarizer's refusal only protects the lane if a reader can see it.
     ///
     /// `run()` prints the rendered verdict and *then* returns an error for
@@ -3522,6 +3622,52 @@ mod tests {
                 .any(|subject| subject.name == "required_control")
         );
         Ok(())
+    }
+
+    /// Shape taken from run 51691319925: a child of another test wrote to the
+    /// inherited stderr between this row's separator and its outcome.
+    #[test]
+    fn a_row_split_by_child_output_keeps_its_own_outcome() -> Result<(), String> {
+        let split = "test run::owned ... error: Unrecognized option: 'x'\n\n";
+        let passed = load_synthetic(&format!(
+            "{XTASK_HEADER}running 2 tests\n{split}ok\ntest last ... ok\n{TWO_PASS}"
+        ))?;
+        assert_eq!(passed.state, RunState::CompletedClean, "{passed:?}");
+        assert!(passed.passed.iter().any(|test| test.name == "run::owned"));
+
+        let failed = parse_log(&format!(
+            "{XTASK_HEADER}running 1 test\n{split}FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+        ));
+        assert!(failed.provenance_errors.is_empty(), "{failed:?}");
+        assert!(failed.failed.iter().any(|test| test.name == "run::owned"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_split_row_without_a_trustworthy_outcome_is_still_refused() {
+        let split = "test run::owned ... error: Unrecognized option: 'x'\n";
+        let one_failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+        for (case, log) in [
+            (
+                "no outcome before the summary",
+                format!("{XTASK_HEADER}running 1 test\n{split}{ONE_PASS}"),
+            ),
+            (
+                "another row before the outcome",
+                format!("{XTASK_HEADER}running 2 tests\n{split}test last ... ok\nok\n{TWO_PASS}"),
+            ),
+            (
+                "a child printed ok over a failed test",
+                format!("{XTASK_HEADER}running 1 test\n{split}ok\nFAILED\n{one_failed}"),
+            ),
+            (
+                "a lone outcome with no split row",
+                format!("{XTASK_HEADER}running 1 test\nok\n{ONE_PASS}"),
+            ),
+        ] {
+            let outcome = parse_log(&log);
+            assert!(!outcome.provenance_errors.is_empty(), "{case}: {outcome:?}");
+        }
     }
 
     #[test]
