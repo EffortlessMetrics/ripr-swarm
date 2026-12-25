@@ -1437,8 +1437,15 @@ fn extension_blobless_history_preserves_selection_and_fresh_prefix_settlement() 
     let fetch = step_shell(extension_step(
         "Fetch exact extension comparison history without blobs",
     )?)?;
-    let history = extension_history_acquire(&fixture, &fetch, &base, &head, &fixture.root)?;
-    assert!(!history.is_empty());
+    let probe = fixture.run(
+        "set +e; bash --version | head -1; git --version; command -v timeout; echo timeout=$?; command -v gtimeout; echo gtimeout=$?; true",
+        &[],
+        None,
+    )?;
+    let traced = format!("exec 2>&1\nset -x\n{fetch}");
+    let history = extension_history_acquire(&fixture, &traced, &base, &head, &fixture.root)?;
+    let shown = fixture.run(&traced, &[("SERVER_URL", "https://github.com"), ("REPOSITORY", "EffortlessMetrics/ripr-swarm"), ("BASE_SHA", &base), ("HEAD_SHA", &head), ("RUNNER_TEMP", "/tmp")], None)?;
+    assert!(!history.is_empty(), "PROBE {} TRACE {}", String::from_utf8_lossy(&probe.stdout), String::from_utf8_lossy(&shown.stdout));
     assert_eq!(
         fixture.git(&["--git-dir", &history, "rev-parse", "--is-bare-repository"])?,
         "true"
