@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: when an exception assertion builds the changed class but other code in it runs first, the repair card and next step now name that code and say to leave only the class build under the exception assertion. That code is another item on the `with` line, another statement in the body, or a computed argument of the build. Before, they asked for a stronger `match=`, which the other code would still decide (#20225).
