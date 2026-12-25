@@ -28,7 +28,10 @@ pub(crate) struct CollapsedTernary {
 }
 
 impl CollapsedTernary {
-    /// The missing-evidence line for the owner.
+    /// The missing-evidence line for the owner. It speaks only about the
+    /// changed line: the dropped arm may live on in a callee, a sibling method
+    /// or another file, and an unchanged guard or default may already handle
+    /// the input that selected it (#20257).
     pub(crate) fn limitation(&self, owner: &str) -> String {
         let (when, kept) = if self.kept_consequent {
             ("falsy", "true")
@@ -36,8 +39,8 @@ impl CollapsedTernary {
             ("truthy", "false")
         };
         format!(
-            "The change to `{owner}` collapses the conditional `{} ? .. : ..` to its {kept}-branch arm, and no related test is shown to pass an input on which `{}` is {when}; an exact assertion on any other input never enters the removed arm `{}` and passes on both versions. Add a case whose input makes `{}` {when}. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases are not credited.",
-            self.condition, self.condition, self.removed_arm, self.condition
+            "On its changed line, `{owner}` collapses the conditional `{} ? .. : ..` to its {kept}-branch arm and drops `{}`. No related test is shown to pass an input on which `{}` is {when} and the two arms give different results. If such an input exists and no test passes it, add that case and assert its exact result, unless something else (an earlier guard, a default, the surrounding expression, or another change in this diff) makes the old and the new code return the same value for it. ripr credits such a case only when the conditional was the whole returned expression, it reads the return as running on every call, and it can evaluate the condition and both arms on literal arguments, so this line can stay listed after the case is there.",
+            self.condition, self.removed_arm, self.condition
         )
     }
 
