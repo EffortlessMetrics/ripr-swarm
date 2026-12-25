@@ -550,6 +550,15 @@ fn cfg_absent_in_test(item: &impl HasAttrs) -> bool {
 /// from `test` alone: `Some(true)`, `Some(false)`, or `None` when another
 /// name or a `key = "value"` option decides it.
 fn cfg_value_in_test(expr: &str) -> Option<bool> {
+    cfg_value(expr, &|option| (option == "test").then_some(true))
+}
+
+/// The value of a `cfg` expression whose single options `option` decides
+/// (`test`, `feature = "x"`), or `None` when one it leaves open matters.
+pub(in crate::analysis::classify) fn cfg_value(
+    expr: &str,
+    option: &dyn Fn(&str) -> Option<bool>,
+) -> Option<bool> {
     let expr = expr.trim();
     for (operator, empty_value) in [("any", Some(false)), ("all", Some(true))] {
         if let Some(inner) = cfg_call_args(expr, operator) {
@@ -558,7 +567,7 @@ fn cfg_value_in_test(expr: &str) -> Option<bool> {
             }
             let values: Vec<Option<bool>> = split_cfg_args(inner)
                 .iter()
-                .map(|arg| cfg_value_in_test(arg))
+                .map(|arg| cfg_value(arg, option))
                 .collect();
             return if operator == "any" {
                 if values.contains(&Some(true)) {
@@ -578,15 +587,9 @@ fn cfg_value_in_test(expr: &str) -> Option<bool> {
         }
     }
     if let Some(inner) = cfg_call_args(expr, "not") {
-        return cfg_value_in_test(inner).map(|value| !value);
+        return cfg_value(inner, option).map(|value| !value);
     }
-    if expr.contains('=') {
-        return None;
-    }
-    if expr == "test" {
-        return Some(true);
-    }
-    None
+    option(expr)
 }
 
 /// The argument text of `any(..)`, `all(..)` or `not(..)` when `expr` is

@@ -17,7 +17,12 @@
 //! - the comparison sits in an arm of an enclosing `match` on a parameter,
 //!   and the argument selects an earlier or later arm by literal patterns.
 //!
-//! A condition is decided only by the shared evaluator
+//! #21481: a condition the build fixes, `cfg!(..)` or a same-file
+//! `const NAME: bool`, is read by [`build_flag`]. One it leaves open (a
+//! platform, a feature) withdraws the row when either value makes the call
+//! leave first.
+//!
+//! Any other condition is decided only by the shared evaluator
 //! ([`crate::analysis::test_stub::condition_value`]) over parameters that
 //! are declared `bool` or a primitive integer, bound once, never `mut`, and
 //! fed a plain decimal or bool literal that fits the declared type. A `?`, a
@@ -49,13 +54,17 @@
 //! body never names itself reads as before, even when it re-enters only
 //! through another function.
 
+mod build_flag;
+
+use self::build_flag::{Build, Truth};
 use super::ParameterValue;
-use crate::analysis::facts::FunctionSummary;
+use crate::analysis::facts::{FunctionSummary, member_crates::MemberCrates};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// The inclusive range of each primitive integer type. `usize` and `isize`
 /// take their 32-bit ranges and `u128` stops at `i128::MAX`, so a literal
@@ -105,9 +114,12 @@ pub(super) struct EarlierExit<'a> {
     body: ast::BlockExpr,
     /// The owner's name.
     name: String,
+    owner_file: PathBuf,
     /// The owner's whole file, to read same-file calls; `None` reads only the
     /// owner, and every call then counts as unresolved.
     file_source: Option<&'a str>,
+    /// `file_source`, parsed only once a condition names a constant.
+    whole_file: OnceCell<Option<SourceFile>>,
     /// Every place in the body that could re-enter a re-entrant owner, read
     /// only once a row could be withdrawn. Empty for any other owner.
     reentry: OnceCell<Vec<SyntaxNode>>,
@@ -116,6 +128,27 @@ pub(super) struct EarlierExit<'a> {
     typed: Vec<(String, String)>,
     /// Every comparison that starts on the changed line.
     comparisons: Vec<SyntaxNode>,
+    /// What the manifests say about the owner's package.
+    crates: &'a MemberCrates,
+}
+
+/// One test call, as far as a condition in the owner can read it.
+struct Call<'a> {
+    /// The cells of the readable parameters.
+    inputs: Vec<(String, String)>,
+    build: Build<'a>,
+    /// Whether only a condition with a known value counts.
+    surely: bool,
+}
+
+/// Whether `test`, a test's file, runs the owner compiled with `cfg(test)`:
+/// a test beside the owner does, one under `tests/` does not.
+fn owner_built_for_test(owner: &Path, test: &Path) -> Option<bool> {
+    if owner == test {
+        return Some(true);
+    }
+    let within = |name: &str| test.components().any(|part| part.as_os_str() == name);
+    (within("tests") && !within("src")).then_some(false)
 }
 
 impl<'a> EarlierExit<'a> {
@@ -126,6 +159,7 @@ impl<'a> EarlierExit<'a> {
         owner: &FunctionSummary,
         file_source: Option<&'a str>,
         line: usize,
+        crates: &'a MemberCrates,
     ) -> Option<Self> {
         let offset = line.checked_sub(owner.start_line)?;
         let text = owner.body.as_str();
@@ -169,34 +203,52 @@ impl<'a> EarlierExit<'a> {
             return None;
         }
         let typed = readable_parameters(&function, &body)?;
-        if typed.is_empty() {
-            return None;
-        }
         Some(Self {
             file,
             body,
             name,
+            owner_file: owner.file.clone(),
             file_source,
+            whole_file: OnceCell::new(),
             reentry: OnceCell::new(),
             typed,
             comparisons,
+            crates,
         })
     }
 
-    /// Whether the call that produced `row` is shown to leave the owner
-    /// before it evaluates any comparison on the changed line.
+    /// Whether the call that produced `row` leaves the owner before it
+    /// evaluates any comparison on the changed line, or may do so by a
+    /// condition the build fixes.
     pub(super) fn takes(&self, row: &[ParameterValue]) -> bool {
-        let inputs = self.inputs(row);
-        if inputs.is_empty() {
-            return false;
-        }
+        self.leaves(row, false)
+    }
+
+    /// [`Self::takes`], decided by values this reading knows alone.
+    fn surely_takes(&self, row: &[ParameterValue]) -> bool {
+        self.leaves(row, true)
+    }
+
+    fn leaves(&self, row: &[ParameterValue], surely: bool) -> bool {
+        let call = Call {
+            inputs: self.inputs(row),
+            build: Build {
+                test: row
+                    .iter()
+                    .find_map(|cell| cell.file.as_deref())
+                    .and_then(|file| owner_built_for_test(&self.owner_file, file)),
+                owner_file: &self.owner_file,
+                crates: self.crates,
+            },
+            surely,
+        };
         self.comparisons
             .iter()
-            .all(|comparison| self.leaves_before(comparison, &inputs))
+            .all(|comparison| self.leaves_before(comparison, &call))
             && self
                 .reentry_sites()
                 .iter()
-                .all(|site| self.leaves_before(site, &inputs))
+                .all(|site| self.leaves_before(site, &call))
     }
 
     /// The places a self-naming owner could call itself again from; empty
@@ -251,7 +303,7 @@ impl<'a> EarlierExit<'a> {
             .collect()
     }
 
-    fn leaves_before(&self, target: &SyntaxNode, inputs: &[(String, String)]) -> bool {
+    fn leaves_before(&self, target: &SyntaxNode, call: &Call<'_>) -> bool {
         let range = target.text_range();
         let mut chain: Vec<SyntaxNode> = Vec::new();
         for ancestor in target.ancestors().skip(1) {
@@ -288,13 +340,13 @@ impl<'a> EarlierExit<'a> {
                 return list
                     .statements()
                     .take_while(|statement| statement.syntax().text_range().end() <= range.start())
-                    .any(|statement| self.statement_returns(&statement, inputs));
+                    .any(|statement| self.statement_returns(&statement, call));
             }
             if let Some(branch) = ast::IfExpr::cast(node.clone()) {
-                return self.branch_untaken(&branch, range, inputs);
+                return self.branch_untaken(&branch, range, call);
             }
             if let Some(matched) = ast::MatchExpr::cast(node.clone()) {
-                return self.arm_untaken(&matched, range, inputs);
+                return self.arm_untaken(&matched, range, call);
             }
             false
         })
@@ -303,53 +355,54 @@ impl<'a> EarlierExit<'a> {
     /// An earlier statement that returns for these inputs: an `if` chain
     /// whose taken branch always returns, or a `while` entered at once
     /// whose body always returns.
-    fn statement_returns(&self, statement: &ast::Stmt, inputs: &[(String, String)]) -> bool {
+    fn statement_returns(&self, statement: &ast::Stmt, call: &Call<'_>) -> bool {
         let ast::Stmt::ExprStmt(statement) = statement else {
             return false;
         };
         match statement.expr() {
-            Some(ast::Expr::IfExpr(branch)) => self.if_returns(&branch, inputs),
+            Some(ast::Expr::IfExpr(branch)) => self.if_returns(&branch, call),
             Some(ast::Expr::WhileExpr(looped)) => {
                 looped.attrs().next().is_none()
-                    && looped
-                        .condition()
-                        .is_some_and(|condition| self.decide(&condition, inputs) == Some(true))
+                    && looped.condition().is_some_and(|condition| {
+                        self.decide(&condition, call)
+                            .is_some_and(|decided| decided.may_be(true))
+                    })
                     && looped.loop_body().is_some_and(|body| always_returns(&body))
             }
             _ => false,
         }
     }
 
-    fn if_returns(&self, branch: &ast::IfExpr, inputs: &[(String, String)]) -> bool {
+    fn if_returns(&self, branch: &ast::IfExpr, call: &Call<'_>) -> bool {
         if branch.attrs().next().is_some() {
             return false;
         }
         let Some(decided) = branch
             .condition()
-            .and_then(|condition| self.decide(&condition, inputs))
+            .and_then(|condition| self.decide(&condition, call))
         else {
             return false;
         };
-        if decided {
-            return branch
-                .then_branch()
-                .is_some_and(|block| always_returns(&block));
-        }
-        match branch.else_branch() {
-            Some(ast::ElseBranch::Block(block)) => always_returns(&block),
-            Some(ast::ElseBranch::IfExpr(next)) => self.if_returns(&next, inputs),
-            None => false,
-        }
+        let taken = |value: bool| {
+            if value {
+                return branch
+                    .then_branch()
+                    .is_some_and(|block| always_returns(&block));
+            }
+            match branch.else_branch() {
+                Some(ast::ElseBranch::Block(block)) => always_returns(&block),
+                Some(ast::ElseBranch::IfExpr(next)) => self.if_returns(&next, call),
+                None => false,
+            }
+        };
+        [true, false]
+            .into_iter()
+            .any(|value| decided.may_be(value) && taken(value))
     }
 
     /// The comparison sits in the branch of `branch` these inputs do not
     /// take.
-    fn branch_untaken(
-        &self,
-        branch: &ast::IfExpr,
-        range: TextRange,
-        inputs: &[(String, String)],
-    ) -> bool {
+    fn branch_untaken(&self, branch: &ast::IfExpr, range: TextRange, call: &Call<'_>) -> bool {
         if branch.attrs().next().is_some() {
             return false;
         }
@@ -367,21 +420,19 @@ impl<'a> EarlierExit<'a> {
         }
         branch
             .condition()
-            .and_then(|condition| self.decide(&condition, inputs))
-            .is_some_and(|decided| decided == in_else)
+            .and_then(|condition| self.decide(&condition, call))
+            .is_some_and(|decided| decided.may_be(in_else))
     }
 
     /// The comparison sits in an arm of `matched` other than the one these
     /// inputs select. Arms are read in order up to the selected one; a
     /// guard, attribute or pattern that is not a literal, `_` or an
     /// alternation of them before that point leaves the match unread.
-    fn arm_untaken(
-        &self,
-        matched: &ast::MatchExpr,
-        range: TextRange,
-        inputs: &[(String, String)],
-    ) -> bool {
-        let Some(scrutinee) = matched.expr().and_then(|expr| self.input(&expr, inputs)) else {
+    fn arm_untaken(&self, matched: &ast::MatchExpr, range: TextRange, call: &Call<'_>) -> bool {
+        let Some(scrutinee) = matched
+            .expr()
+            .and_then(|expr| self.input(&expr, &call.inputs))
+        else {
             return false;
         };
         let Some(arms) = matched.match_arm_list() else {
@@ -418,12 +469,65 @@ impl<'a> EarlierExit<'a> {
         Scalar::read(value)
     }
 
+    /// The condition's value for this call: from its inputs, from what the
+    /// build fixes ([`build_flag`]), or from both joined by `&&`, `||`, `!`.
+    fn decide(&self, condition: &ast::Expr, call: &Call<'_>) -> Option<Truth> {
+        let decided = self.decide_parts(condition, call)?;
+        (!call.surely || decided != Truth::Open).then_some(decided)
+    }
+
+    fn decide_parts(&self, condition: &ast::Expr, call: &Call<'_>) -> Option<Truth> {
+        if let Some(value) = self.decide_inputs(condition, &call.inputs) {
+            return Some(Truth::Known(value));
+        }
+        match condition {
+            ast::Expr::ParenExpr(paren) => self.decide_parts(&paren.expr()?, call),
+            ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Not) => {
+                self.decide_parts(&prefix.expr()?, call).map(Truth::negated)
+            }
+            ast::Expr::BinExpr(bin) => {
+                let ast::BinaryOp::LogicOp(op) = bin.op_kind()? else {
+                    return None;
+                };
+                let left = self.decide_parts(&bin.lhs()?, call)?;
+                let right = self.decide_parts(&bin.rhs()?, call)?;
+                Some(left.joined(right, matches!(op, ast::LogicOp::Or)))
+            }
+            ast::Expr::MacroExpr(expr) => build_flag::cfg_macro(expr, &call.build),
+            ast::Expr::PathExpr(path) => {
+                let path = path.path()?;
+                if path.qualifier().is_some() {
+                    return None;
+                }
+                let name = path.segment()?.name_ref()?.text().to_string();
+                let bound = self
+                    .file
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::IdentPat::cast)
+                    .any(|ident| ident.name().is_some_and(|bound| bound.text() == name));
+                if bound {
+                    return None;
+                }
+                let source = self.file_source?;
+                if !source.contains(&format!("const {name}")) {
+                    return None;
+                }
+                let file = self.whole_file.get_or_init(|| {
+                    parse_clean_source_file_memoized(source).map(|parsed| parsed.tree())
+                });
+                build_flag::constant(file.as_ref()?, (&name, &self.name), &call.build)
+            }
+            _ => None,
+        }
+    }
+
     /// The condition's value for these inputs. Every name it reads must be
     /// an input, and every integer literal must be a plain decimal that
     /// fits each integer type in play (and `i32`, the type of a literal no
     /// operand types), so the untyped evaluator cannot disagree with a
     /// wrapped literal.
-    fn decide(&self, condition: &ast::Expr, inputs: &[(String, String)]) -> Option<bool> {
+    fn decide_inputs(&self, condition: &ast::Expr, inputs: &[(String, String)]) -> Option<bool> {
         let mut ranges = vec![(i32::MIN as i128, i32::MAX as i128)];
         for token in condition
             .syntax()
@@ -1053,11 +1157,12 @@ pub(super) fn reaching_rows(
     file_source: Option<&str>,
     line: usize,
     rows: Vec<Vec<ParameterValue>>,
+    index: &crate::analysis::rust_index::RustIndex,
 ) -> Vec<Vec<ParameterValue>> {
     if rows.is_empty() {
         return rows;
     }
-    match EarlierExit::read(owner, file_source, line) {
+    match EarlierExit::read(owner, file_source, line, &index.member_crates) {
         Some(exits) => rows.into_iter().filter(|row| !exits.takes(row)).collect(),
         None => rows,
     }
@@ -1076,7 +1181,12 @@ pub(super) fn boundary_rows_leave_first(
     index: &crate::analysis::rust_index::RustIndex,
     workspace_complete: bool,
 ) -> Option<String> {
-    let exits = EarlierExit::read(owner, file_source, probe.location.line)?;
+    let exits = EarlierExit::read(
+        owner,
+        file_source,
+        probe.location.line,
+        &index.member_crates,
+    )?;
     let parameters = super::function_parameters(owner);
     let rows = super::call_values_for_owner(
         owner,
@@ -1101,7 +1211,8 @@ pub(super) fn boundary_rows_leave_first(
     };
     let early = rows
         .iter()
-        .find(|row| on_boundary(row) && exits.takes(row))?;
+        .find(|row| on_boundary(row) && exits.surely_takes(row))
+        .or_else(|| rows.iter().find(|row| on_boundary(row) && exits.takes(row)))?;
     let reached = super::observed_discriminator_values(
         probe,
         Some(owner),
@@ -1121,6 +1232,11 @@ pub(super) fn boundary_rows_leave_first(
         .filter(|text| !text.is_empty())
         .map(|text| format!(" (`{text}`)"))
         .unwrap_or_default();
+    if !exits.surely_takes(early) {
+        return Some(format!(
+            "a related test passes the boundary value{call}, but an earlier branch or early return in the owner depends on how the crate is built (`cfg!`), so ripr cannot tell whether that call reaches the changed comparison"
+        ));
+    }
     Some(format!(
         "a related test passes the boundary value{call}, but an earlier branch or early return in the owner takes that call before the changed comparison runs, so no observed input reaches the boundary"
     ))
