@@ -624,6 +624,30 @@ absent manifest authority answers no.
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_file_no_test_target_declares_stays_uncredited`
 - `crates/ripr/tests/declared_test_target_crate_name.rs::a_member_package_declared_test_never_reads_as_the_root_package`
 
+## A package listed among its own dev-dependencies (#21463)
+
+A package may list itself among its dev-dependencies, usually to turn its own
+features on for its tests (`demo = { path = ".", features = ["builder"] }`).
+The entry binds the library's own name to the library itself, so a workspace
+member's integration test keeps every relation and credit it has without the
+entry. Before, any entry keyed by the library's name was read as another crate
+that shadows it, and the test then named nothing.
+
+The entry is the package itself when it is a `path` entry, or a
+`workspace = true` entry that inherits one, whose directory is the package's
+own directory and whose package name is the package's own. A `[patch]` does not
+matter, because it redirects registry and git entries only. When any table a
+test target sees, `[target.*]` forms included, binds the name to something
+else (another path, a version, `git`, `registry`, another `package`), the name
+still names nothing here. An entry that gives the package a second import name
+(`me = { package = "demo", path = "." }`) is not read.
+
+- `crates/ripr/src/analysis/facts/member_crates/tests.rs::a_package_listed_among_its_own_dev_dependencies_names_its_library`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_direct_call_keeps_its_credit`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_test_away_from_the_boundary_gains_nothing`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::a_private_function_reads_alike_with_and_without_the_entry`
+- `crates/ripr/tests/package_listed_as_its_own_dev_dependency.rs::another_package_under_the_same_name_is_not_credited`
+
 ## A function its crate does not export relates no integration test (#15932)
 
 An integration test under `tests/` is another crate than the library it
