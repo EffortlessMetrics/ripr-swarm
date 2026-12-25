@@ -4485,8 +4485,19 @@ the masker.
     anything beside the `return` refuse as before. The value passed through
     may be an instance of a subclass that overrides the member, so a factory
     with a guard refuses when its file writes `extends Class` anywhere, or
-    mentions `hasInstance`. Known limit: a subclass declared in another file
-    (the test file included) and passed to the factory is not detected.
+    mentions `hasInstance`. At the test's call site (2026-12-25, #21066), the
+    pass-through argument must also be statically proven not to carry an
+    overriding member: a missing argument, a primitive literal (`instanceof`
+    cannot pass it through), an exact inline `new` of the owner's class or of
+    a subclass already proven to inherit the member unchanged, or an
+    enclosing-scope binding proven to hold exactly such a construction. A
+    top-level test-file `extends` chain is followed under the same member and
+    opacity rules as a source-file subclass, so `class Quiet extends Colord
+    {}` keeps credit while `class Loud extends Colord { isBig() { ... } }`
+    refuses. `Object.create(...)`, an unknown or conditional value, a chained
+    construction, a spread that makes the pass-through position uncertain,
+    and a body-local object binding stay unknown and refuse. The direct input
+    (`colord(10)`) and exact fresh-instance controls keep their reading.
     A bodiless class method (a TypeScript overload signature, an `abstract`
     method, or a `declare class` member) defines nothing at runtime and is
     not an owner (#18442). The overloaded implementation is then the only

@@ -248,3 +248,58 @@ fn a_receiver_from_a_pass_through_factory_reads_like_a_plain_factory() -> Result
     assert_eq!(other.class, ExposureClass::NoStaticPath);
     Ok(())
 }
+
+/// #21066: the pass-through path hands back the very object the test passed,
+/// so an instance whose own `isBig` overrides the owner's method never runs
+/// the changed body. `Object.create` can build the same object without a
+/// visible subclass constructor.
+#[test]
+fn a_passed_instance_that_can_override_the_method_gets_no_factory_credit() -> Result<(), String> {
+    let subclass_bound = "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  isBig(): boolean {\n    return true;\n  }\n}\n\ntest('reads big', () => {\n  const c = colord(new Loud(10));\n  expect(c.isBig()).toBe(true);\n});\n";
+    let subclass_inline = subclass_bound.replace(
+        "  const c = colord(new Loud(10));\n  expect(c.isBig()).toBe(true);",
+        "  expect(colord(new Loud(10)).isBig()).toBe(true);",
+    );
+    assert_ne!(subclass_inline, subclass_bound, "inline row");
+    let object_create = "import { colord, Colord } from '../src/colord';\n\ntest('reads big', () => {\n  const c = colord(Object.create(Colord.prototype, {\n    isBig: { value: () => true },\n  }));\n  expect(c.isBig()).toBe(true);\n});\n";
+    for (label, test) in [
+        ("subclass-bound", subclass_bound),
+        ("subclass-inline", subclass_inline.as_str()),
+        ("object-create", object_create),
+    ] {
+        let finding = finding(&format!("factory-pass-through-{label}"), COLORD, test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The direct positive controls keep their reading: input the guard cannot
+/// pass through, a fresh exact instance, and a test-local subclass that
+/// inherits `isBig` unchanged.
+#[test]
+fn direct_and_non_overriding_factory_inputs_keep_their_reading() -> Result<(), String> {
+    let direct = "import { colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(10);\n  expect(c.isBig()).toBe(false);\n});\n";
+    let exact = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(new Colord(10));\n  expect(c.isBig()).toBe(false);\n});\n";
+    let quiet = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {}\n\ntest('reads small', () => {\n  const c = colord(new Quiet(10));\n  expect(c.isBig()).toBe(false);\n});\n";
+    let direct_inline = "import { colord } from '../src/colord';\n\ntest('reads small', () => {\n  expect(colord(10).isBig()).toBe(false);\n});\n";
+    let exact_inline = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  expect(colord(new Colord(10)).isBig()).toBe(false);\n});\n";
+    for (label, test) in [
+        ("direct", direct),
+        ("exact", exact),
+        ("non-overriding-subclass", quiet),
+        ("direct-inline", direct_inline),
+        ("exact-inline", exact_inline),
+    ] {
+        let finding = finding(&format!("factory-pass-through-safe-{label}"), COLORD, test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}

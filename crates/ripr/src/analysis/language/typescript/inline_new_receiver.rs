@@ -23,7 +23,7 @@ use oxc_span::SourceType;
 use super::parse::parse_on_worker;
 
 use super::classifier::balanced_close_offset;
-use super::related_tests::is_javascript_identifier_char;
+use super::related_tests::{FactoryCallee, is_javascript_identifier_char};
 
 /// The identifier that stands for an inline `new C(...)` receiver. `$` keeps
 /// it out of reach of any name a test can bind by accident.
@@ -142,20 +142,27 @@ fn inline_new_receiver_end(observed: &str, at: usize, constructors: &[String]) -
 /// factory call, so a `<` after the callee is no match there.
 pub(super) fn contains_inline_factory_member_call(
     masked: &str,
-    callees: &[String],
+    callees: &[FactoryCallee],
     method_name: &str,
     type_arguments: bool,
+    mut pass_through_arguments_safe: impl FnMut(&FactoryCallee, &str) -> bool,
 ) -> bool {
     if method_name.is_empty() || !method_name.chars().all(is_javascript_identifier_char) {
         return false;
     }
     callees.iter().any(|callee| {
-        !callee.is_empty()
-            && masked.match_indices(callee.as_str()).any(|(at, _)| {
-                inline_factory_receiver_end(masked, at, callee, type_arguments)
-                    .and_then(|end| masked[end..].strip_prefix(method_name))
-                    .is_some_and(|tail| tail.starts_with('('))
-            })
+        !callee.spelling.is_empty()
+            && masked
+                .match_indices(callee.spelling.as_str())
+                .any(|(at, _)| {
+                    inline_factory_receiver_end(masked, at, &callee.spelling, type_arguments)
+                        .is_some_and(|(end, args)| {
+                            pass_through_arguments_safe(callee, args)
+                                && masked[end..]
+                                    .strip_prefix(method_name)
+                                    .is_some_and(|tail| tail.starts_with('('))
+                        })
+                })
     })
 }
 
@@ -164,15 +171,16 @@ pub(super) fn contains_inline_factory_member_call(
 const MAX_TYPE_ARGUMENTS: usize = 1024;
 
 /// The byte offset just past the member dot of an inline `callee<T>(...)`
-/// receiver whose callee starts at `at` in `masked`, or `None` when the text
-/// there is not one. Without `type_arguments` (a JavaScript test) a `<` after
-/// the callee is a comparison, so the text is not one.
-fn inline_factory_receiver_end(
-    masked: &str,
+/// receiver whose callee starts at `at` in `masked`, plus the factory call's
+/// argument text, or `None` when the text there is not one. Without
+/// `type_arguments` (a JavaScript test) a `<` after the callee is a
+/// comparison, so the text is not one.
+fn inline_factory_receiver_end<'a>(
+    masked: &'a str,
     at: usize,
     callee: &str,
     type_arguments: bool,
-) -> Option<usize> {
+) -> Option<(usize, &'a str)> {
     let before = &masked[..at];
     if before
         .chars()
@@ -220,7 +228,7 @@ fn inline_factory_receiver_end(
     let member = trimmed
         .strip_prefix("?.")
         .or_else(|| trimmed.strip_prefix('.'))?;
-    Some(masked.len() - member.len())
+    Some((masked.len() - member.len(), &arguments[..close]))
 }
 
 /// `true` when `arguments` parses, with no error, as a type-argument list.

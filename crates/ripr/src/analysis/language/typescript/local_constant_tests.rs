@@ -198,6 +198,7 @@ fn file_level_bindings(source: &str, name: &str) -> Vec<TypeScriptScopeBinding> 
             namespace_member_of: Vec::new(),
             file_level: true,
             parameter_end: None,
+            class_heritage: None,
         }]
     } else {
         Vec::new()
@@ -220,6 +221,7 @@ fn non_file_level_scope_binding_blocks_the_module_constant() -> Result<(), Strin
         namespace_member_of: Vec::new(),
         file_level,
         parameter_end: None,
+        class_heritage: None,
     };
     test.scope_bindings = vec![binding(true)].into();
     assert_eq!(
