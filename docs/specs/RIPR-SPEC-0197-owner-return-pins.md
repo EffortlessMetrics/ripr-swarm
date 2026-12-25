@@ -6420,3 +6420,34 @@ so it reads as an always-failing statement (#19186) and is not credited.
 This rule only withholds credit. Reading a guard ripr could decide on
 literals (`if over(5)`, where both versions answer `false`) is not part of
 it. The tests are `crates/ripr/tests/predicate_assert_run_context.rs`.
+
+### Constant and static receivers (#20378)
+
+`CROCKFORD.encode(4)` calls `Encoding::encode` when `CROCKFORD` is a `const`
+or `static` whose written type is `Encoding`. ripr reads that type from the
+item, the same way it reads a `let` with a written type, for both questions
+it asks: does the test call the owner, and does the assertion compare the
+owner's own result.
+
+The item must be in the test's own file. The test may name it directly
+(through `use super::*` or `use super::CROCKFORD`), by a `self::`, `super::`
+or `crate::` path, or through `let e = CROCKFORD;`. The reading is refused,
+and the finding stays as it was, when:
+
+- the test binds the name itself, has its own `use` or glob, or calls a macro
+  ripr does not know, since each can put another item behind the name;
+- the module has the name twice, or has an item macro call that could define
+  it, or the item carries an attribute such as `#[cfg]`;
+- the written type is generic or a path, or the type's name means something
+  else in the test module than in the item's module.
+
+The receiver's fields are inputs, so an item can hide a change. With
+`shift: 0`, `data + self.shift` and `data - self.shift` agree, and the test
+passes on both. ripr evaluates the old and new owner with the item's value
+and gives no credit when they agree. When it cannot read the value and the
+changed owner reads `self`, it gives no credit either. The same holds when it
+cannot evaluate the owner, as with `format!("{}", data + self.shift)`. A test
+that contains `mut` is treated as an unread value, because the copy may be
+changed first, and so is a local the test binds more than once.
+
+The tests are `crates/ripr/tests/item_receiver_pin.rs`.
