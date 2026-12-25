@@ -12077,6 +12077,10 @@ Field contract:
   Present on gap-ledger path cards when available. Deferred on the working-set
   path (no `CanonicalGapIdentity` is threaded through the working-set renderer
   today; planned for a future slice).
+- `comments[].changed_source` - on a Python or TypeScript gap-ledger card whose
+  record has `anchor.changed_expression`: `expression` (the changed line as
+  written) and `owner`. Such a card's `missing_discriminator` is the repair
+  route's missing check when there is one (#20338).
 - `summary_only[]` - same recommendation shape without `placement`. These rows
   still carry `source_location` for navigable Markdown and JSON parity. CI
   should show these in the Markdown/job summary but must not invent a

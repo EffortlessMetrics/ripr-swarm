@@ -1174,6 +1174,7 @@ fn gap_record(lsp_eligible: bool) -> GapRecord {
             line: Some(42),
             owner: Some("pricing::discounted_total".to_string()),
             dedupe_fingerprint: Some("gap:rust:pricing:threshold-boundary".to_string()),
+            changed_expression: None,
         }),
         evidence_ids: vec!["evidence:pricing".to_string()],
         projection_eligibility,

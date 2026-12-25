@@ -223,7 +223,8 @@
             "file": {"type": "string"},
             "line": {"type": "integer", "minimum": 0},
             "owner": {"type": "string"},
-            "dedupe_fingerprint": {"type": "string"}
+            "dedupe_fingerprint": {"type": "string"},
+            "changed_expression": {"description": "The changed source line, without indentation, on Python and TypeScript repair records. Display only.", "type": "string"}
           }
         },
         "evidence_ids": {"type": "array", "items": {"type": "string"}},

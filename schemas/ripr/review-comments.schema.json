@@ -994,6 +994,16 @@
         "source": {
           "const": "gap_decision_ledger"
         },
+        "changed_source": {
+          "description": "The changed source line and owner of a gap-ledger card, when its GapRecord carries them. Display only.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["expression"],
+          "properties": {
+            "expression": {"type": "string"},
+            "owner": {"type": ["string", "null"]}
+          }
+        },
         "gap_id": {
           "type": "string",
           "minLength": 1
