@@ -63,10 +63,12 @@ fn old_owner_text(context: &ProbeContext<'_>) -> Option<String> {
 /// #20831: whether the related tests have one value on both versions of a
 /// change that another input tells apart, so that none of them observes it.
 pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bool {
-    let Some(owner) = context
-        .owner_fn
-        .filter(|_| matches!(context.probe.family, ProbeFamily::ReturnValue))
-    else {
+    let Some(owner) = context.owner_fn.filter(|_| {
+        matches!(
+            context.probe.family,
+            ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+        )
+    }) else {
         return false;
     };
     let forwarders: Vec<&FunctionSummary> = context

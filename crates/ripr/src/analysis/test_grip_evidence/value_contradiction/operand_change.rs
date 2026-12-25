@@ -335,6 +335,8 @@ enum Operand {
     List(Vec<Operand>),
     /// A vector, or an iterator over one.
     Vector(Vec<Operand>),
+    /// A struct literal: the path that names it and each field it spells.
+    Record(String, BTreeMap<String, Operand>),
     /// A constant or a unit variant, by the path that names it.
     Path(String),
     /// The result of a helper that never reads its argument.
@@ -366,6 +368,16 @@ impl Operand {
             (Self::Empty(_) | Self::Maybe(None), Self::Empty(_) | Self::Maybe(None)) => true,
             (Self::List(left), Self::List(right)) | (Self::Vector(left), Self::Vector(right)) => {
                 pairwise(left, right)
+            }
+            (Self::Record(left_name, left), Self::Record(right_name, right)) => {
+                left_name == right_name
+                    && left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|((left_field, left), (right_field, right))| {
+                            left_field == right_field && left.same(right)
+                        })
             }
             _ => self == other,
         }
@@ -681,8 +693,11 @@ impl Reading<'_> {
                 ast::ArrayExprKind::Repeat { .. } => None,
             },
             ast::Expr::FieldExpr(field) => {
-                let position = field.name_ref()?.text().parse().ok()?;
-                element(eval(field.expr())?, position)
+                let name = field.name_ref()?;
+                match eval(field.expr())? {
+                    Operand::Record(_, mut fields) => fields.remove::<str>(&name.text()),
+                    of => element(of, name.text().parse().ok()?),
+                }
             }
             ast::Expr::IndexExpr(index) => {
                 let Operand::Int { value, .. } = eval(index.index())? else {

@@ -6364,6 +6364,21 @@ The body may also end in a `match` whose patterns are literals, `|` and `_`.
 
 The tests are `crates/ripr/tests/text_exit_other_input_20831.rs`.
 
+### A struct field both versions build alike (#20934)
+
+`minor: minor * 2` changed to `minor: minor + 2` builds the same `Version` for
+`minor` 2, so `assert_eq!(bump(1, 2, 3), Version { major: 1, minor: 4, patch: 3 })`
+passes on both versions. The finding reads `weakly_exposed`, as it does when a
+function returns the number itself.
+
+A changed field uses the evaluation above, which holds a struct literal by its
+path and its fields and reads one field with `.name`. Structs are compared
+field by field, so the type's own `PartialEq` is not asked. A literal with
+`..base`, a `Self` literal, a field built by a call that is not read, and a
+method on the struct keep their credit.
+
+The tests are `crates/ripr/tests/struct_field_same_value_20934.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

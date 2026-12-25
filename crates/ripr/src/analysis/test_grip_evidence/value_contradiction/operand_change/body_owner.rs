@@ -1,5 +1,6 @@
 //! #20307: the owner's value on each version when it returns something the
-//! integer fold does not hold: a string, a vector, an `Option` or a `Result`.
+//! integer fold does not hold: a string, a vector, an `Option`, a `Result` or
+//! a struct.
 //!
 //! `assert_eq!(tiers(10).len(), 2)` passes on both versions of `if n >= 10 {
 //! vec!["bulk", "free-ship"] } else { vec!["std", "paid-ship"] }`: the changed
@@ -349,7 +350,7 @@ fn pattern_takes(pattern: &ast::Pat, value: &Operand) -> Option<bool> {
 }
 
 /// The value of an expression only a returned value, or a test of one, spells:
-/// `None`, `Error::Empty`, `'a'`, `&"a"`, `vec!["a", "b"]`. The outer `None`
+/// `None`, `Error::Empty`, `'a'`, `&"a"`, `vec!["a", "b"]`, `Size { w: 1 }`. The outer `None`
 /// when `expr` is not one of these.
 pub(super) fn standard_value(
     expr: &ast::Expr,
@@ -377,6 +378,23 @@ pub(super) fn standard_value(
             }
             _ => Some(literal_value(literal)),
         },
+        // #20934: `Version { major, minor: 4 }`. `..base` takes fields the
+        // literal does not spell, and `Self` is a different type in each `impl`.
+        ast::Expr::RecordExpr(record) => {
+            let name = record.path()?.syntax().text().to_string();
+            let list = record.record_expr_field_list()?;
+            if name == "Self" || list.dotdot_token().is_some() {
+                return Some(None);
+            }
+            let fields = list
+                .fields()
+                .map(|field| {
+                    let name = field.field_name()?.text().to_string();
+                    Some((name, eval(field.expr())?))
+                })
+                .collect::<Option<BTreeMap<_, _>>>();
+            Some(fields.map(|fields| Operand::Record(name, fields)))
+        }
         ast::Expr::MacroExpr(invocation) => {
             let call = invocation.macro_call()?;
             if call.path()?.syntax().text() != "vec" {

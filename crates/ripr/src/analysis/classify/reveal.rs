@@ -6047,8 +6047,14 @@ fn analyze_related_assertions(
                     // arithmetic that collapses both versions to one.
                     // A boolean test of the value (`.is_positive()`) is
                     // capped the same way, by the fold and not by spelling.
-                    // #20831: a changed returned value is held to it too.
-                    || ((predicate_family || matches!(probe.family, ProbeFamily::ReturnValue))
+                    // #20831, #20934: a changed returned value and a changed
+                    // field of it are held to it too.
+                    || (matches!(
+                        probe.family,
+                        ProbeFamily::Predicate
+                            | ProbeFamily::ReturnValue
+                            | ProbeFamily::FieldConstruction
+                    )
                         && (return_admission.asserted_operand_collapses_change)(test, assertion));
                 // #19097: the whole-object effect observer must refuse what
                 // the field-collection read refuses: a compared side the
