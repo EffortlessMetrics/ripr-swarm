@@ -306,7 +306,7 @@ fn timeout_retains_primary_and_every_cleanup_error() -> Result<(), String> {
         running.map(|control| {
             control
                 .join()
-                .map_err(|_| "timeout control thread panicked".to_string())
+                .map_err(|_panic| "timeout control thread panicked".to_string())
         })
     });
     for ((group, reap), outcome) in controls.into_iter().zip(outcomes) {
