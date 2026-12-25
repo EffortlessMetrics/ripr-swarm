@@ -52,7 +52,7 @@ The default compatibility paths are:
 | Brief / full packet | `target/ripr/workflow/agent-brief.json` / `agent-packet.json` |
 | Verify | `target/ripr/workflow/agent-verify.json` |
 | Agent receipt | `target/ripr/reports/agent-receipt.json` |
-| Status / review summary | `target/ripr/workflow/agent-status.{json,md}` / `agent-review-summary.{json,md}` |
+| Status / review summary | Printed to stdout. To keep them, create `target/ripr/workflow/` and redirect to `target/ripr/workflow/agent-status.{json,md}` / `agent-review-summary.{json,md}`, as the generated CI workflow does |
 
 These shared paths can be replaced by later operations. The durable transaction
 is `target/ripr/repair-attempts/ATTEMPT_ID/attempt.json` and its retained artifacts,
