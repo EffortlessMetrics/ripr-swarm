@@ -25,7 +25,7 @@ use super::{
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
-use crate::analysis::syntax::parse_clean_source_file_memoized;
+use crate::analysis::syntax::{parse_clean_source_file_memoized, rust_nesting_refusal};
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
 use ra_ap_syntax::{
     AstNode, ast,
@@ -665,11 +665,18 @@ impl Reading<'_> {
     }
 }
 
+/// `text` as one whole expression. Text left after the first expression is no
+/// syntax error to the parser, and `Parse::ok` panics on it, so the root is
+/// cast here instead.
 fn parse_operand(text: &str) -> Option<ast::Expr> {
-    let expr = ast::Expr::parse(text.trim(), ra_ap_syntax::Edition::CURRENT)
-        .ok()
-        .ok()?;
-    strip_parens(expr)
+    if rust_nesting_refusal(text).is_some() {
+        return None;
+    }
+    let parse = ast::Expr::parse(text.trim(), ra_ap_syntax::Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    strip_parens(ast::Expr::cast(parse.syntax_node())?)
 }
 
 /// The bare names `expr` reads.
