@@ -320,11 +320,30 @@ pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &st
 /// can `return` or `yield`, that calls `pytest.skip`, `pytest.xfail` (it
 /// raises, so the body never runs), `self.skipTest`
 /// or `pytest.importorskip` of a module the interpreter may lack (bare,
-/// bound or returned), or raises `unittest.SkipTest`.
-pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]) -> bool {
+/// bound or returned), or raises `unittest.SkipTest`. A name the body itself
+/// takes as a parameter (`parameters`), or defines as a function that does
+/// not skip, is not the runner's.
+pub(super) fn body_skips_unconditionally(
+    body: &[Stmt],
+    parameters: &[String],
+    imports: &[PythonImport],
+) -> bool {
+    let is_local = |root: &str| {
+        parameters.iter().any(|parameter| parameter == root)
+            || body.iter().any(|stmt| match stmt {
+                Stmt::FunctionDef(function) => {
+                    function.name.as_str() == root
+                        && !body_skips_unconditionally(&function.body, &[], imports)
+                }
+                _ => false,
+            })
+    };
     let resolve = |expr: &Expr| -> Option<String> {
         let name = expr_full_name(expr)?;
         let (root, tail) = name.split_once('.').unwrap_or((name.as_str(), ""));
+        if is_local(root) {
+            return None;
+        }
         Some(
             match imports.iter().rev().find(|import| import.alias == root) {
                 Some(import) if import.source_module.is_empty() => {
@@ -344,7 +363,7 @@ pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]
         };
         match resolve(value).as_deref() {
             Some("pytest.skip" | "pytest.xfail" | "self.skipTest" | "cls.skipTest") => true,
-            Some("pytest.importorskip") => !imports_always_present_module(call),
+            Some("pytest.importorskip") => !imports_present_at_test_entry(call),
             _ => false,
         }
     };
@@ -416,13 +435,24 @@ fn block_may_leave(block: &[Stmt]) -> bool {
 
 /// Whether an expression `stmt` itself holds contains a `yield` or
 /// `yield from`, wherever it sits (`x: int = yield 1`, `print((yield 1))`,
-/// `if (yield):`). An `await` hands control to the event loop, not to the
+/// `if (yield):`, `case _ if (yield):`). An `await` hands control to the event loop, not to the
 /// test, so an async fixture that awaits and then skips still skips every run.
 fn yields(stmt: &Stmt) -> bool {
+    let is_yield = |expr: &Expr| matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_));
     let mut found = false;
     super::module_constants::visit_statement_exprs(stmt, &mut |expr| {
-        found |= matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_));
+        found |= is_yield(expr);
     });
+    // The shared walk reads a `match` subject, not its case guards.
+    if let Stmt::Match(statement) = stmt {
+        for guard in statement
+            .cases
+            .iter()
+            .filter_map(|case| case.guard.as_ref())
+        {
+            super::module_constants::walk_expr(guard, &mut |expr| found |= is_yield(expr));
+        }
+    }
     found
 }
 

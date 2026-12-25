@@ -10,6 +10,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_skipping_fixture_that_still_runs_beside_an_override_controls_the_test",
   "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::an_unread_nearer_definition_does_not_let_an_override_give_credit",
   "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_hook_or_mark_in_a_file_pytest_does_not_read_it_from_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::setup_code_that_only_looks_like_a_skip_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_request_in_between_is_read_from_its_nearest_definition",
   "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_setup_skip_controls_an_inherited_test_from_the_collecting_module",
 ]
 fixtures = [

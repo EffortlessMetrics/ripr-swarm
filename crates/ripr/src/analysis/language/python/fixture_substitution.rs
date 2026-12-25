@@ -32,8 +32,7 @@
 //! a skip that is a direct statement of the hook's body counts; a skip under
 //! an `if`, in a helper the hook calls, or in a setup hook inherited from a
 //! base class is not read. For this question a fixture name means the
-//! definition pytest runs, the nearest one (`nearest_fixture`), and a setup
-//! hook a later `def` of its suite replaces does not run (#18278).
+//! definition pytest runs, the nearest one (`nearest_fixture`).
 
 mod nearest_fixture;
 
@@ -177,9 +176,8 @@ pub(super) fn collect_substitution_scope(
             _ => None,
         })
         .collect();
-    let spelled_only_by_defs = names_spelled_only_by_defs(source, statements);
-    let replaced_hooks = replaced_definitions(&spelled_only_by_defs, statements, &stands);
-    for ((stmt, stands), replaced) in statements.iter().zip(stands).zip(replaced_hooks) {
+    for (index, (stmt, stands)) in statements.iter().zip(stands).enumerate() {
+        let redefined = nearest_fixture::redefined_later(statements, index);
         match stmt {
             Stmt::FunctionDef(function) => read_function(
                 &ctx,
@@ -190,7 +188,7 @@ pub(super) fn collect_substitution_scope(
                     args: &function.args,
                     body: &function.body,
                     stands,
-                    replaced,
+                    redefined,
                 },
                 None,
                 &mut scope,
@@ -204,7 +202,7 @@ pub(super) fn collect_substitution_scope(
                     args: &function.args,
                     body: &function.body,
                     stands,
-                    replaced,
+                    redefined,
                 },
                 None,
                 &mut scope,
@@ -243,11 +241,8 @@ pub(super) fn collect_substitution_scope(
                 }
                 let members_stand =
                     nearest_fixture::definitions_that_stand(source, &class.body, BTreeSet::new());
-                let replaced_members =
-                    replaced_definitions(&spelled_only_by_defs, &class.body, &members_stand);
-                for ((member, stands), replaced) in
-                    class.body.iter().zip(members_stand).zip(replaced_members)
-                {
+                for (index, (member, stands)) in class.body.iter().zip(members_stand).enumerate() {
+                    let redefined = nearest_fixture::redefined_later(&class.body, index);
                     match member {
                         Stmt::FunctionDef(function) => read_function(
                             &ctx,
@@ -258,7 +253,7 @@ pub(super) fn collect_substitution_scope(
                                 args: &function.args,
                                 body: &function.body,
                                 stands,
-                                replaced,
+                                redefined,
                             },
                             Some(&name),
                             &mut scope,
@@ -272,7 +267,7 @@ pub(super) fn collect_substitution_scope(
                                 args: &function.args,
                                 body: &function.body,
                                 stands,
-                                replaced,
+                                redefined,
                             },
                             Some(&name),
                             &mut scope,
@@ -316,68 +311,6 @@ pub(super) fn collect_substitution_scope(
     scope
 }
 
-/// The name of a `def`, and whether it is undecorated.
-fn def_shape(stmt: &Stmt) -> Option<(&str, bool)> {
-    match stmt {
-        Stmt::FunctionDef(function) => {
-            Some((function.name.as_str(), function.decorator_list.is_empty()))
-        }
-        Stmt::AsyncFunctionDef(function) => {
-            Some((function.name.as_str(), function.decorator_list.is_empty()))
-        }
-        _ => None,
-    }
-}
-
-/// The `def` names that the whole file spells nowhere but in the `def`s of its
-/// module and top-level classes. An alias, a conditional or outside
-/// rebinding (`TestP.setUp = skip`) or a call of one definition takes the
-/// name out.
-fn names_spelled_only_by_defs<'a>(source: &str, statements: &'a [Stmt]) -> BTreeSet<&'a str> {
-    let members = statements.iter().filter_map(|stmt| match stmt {
-        Stmt::ClassDef(class) => Some(&class.body),
-        _ => None,
-    });
-    let mut defined: BTreeMap<&str, usize> = BTreeMap::new();
-    for stmt in statements.iter().chain(members.flatten()) {
-        if let Some((name, _)) = def_shape(stmt) {
-            *defined.entry(name).or_default() += 1;
-        }
-    }
-    let mut spelled: BTreeMap<&str, usize> = BTreeMap::new();
-    for word in source.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
-        if defined.contains_key(word) {
-            *spelled.entry(word).or_default() += 1;
-        }
-    }
-    defined
-        .into_iter()
-        .filter(|(name, count)| spelled.get(name) == Some(count))
-        .map(|(name, _)| name)
-        .collect()
-}
-
-/// For each statement of a suite, whether it is a `def` that a later `def` of
-/// the same name certainly replaces, so pytest never runs it as a setup hook
-/// (#18278). Certain means the later one is undecorated, nothing after it
-/// rebinds the name, and the name is in `only_defs`.
-fn replaced_definitions(only_defs: &BTreeSet<&str>, suite: &[Stmt], stands: &[bool]) -> Vec<bool> {
-    suite
-        .iter()
-        .enumerate()
-        .map(|(index, stmt)| {
-            def_shape(stmt).is_some_and(|(name, _)| {
-                only_defs.contains(name)
-                    && suite
-                        .iter()
-                        .zip(stands)
-                        .skip(index + 1)
-                        .any(|(later, stands)| *stands && def_shape(later) == Some((name, true)))
-            })
-        })
-        .collect()
-}
-
 /// The classes of a module whose decorators or setup hooks substitute.
 pub(super) fn patching_classes(
     source: &str,
@@ -402,8 +335,9 @@ struct FunctionShape<'a> {
     body: &'a [Stmt],
     /// Nothing later in its suite rebinds its name.
     stands: bool,
-    /// A later `def` of its suite certainly replaces it (#18278).
-    replaced: bool,
+    /// A later `def` of its suite takes its name, so the runner never calls
+    /// this one as a hook.
+    redefined: bool,
 }
 
 fn read_function(
@@ -425,9 +359,13 @@ fn read_function(
         args,
         body,
         stands,
-        replaced,
+        redefined,
     } = function;
-    let skips = super::test_activation::body_skips_unconditionally(body, module_imports);
+    let skips = super::test_activation::body_skips_unconditionally(
+        body,
+        &parameter_names(args),
+        module_imports,
+    );
     // A def's range starts at `def`; its decorators come first.
     let start = decorators
         .iter()
@@ -477,7 +415,7 @@ fn read_function(
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
-            if skips && !replaced && CLASS_SETUP_HOOKS.contains(&name) {
+            if skips && !redefined && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.skipping_classes.push(class.to_string());
             }
         }
@@ -490,7 +428,7 @@ fn read_function(
             // pytest reads `pytest_*` hooks in a conftest and module setup
             // hooks in the module they set up, never the other way round.
             if skips
-                && !replaced
+                && !redefined
                 && if is_conftest {
                     name == "pytest_runtest_setup"
                 } else {

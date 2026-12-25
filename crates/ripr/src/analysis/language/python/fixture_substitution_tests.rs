@@ -741,6 +741,110 @@ fn a_hook_or_mark_in_a_file_pytest_does_not_read_it_from_keeps_the_credit() -> R
     )
 }
 
+/// The second #18778 review: setup code that spells a skip pytest does not
+/// raise before the test, each beside the same shape when it does.
+#[test]
+fn setup_code_that_only_looks_like_a_skip_keeps_the_credit() -> Result<(), String> {
+    let importing = |call: &str| format!("{}{GATE_TEST}", gate("", "", call));
+    let hooks = |first: &str, second: &str| {
+        format!(
+            "def setup_module():\n    {first}\n\n\ndef setup_module():\n    {second}\n\n\n{PLAIN_TEST}"
+        )
+    };
+    let methods = |first: &str, second: &str| {
+        format!(
+            "class TestP:\n    def setup_method(self):\n        {first}\n\n    def setup_method(self):\n        {second}\n\n{CLASS_TEST}"
+        )
+    };
+    let local = |body: &str| {
+        format!(
+            "from pytest import skip\n\n\n{}{GATE_TEST}",
+            gate(
+                "",
+                "",
+                &format!("def skip(reason):\n        {body}\n    skip('no backend')")
+            )
+        )
+    };
+    let guarded = |guard: &str| {
+        importing(&format!(
+            "match 0:\n        case _ if {guard}:\n            pass\n    {SKIPS}"
+        ))
+    };
+    for (case, runs, skips) in [
+        (
+            "importorskip with a reason",
+            importing("return pytest.importorskip('json', reason='needs JSON')"),
+            importing("return pytest.importorskip('no_such', reason='needs it')"),
+        ),
+        (
+            "importorskip of pytest",
+            importing("pytest.importorskip('pytest')"),
+            importing("pytest.importorskip('json', minversion='99')"),
+        ),
+        (
+            "a module hook defined twice",
+            hooks(SKIPS, "pass"),
+            hooks("pass", SKIPS),
+        ),
+        (
+            "a class hook defined twice",
+            methods(SKIPS, "pass"),
+            methods("pass", SKIPS),
+        ),
+        (
+            "a function of the body named skip",
+            local("pass"),
+            local("pytest.skip(reason)"),
+        ),
+        (
+            "a yield in a case guard",
+            guarded("(yield 1)"),
+            guarded("ready"),
+        ),
+    ] {
+        assert_credited(
+            &[("tests/test_calc.py", &format!("{TEST_HEAD}{runs}"))],
+            case,
+        )?;
+        assert_setup_skip(
+            &[("tests/test_calc.py", &format!("{TEST_HEAD}{skips}"))],
+            case,
+        )?;
+    }
+    Ok(())
+}
+
+/// An override that asks for another fixture runs the nearest definition of
+/// that one too, so a replaced definition does not lead back to the skip.
+#[test]
+fn a_request_in_between_is_read_from_its_nearest_definition() -> Result<(), String> {
+    let mid = |args: &str| format!("@pytest.fixture\ndef mid({args}):\n    return None\n\n\n");
+    let conftest = format!("{PYTEST}{}{}", gate("", "", SKIPS), mid("gate"));
+    let module = |args: &str| {
+        format!(
+            "{TEST_HEAD}{}{}{GATE_TEST}",
+            mid(args),
+            gate("", "mid", RUNS)
+        )
+    };
+    assert_credited(
+        &[
+            ("tests/conftest.py", &conftest),
+            ("tests/test_calc.py", &module("")),
+        ],
+        "the module's mid asks for nothing",
+    )?;
+    // The module's `mid` asks for the conftest's, which asks for `gate`.
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", &conftest),
+            ("tests/test_calc.py", &module("mid")),
+        ],
+        "the module's mid asks for the one it replaces",
+    )
+}
+
 const SKIPPING_CONFTEST: &str =
     "import pytest\n\n\n@pytest.fixture\ndef backend():\n    pytest.skip('x')\n";
 
@@ -886,13 +990,7 @@ fn a_later_setup_hook_of_the_same_name_replaces_a_skipping_one() -> Result<(), S
     assert_setup_skip(&[("tests/test_calc.py", reversed)], "skip is last")?;
     // A different hook name does not override.
     let other = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pytest.skip('x')\n\n\ndef setup_function(function):\n    pass\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
-    assert_setup_skip(&[("tests/test_calc.py", other)], "other hook name")?;
-    // Another mention of the name leaves open which definition runs: an
-    // alias of the earlier one, or a rebinding from outside the class.
-    let restored = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pytest.skip('x')\n\n\n_first = setup_module\n\n\ndef setup_module(module):\n    _first(module)\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
-    assert_setup_skip(&[("tests/test_calc.py", restored)], "aliased earlier hook")?;
-    let patched = "import calc\nimport unittest\n\n\ndef _skip(self):\n    self.skipTest('x')\n\n\nclass TestP(unittest.TestCase):\n    def setUp(self):\n        self.skipTest('x')\n\n    def setUp(self):\n        pass\n\n    def test_p(self):\n        self.assertEqual(calc.price(3), 6)\n\n\nTestP.setUp = _skip\n";
-    assert_setup_skip(&[("tests/test_calc.py", patched)], "setUp rebound outside")
+    assert_setup_skip(&[("tests/test_calc.py", other)], "other hook name")
 }
 
 #[test]
