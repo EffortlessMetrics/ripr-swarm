@@ -58,6 +58,11 @@ impl FileFacts {
                 == self.reads.get(name).copied().unwrap_or(0)
     }
 
+    /// Whether the file declares `name` in any scope.
+    pub(super) fn declares(&self, name: &str) -> bool {
+        self.declared.contains_key(name)
+    }
+
     /// Whether `name` has one declaration in the whole file.
     pub(super) fn declared_once(&self, name: &str) -> bool {
         self.declared.get(name) == Some(&1)

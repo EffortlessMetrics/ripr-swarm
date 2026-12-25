@@ -24,7 +24,9 @@ pub(super) enum Binding<'a> {
     Pending(&'a Expression<'a>),
     /// A function declaration.
     Function(&'a Function<'a>),
-    /// A name the reader does not follow: an import, a parameter of the test
+    /// A named import: the frame of the module and the name it exports.
+    Import(usize, &'a str),
+    /// A name the reader does not follow: a package, a parameter of the test
     /// callback, a `let` something assigns.
     Unread,
 }
@@ -34,6 +36,17 @@ struct Frame<'a> {
     parent: Option<usize>,
     /// Module or test-scope state, which outlives a call: never written.
     lasting: bool,
+    exports: Vec<Export<'a>>,
+}
+
+/// What a module hands out.
+pub(super) enum Export<'a> {
+    /// The exported name and the module's own name for it.
+    Own(&'a str, &'a str),
+    /// `export { a as b } from "./c"`: the name, the frame, its name there.
+    From(&'a str, usize, &'a str),
+    /// `export * from "./c"`.
+    Star(usize),
 }
 
 /// How a statement ended.
@@ -83,8 +96,49 @@ impl<'a> Run<'a> {
             names,
             parent,
             lasting,
+            exports: Vec::new(),
         });
         self.frames.len() - 1
+    }
+
+    /// Adds what another module supplies to the module in `frame`.
+    pub(super) fn link_module(
+        &mut self,
+        frame: usize,
+        names: Vec<(&'a str, Binding<'a>)>,
+        exports: Vec<Export<'a>>,
+    ) -> Option<()> {
+        let frame = self.frames.get_mut(frame)?;
+        frame.names.extend(names);
+        frame.exports = exports;
+        Some(())
+    }
+
+    /// The value the module in `frame` exports as `name`.
+    fn exported(&mut self, frame: usize, name: &str, depth: usize) -> Option<Value<'a>> {
+        self.step()?;
+        if depth > 8 {
+            return None;
+        }
+        let mut own = None;
+        let mut elsewhere = Vec::new();
+        for export in &self.frames.get(frame)?.exports {
+            match export {
+                Export::Own(exported, local) if *exported == name => own = Some(*local),
+                Export::From(exported, from, there) if *exported == name => {
+                    let (from, there) = (*from, *there);
+                    return self.exported(from, there, depth + 1);
+                }
+                Export::Star(from) if name != "default" => elsewhere.push(*from),
+                _ => {}
+            }
+        }
+        if let Some(local) = own {
+            return self.read(local, frame);
+        }
+        elsewhere
+            .into_iter()
+            .find_map(|from| self.exported(from, name, depth + 1))
     }
 
     /// Reads the owner `name` of the module in `frame` and starts recording
@@ -134,6 +188,7 @@ impl<'a> Run<'a> {
         let value = match scope.names.get(slot)?.1.clone() {
             Binding::Value(value) => value,
             Binding::Unread => return None,
+            Binding::Import(module, exported) => return self.exported(module, exported, 0),
             Binding::Function(function) => self.function(function, at)?,
             Binding::Pending(initializer) => {
                 // An initializer that reads itself finds no value.
@@ -513,6 +568,19 @@ impl<'a> Run<'a> {
             // A named function expression can also call itself by that name.
             Expression::FunctionExpression(function) if function.id.is_none() => {
                 self.function(function, frame)
+            }
+            Expression::NewExpression(new) => {
+                let Expression::Identifier(class) = &new.callee else {
+                    return None;
+                };
+                // A class of the file hides the built-in of the same name.
+                if self.find(class.name.as_str(), frame).is_some() {
+                    return None;
+                }
+                let args = self.arguments(&new.arguments, frame)?;
+                let (name, value) = builtins::constructed(class.name.as_str(), &args)?;
+                self.globals.insert(name);
+                Some(value)
             }
             Expression::UnaryExpression(unary) => self.unary(unary, frame),
             Expression::BinaryExpression(binary) => {
@@ -1073,7 +1141,7 @@ fn function_name<'a>(function: &'a Function<'a>, names: &mut Vec<(&'a str, Bindi
     }
 }
 
-fn declaration_names<'a>(
+pub(super) fn declaration_names<'a>(
     declaration: &'a Declaration<'a>,
     names: &mut Vec<(&'a str, Binding<'a>)>,
 ) {

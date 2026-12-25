@@ -4,6 +4,7 @@
 //! The reading only withdraws credit. It needs one replaced line inside a
 //! plain function, every assertion of every oracle-eligible related test, and test files that leave the built-ins the reading used alone.
 
+use super::super::discovery::resolve_relative_specifier;
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate,
@@ -11,9 +12,10 @@ use super::{
     ts_mask_literals_and_comments, unshadowed_owner_namespace_receivers,
 };
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, change_is_unseen,
+    Load, Observed, ObservingFile, OwnerVersions, change_is_unseen,
 };
 use std::ops::Range;
+use std::path::PathBuf;
 
 /// Matchers that compare arrays and objects by content, so equal content on
 /// both versions is the same outcome.
@@ -168,5 +170,47 @@ fn owner_versions(
         new_line: span(current.len())?,
         old_source,
         new_source,
+        load: imported_file(root.to_path_buf()),
+    })
+}
+
+/// Finds the project file a relative import names, as the resolver of the
+/// workspace does: the written file, its TypeScript twin, or an index file.
+fn imported_file(root: PathBuf) -> Load {
+    Box::new(move |importer, specifier| {
+        let parts = resolve_relative_specifier(importer, specifier)?;
+        let named: PathBuf = parts.iter().collect();
+        let text = named.to_str()?;
+        let mut candidates = vec![named.clone()];
+        for (written, sources) in [
+            (".js", &[".ts", ".tsx"][..]),
+            (".jsx", &[".tsx"][..]),
+            (".mjs", &[".mts"][..]),
+            (".cjs", &[".cts"][..]),
+        ] {
+            if let Some(stem) = text.strip_suffix(written) {
+                // The TypeScript source stands before its build output.
+                candidates.splice(
+                    0..0,
+                    sources.iter().map(|ending| PathBuf::from(format!("{stem}{ending}"))),
+                );
+            }
+        }
+        for ending in [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"] {
+            candidates.push(PathBuf::from(format!("{text}{ending}")));
+        }
+        for ending in ["ts", "tsx", "js", "jsx"] {
+            candidates.push(named.join(format!("index.{ending}")));
+        }
+        candidates.into_iter().find_map(|file| {
+            if !matches!(
+                file.extension()?.to_str()?,
+                "ts" | "tsx" | "js" | "jsx" | "mts" | "mjs" | "cts" | "cjs"
+            ) {
+                return None;
+            }
+            let source = analyzed_source(&root, &file)?;
+            Some((file, source))
+        })
     })
 }

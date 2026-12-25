@@ -61,7 +61,15 @@ impl<'a> TestFile<'a> {
         let facts = facts::FileFacts::read(program, &readers);
         let replaced = sources.iter().any(|module| facts.mocked.contains(*module))
             || modules.iter().any(|module| !facts.only_reads(module))
-            || file.source.contains(".prototype");
+            || !file.source.match_indices(".prototype").all(|(at, _)| {
+                // The prototype of the file's own class is its own matter.
+                let before = file.source.get(..at).unwrap_or_default();
+                let name = before
+                    .rsplit(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
+                    .next()
+                    .unwrap_or_default();
+                facts.declares(name)
+            });
         (!replaced).then(|| Self {
             program,
             path: file.path.clone(),
@@ -118,6 +126,11 @@ impl<'a> TestFile<'a> {
             frame = Some(version.run.frame(frame, true, names));
         }
         version.run.value(&expression.expression, frame?)
+    }
+
+    /// Whether the file leaves every module as it is.
+    pub(super) fn mocks_nothing(&self) -> bool {
+        self.facts.mocked.is_empty()
     }
 
     /// Whether the file only reads the arrays and objects a run took from it.

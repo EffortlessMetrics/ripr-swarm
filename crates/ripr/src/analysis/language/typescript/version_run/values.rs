@@ -31,12 +31,14 @@ pub(super) enum Value<'a> {
     Func(Rc<Func<'a>>),
     /// A built-in named by its global path: `Math`, `Math.max`, `String`.
     Builtin(&'static str),
+    /// An object of a built-in class, known by its class alone.
+    Host(&'static str),
     /// What an `async` function returned; only `await` reads inside.
     Promise(Rc<Value<'a>>),
 }
 
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 29] = [
+const BUILTINS: [&str; 32] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -61,6 +63,9 @@ const BUILTINS: [&str; 29] = [
     "Object.values",
     "Object.entries",
     "Object.freeze",
+    "Object.prototype",
+    "Object.prototype.toString",
+    "Object.prototype.toString.call",
     "isNaN",
     "isFinite",
     "parseInt",
@@ -114,7 +119,7 @@ impl<'a> Value<'a> {
             Value::Num(_) => "number",
             Value::Str(_) => "string",
             Value::Func(_) => "function",
-            Value::Builtin(name) if *name != "Math" => "function",
+            Value::Builtin(name) if !matches!(*name, "Math" | "Object.prototype") => "function",
             _ => "object",
         }
     }

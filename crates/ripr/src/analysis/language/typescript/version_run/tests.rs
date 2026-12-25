@@ -261,6 +261,7 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
             new_source: source.replace("@@", new),
             old_line: span(old)?,
             new_line: span(new)?,
+            load: Box::new(|_, _| None),
         },
         vec![ObservingFile {
             path: PathBuf::from("m.test.ts"),

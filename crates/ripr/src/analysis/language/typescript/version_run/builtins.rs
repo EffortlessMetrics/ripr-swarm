@@ -494,6 +494,42 @@ pub(super) fn builtin_member<'a>(object: &str, name: &str) -> Option<Value<'a>> 
     })
 }
 
+/// `new Name(..)` of a built-in class that runs no code of the project.
+pub(super) fn constructed<'a>(
+    name: &str,
+    args: &[Value<'a>],
+) -> Option<(&'static str, Value<'a>)> {
+    let literal = |value: &Value<'a>| !value.has_identity();
+    Some(match name {
+        "Object" if args.is_empty() => ("Object", Value::Obj(Rc::new(Vec::new()))),
+        "Array" if args.is_empty() => ("Array", Value::array(Vec::new())),
+        "Date" if args.iter().all(literal) => ("Date", Value::Host("Date")),
+        "Error" if args.iter().all(literal) => ("Error", Value::Host("Error")),
+        "Map" if args.is_empty() => ("Map", Value::Host("Map")),
+        "Set" if args.is_empty() => ("Set", Value::Host("Set")),
+        "WeakMap" if args.is_empty() => ("WeakMap", Value::Host("WeakMap")),
+        "WeakSet" if args.is_empty() => ("WeakSet", Value::Host("WeakSet")),
+        _ => return None,
+    })
+}
+
+/// The class `Object.prototype.toString` names.
+fn class_name(value: &Value<'_>) -> Option<&'static str> {
+    Some(match value {
+        Value::Undefined => "Undefined",
+        Value::Null => "Null",
+        Value::Bool(_) => "Boolean",
+        Value::Num(_) => "Number",
+        Value::Str(_) => "String",
+        Value::Arr(_) => "Array",
+        Value::Obj(_) => "Object",
+        Value::Regex(_) => "RegExp",
+        Value::Func(function) if !function.is_async => "Function",
+        Value::Host(class) => class,
+        _ => return None,
+    })
+}
+
 pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'a>> {
     let first = argument(args, 0);
     let number = |by: fn(f64) -> f64| Some(Value::Num(by(first.to_number()?)));
@@ -635,6 +671,7 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
             Some(Value::array(listed))
         }
         "Object.freeze" => Some(first),
+        "Object.prototype.toString.call" => text(format!("[object {}]", class_name(&first)?)),
         _ => None,
     }
 }

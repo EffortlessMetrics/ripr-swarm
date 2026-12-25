@@ -19,7 +19,7 @@
 //! rebinds. It never grants credit.
 
 use super::*;
-use interpreter::{Binding, Run, declared_names, unwrapped};
+use interpreter::{Binding, Export, Run, declared_names, unwrapped};
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,6 +29,7 @@ use values::{Value, text};
 mod builtins;
 mod facts;
 mod interpreter;
+mod modules;
 mod pattern;
 mod test_scope;
 #[cfg(test)]
@@ -44,7 +45,11 @@ pub(super) struct OwnerVersions {
     /// The byte range of the changed line in each source.
     pub(super) old_line: Range<u32>,
     pub(super) new_line: Range<u32>,
+    pub(super) load: Load,
 }
+
+/// The file a relative import in another file names, with its text.
+pub(super) type Load = Box<dyn Fn(&Path, &str) -> Option<(PathBuf, String)> + Send>;
 
 /// One assertion: what it observes, where, and whether its matcher
 /// compares arrays and objects by content.
@@ -102,6 +107,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             &owner.old_source,
             &owner.name,
             &owner.old_line,
+            &owner.load,
             allocator,
         )?;
         let new = Version::read(
@@ -109,6 +115,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             &owner.new_source,
             &owner.name,
             &owner.new_line,
+            &owner.load,
             allocator,
         )?;
         let (mut old, mut new) = (old, new);
@@ -127,6 +134,9 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                 }
             }
             test.leaves_alone(&new.run.shared)?;
+            if !new.imported.is_empty() && !test.mocks_nothing() {
+                return None;
+            }
         }
         if new.run.owner_calls.is_empty() || !new.keeps_shared() || !old.keeps_shared() {
             return None;
@@ -145,6 +155,8 @@ struct Version<'a> {
     owner: Value<'a>,
     name: &'a str,
     facts: facts::FileFacts,
+    /// What the modules the file imports do to their own names.
+    imported: Vec<facts::FileFacts>,
     /// Literals on the changed line, for the probe inputs.
     literals: facts::LineLiterals,
 }
@@ -155,6 +167,7 @@ impl<'a> Version<'a> {
         source: &str,
         name: &str,
         line: &Range<u32>,
+        load: &Load,
         allocator: &'a Allocator,
     ) -> Option<Self> {
         let program = parsed(path, source, allocator)?;
@@ -175,6 +188,7 @@ impl<'a> Version<'a> {
         }
         let mut run = Run::new();
         let module = run.frame(None, true, names);
+        let imported = modules::link(&mut run, module, path, program, load, allocator)?;
         let owner = run.follow_owner(name, module)?;
         Some(Self {
             run,
@@ -182,21 +196,26 @@ impl<'a> Version<'a> {
             name,
             literals: facts::LineLiterals::read(program, line, span),
             facts,
+            imported,
         })
     }
 
-    /// Whether every array or object constant the run read is private to the
+    /// Whether every array or object constant the run read is private to its
     /// file and only read there.
     fn keeps_shared(&self) -> bool {
-        self.run
-            .shared
-            .iter()
-            .all(|name| self.facts.only_reads(name) && !self.facts.exported.contains(*name))
-            && self
-                .run
-                .globals
-                .iter()
-                .all(|name| !self.facts.written.contains(*name))
+        std::iter::once(&self.facts)
+            .chain(&self.imported)
+            .all(|facts| {
+                self.run
+                    .shared
+                    .iter()
+                    .all(|name| facts.only_reads(name) && !facts.exported.contains(*name))
+                    && self
+                        .run
+                        .globals
+                        .iter()
+                        .all(|name| !facts.written.contains(*name))
+            })
     }
 }
 
@@ -249,6 +268,9 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             .map(|(at, value)| {
                 let mut axis = near(value, &hints);
                 axis.extend(sharing_a_name(value, &call, at));
+                if takes_any_type(&new.owner, at) {
+                    axis.extend(other_types(value));
+                }
                 axis
             })
             .collect();
@@ -304,6 +326,52 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         }
     }
     unwritten.then_some(None)
+}
+
+/// Whether the owner declares its parameter `at` as `unknown` or `any`.
+fn takes_any_type(owner: &Value<'_>, at: usize) -> bool {
+    let Value::Func(function) = owner else {
+        return false;
+    };
+    function
+        .params
+        .items
+        .get(at)
+        .and_then(|parameter| parameter.type_annotation.as_ref())
+        .is_some_and(|annotation| {
+            matches!(
+                annotation.type_annotation,
+                TSType::TSUnknownKeyword(_) | TSType::TSAnyKeyword(_)
+            )
+        })
+}
+
+/// A few values of every other type.
+fn other_types<'a>(value: &Value<'a>) -> Vec<Value<'a>> {
+    let member = ("a".to_string(), Value::Num(1.0));
+    [
+        text("1"),
+        text("-1"),
+        text(""),
+        Some(Value::Num(1.0)),
+        Some(Value::Num(-1.0)),
+        Some(Value::Num(0.0)),
+        Some(Value::Bool(true)),
+        Some(Value::Null),
+        Some(Value::Undefined),
+        Some(Value::array(Vec::new())),
+        Some(Value::array(vec![Value::Num(1.0)])),
+        Some(Value::Obj(std::rc::Rc::new(Vec::new()))),
+        Some(Value::Obj(std::rc::Rc::new(vec![member]))),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|other| {
+        other.kind() != value.kind()
+            || matches!(other, Value::Null) != matches!(value, Value::Null)
+            || matches!(other, Value::Arr(_)) != matches!(value, Value::Arr(_))
+    })
+    .collect()
 }
 
 /// The object `value` with a member that another object argument also has,
