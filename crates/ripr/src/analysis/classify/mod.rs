@@ -194,6 +194,9 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
+#[cfg(test)]
+pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
@@ -204,8 +207,6 @@ pub(in crate::analysis) use helper_transfer::{
     resolve_chain_without_private_rule, returned_ledger, returned_ledger_caller_is_observed,
     selected_inherent_calls, single_tuple_field_type,
 };
-#[cfg(test)]
-pub(in crate::analysis) use helper_transfer::{receivers_are_entry_type, resolve_chain};
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{
     pre_cap_syntax_only, withhold_destructor_credit, withhold_implicit_call_gap,

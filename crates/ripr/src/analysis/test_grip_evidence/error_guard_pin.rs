@@ -539,7 +539,9 @@ fn names_used(function: &FunctionSummary) -> BTreeSet<String> {
     let Some((signature, body)) = masked.find('{').map(|open| masked.split_at(open)) else {
         return BTreeSet::new();
     };
-    let bound = words(signature)
+    // The parameters; the function's own name is no local binding.
+    let parameters = signature.find('(').map_or("", |open| &signature[open..]);
+    let bound = words(parameters)
         .map(|(_, word)| word)
         .chain(function.let_bindings.iter().map(|binding| &*binding.name))
         .collect::<BTreeSet<_>>();

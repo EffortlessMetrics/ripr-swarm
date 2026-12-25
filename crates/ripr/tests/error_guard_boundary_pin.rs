@@ -169,9 +169,9 @@ impl T {
     Row {
         name: "own_associated",
         owner: "#[derive(Debug, PartialEq)] pub enum E { HeavyK }
-pub struct S { pub k: u32 }
-pub struct T { pub k: u32 }
-impl S {
+pub struct Parcel { pub k: u32 }
+pub struct Letter { pub k: u32 }
+impl Parcel {
     pub fn check(n: u32) -> Result<u32, E> {
         if n >= 30 {
             return Err(E::HeavyK);
@@ -179,7 +179,7 @@ impl S {
         Ok(5)
     }
 }
-impl T {
+impl Letter {
     pub fn check(n: u32) -> Result<u32, E> {
         if n > 20 {
             return Err(E::HeavyK);
@@ -187,7 +187,7 @@ impl T {
         Ok(5)
     }
 }",
-        test: "assert_eq!(S::check(30), Err(E::HeavyK));",
+        test: "assert_eq!(Parcel::check(30), Err(E::HeavyK));",
     },
 ];
 
