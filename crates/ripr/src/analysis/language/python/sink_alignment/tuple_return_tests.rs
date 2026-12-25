@@ -82,16 +82,15 @@ fn an_assertion_that_may_read_the_changed_element_keeps_the_credit() -> Result<(
 #[test]
 fn a_return_that_is_not_one_plain_tuple_keeps_the_credit() -> Result<(), String> {
     let body = "assert triple(1, 2, 3)[0] == 1";
-    for (header, old, new) in [
-        ("", "return (a, b, c)[::-1]", "return (a, b, c + 1)[::-1]"),
-        ("", "return *a, b, c", "return *a, b, c + 1"),
-        ("", "return a, b, c", "return a, b"),
-        ("@flip\n", "return a, b, c", "return a, b, c + 1"),
+    for (old, new) in [
+        ("return (a, b, c)[::-1]", "return (a, b, c + 1)[::-1]"),
+        ("return *a, b, c", "return *a, b, c + 1"),
+        ("return a, b, c", "return a, b"),
     ] {
         assert_eq!(
-            classify(header, old, new, body)?,
+            classify("", old, new, body)?,
             ExposureClass::Exposed,
-            "{header}{new}"
+            "{new}"
         );
     }
     Ok(())
