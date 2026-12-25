@@ -6468,6 +6468,33 @@ and so is a guarded `match` arm (`x if x > 5 => ..`).
 
 The tests are `crates/ripr/tests/constant_inputs_21014.rs`.
 
+### A changed line that reads a value the owner computes (#21049)
+
+After `let text = value.trim();`, the comparison `text.len() <= 3` stands next
+to nothing the call spells, so no rule above ties an assertion to it. The
+evaluation of both versions (#20307) answers for it, and here it grants credit:
+every stage of a finding in a free function reads `yes` when one assertion of a
+related test passes on exactly one version. That takes all of the following:
+
+- the assertion is `assert_eq!` with one side that calls the owner and one that
+  does not, or `assert!` of the owner's call with or without `!`;
+- both versions can be evaluated on the call, and the two results differ in a
+  number, a `bool`, text, `Some` against `None`, `Ok` against `Err`, or a
+  length. A constant's name or a struct says nothing about `==`;
+- the other side reads the same on both versions and equals exactly one of the
+  two results. A side that equals neither means the evaluation and the test
+  disagree;
+- the test is one rule 3b of RIPR-SPEC-0227 reads: a plain `#[test]` whose
+  assertion always runs, calling the owner directly by its only definition.
+
+`assert_eq!(label(" abc "), "short")` is such an assertion for `text.len() <= 3`
+made `text.len() < 3`; `assert_eq!(label(" ab "), "short")` is not. A method, a
+loop, a `?`, a call of another function and everything else the evaluation does
+not read keep the class as it was. The finding names the assertion and both
+results.
+
+The tests are `crates/ripr/tests/computed_value_21049.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

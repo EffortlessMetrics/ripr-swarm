@@ -40,6 +40,7 @@ mod body_owner;
 mod constants;
 mod float;
 mod receiver;
+mod witness;
 mod written;
 
 pub(in crate::analysis) use agreement::tests_agree_on_the_change;
@@ -47,6 +48,7 @@ use body_owner::BodyOwner;
 use constants::Constants;
 use float::Float;
 use receiver::Receiver;
+pub(in crate::analysis) use witness::{SeparatedValues, asserted_operand_separates_versions};
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
