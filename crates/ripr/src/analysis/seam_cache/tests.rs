@@ -4533,6 +4533,65 @@ fn module_tree_scan_bundle_that_fails_its_digest_or_build_reads_as_empty() -> Re
     Ok(())
 }
 
+/// The digest only shows that a bundle is intact. An intact bundle in another
+/// shape, or from another build, is still not this build's.
+#[test]
+fn an_intact_module_tree_scan_bundle_of_another_shape_or_build_reads_as_empty() -> Result<(), String>
+{
+    let dir = isolated_dir("module-tree-scans-foreign");
+    ignore_remove_dir_all(&dir);
+    let cache = RepoModuleTreeScanCache::at_dir(dir.clone());
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let plant = |shape: &str, build: &str| -> Result<usize, String> {
+        let envelope = ModuleTreeScanEnvelope {
+            payload_digest: None,
+            module_tree_scan_cache_schema_version: shape.to_string(),
+            analyzer_version: build.to_string(),
+            scans: sample_module_tree_scans(),
+        };
+        let bytes = encode_integrity_body_compact(&envelope, envelope.expected_digest()?)?;
+        std::fs::write(cache.entry_path(), bytes).map_err(|error| error.to_string())?;
+        Ok(cache.load().len())
+    };
+    let shape = MODULE_TREE_SCAN_CACHE_SCHEMA_VERSION;
+    let build = crate::build_identity::cache_identity();
+    let served = [
+        plant(shape, build)?,
+        plant("another-shape", build)?,
+        plant(shape, "another-build")?,
+    ];
+    ignore_remove_dir_all(&dir);
+    assert_eq!(served, [1, 0, 0]);
+    Ok(())
+}
+
+/// Presence is what promises a fast rerun, so a lock, a temporary file or the
+/// empty directory of a failed store must not count as a stored entry.
+#[test]
+fn only_a_published_entry_counts_as_stored() -> Result<(), String> {
+    let root = isolated_dir("stored-entries");
+    ignore_remove_dir_all(&root);
+    let (single, sharded) = (root.join("single"), root.join("sharded"));
+    let cache = RepoSeamFactCache::rooted_at(single.clone(), sharded.clone(), root.clone());
+    let write = |path: PathBuf| std::fs::write(path, b"{}").map_err(|error| error.to_string());
+    let make = |path: PathBuf| std::fs::create_dir_all(path).map_err(|error| error.to_string());
+    assert!(!cache.has_stored_entries(), "no directory yet");
+    make(single.join("directory.json"))?;
+    make(sharded.join("failed-store"))?;
+    write(single.join("key.lock"))?;
+    write(single.join("key.tmp"))?;
+    write(sharded.join("loose.json"))?;
+    assert!(!cache.has_stored_entries(), "nothing was published");
+    write(sharded.join("failed-store/manifest.json"))?;
+    assert!(cache.has_stored_entries(), "a sharded entry is published");
+    ignore_remove_dir_all(&sharded);
+    assert!(!cache.has_stored_entries());
+    write(single.join("key.json"))?;
+    assert!(cache.has_stored_entries(), "a single entry is published");
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
 #[test]
 fn module_tree_scan_bundle_above_the_byte_ceiling_reads_as_empty() -> Result<(), String> {
     // Memory bound: a bundle file above the load ceiling is never
