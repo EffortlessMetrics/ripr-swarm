@@ -14234,7 +14234,7 @@ tests = [
   "crates/ripr/tests/crate_qualified_entry_reach.rs::a_rebindable_crate_name_does_not_link",
   "crates/ripr/tests/crate_qualified_entry_reach.rs::an_entry_outside_the_crate_root_does_not_link",
   "crates/ripr/tests/crate_qualified_entry_reach.rs::a_unit_test_inside_src_does_not_link",
-  "crates/ripr/tests/crate_qualified_entry_reach.rs::a_workspace_member_does_not_link",
+  "crates/ripr/tests/crate_qualified_entry_reach.rs::a_workspace_member_links_by_its_own_library_name_only",
   "crates/ripr/tests/crate_qualified_entry_reach.rs::an_entry_in_a_binary_crate_does_not_link",
   "crates/ripr/tests/crate_qualified_entry_reach.rs::a_hyphenated_package_links_through_its_underscored_name",
   "crates/ripr/tests/crate_qualified_entry_reach.rs::a_lib_name_is_the_only_admitted_spelling",
