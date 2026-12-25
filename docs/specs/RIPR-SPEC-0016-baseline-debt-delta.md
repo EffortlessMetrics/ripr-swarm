@@ -629,7 +629,7 @@ Generated CI must not rewrite baselines, run
 `ripr baseline create --from-check check.json --out <path>` builds the first
 baseline of an entire tree from a `ripr check --format json` (or `json-terse`)
 artifact instead of a gate decision. The producer is
-`ripr check --candidate-tree "$(git rev-parse HEAD^{tree})" --format json`,
+`ripr check --candidate-tree HEAD --format json`,
 which compares the candidate tree with the empty tree. When the findings
 exceed the default JSON findings byte budget the producer writes a bounded
 document, which this route refuses, so a large repository runs it with
