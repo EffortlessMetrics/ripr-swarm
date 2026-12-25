@@ -14679,6 +14679,8 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::a_qualified_call_to_another_modules_function_does_not_grip_the_owner",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_integration_test_when_bare_import_or_glob_reaches_local_rival_then_owner_gets_no_related_test",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_integration_test_when_bare_import_names_other_module_then_owner_keeps_related_test",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_integration_test_when_nested_test_module_reaches_a_file_root_rival_then_owner_gets_no_related_test",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_integration_test_when_nested_test_module_reaches_the_library_then_owner_keeps_related_test",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_integration_test_when_rival_nested_in_another_module_then_owner_gets_no_related_test",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_integration_test_when_wrapper_module_delegates_to_library_then_owner_is_withheld",
   "crates/ripr/src/analysis/test_grip_evidence/tests.rs::given_integration_test_when_fn_body_use_shadows_file_alias_then_owner_gets_no_related_test",

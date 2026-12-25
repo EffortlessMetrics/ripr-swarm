@@ -24326,6 +24326,64 @@ fn given_integration_test_when_bare_import_or_glob_reaches_local_rival_then_owne
 }
 
 #[test]
+fn given_integration_test_when_nested_test_module_reaches_a_file_root_rival_then_owner_gets_no_related_test()
+-> Result<(), String> {
+    // #10855: the rival is a private function at the file root, which every
+    // module nested in the file can import or name through `super`.
+    let private = LOCAL_RIVAL_FN.trim_start_matches("pub ");
+    let call = "assert_eq!(discounted_total(100, 100), 777);";
+    let nested = |import: &str, call: &str| {
+        format!("mod tests {{\n    {import}\n    #[test]\n    fn nested() {{ {call} }}\n}}\n")
+    };
+    let mut failures = Vec::new();
+    for source in [
+        nested("use super::*;", call),
+        nested("use super::discounted_total;", call),
+        nested("use crate::*;", call),
+        nested("", "assert_eq!(super::discounted_total(100, 100), 777);"),
+        nested("", "assert_eq!(crate::discounted_total(100, 100), 777);"),
+        format!("mod outer {{\n{}}}\n", nested("use super::super::*;", call)),
+    ] {
+        let related = related_test_names_for_boundary_seam(&format!("{private}\n{source}"))?;
+        if !related.is_empty() {
+            failures.push(format!("{source}: {related:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "#10855: a file-root rival reached from a nested module must not relate the owner: {failures:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_integration_test_when_nested_test_module_reaches_the_library_then_owner_keeps_related_test()
+-> Result<(), String> {
+    // Controls: `use super::*` with no rival, a rival beside an explicit
+    // library import or path, and a private rival a glob cannot reach.
+    let private = LOCAL_RIVAL_FN.trim_start_matches("pub ");
+    let bare = "assert_eq!(discounted_total(100, 100), 90);";
+    for source in [
+        format!(
+            "use lib_proptest::discounted_total;\nmod tests {{\n    use super::*;\n    #[test]\n    fn nested() {{ {bare} }}\n}}\n"
+        ),
+        format!(
+            "{private}\nmod tests {{\n    use super::*;\n    use lib_proptest::discounted_total;\n    #[test]\n    fn nested() {{ {bare} }}\n}}\n"
+        ),
+        format!(
+            "{private}\nmod tests {{\n    use super::*;\n    #[test]\n    fn nested() {{ assert_eq!(lib_proptest::discounted_total(100, 100), 90); }}\n}}\n"
+        ),
+        format!(
+            "mod local {{\n    {private}\n}}\nuse lib_proptest::*;\nuse local::*;\n#[test]\nfn nested() {{ {bare} }}\n"
+        ),
+    ] {
+        let related = related_test_names_for_boundary_seam(&source)?;
+        assert_eq!(related, vec!["nested".to_string()], "{source}");
+    }
+    Ok(())
+}
+
+#[test]
 fn given_integration_test_when_bare_import_names_other_module_then_owner_keeps_related_test()
 -> Result<(), String> {
     // Control: the same imports without a same-named local definition.

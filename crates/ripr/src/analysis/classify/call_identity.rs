@@ -7669,12 +7669,11 @@ pub(in crate::analysis) fn test_calls_only_a_local_value_item(
 /// test's file that defines the rival, a bare call bound to it by a simple
 /// `use`, a `use m::*` glob, and the test's own `use` items, which shadow the
 /// module's. Cases that still keep the production relation although Rust
-/// would resolve to the local rival: grouped or chained `use` items, a
-/// renamed bare import (shared call identity, #10240), and a rival fn at the
-/// file root reached from a nested test module (`use super::*`, `use
-/// super::name`, `use crate::name`), because root-level rivals are not
-/// representable in the module table (#10855). A bare call in the rival's own
-/// module is withheld. A wrapper module that delegates to the library is
+/// would resolve to the local rival: grouped or chained `use` items and a
+/// renamed bare import (shared call identity, #10240). A rival fn at the file
+/// root counts from any module nested in the file (`use super::*`, `use
+/// super::name`, `super::name(..)`). A bare call in the rival's own module is
+/// withheld. A wrapper module that delegates to the library is
 /// withheld too, because its call names the wrapper.
 pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
     index: &RustIndex,
@@ -7829,7 +7828,8 @@ struct LocalModules {
     /// Modules (the file root is the empty path) directly defining a
     /// body-ful `fn <owner>`; such a definition shadows a glob import.
     defining: BTreeSet<Vec<String>>,
-    /// The rivals declared `pub`, the only ones a glob import reaches.
+    /// The rivals in named modules declared `pub`. A glob reaches these from
+    /// anywhere, and a private rival only from inside its own module.
     public_rivals: BTreeSet<Vec<String>>,
     /// A `use` mentioning the owner's name that the reader could not parse.
     unreadable_owner_use: bool,
@@ -7966,7 +7966,12 @@ impl LocalModules {
                         let module: Vec<String> =
                             stack.iter().map(|(name, _)| name.clone()).collect();
                         found.defining.insert(module.clone());
-                        if !module.is_empty() {
+                        // The file root is the empty path. A glob reaches its
+                        // private items from every module nested in the file,
+                        // so only a rival in a named module needs `pub`.
+                        if module.is_empty() {
+                            found.rivals.insert(module);
+                        } else {
                             // Importable by a glob from anywhere only as plain
                             // `pub` or `pub(crate)`; any other restriction
                             // (`pub(self)`, `pub(super)`, `pub(in ..)`) is
@@ -8112,6 +8117,14 @@ impl LocalModules {
         Some(scope)
     }
 
+    /// Whether a glob import of `module` at the test brings a rival into
+    /// scope: a public one, or a private one of a module the test is nested
+    /// in, whose private items its descendants see (`use super::*`).
+    fn glob_reaches_rival(&self, module: &[String]) -> bool {
+        self.public_rivals.contains(module)
+            || (self.rivals.contains(module) && self.scope.starts_with(module))
+    }
+
     /// What an explicit import binds `name` to at the test. The test's own
     /// `use` items shadow its module's; two different bindings of one name
     /// (for example in separate nested blocks) are a conflict, which keeps
@@ -8153,7 +8166,7 @@ impl LocalModules {
                 let body_glob_unsettled = self.body_uses.iter().any(|item| {
                     item.glob
                         && !Self::absolute(&self.scope, &item.path, integration_crate)
-                            .is_some_and(|module| self.public_rivals.contains(&module))
+                            .is_some_and(|module| self.glob_reaches_rival(&module))
                 });
                 if body_glob_unsettled {
                     return Binding::Conflict;
@@ -8204,7 +8217,7 @@ impl LocalModules {
         self.body_uses.iter().chain(module_uses).any(|item| {
             item.glob
                 && Self::absolute(&self.scope, &item.path, integration_crate)
-                    .is_some_and(|module| self.public_rivals.contains(&module))
+                    .is_some_and(|module| self.glob_reaches_rival(&module))
         })
     }
 
@@ -8223,7 +8236,9 @@ impl LocalModules {
             return false;
         };
         let Some((first, tail)) = rest.split_first() else {
-            return false;
+            // `super::owner(..)`, `self::owner(..)` or, in an integration
+            // crate, `crate::owner(..)` names the item of that module.
+            return self.rivals.contains(&base);
         };
         if self
             .unreadable_uses
