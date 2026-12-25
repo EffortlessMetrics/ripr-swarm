@@ -56,6 +56,13 @@ fn an_expression_has_the_value_javascript_gives_it() {
         (r#""ab".repeat(3)"#, r#""ababab""#),
         (r#""a".concat(1, true, null)"#, r#""a1truenull""#),
         (r#"/^x/.test("xa") && /a$/i.test("xA")"#, "true"),
+        (
+            r#""a=1".match(/(\w)=(\d)(!)?/)"#,
+            r#"["a=1", "a", "1", undefined]"#,
+        ),
+        (r#""a1b2".match(/\d/g)"#, r#"["1", "2"]"#),
+        (r#""ab".match(/\d/g)"#, "null"),
+        (r#""ab".match(/\d/)"#, "null"),
         ("[1, 2, 3].map((x) => x * 2).filter((x) => x > 2)", "[4, 6]"),
         ("[1, 2, 3].reduce((sum, x) => sum + x)", "6"),
         (r#"[1, 2, 3].reduce((sum, x) => sum + x, "")"#, r#""123""#),
@@ -192,7 +199,7 @@ fn an_expression_outside_the_model_is_not_read() {
         "\"ab\".replace(/(a)/, \"$1\")",
         "\"a1b\".split(/(\\d)/)",
         "/a/g.test(\"a\")",
-        "/(?=a)/.test(\"a\")",
+        "/(?<=a)/.test(\"a\")",
         "(() => { throw 1; })()",
         "(function f() { return f; })()",
         "((n) => { while (true) { n = n + 1; } })(0)",
@@ -356,6 +363,94 @@ fn a_name_the_test_binds_itself_is_not_the_owner() {
         "import { f } from \"./m\";\nvi.mock(\"./m\");\nit(\"c\", () => { expect(f(0)).toBe(0); });\n"
     ));
     assert!(!read("it(\"c\", () => { expect(f(0)).toBe(0); });\n"));
+}
+
+#[test]
+fn a_pattern_captures_what_javascript_captures() {
+    let cases: [(&str, &str, &[Option<&str>]); 9] = [
+        (
+            "([^#?]*)(\\?[^#]*)?(#.*)?",
+            "/a?b",
+            &[Some("/a"), Some("?b"), None],
+        ),
+        (
+            "(a|ab)(c|bcd)(d*)",
+            "abcd",
+            &[Some("a"), Some("bcd"), Some("")],
+        ),
+        // Each round starts without what an earlier round captured.
+        ("(?:(a)|b)*", "ab", &[None]),
+        (
+            "(z)((a+)?(b+)?(c))*",
+            "zaacbbbcac",
+            &[Some("z"), Some("ac"), Some("a"), None, Some("c")],
+        ),
+        ("(?=(a+))a*b\\1", "aab", &[]),
+        ("(?=(a+))a", "baaac", &[Some("aaa")]),
+        ("/(?=[A-Za-z]:)(.)", "/x/c:", &[Some("c")]),
+        ("(a)(?!b)", "abac", &[Some("a")]),
+        ("(?!(a))b", "b", &[None]),
+    ];
+    for (source, text, expected) in cases {
+        let groups = Pattern::parse(source, "")
+            .and_then(|pattern| pattern.capture(text, 0)?)
+            .map(|(_, groups)| {
+                let read = |(from, to): (usize, usize)| text.get(from..to);
+                groups
+                    .into_iter()
+                    .map(|at| at.and_then(read))
+                    .collect::<Vec<_>>()
+            });
+        // A back reference is not read.
+        let expected = (!source.ends_with("\\1")).then(|| expected.to_vec());
+        assert_eq!(groups, expected, "/{source}/ on {text}");
+    }
+}
+
+#[test]
+fn a_table_driven_test_is_read_one_row_at_a_time() {
+    let source = "export function f(n: number) {\n  return @@;\n}\n";
+    let read = |test: &str, observed: &str| {
+        let test = format!("import {{ f }} from \"./m\";\n{test}\n");
+        unseen(source, "n * 2", "n * 3", &test, &[observed]).is_some()
+    };
+    for (rows, value) in [("[0, 0]", true), ("[0, 5]", false)] {
+        for test in [
+            format!("for (const n of {rows}) {{ it(\"t\", () => {{ expect(f(n)).toBe(0); }}); }}"),
+            format!("{rows}.forEach((n) => {{ it(\"t\", () => {{ expect(f(n)).toBe(0); }}); }});"),
+            format!(
+                "const rows = {rows};\nit.each(rows)(\"%i\", (n) => {{ expect(f(n)).toBe(0); }});"
+            ),
+        ] {
+            assert_eq!(read(&test, "f(n)"), value, "{test}");
+        }
+    }
+    let names = "for (const n in { 0: 1 }) { it(\"t\", () => { expect(f(Number(n))).toBe(0); }); }";
+    assert!(read(names, "f(Number(n))"));
+    // The test changes the row before the assertion reads it.
+    for change in ["row.push(1);", "row[0] = 1;"] {
+        assert!(!read(
+            &format!(
+                "for (const row of [[0]]) {{ it(\"t\", () => {{ {change} expect(f(row.length)).toBe(0); }}); }}"
+            ),
+            "f(row.length)"
+        ));
+        assert!(!read(
+            &format!(
+                "for (const row of [[0]]) {{ it(\"t\", () => {{ {change} expect(f(row[0])).toBe(0); }}); }}"
+            ),
+            "f(row[0])"
+        ));
+    }
+    assert!(!read(
+        "for (let n of [0]) { it(\"t\", () => { n = 5; expect(f(n)).toBe(0); }); }",
+        "f(n)"
+    ));
+    // A table the reader cannot run gives no answer.
+    assert!(!read(
+        "for (const n of load()) { it(\"t\", () => { expect(f(n)).toBe(0); }); }",
+        "f(n)"
+    ));
 }
 
 #[test]

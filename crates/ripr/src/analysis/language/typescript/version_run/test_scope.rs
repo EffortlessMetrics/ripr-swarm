@@ -27,6 +27,8 @@ struct Rows<'a> {
     /// row of `it.each` fills the parameters in order.
     names: Vec<&'a BindingPattern<'a>>,
     kind: RowKind,
+    /// Whether the file writes to one of the names.
+    written: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -210,19 +212,11 @@ impl<'a> TestFile<'a> {
                 self.enter_statement(taken, at, scopes)
             }
             Statement::ForOfStatement(each) if !each.r#await && holds(each.body.span(), at) => {
-                scopes.push(Scope::Rows(Rows {
-                    table: &each.right,
-                    names: loop_pattern(&each.left)?,
-                    kind: RowKind::Item,
-                }));
+                scopes.push(self.rows(&each.right, loop_pattern(&each.left)?, RowKind::Item));
                 self.enter_statement(&each.body, at, scopes)
             }
             Statement::ForInStatement(each) if holds(each.body.span(), at) => {
-                scopes.push(Scope::Rows(Rows {
-                    table: &each.right,
-                    names: loop_pattern(&each.left)?,
-                    kind: RowKind::Key,
-                }));
+                scopes.push(self.rows(&each.right, loop_pattern(&each.left)?, RowKind::Key));
                 self.enter_statement(&each.body, at, scopes)
             }
             Statement::VariableDeclaration(declaration) => {
@@ -240,6 +234,24 @@ impl<'a> TestFile<'a> {
         }
     }
 
+    fn rows(
+        &self,
+        table: &'a Expression<'a>,
+        names: Vec<&'a BindingPattern<'a>>,
+        kind: RowKind,
+    ) -> Scope<'a> {
+        let written = names
+            .iter()
+            .flat_map(|name| name.get_binding_identifiers())
+            .any(|name| self.facts.written.contains(name.name.as_str()));
+        Scope::Rows(Rows {
+            table,
+            names,
+            kind,
+            written,
+        })
+    }
+
     fn enter_function(
         &self,
         params: &'a FormalParameters<'a>,
@@ -253,11 +265,8 @@ impl<'a> TestFile<'a> {
             && !params.items.is_empty()
             && params.items.iter().all(|item| item.initializer.is_none())
         {
-            scopes.push(Scope::Rows(Rows {
-                table,
-                names: params.items.iter().map(|item| &item.pattern).collect(),
-                kind,
-            }));
+            let names = params.items.iter().map(|item| &item.pattern).collect();
+            scopes.push(self.rows(table, names, kind));
             return self.enter_statements(&body.statements, at, scopes);
         }
         let mut names: Vec<(&'a str, Binding<'a>)> = params
@@ -346,7 +355,12 @@ fn run_scopes<'a>(
         }
         Scope::Rows(rows) => rows,
     };
-    let items: Vec<Value<'a>> = match (rows.kind, version.run.value(rows.table, frame?)) {
+    let table = if rows.written {
+        None
+    } else {
+        version.run.value(rows.table, frame?)
+    };
+    let items: Vec<Value<'a>> = match (rows.kind, table) {
         (RowKind::Key, Some(Value::Obj(members))) => members
             .iter()
             .map(|(name, _)| text(name.clone()))

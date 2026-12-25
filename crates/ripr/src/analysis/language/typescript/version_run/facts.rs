@@ -200,6 +200,10 @@ impl<'a> Visit<'a> for FileFacts {
                     | "Object.freeze"
                     | "Array.isArray"
             ) || self.readers.contains(&callee)
+                // A test runner reads its table.
+                || ["it", "test", "describe"]
+                    .iter()
+                    .any(|runner| callee.strip_prefix(runner) == Some(".each"))
         });
         if reader {
             for argument in &call.arguments {
