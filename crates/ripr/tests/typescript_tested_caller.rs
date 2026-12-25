@@ -494,8 +494,7 @@ fn an_expected_literal_steps_back_for_a_tested_caller() -> Result<(), String> {
     )
 }
 
-/// A greeting's text, written as a constant or as a function's result, and the
-/// function that uses it.
+/// A greeting's text, and the function that uses it.
 const GREETING: Edit = Edit {
     source: r#"export const GREETING = @@;
 export function greet(name: string): string {
@@ -506,20 +505,9 @@ export function greet(name: string): string {
     new: "'hi'",
 };
 
-const GREETING_CALL: Edit = Edit {
-    source: r#"export function greeting(): string {
-  return @@;
-}
-export function greet(name: string): string {
-  return `${greeting()}, ${name}`;
-}
-"#,
-    old: "'hello'",
-    new: "'hi'",
-};
-
 /// A constant has readers and no callers: a test that already expects its new
-/// value keeps the gap and the remedy that names the value.
+/// value keeps the gap and the remedy that names the value. The function that
+/// returns a literal, in the test above, reads unknown.
 #[test]
 fn a_pinned_constant_keeps_its_gap_beside_a_tested_reader() -> Result<(), String> {
     assert_reads(
@@ -537,24 +525,6 @@ it("reads", () => {
         )],
         "weakly_exposed",
         "pin the previous value",
-    )?;
-    assert_reads(
-        &[(
-            "a function that returns the text and a tested caller",
-            &GREETING_CALL,
-            r#"import { expect, it } from "vitest";
-import { greeting, greet } from "./m";
-it("reads", () => {
-  expect(greeting()).toBe("hi");
-});
-it("greets", () => {
-  expect(greet("bob")).toContain("bob");
-});
-"#,
-            &[],
-        )],
-        "static_unknown",
-        "through its callers (`greet`)",
     )
 }
 
