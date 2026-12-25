@@ -13244,23 +13244,6 @@ fn classify_resolved_owner_once(
         verdict.discriminate_state = StageState::Yes;
         verdict.missing = vec![witness];
     }
-    // #19164: the input can reach the changed fallback, but direct equality
-    // on the call alone does not establish discrimination of that value.
-    if static_limit.is_none()
-        && context.single_line_replacement
-        && verdict.class == ExposureClass::Exposed
-        && matches!(probe_shape.family, ProbeFamily::ReturnValue)
-        && let Some(change) =
-            old_line_text.and_then(|old| super::returned_option_guard::read(owner, old, line_text))
-        && only_direct_omitted_option_calls(&post_ladder_context, &change)
-    {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
-            "The related tests omit the option in `{}`, but {}. Check the value produced by the changed fallback.",
-            owner.name, change.reason
-        )];
-    }
     // #17571: a weak reading whose related test holds an assertion the adapter
     // does not read (an unknown matcher, a page query, a callback the page
     // calls). The test may notice the change, so no gap is claimed. A changed
@@ -13293,6 +13276,23 @@ fn classify_resolved_owner_once(
         verdict.observe_state = StageState::Unknown;
         verdict.discriminate_state = StageState::Unknown;
         verdict.missing = vec![check.missing(&owner.name)];
+    }
+    // #19164: the input can reach the changed fallback, but direct equality
+    // on the call alone does not establish discrimination of that value.
+    if static_limit.is_none()
+        && context.single_line_replacement
+        && verdict.class == ExposureClass::Exposed
+        && matches!(probe_shape.family, ProbeFamily::ReturnValue)
+        && let Some(change) =
+            old_line_text.and_then(|old| super::returned_option_guard::read(owner, old, line_text))
+        && only_direct_omitted_option_calls(&post_ladder_context, &change)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The related tests omit the option in `{}`, but {}. Check the value produced by the changed fallback.",
+            owner.name, change.reason
+        )];
     }
     let TsLadderVerdict {
         class,
