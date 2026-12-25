@@ -78,6 +78,14 @@ pub(crate) fn reached_only_through_helpers(missing: &[String]) -> bool {
         .any(|line| line.contains(PYTHON_HELPER_ONLY_REACH_MARKER))
 }
 
+/// Whether a weak finding says only that ripr could not follow the existing
+/// tests: [`existing_check_unread`] or [`reached_only_through_helpers`].
+pub(crate) fn existing_tests_not_followed(finding: &Finding) -> bool {
+    existing_check_unread(finding)
+        || (finding.class == ExposureClass::WeaklyExposed
+            && reached_only_through_helpers(&finding.missing))
+}
+
 /// Why a [`reached_only_through_helpers`] finding has no repair card.
 pub(crate) const HELPER_ONLY_REASON: &str = "the related tests reach this code only through helper calls, and ripr does not follow those to their assertions";
 

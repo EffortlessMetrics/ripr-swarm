@@ -1961,6 +1961,60 @@ fn explain_agent_preview_weak_gap_keeps_the_discriminator_and_test_open() {
     );
 }
 
+/// #20570: when ripr could not follow the existing tests, both agent surfaces
+/// say so and send the agent to those tests. With no `missing=` value the row is
+/// a limit, not a counted gap, so the documented loop ends in a report instead
+/// of a new test; with one, it stays counted and the look comes first.
+#[test]
+fn unfollowed_existing_tests_are_a_limit_to_read_not_a_gap_to_write_for() {
+    let untied = format!(
+        "{}line_shape_unrecognised",
+        crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+    );
+    let mut unread = preview_weak_gap("probe:a", 2);
+    unread.activation.missing_discriminators.clear();
+    // Control: the same finding without the producer's marker stays a gap.
+    let control = rendered(&output(vec![unread.clone()]));
+    assert!(control.contains(" unconfirmed_gaps=1 "), "{control}");
+    assert!(!control.contains("could not follow"), "{control}");
+
+    let mut helper = unread.clone();
+    helper.missing = vec![format!(
+        "the related tests {} (for example `test_a`)",
+        crate::domain::PYTHON_HELPER_ONLY_REACH_MARKER
+    )];
+    unread.evidence.push(untied.clone());
+    for finding in [unread, helper] {
+        let check = rendered(&output(vec![finding.clone()]));
+        assert!(!check.contains("unconfirmed_gaps="), "{check}");
+        assert!(check.contains(" weakly_exposed=1"), "{check}");
+        assert!(check.contains("limits=weakly_exposed:1"), "{check}");
+        for text in [check, explained(&finding)] {
+            assert!(
+                text.contains("\nstop=ripr could not follow the existing tests to this change"),
+                "{text}"
+            );
+            assert!(text.contains("add a test only if none checks"), "{text}");
+        }
+    }
+
+    let mut with_value = preview_weak_gap("probe:a", 2);
+    with_value.evidence.push(untied);
+    let check = rendered(&output(vec![with_value.clone()]));
+    assert!(check.contains(" unconfirmed_gaps=1 "), "{check}");
+    assert!(
+        check.contains("check the related tests for the missing= input before adding a test"),
+        "{check}"
+    );
+    let explain = explained(&with_value);
+    assert!(explain.contains("|missing=pct == 50|"), "{explain}");
+    assert!(
+        explain.contains("cannot tell whether an existing test already covers this change"),
+        "{explain}"
+    );
+    assert!(!explain.contains("asserts too weakly"), "{explain}");
+}
+
 #[test]
 fn explain_agent_preview_controls_stay_closed_without_established_evidence() {
     // No producer-recorded discriminator: still the honest stop.

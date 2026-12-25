@@ -1376,7 +1376,10 @@ verify=complete|outcome=O|findings=N|exposed=N
   (below), or, in a limited-records report, the preview-only (Python,
   TypeScript, JavaScript) candidate-current `weakly_exposed` or
   `reachable_unrevealed` findings that are not static-limited, whatever the
-  repair route state. It is absent when a confirmed gap is listed (those
+  repair route state. A preview finding whose existing tests ripr could not
+  follow and that names no `missing=` value is not counted: its row,
+  class count and `limits=` entry stay, and `stop=` says to read the related
+  tests before adding one (#20570). It is absent when a confirmed gap is listed (those
   findings then appear only in `limits=`), for preview records when the
   analysis is incomplete (no limited records are listed then; reach-limited
   `open=` rows still print and still count), and for exposed or
