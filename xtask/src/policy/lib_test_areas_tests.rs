@@ -211,8 +211,21 @@ fn perl_step_areas_must_cover_every_perl_named_test() -> Result<(), String> {
 
 #[test]
 fn perl_step_areas_come_from_exactly_one_line() {
-    assert!(perl_step_areas("run: cargo test\n").is_err());
-    assert!(perl_step_areas("RIPR_LIB_TEST_AREAS:\n").is_err());
-    assert!(perl_step_areas("RIPR_LIB_TEST_AREAS: a\nRIPR_LIB_TEST_AREAS: b\n").is_err());
-    assert!(perl_step_violations(&sources(&[]), &shared(&["app"])).is_err());
+    let two = "RIPR_LIB_TEST_AREAS: a\nRIPR_LIB_TEST_AREAS: b\n";
+    for (workflow, reason) in [
+        ("run: cargo test\n", "on exactly one"),
+        (two, "on exactly one"),
+        ("RIPR_LIB_TEST_AREAS:\n", "names no area"),
+    ] {
+        let refused = perl_step_areas(workflow);
+        assert!(
+            matches!(&refused, Err(text) if text.contains(reason)),
+            "{workflow:?}: {refused:?}"
+        );
+    }
+    let empty = perl_step_violations(&sources(&[]), &shared(&["app"]));
+    assert!(
+        matches!(&empty, Err(text) if text.contains("zero Perl-named tests")),
+        "{empty:?}"
+    );
 }
