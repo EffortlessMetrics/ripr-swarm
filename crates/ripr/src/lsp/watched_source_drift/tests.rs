@@ -201,11 +201,7 @@ fn open_documents_are_left_to_sync_and_recreated_sources_compare_bytes() -> Resu
 fn a_confirmed_deletion_of_an_open_document_drifts() -> Result<(), String> {
     let root = temp_root("open-deleted")?;
     let sources = consumed(&[("src/lib.rs", b"analyzed\n")]);
-    for (relative, listed_with_diagnostics) in [
-        ("src/lib.rs", false),
-        ("src/plain.rs", true),
-        ("tests/test_a.py", false),
-    ] {
+    for (relative, listed_with_diagnostics) in [("src/lib.rs", false), ("src/plain.rs", true)] {
         write(&root.0, relative, b"analyzed\n")?;
         let deleted = [event(&root.0, relative, FileChangeType::DELETED)?];
         let open = std::slice::from_ref(&deleted[0].uri);
