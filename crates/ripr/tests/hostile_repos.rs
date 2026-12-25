@@ -4294,7 +4294,11 @@ mod line_break_names {
 
     fn run(root: &Path, args: &[&str]) -> Result<Ran, String> {
         let ran = ripr(root, args, &[])?;
-        assert_sane(&ran, &args.join(" "))?;
+        // Exit 3 is a named refusal (`repair` with nothing to start).
+        assert_no_panic(&ran, &args.join(" "))?;
+        if !matches!(ran.code, Some(0..=3)) {
+            return Err(format!("{args:?}: exit {:?}\n{}", ran.code, ran.stderr));
+        }
         for line in ran.stdout.lines().chain(ran.stderr.lines()) {
             if line.trim_start().starts_with(MARKER) {
                 return Err(format!(
@@ -4311,6 +4315,108 @@ mod line_break_names {
             .lines()
             .filter(|line| line.starts_with(key))
             .count()
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_repair_refusal_reasons() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-why")?;
+        let root = scratch.path.join("refused");
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        let src = "q\nZZMARK=4.rs";
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        // No test module in the file and none beside it: repair is refused and
+        // names the spot under "Why:".
+        let module = |bound: &str| format!("pub fn cap(a: u32) -> bool {{\n    a {bound} 3\n}}\n");
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        write("src/lib.rs", format!("#[path = {src:?}]\npub mod extra;\n"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        git(&root, &["init", "-q", "-b", "main"])?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "base"])?;
+        git(&root, &["checkout", "-q", "-b", "feat"])?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "change"])?;
+
+        let refused = run(&root, &["repair"])?;
+        if refused.code == Some(0)
+            || !refused.stderr.contains("Why:")
+            || !refused.stderr.contains("src/q\\nZZMARK=4.rs")
+        {
+            return Err(format!(
+                "expected a refusal naming the spot\n{}",
+                refused.stderr
+            ));
+        }
+        Ok(())
+    }
+
+    fn markdown_under(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|e| format!("read {dir:?} failed: {e}"))? {
+            let path = entry.map_err(|e| format!("read entry failed: {e}"))?.path();
+            if path.is_dir() {
+                markdown_under(&path, found)?;
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                found.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// An uncommitted edit takes the pilot summary's early returns.
+    #[test]
+    fn path_line_breaks_stay_inside_written_pilot_markdown() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-pilot")?;
+        let root = scratch.path.join("dirty");
+        fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+        let src = "b\nZZMARK=5.rs";
+        named_repo(&root, src, "a_y.rs")?;
+        let edited = root.join("src").join(src);
+        let mut body = fs::read_to_string(&edited).map_err(|e| format!("read failed: {e}"))?;
+        body.push_str("// dirty\n");
+        fs::write(&edited, body).map_err(|e| format!("write failed: {e}"))?;
+
+        run(&root, &["pilot"])?;
+        let mut reports = Vec::new();
+        markdown_under(&root.join("target/ripr"), &mut reports)?;
+        let mut named = false;
+        for report in &reports {
+            let text = fs::read_to_string(report).map_err(|e| format!("read failed: {e}"))?;
+            if let Some(line) = text
+                .lines()
+                .find(|line| line.trim_start().starts_with(MARKER))
+            {
+                return Err(format!(
+                    "{report:?}: a file name started the line {line:?}\n{text}"
+                ));
+            }
+            named |= report.ends_with("pilot-summary.md") && text.contains("b\\nZZMARK=5.rs");
+        }
+        if !named {
+            return Err(format!(
+                "pilot-summary.md never named the file: {reports:?}"
+            ));
+        }
+
+        // A named start on the same dirty tree lists what is uncommitted.
+        let listed = run(&root, &["pilot", "--format", "json"])?;
+        let seam_id = listed
+            .stdout
+            .split("\"seam_id\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').nth(1))
+            .ok_or_else(|| format!("pilot listed no seam\n{}", listed.stdout))?;
+        let refused = run(&root, &["repair", seam_id])?;
+        if refused.code == Some(0) || !refused.stderr.contains("src/b\\nZZMARK=5.rs") {
+            return Err(format!(
+                "expected a refusal naming the file\n{}",
+                refused.stderr
+            ));
+        }
+        Ok(())
     }
 
     #[test]

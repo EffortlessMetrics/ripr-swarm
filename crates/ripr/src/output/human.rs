@@ -477,6 +477,18 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     drill_in: Option<&FindingDrillIn>,
     provenance: CheckDiffProvenance,
 ) -> String {
+    // The body returns early for a run with no findings; every return passes here.
+    let report = render_bounded_unescaped(output, config, drill_in, provenance);
+    crate::output::path::LineBreakNames::of_findings(&output.root, &output.findings)
+        .keep_on_one_line(report)
+}
+
+fn render_bounded_unescaped(
+    output: &CheckOutput,
+    config: &RiprConfig,
+    drill_in: Option<&FindingDrillIn>,
+    provenance: CheckDiffProvenance,
+) -> String {
     let triage = triage::select_human_triage(output, config);
     let all_clear = !output.findings.is_empty()
         && triage::reads_all_clear(&triage, output, drill_in, provenance);
@@ -518,8 +530,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     render_preview_language_advisories(&mut tail, output, config);
     render_language_runs(&mut tail, output);
     push_after_paragraph(&mut out, &tail);
-    crate::output::path::LineBreakNames::of_findings(&output.root, &output.findings)
-        .keep_on_one_line(out)
+    out
 }
 
 /// #14318: the `More:` block (and the `Hidden:` list above it) ends with a
@@ -552,6 +563,17 @@ pub(crate) fn render_full_with_config(output: &CheckOutput, config: &RiprConfig)
 /// `--format human-full` as the digest suggests never loses the commands the
 /// digest printed (#4379, #4321).
 pub(crate) fn render_full_with_config_and_navigation(
+    output: &CheckOutput,
+    config: &RiprConfig,
+    drill_in: Option<&FindingDrillIn>,
+) -> String {
+    // The body returns early for a run with no findings; every return passes here.
+    let report = render_full_unescaped(output, config, drill_in);
+    crate::output::path::LineBreakNames::of_findings(&output.root, &output.findings)
+        .keep_on_one_line(report)
+}
+
+fn render_full_unescaped(
     output: &CheckOutput,
     config: &RiprConfig,
     drill_in: Option<&FindingDrillIn>,
@@ -660,8 +682,7 @@ pub(crate) fn render_full_with_config_and_navigation(
     render_preview_language_advisories(&mut tail, output, config);
     render_language_runs(&mut tail, output);
     push_after_paragraph(&mut out, &tail);
-    crate::output::path::LineBreakNames::of_findings(&output.root, &output.findings)
-        .keep_on_one_line(out)
+    out
 }
 
 /// Put an excluded untracked path and count beside the Git revisions. The

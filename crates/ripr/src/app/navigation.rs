@@ -238,6 +238,7 @@ pub(crate) fn path_commit_unsafe(
     };
     let reasons = hazards
         .iter()
+        .map(|(file, hazard)| (crate::output::path::prose_path_text(file), hazard))
         .map(|(file, hazard)| match hazard {
             PathCommitHazard::StagedDiffers => format!(
                 "`{file}` has staged changes that differ from its working copy (a commit naming it would replace them with the working copy)"

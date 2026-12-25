@@ -1181,6 +1181,11 @@ fn no_eligible_seam_message(
     reasons: &[String],
     reasons_total: usize,
 ) -> String {
+    // One reason is one "Why:" row, whichever producer worded it.
+    let reasons: Vec<String> = reasons
+        .iter()
+        .map(|reason| crate::output::path::prose_path_text(reason))
+        .collect();
     let root_path = root;
     let root = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
         &root.to_string_lossy(),
@@ -1262,7 +1267,7 @@ fn no_eligible_seam_message(
     );
     if !reasons.is_empty() {
         message.push_str("\nWhy:");
-        for reason in reasons {
+        for reason in &reasons {
             message.push_str(&format!("\n  - {reason}"));
         }
         // The list is bounded (#8728): when the total count exceeds what

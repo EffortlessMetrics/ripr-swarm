@@ -12047,6 +12047,8 @@ name = "bounded human check output"
 spec = "docs/specs/RIPR-SPEC-0122-bounded-human-check-output.md"
 tests = [
   "crates/ripr/tests/hostile_repos.rs::path_line_breaks_stay_inside_one_row",
+  "crates/ripr/tests/hostile_repos.rs::path_line_breaks_stay_inside_repair_refusal_reasons",
+  "crates/ripr/tests/hostile_repos.rs::path_line_breaks_stay_inside_written_pilot_markdown",
   "crates/ripr/src/analysis/probes/ids/tests.rs::control_characters_in_a_path_stay_inside_the_id_token",
   "crates/ripr/src/agent/loop_commands_tests.rs::shell_arg_keeps_line_breaks_and_tabs_inside_one_command_line",
   "crates/ripr/src/output/human/agent_tests.rs::line_breaks_in_a_path_and_id_stay_inside_one_gap_row",

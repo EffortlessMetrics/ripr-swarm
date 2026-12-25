@@ -850,6 +850,21 @@ fn render_pilot_summary_md_with_target(
     top: &[&ClassifiedSeam],
     prerequisite: RepairPrerequisite<'_>,
 ) -> String {
+    // The body returns from many places; every one of them passes here.
+    line_break_names(classified, context.root).keep_on_one_line(render_pilot_summary_md_unescaped(
+        classified,
+        context,
+        top,
+        prerequisite,
+    ))
+}
+
+fn render_pilot_summary_md_unescaped(
+    classified: &[ClassifiedSeam],
+    context: PilotSummaryContext<'_>,
+    top: &[&ClassifiedSeam],
+    prerequisite: RepairPrerequisite<'_>,
+) -> String {
     let actionable_total = actionable_total(classified);
     let commands = PilotCommands::new(context);
     let actionable_scope = if language_scope_is_partial(context) {
@@ -1343,7 +1358,7 @@ fn render_pilot_summary_md_with_target(
             crate::output::markdown::POWERSHELL_UNAVAILABLE_DISCLOSURE
         ));
     }
-    line_break_names(classified, context.root).keep_on_one_line(out)
+    out
 }
 
 #[cfg(test)]
