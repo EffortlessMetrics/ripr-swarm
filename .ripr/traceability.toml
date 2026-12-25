@@ -16420,6 +16420,9 @@ tests = [
   "crates/ripr/tests/invisible_change.rs::an_input_that_hits_the_cap_keeps_the_credit",
   "crates/ripr/tests/invisible_change.rs::an_owner_call_in_the_expected_operand_keeps_the_credit",
   "crates/ripr/tests/invisible_change.rs::a_computed_argument_keeps_the_credit",
+  "crates/ripr/tests/invisible_change.rs::a_path_qualified_call_at_which_both_versions_agree_is_not_a_discriminator",
+  "crates/ripr/tests/invisible_change.rs::a_path_qualified_call_that_separates_the_versions_keeps_the_credit",
+  "crates/ripr/tests/invisible_change.rs::a_path_qualified_returned_comparison_reads_the_agreeing_input",
   "crates/ripr/tests/invisible_change.rs::a_relational_sibling_that_holds_on_both_versions_does_not_expose_the_change",
   "crates/ripr/tests/invisible_change.rs::a_relational_assertion_that_flips_between_versions_keeps_the_credit",
   "crates/ripr/tests/invisible_change.rs::a_rebound_assert_macro_keeps_the_credit",
@@ -19546,6 +19549,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_arithmetic_is_held_to_its_operands_width",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_operand_width_intersects_the_declared_widths",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/owner_fold/tests.rs::comparison_arithmetic_on_a_receiver_field_is_not_folded",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::literal_only_comparison_arithmetic_is_not_read_as_parameter_overflow",
 ]
 fixtures = []
 code = [

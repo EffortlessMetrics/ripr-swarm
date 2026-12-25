@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit inside an `if` arm in a loop body no longer reads `exposed` when no element of any observed test input satisfies the arm's condition (`count([1, 2]) == 2` against `for x in xs: if x < 0: c += 10`). The finding reads `weakly_exposed` and names the missing element condition (`x < 0`). The rule reads only a `for` over an owner parameter whose first statement is one comparison of the element against a literal; any other loop or condition keeps its previous reading (#17965).

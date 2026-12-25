@@ -93,6 +93,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins(
         transitive_reach,
         propagation_origin,
         value_origins,
+        dependency_edges.and_then(|edges| edges.scip_bindings),
+        dependency_edges
+            .map(|edges| edges.root)
+            .unwrap_or_else(|| std::path::Path::new(".")),
         None,
         None,
     )
@@ -112,6 +116,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    scip_bindings: Option<&crate::analysis::scip::ScipReferenceBindings>,
+    workspace_root: &std::path::Path,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> (Finding, Option<bool>) {
@@ -136,6 +142,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             transitive_reach,
             propagation_origin,
             value_origins,
+            scip_bindings,
+            workspace_root,
             // The generated probe is synthesized from the invocation edit, not
             // a parser-paired arm of a whole-function line.
             None,
@@ -155,6 +163,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         transitive_reach,
         propagation_origin,
         value_origins,
+        scip_bindings,
+        workspace_root,
         whole_function_arm,
         changed_file,
     );
@@ -230,6 +240,8 @@ fn classify_with_owner(
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    scip_bindings: Option<&crate::analysis::scip::ScipReferenceBindings>,
+    workspace_root: &std::path::Path,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> OwnerReading {
@@ -304,6 +316,24 @@ fn classify_with_owner(
         related: mut related_tests,
         chain: helper_chain,
     } = polled;
+    // #20220: a removed line of a function the diff removed has no owner in
+    // the current tree, but it was function-bodied. An assertion that names
+    // one of its tokens is how a module-level item is observed, not a path
+    // to that function, so the affinity relation is dropped.
+    if owner_fn.is_none()
+        && related_tests
+            .iter()
+            .any(|(_, reason)| *reason == RelationReason::AssertionTargetAffinity)
+    {
+        let old_source = changed_file.and_then(|changed| {
+            crate::analysis::rust_index::find_file_facts(index, &changed.path).and_then(|facts| {
+                crate::analysis::diff::reconstruct_old_source(&facts.source, changed)
+            })
+        });
+        if self::owner::removed_function_body_line(probe, changed_file, old_source.as_deref()) {
+            related_tests.retain(|(_, reason)| *reason != RelationReason::AssertionTargetAffinity);
+        }
+    }
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
@@ -504,6 +534,7 @@ fn classify_with_owner(
         index,
         workspace_complete,
     )
+    .with_scip_authority(workspace_root, scip_bindings)
     .with_helper_chain(helper_chain)
     .with_file_use_statements(candidate_index.file_use_statements())
     .with_owner_pin_syntax(candidate_index.owner_pin_syntax())
@@ -732,6 +763,8 @@ fn classify_with_owner(
                 transitive_reach,
                 None,
                 None,
+                scip_bindings,
+                workspace_root,
                 None,
                 changed_file,
             );
