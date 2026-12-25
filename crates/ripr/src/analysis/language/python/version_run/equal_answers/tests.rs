@@ -361,29 +361,44 @@ fn the_message_names_a_call_and_an_input_that_notices() -> Result<(), String> {
     Ok(())
 }
 
-/// No input can notice these edits, so none is asked for.
+/// No input can notice these edits, so no test is weak (#17309).
 #[test]
-fn an_edit_that_changes_no_result_asks_for_no_test() -> Result<(), String> {
-    for (old, new, assertion) in [
-        ("sum(n)", "sum(n, 0)", "f([1, 2]) == 3"),
-        ("n.strip()", "n.lstrip().rstrip()", "f(\" a \") == \"a\""),
-    ] {
-        let finding = finding(RETURN, old, new, &test_of(&format!("assert {assertion}")))?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::WeaklyExposed,
-            "{old} -> {new}"
-        );
-        assert_eq!(finding.activation.missing_discriminators.len(), 0);
-        assert!(
-            finding
-                .missing
-                .join("\n")
-                .contains("check first whether the edit can change"),
-            "{:?}",
-            finding.missing
-        );
-    }
+fn an_edit_that_changes_no_result_keeps_the_credit() -> Result<(), String> {
+    let rows = [
+        (RETURN, "sum(n)", "sum(n, 0)", "assert f([1, 2]) == 3"),
+        (RETURN, "n * 2", "2 * n", "assert f(3) == 6"),
+        (RETURN, "not n > 3", "n <= 3", "assert f(3) is True"),
+        (
+            RETURN,
+            "n.strip()",
+            "n.lstrip().rstrip()",
+            "assert f(\" a \") == \"a\"",
+        ),
+        (
+            "def f(a, b):\n    return EDIT\n",
+            "a * b",
+            "b * a",
+            "assert f(3, 5) == 15",
+        ),
+    ];
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &rows)?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// The input that notices the edit gives a parameter the test leaves out.
+#[test]
+fn a_parameter_the_tests_leave_out_is_varied_too() -> Result<(), String> {
+    let source = "def f(n, wide=False):\n    if wide:\n        return EDIT\n    return n\n";
+    let finding = finding(source, "n + 1", "n + 2", &test_of("assert f(3) == 3"))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding.missing.join("\n").contains("`wide == True`"),
+        "{:?}",
+        finding.missing
+    );
     Ok(())
 }
 

@@ -3121,7 +3121,7 @@ fn classify_change_for_owner_inner<'a>(
                     owner.name, term.reason,
                 ),
                 None => format!(
-                    "A strong Python oracle reaches `{}`, but {}. No nearby input gives two values either, so check first whether the edit can change a result.",
+                    "A strong Python oracle reaches `{}`, but {}. Another input does tell the two apart: add a test that gives one.",
                     owner.name, term.reason,
                 ),
             }],
