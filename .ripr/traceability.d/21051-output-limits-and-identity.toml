@@ -1,0 +1,26 @@
+# Named limits, their next steps, and the checks that decide which run a report
+# may stand for (#21051).
+[[extend]]
+id = "RIPR-SPEC-0021"
+tests = [
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::each_reason_wording_names_its_category_alone",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_specialised_route_is_offered_only_for_its_own_category",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_missing_owner_call_is_named_by_how_its_tests_relate",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::only_a_method_call_takes_the_receiver_method_route",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_member_operand_is_one_whole_dotted_name",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_macro_limit_belongs_to_the_stage_that_names_it",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::an_unresolved_outcome_is_named_in_the_limit_and_in_the_reason",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::an_activation_that_no_test_reaches_is_not_a_limit_by_itself",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_seam_with_no_value_to_find_is_not_missing_one",
+  "crates/ripr/src/output/evidence_record/tests/limitation_routes.rs::a_repair_start_needs_a_seam_and_keeps_an_underscore",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0016"
+tests = [
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::a_corpus_identity_needs_every_part",
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::only_a_complete_identified_run_covers_the_workspace",
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::a_run_without_a_portable_identity_covers_the_workspace_and_says_nothing_about_it",
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::records_of_one_gap_are_refused_once_any_names_a_seam",
+  "crates/ripr/src/output/gap_decision_ledger/identity_checks_tests.rs::a_refusal_route_comes_from_an_entry_that_refuses",
+]
