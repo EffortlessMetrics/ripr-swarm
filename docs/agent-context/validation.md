@@ -209,6 +209,10 @@ build: it is focused proof of the named areas, not the whole lib suite, which
 still runs unset in hosted CI and the merge queue. Changing the variable
 rebuilds only `ripr`, not its dependencies.
 
+A new lib test file that uses another gated test module needs its own area gate
+line, or these builds do not compile. `cargo xtask check-architecture` refuses
+that file and prints the line to add (#20172).
+
 **Whole suite, with swap.** For the full lib suite, or a step that builds it
 (`cargo xtask check-file-policy`, full `precommit`), add an 8 GB swap file
 first. It uses 8 GB of the session's disk allowance, and it does not survive a
