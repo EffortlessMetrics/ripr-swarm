@@ -2362,37 +2362,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             }));
             continue;
         }
-        let (recovery_kind, recovery) = match skip_class {
-            PreviewSkipClass::ExcludedDirectory => (
-                AnalysisRecoveryKind::DeclareHandwrittenFiles,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. It skips \
-                     {skipped_kinds}; if one of these is hand-written, declare its exact \
-                     repository-relative path in `[{config_section}] handwritten_files` \
-                     and re-run the analysis.",
-                    skipped_kinds = excluded_path_skip_kinds(language),
-                ),
-            ),
-            PreviewSkipClass::GeneratedName => (
-                AnalysisRecoveryKind::RenameGeneratedMarkedSource,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. Its file name \
-                     marks it as generated, and generated-name skips have no configuration \
-                     override — declaring the path in `[{config_section}] handwritten_files` \
-                     cannot admit it; if it is actually hand-written, rename it so the name \
-                     no longer marks it generated and re-run the analysis."
-                ),
-            ),
-            PreviewSkipClass::ConfiguredPattern => (
-                AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. These paths match \
-                     `[{config_section}] excluded_file_patterns`; remove or narrow a pattern if \
-                     that skip is inaccurate, or keep the pattern to omit fixture or data files \
-                     from preview-language indexing."
-                ),
-            ),
-        };
+        let (recovery_kind, recovery) =
+            preview_skipped_recovery(language, skip_class, &name, config_section, &skipped);
         limitations.push(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
@@ -3588,7 +3559,62 @@ fn file_is_eol_only_churn(file: &diff::ChangedFile, raw_line1_bom_paths: &[PathB
             .all(|(added, removed)| added.text == removed.text && added.line == removed.line)
 }
 
+/// The recovery sentence for changed files a preview adapter skipped.
+///
+/// The sentence carries a path listing and must fit the typed recovery
+/// bound, so the listing gets whatever room the fixed wording leaves
+/// (#20741): three long paths otherwise pushed the excluded-directory
+/// wording past the bound and ended the whole run.
+fn preview_skipped_recovery(
+    language: LanguageId,
+    skip_class: PreviewSkipClass,
+    name: &str,
+    config_section: &str,
+    skipped: &[String],
+) -> (AnalysisRecoveryKind, String) {
+    let kind = match skip_class {
+        PreviewSkipClass::ExcludedDirectory => AnalysisRecoveryKind::DeclareHandwrittenFiles,
+        PreviewSkipClass::GeneratedName => AnalysisRecoveryKind::RenameGeneratedMarkedSource,
+        PreviewSkipClass::ConfiguredPattern => AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
+    };
+    let render = |listed: &str| match skip_class {
+        PreviewSkipClass::ExcludedDirectory => format!(
+            "Not analyzed by the {name} preview adapter: {listed}. It skips \
+             {skipped_kinds}; if one of these is hand-written, declare its exact \
+             repository-relative path in `[{config_section}] handwritten_files` \
+             and re-run the analysis.",
+            skipped_kinds = excluded_path_skip_kinds(language),
+        ),
+        PreviewSkipClass::GeneratedName => format!(
+            "Not analyzed by the {name} preview adapter: {listed}. Its file name \
+             marks it as generated, and generated-name skips have no configuration \
+             override — declaring the path in `[{config_section}] handwritten_files` \
+             cannot admit it; if it is actually hand-written, rename it so the name \
+             no longer marks it generated and re-run the analysis."
+        ),
+        PreviewSkipClass::ConfiguredPattern => format!(
+            "Not analyzed by the {name} preview adapter: {listed}. These paths match \
+             `[{config_section}] excluded_file_patterns`; remove or narrow a pattern if \
+             that skip is inaccurate, or keep the pattern to omit fixture or data files \
+             from preview-language indexing."
+        ),
+    };
+    let fixed = render("").chars().count();
+    let room = crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS
+        .saturating_sub(fixed)
+        .min(MAX_PATH_LISTING_CHARS);
+    (kind, render(&bounded_path_listing_within(skipped, room)))
+}
+
+/// The most characters `bounded_path_listing` gives a listing.
+const MAX_PATH_LISTING_CHARS: usize = 160;
+
 pub(crate) fn bounded_path_listing(paths: &[String]) -> String {
+    bounded_path_listing_within(paths, MAX_PATH_LISTING_CHARS)
+}
+
+/// `bounded_path_listing` cut to at most `max_chars` characters.
+fn bounded_path_listing_within(paths: &[String], max_chars: usize) -> String {
     // A line break in a name must not split the limitation line (#16455).
     let shown = paths
         .iter()
@@ -3602,8 +3628,11 @@ pub(crate) fn bounded_path_listing(paths: &[String]) -> String {
     } else {
         shown
     };
-    if listed.chars().count() > 160 {
-        let kept = listed.chars().take(159).collect::<String>();
+    if listed.chars().count() > max_chars {
+        let kept = listed
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect::<String>();
         // A cut must not leave half of a `\n` escape behind.
         format!("{}…", kept.trim_end_matches('\\'))
     } else {

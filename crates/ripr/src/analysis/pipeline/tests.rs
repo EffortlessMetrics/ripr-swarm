@@ -8031,3 +8031,60 @@ fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(
     );
     Ok(())
 }
+
+/// #20741: three long skipped paths pushed the skipped-file recovery past
+/// the typed bound, and the refused limitation ended the whole run.
+#[test]
+fn preview_skipped_recovery_fits_the_bound_and_keeps_its_instruction() {
+    let bound = crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS;
+    let long = (0..4)
+        .map(|index| {
+            format!(
+                "tests/baselines/reference/{}/case{index}.js",
+                "d".repeat(90)
+            )
+        })
+        .collect::<Vec<_>>();
+    let short = vec!["vendor/a.js".to_string()];
+    let cases = [
+        (LanguageId::TypeScript, "TypeScript", "languages.typescript"),
+        (
+            LanguageId::TypeScript,
+            "TypeScript/JavaScript",
+            "languages.typescript",
+        ),
+        (LanguageId::Python, "Python", "languages.python"),
+    ];
+    let classes = [
+        (PreviewSkipClass::ExcludedDirectory, "re-run the analysis."),
+        (PreviewSkipClass::GeneratedName, "re-run the analysis."),
+        (
+            PreviewSkipClass::ConfiguredPattern,
+            "from preview-language indexing.",
+        ),
+    ];
+    for (language, name, section) in cases {
+        for (class, tail) in classes {
+            let (_, recovery) = preview_skipped_recovery(language, class, name, section, &long);
+            assert!(recovery.chars().count() <= bound, "{name}: {recovery}");
+            assert!(
+                AnalysisRecovery::new(AnalysisRecoveryKind::Retry, recovery.clone()).is_ok(),
+                "{recovery}"
+            );
+            // The cut falls inside the listing, never in the instruction.
+            assert!(recovery.ends_with(tail), "{recovery}");
+            assert!(recovery.contains(&format!("[{section}]")), "{recovery}");
+            assert!(
+                recovery.contains("tests/baselines/reference/"),
+                "{recovery}"
+            );
+            assert!(recovery.contains('…'), "{recovery}");
+            // Control: a listing that fits is printed whole.
+            let (_, whole) = preview_skipped_recovery(language, class, name, section, &short);
+            assert!(whole.contains(": vendor/a.js. "), "{whole}");
+            assert!(!whole.contains('…'), "{whole}");
+        }
+    }
+    // The listing itself keeps its own limit where the wording leaves room.
+    assert_eq!(bounded_path_listing(&long).chars().count(), 160);
+}

@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr/src/analysis/pipeline/tests.rs::preview_skipped_recovery_fits_the_bound_and_keeps_its_instruction",
+]
