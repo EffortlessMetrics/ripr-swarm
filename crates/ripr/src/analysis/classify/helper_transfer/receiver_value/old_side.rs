@@ -699,7 +699,8 @@ fn is_standard_root(root: &str) -> bool {
 
 /// Whether a macro called in a constant's value may add an `impl`. In a named
 /// constant only a call that stands as a statement does: `vec![..]` and
-/// `concat!(..)` are values. A call in a method's body adds nothing outside it.
+/// `concat!(..)` are values. A call in a function's body is not read, as
+/// anywhere else in the file; an `impl` it writes is a known limit.
 fn may_expand_to_items(call: &ast::MacroCall, unnamed: bool) -> bool {
     let asserts = call
         .path()
