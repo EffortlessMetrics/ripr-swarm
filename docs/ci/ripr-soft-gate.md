@@ -69,7 +69,7 @@ If any of those is false, the gate stays green.
 | Label                  | Effect                                                        |
 | ---------------------- | ------------------------------------------------------------- |
 | `ripr-waive`           | Acknowledge the finding for this PR. Reviewer must comment.   |
-| `full-ci`              | Run all advisory lanes; demotes `ripr-waive` requirement.     |
+| `full-ci`              | Select advisory reports and VS Code e2e; demotes `ripr-waive`. |
 | `ci-budget-ack`        | Acknowledge an over-budget forecast at the `large` band (does not waive `ripr` itself). |
 
 Per the doctrine, `ripr-waive` is intentionally noisy in PR summaries so
