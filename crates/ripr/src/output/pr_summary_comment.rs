@@ -325,12 +325,8 @@ enum Angles {
 /// backtick (which would end the span) and `|` (which would end the table
 /// cell) are still replaced.
 fn clean_for(raw: &str, angles: Angles) -> String {
-    clean_within(raw, angles, MAX_CELL_CHARS)
-}
-
-fn clean_within(raw: &str, angles: Angles, limit: usize) -> String {
     let mut out = String::new();
-    let mut chars = raw.chars().take(limit).peekable();
+    let mut chars = raw.chars().take(MAX_CELL_CHARS).peekable();
     while let Some(ch) = chars.next() {
         match ch {
             '`' => out.push('\''),
@@ -403,18 +399,6 @@ fn expression_code(raw: &str) -> String {
     format!("`{}`", clean_for(raw, Angles::Keep))
 }
 
-/// A limitation label as a code span. It is bounded where it is built, so it
-/// is not cut at the table-cell limit; `<` and `>` are kept as in
-/// `expression_code`. It is not in a table, so `|` is kept too: a changed
-/// `||` must not read as `//`.
-fn label_code(raw: &str) -> String {
-    let parts: Vec<String> = raw
-        .split('|')
-        .map(|part| clean_within(part, Angles::Keep, MAX_LABEL_CHARS))
-        .collect();
-    format!("`{}`", parts.join("|"))
-}
-
 /// Cleaned plain text for a table cell outside a code span: the emphasis,
 /// link and entity markup `clean` leaves alone is escaped as well. Comparison,
 /// shift and arrow operators keep their `<` and `>` (#17926).
@@ -464,6 +448,26 @@ fn verbatim_code(raw: &str) -> String {
         ""
     };
     format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// A limitation label as a code span. It is bounded where it is built, so it
+/// is not cut at the table-cell limit; `<` and `>` are kept as in
+/// `expression_code`. It is not in a table, so `|` is kept too: a changed
+/// `||` must not read as `//`.
+fn label_code(raw: &str) -> String {
+    let label: Vec<char> = raw.chars().take(MAX_LABEL_CHARS).collect();
+    // `clean_for` stops at the cell limit, so the label goes through it in
+    // pieces. With `Angles::Keep` no character depends on its neighbours.
+    let cleaned: String = label
+        .split(|c| *c == '|')
+        .map(|part| {
+            part.chunks(MAX_CELL_CHARS)
+                .map(|piece| clean_for(&piece.iter().collect::<String>(), Angles::Keep))
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("|");
+    format!("`{cleaned}`")
 }
 
 #[cfg(test)]
