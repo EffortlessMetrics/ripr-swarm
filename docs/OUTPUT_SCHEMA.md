@@ -12096,6 +12096,10 @@ Field contract:
   Verify when the recorded nested package cannot be resolved safely under
   the selected root. The row retains its gap identity and directs the user
   to restore the package directory under that root and regenerate the ledger.
+  A Python or TypeScript card also carries `changed_source`
+  (`expression`, the changed line as written, and `owner`) when its record has
+  `anchor.changed_expression`, and its `missing_discriminator` is the repair
+  route's missing check when there is one (#20338).
   A gap-class seam on a changed line or in a changed owner that selection
   withholds as a static limitation is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary

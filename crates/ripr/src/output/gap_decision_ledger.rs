@@ -511,6 +511,11 @@ pub(crate) struct GapAnchor {
     pub(crate) owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dedupe_fingerprint: Option<String>,
+    /// The changed line as written, so a surface can quote the code under
+    /// review (#20338). Set for Python and TypeScript repair records; display
+    /// only, with no identity, eligibility or gate authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) changed_expression: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -1679,6 +1684,7 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         line,
         owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let projection_eligibility = projection_eligibility_from_repo_evidence(
         repairability,
@@ -1814,6 +1820,21 @@ pub(crate) fn gap_kind_from_evidence(gap_state: &str, seam_kind: &str) -> &'stat
     }
 }
 
+/// Whether a ledger record's language is one of the preview source adapters
+/// whose rows quote the changed source.
+pub(crate) fn is_preview_source_language(language: &str) -> bool {
+    matches!(language, "python" | "typescript" | "javascript")
+}
+
+/// The probe's changed line, without its indentation.
+fn changed_expression(finding: &Value) -> Option<String> {
+    string_at(finding, &["probe", "after"])
+        .or_else(|| string_at(finding, &["probe", "expression"]))
+        .map(str::trim)
+        .filter(|expression| !expression.is_empty())
+        .map(ToString::to_string)
+}
+
 fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Option<GapRecord> {
     let card = finding.get("python_repair_card")?;
     if string_at(card, &["language"]) != Some("python") {
@@ -1854,6 +1875,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: changed_expression(finding),
     };
     let repair_route = if repairability == "repairable" {
         Some(GapRepairRoute {
@@ -2239,6 +2261,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: changed_expression(finding),
     };
     let missing_discriminator = string_at(packet, &["missing_discriminator"])
         .or_else(|| first_missing_discriminator_value(finding))
@@ -2438,6 +2461,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -2543,6 +2567,7 @@ fn gap_record_from_typescript_no_action_finding(
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -2698,7 +2723,7 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         static_limit_kind,
         static_limit_detail: _,
         static_limits: _,
-        anchor: _,
+        anchor,
         evidence_ids: _,
         projection_eligibility,
         source_currentness,
@@ -2754,6 +2779,9 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         && typescript_package_root.is_none()
         && verify_cwd.is_none()
         && project_verify.is_none()
+        && anchor
+            .as_ref()
+            .is_none_or(|anchor| anchor.changed_expression.is_none())
         && inspection_command.is_none()
         && proposed_target.is_none()
         && verification_commands.len() == 1
@@ -2795,6 +2823,7 @@ fn gap_record_from_python_static_limit_finding(finding: &Value, index: usize) ->
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -2887,6 +2916,7 @@ fn gap_record_from_python_no_action_finding(finding: &Value, index: usize) -> Op
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -3055,6 +3085,7 @@ fn gap_record_from_python_no_repair_card_finding(
         line: source_line,
         owner: changed_owner,
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let mut evidence_ids = Vec::new();
     if let Some(id) = string_at(finding, &["id"]) {
@@ -3407,6 +3438,7 @@ fn gap_record_from_finding_alignment_item(item: &Value, index: usize) -> Option<
             .and_then(|text| string_at(text, &["constant_name"]))
             .map(ToString::to_string),
         dedupe_fingerprint: Some(canonical_gap_id.clone()),
+        changed_expression: None,
     };
     let static_limits = array_values_at(item, &["static_limitations"]).unwrap_or_default();
     let static_limit_kind = static_limits

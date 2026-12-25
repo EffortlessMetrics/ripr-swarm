@@ -273,6 +273,15 @@ zero broader unresolved Rust advisory exposure gaps
 Neither badge target means runtime mutation adequacy, coverage adequacy, PR
 adequacy, or general correctness.
 
+### Changed source on repair cards
+
+A Python or TypeScript repair record carries `anchor.changed_expression`: the
+changed source line without indentation. It is display text only and changes no
+identity, eligibility, route or gate decision. Its review-comment card repeats
+it as `changed_source`, and takes `missing_discriminator` from the repair
+route's own missing check when the route has one. The PR summary comment shows
+the changed line and that check as code spans, as written (#20338).
+
 ### Presentation And Output Text
 
 Presentation/output text gaps should consume `RIPR-SPEC-0043` evidence. A

@@ -4098,6 +4098,7 @@ fn validate_record_warns_pr_comment_eligible_without_dedupe_fingerprint() {
         projection_eligibility: projections,
         anchor: Some(GapAnchor {
             dedupe_fingerprint: None,
+            changed_expression: None,
             ..GapAnchor::default()
         }),
         ..GapRecord::default()
@@ -4481,6 +4482,7 @@ fn render_record_markdown_with_anchor_no_line_no_owner() {
             line: None,
             owner: None,
             dedupe_fingerprint: None,
+            changed_expression: None,
         }),
         ..GapRecord::default()
     };

@@ -210,7 +210,17 @@ pub(super) fn gap_record_comment_json(
         "grip_class": record.evidence_class.as_str(),
         "severity": "warning",
         "reason": why,
-        "missing_discriminator": repair_route.changed_behavior.as_deref().or(repair_route.assertion_shape.as_deref()),
+        // A preview route's own missing check comes first; its changed
+        // behavior restates the change (#20338).
+        "missing_discriminator": repair_route
+            .missing_discriminator
+            .as_deref()
+            .filter(|check| {
+                crate::output::gap_decision_ledger::is_preview_source_language(&record.language)
+                    && !check.trim().is_empty()
+            })
+            .or(repair_route.changed_behavior.as_deref())
+            .or(repair_route.assertion_shape.as_deref()),
         "suggested_test": {
             "intent": repair_intent(&repair_route.route_kind),
             "candidate_values": [],
@@ -248,6 +258,14 @@ pub(super) fn gap_record_comment_json(
         && let Some(object) = value.as_object_mut()
     {
         object.insert("seam_id".to_string(), json!(seam_id));
+    }
+    if let Some(expression) = anchor.changed_expression.as_deref()
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert(
+            "changed_source".to_string(),
+            json!({ "expression": expression, "owner": anchor.owner.as_deref() }),
+        );
     }
     if let Some(projection) = causal_projection
         && let Some(object) = value.as_object_mut()

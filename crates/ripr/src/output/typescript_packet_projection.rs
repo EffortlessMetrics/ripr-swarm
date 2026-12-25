@@ -1864,6 +1864,7 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         line: Some(probe_line),
         owner: owner_name,
         dedupe_fingerprint: Some(finding.id.clone()),
+        changed_expression: None,
     };
 
     // Projection eligibility: agent_packet eligible through the normal
