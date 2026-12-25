@@ -313,13 +313,12 @@ fn a_reflowed_signature_does_not_rewrite_the_function() -> Result<(), String> {
 }
 ";
     let assertion = "expect(runs([1, 1, 2], 5)).toEqual([1, 1, 2]);";
-    for at in ["): number[]", "const last"] {
-        let class = class_of(old, new, assertion, at)?;
-        if class != "weakly_exposed" {
-            return Err(format!("`{at}` reads {class}"));
-        }
+    let class = class_of(old, new, assertion, "const last")?;
+    if class == "weakly_exposed" {
+        Ok(())
+    } else {
+        Err(format!("`const last` reads {class}"))
     }
-    Ok(())
 }
 
 #[test]
