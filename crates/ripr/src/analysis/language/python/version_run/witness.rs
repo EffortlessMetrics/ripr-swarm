@@ -117,8 +117,10 @@ pub(super) fn with_versions<R>(
     else {
         return None;
     };
-    let old = Module::read(&old_source, &old_tree.body);
-    let new = Module::read(site.source, &new_tree.body);
+    let mut old = Module::read(&old_source, &old_tree.body);
+    let mut new = Module::read(site.source, &new_tree.body);
+    old.changed_line = place_of_line(&old_source, site.line)?;
+    new.changed_line = place_of_line(site.source, site.line)?;
     // The changed line is the owner's own: a module may hold another
     // function of the name inside a class.
     let function = new.changed(owner)?;
@@ -128,6 +130,15 @@ pub(super) fn with_versions<R>(
         return None;
     }
     read(&old, &new)
+}
+
+/// The bytes of one line, without its indentation.
+fn place_of_line(source: &str, line: usize) -> Option<std::ops::Range<usize>> {
+    let before = source.split_inclusive('\n').take(line.checked_sub(1)?);
+    let start = before.map(str::len).sum::<usize>();
+    let text = source.get(start..)?.lines().next()?;
+    let indented = start + (text.len() - text.trim_start().len());
+    Some(indented..start + text.trim_end().len())
 }
 
 /// The sentence that names an assertion only one version passes.

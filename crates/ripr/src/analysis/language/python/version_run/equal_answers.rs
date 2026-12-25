@@ -56,7 +56,7 @@ pub(in super::super) fn equal_answers(
     if integer_equivalent_rewrite(new_line, site.old_line_text) {
         return None;
     }
-    let (seen, telling) = with_versions(owner, site, |old, new| {
+    let (seen, telling, idle) = with_versions(owner, site, |old, new| {
         let mut reader = Reader {
             owner,
             old,
@@ -83,13 +83,31 @@ pub(in super::super) fn equal_answers(
         {
             return None;
         }
+        // The line of a parameter's default stands in no statement.
+        let in_body = |module: &Module<'_>| {
+            module.changed(owner).is_some_and(|function| {
+                function.body.first().is_some_and(|first| {
+                    usize::from(first.range().start()) <= module.changed_line.start
+                })
+            })
+        };
+        let idle = [old, new]
+            .iter()
+            .all(|module| in_body(module) && !module.ran_change.get());
         let telling = telling_input(
             owner,
             (old, new),
             &reader.given,
             &[site.old_line_text, new_line],
-        )?;
-        Some((reader.seen, telling))
+        );
+        // Without an input that tells the versions apart, the edit may change
+        // no result, unless no call came to it.
+        let shown = match telling {
+            Some(telling) => telling.shown,
+            None if idle => None,
+            None => return None,
+        };
+        Some((reader.seen, shown, idle))
     })?;
     // The calls read are all there are.
     let built = (!owner.class_path.is_empty()).then_some(owner.class_path.as_str());
@@ -104,17 +122,26 @@ pub(in super::super) fn equal_answers(
     let mut observed_values = seen;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
-    let (discriminator, next) = match telling.shown {
+    let (discriminator, next) = match telling {
         Some((input, results)) => (Some(input), format!("; {results}")),
         None => (None, String::new()),
+    };
+    let (reason, infection) = if idle {
+        (
+            "no related call runs the changed line, so each returns the same value with the old line and with the new one",
+            "Related tests call the changed function, but no call runs the changed line.",
+        )
+    } else {
+        (
+            "every related call returns the same value with the old line and with the new one",
+            "Related tests reach the changed line, but every related call returns the same value with the old line and with the new one.",
+        )
     };
     Some(PythonTermEvidence {
         discriminator,
         observed_values,
-        reason: format!(
-            "every related call returns the same value with the old line and with the new one{shown}{next}"
-        ),
-        infection: "Related tests reach the changed line, but every related call returns the same value with the old line and with the new one.".to_string(),
+        reason: format!("{reason}{shown}{next}"),
+        infection: infection.to_string(),
     })
 }
 

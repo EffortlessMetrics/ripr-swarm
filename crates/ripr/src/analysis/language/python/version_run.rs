@@ -257,6 +257,9 @@ struct Module<'a> {
     names: ModuleBindingFacts,
     /// Names whose list or dict the module may change after defining it.
     changeable: BTreeSet<String>,
+    /// Where the changed line stands, and whether a run came to it.
+    changed_line: std::ops::Range<usize>,
+    ran_change: std::cell::Cell<bool>,
 }
 
 impl<'a> Module<'a> {
@@ -314,6 +317,25 @@ impl<'a> Module<'a> {
             constants,
             changeable: shared::changeable_names(body, &names),
             names,
+            changed_line: 0..0,
+            ran_change: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Notes that a run comes to `statement`. A block counts by its head: the
+    /// statements inside it are run one by one.
+    fn comes_to(&self, statement: &Stmt) {
+        let range = statement.range();
+        let end = match statement {
+            Stmt::If(branch) => branch.test.range().end(),
+            Stmt::While(looped) => looped.test.range().end(),
+            Stmt::For(each) => each.iter.range().end(),
+            _ => range.end(),
+        };
+        if usize::from(range.start()) < self.changed_line.end
+            && usize::from(end) > self.changed_line.start
+        {
+            self.ran_change.set(true);
         }
     }
 }
@@ -452,6 +474,7 @@ impl<'m, 'a> Run<'m, 'a> {
     fn block(&mut self, body: &[Stmt], names: &mut Names, locals: &Locals) -> Option<Exit> {
         for statement in body {
             self.step()?;
+            self.module.comes_to(statement);
             match statement {
                 Stmt::Return(returned) => {
                     let value = match &returned.value {
