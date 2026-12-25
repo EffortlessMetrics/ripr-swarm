@@ -20,6 +20,8 @@ mod macro_held_owner_call;
 mod macro_imported_tests;
 #[path = "main_rs_harness_less_credit.rs"]
 mod main_rs_harness_less_credit;
+#[path = "masked_wrapper_operand.rs"]
+mod masked_wrapper_operand;
 #[path = "match_arm_assert_admission.rs"]
 mod match_arm_assert_admission;
 #[path = "match_arm_bare_input_constant.rs"]

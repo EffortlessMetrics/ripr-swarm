@@ -26,6 +26,8 @@ mod language_test_feature_gates;
 mod let_bound_literal_rebound;
 #[path = "let_bound_lone_equality_pin.rs"]
 mod let_bound_lone_equality_pin;
+#[path = "let_named_like_owner.rs"]
+mod let_named_like_owner;
 #[path = "lib_root_outside_src_module_identity.rs"]
 mod lib_root_outside_src_module_identity;
 #[path = "lib_root_outside_src_repair_start.rs"]

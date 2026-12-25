@@ -28,6 +28,8 @@ mod guard_return_closed_pin;
 mod guard_side_flip;
 #[path = "guarded_boundary_13037.rs"]
 mod guarded_boundary_13037;
+#[path = "guarded_boundary_18044.rs"]
+mod guarded_boundary_18044;
 #[path = "guarded_boundary_repo_seam.rs"]
 mod guarded_boundary_repo_seam;
 #[path = "guarded_error_return_unentered.rs"]
@@ -84,6 +86,8 @@ mod inline_const_assertion_probe_family;
 mod inline_tail_if_qualified_pin_16968;
 #[path = "inline_tail_if_repeated_name_17463.rs"]
 mod inline_tail_if_repeated_name_17463;
+#[path = "inner_local_boundary_pairing_scope.rs"]
+mod inner_local_boundary_pairing_scope;
 #[path = "installed_python_typescript_journeys.rs"]
 mod installed_python_typescript_journeys;
 #[path = "invisible_change.rs"]

@@ -50,6 +50,8 @@ mod operand_callee_identity;
 mod operand_whitespace;
 #[path = "operator_call_credit.rs"]
 mod operator_call_credit;
+#[path = "orphan_src_file_owner_pin.rs"]
+mod orphan_src_file_owner_pin;
 #[path = "other_receiver_method.rs"]
 mod other_receiver_method;
 #[path = "out_parameter_oracle.rs"]
@@ -126,6 +128,8 @@ mod pr_evidence_ledger_json_schema;
 mod pr_ledger_receipt_state;
 #[path = "pre_commit_hook_manifest.rs"]
 mod pre_commit_hook_manifest;
+#[path = "predicate_assert_run_context.rs"]
+mod predicate_assert_run_context;
 #[path = "predicate_constant_assertion.rs"]
 mod predicate_constant_assertion;
 #[path = "predicate_owner_value_masked.rs"]

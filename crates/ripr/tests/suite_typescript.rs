@@ -32,6 +32,8 @@ mod typescript_alias_scan_nesting_budget;
 mod typescript_argument_boundary;
 #[path = "typescript_argument_shape_guard.rs"]
 mod typescript_argument_shape_guard;
+#[path = "typescript_ava_serial_registration.rs"]
+mod typescript_ava_serial_registration;
 #[path = "typescript_ava_snapshot.rs"]
 mod typescript_ava_snapshot;
 #[path = "typescript_block_comment_line_structure.rs"]
@@ -56,6 +58,8 @@ mod typescript_default_applied;
 mod typescript_default_export_spy;
 #[path = "typescript_default_static_method.rs"]
 mod typescript_default_static_method;
+#[path = "typescript_destructured_class_shadow.rs"]
+mod typescript_destructured_class_shadow;
 #[path = "typescript_dropped_boolean_operand.rs"]
 mod typescript_dropped_boolean_operand;
 #[path = "typescript_early_exit_before_change.rs"]
