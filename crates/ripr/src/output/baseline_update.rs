@@ -415,8 +415,15 @@ pub(crate) fn baseline_update_migrated_count(report: &BaselineUpdateReport) -> u
     report.migrated_legacy_identities
 }
 
-pub(crate) fn baseline_update_warning_count(report: &BaselineUpdateReport) -> usize {
-    report.warnings.len()
+/// The warnings as single terminal lines. They repeat paths and identities from
+/// the baseline file, so a control character there must not start a new line or
+/// a terminal sequence.
+pub(crate) fn baseline_update_warnings(report: &BaselineUpdateReport) -> Vec<String> {
+    report
+        .warnings
+        .iter()
+        .map(|warning| crate::terminal_text::single_line(warning))
+        .collect()
 }
 
 #[cfg(test)]
@@ -549,7 +556,14 @@ fn update_baseline_value(
     let Some(warnings_array) = warnings_value.as_array_mut() else {
         return Err("baseline update warnings must be a JSON array".to_string());
     };
-    warnings_array.extend(input.warnings.iter().cloned().map(Value::String));
+    // The ledger is committed, and an entry that stays unresolved warns on
+    // every run: record each warning once.
+    for warning in input.warnings {
+        let warning = Value::String(warning.clone());
+        if !warnings_array.contains(&warning) {
+            warnings_array.push(warning);
+        }
+    }
 
     Ok(())
 }
