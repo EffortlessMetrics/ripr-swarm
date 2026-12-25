@@ -6,7 +6,7 @@
 //! would see these items as dead code under its strict Clippy.
 
 /// A POSIX-style shell word and whether any segment was quoted.
-pub(crate) type CommandWord = (String, bool);
+pub type CommandWord = (String, bool);
 
 /// Split at selected unquoted separators, including those adjacent to words.
 /// The rejection predicate also receives whether the character starts a word.
@@ -15,7 +15,7 @@ pub(crate) type CommandWord = (String, bool);
 /// quotes and inside double quotes. An `&` that belongs to a redirection
 /// (`2>&1`, `0<&0`, `&>out`) stays in its word and is never offered to
 /// `separator`: the command it sits in still receives an appended argument.
-pub(crate) fn tokenize_command_words(
+pub fn tokenize_command_words(
     command: &str,
     reject_unquoted: impl Fn(char, bool) -> bool,
     separator: impl Fn(char) -> bool,

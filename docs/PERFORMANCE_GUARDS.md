@@ -113,7 +113,7 @@ Each language has one small subject: five functions with a changed
 comparison each, plus unchanged tests. The test checks it once with
 `RIPR_REPO_EXPOSURE_LATENCY_TRACE` set and `RAYON_NUM_THREADS=1` and reads the
 end-of-run `ripr_work_counts` line. The counters are relaxed process-wide
-atomics at each language's shared parse entry (`analysis/work_counts.rs`):
+atomics at each language's shared parse entry (`ripr-contract` `analysis/work_counts.rs`):
 
 - `rust_file_parses`: calls that miss the per-thread Rust parse memo, and
   `rust_syntax_parses`, the edition parses those calls ran;
@@ -154,7 +154,7 @@ Limits:
 
 - Snippet parses outside each language's shared parser are not counted (a few
   Rust snippet parses, TypeScript discovery and table-row parses, Python body
-  parses). `analysis/work_counts.rs` names them.
+  parses). `ripr-contract` `analysis/work_counts.rs` names them.
 - Time inside one parse, index construction and every other kind of work are
   not counted. A quadratic scan over one parsed tree passes.
 - One small diff per language. Costs that appear only with many files are left

@@ -35,10 +35,15 @@ const FRAGMENT_DIR: &str = "policy/refusal-next-step.d";
 // These production owners moved out of the facade without losing their source
 // floor. Keep the real owner in each key; a same-named facade literal is distinct.
 const LOWERED_SOURCE_OWNERS: &[&str] = &[
+    "crates/ripr-contract/src/analysis/command_words.rs",
     "crates/ripr-contract/src/analysis/disk_spelling.rs",
     "crates/ripr-contract/src/analysis/input_boundary.rs",
     "crates/ripr-contract/src/analysis/path_glob.rs",
+    "crates/ripr-contract/src/analysis/read_limit_disclosure.rs",
+    "crates/ripr-contract/src/analysis/router.rs",
     "crates/ripr-contract/src/analysis/source_text.rs",
+    "crates/ripr-contract/src/analysis/trace_env.rs",
+    "crates/ripr-contract/src/analysis/work_counts.rs",
     "crates/ripr-contract/src/bounded_input.rs",
     "crates/ripr-contract/src/cache_integrity.rs",
 ];
