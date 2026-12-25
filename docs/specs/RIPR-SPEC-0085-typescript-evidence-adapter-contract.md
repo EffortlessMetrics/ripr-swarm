@@ -192,8 +192,16 @@ command separator prevents the package-script file fallback (#17146).
 
 Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
 global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
-every test passes. That is the one runner option a producer emits, and the
-command validators accept it only directly after `jest`.
+every test passes. The command validators accept it only directly after `jest`.
+
+When `scripts.test` is one plain `jest` or `vitest` command that names a config
+(`--config <path>`, `--config=<path>` or `-c <path>`), the Jest or Vitest
+command passes the same config: `jest --coverage=false --config <path> <file>`
+or `vitest run --config <path> <file>` (#17346). The path must stay inside the
+package and hold only ASCII letters, digits, spaces and `.` `_` `/` `-` `@`
+`+`. A script that names any other path gets no `verify_command`, because the
+command without the flag would load a different config. The command validators
+apply the same path test and accept the flag once, in that place only.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved

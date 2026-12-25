@@ -55,6 +55,11 @@ pub(crate) struct PackageDiscovery {
     /// `test_script_rejects_file_arg`, which is also true when the manifest
     /// names no test script at all (#15624, #17529).
     pub(crate) own_test_script_runs_file: bool,
+    /// The runner and unquoted config path that `scripts.test` passes with
+    /// `--config <path>`; the verify command passes the same config when the
+    /// resolved framework is that runner, and is withheld when the path
+    /// cannot be printed (#17346).
+    pub(crate) script_framework_config: Option<(TsFramework, String)>,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -257,6 +262,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                script_framework_config: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -275,6 +281,7 @@ pub(crate) fn resolve_package_discovery(
             own_manifest_framework: None,
             own_config_framework: None,
             own_test_script_runs_file: false,
+            script_framework_config: None,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -300,6 +307,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                script_framework_config: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -375,6 +383,7 @@ pub(crate) fn resolve_package_discovery(
             .and_then(|facts| own_framework_from_dependencies(&facts.dep_names)),
         own_config_framework: detect_config_file_framework(&pkg_root),
         own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
+        script_framework_config: script_config::script_framework_config(&pkg_json_text),
         confidence,
         limitations,
     }
@@ -1665,22 +1674,36 @@ pub(crate) fn verify_command_for_discovery(
     discovery: &PackageDiscovery,
     test_file: &Path,
 ) -> Option<String> {
-    let file_str = package_relative_file_arg(discovery, test_file)?;
+    verify_command_for_discovery_on(discovery, test_file, cfg!(windows))
+}
+
+/// Pure host-parameterised core of [`verify_command_for_discovery`], so both
+/// hosts' file-argument quoting is testable on any machine.
+fn verify_command_for_discovery_on(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+    windows: bool,
+) -> Option<String> {
+    let file_str = package_relative_file_arg(discovery, test_file, windows)?;
 
     // Framework takes priority over runner.
     let cmd = match discovery.framework_hint {
         Some(TsFramework::Bun) => format!("bun test {file_str}"),
         Some(TsFramework::Vitest) => {
             let launch = local_binary_launcher(discovery.runner_hint);
-            format!("{launch} vitest run {file_str}")
+            let config = script_config_flag(discovery, TsFramework::Vitest, windows)?;
+            format!("{launch} vitest run{config} {file_str}")
         }
         Some(TsFramework::Jest) => {
             // A single-file run cannot meet a global `coverageThreshold`, so
             // with `collectCoverage: true` Jest exits 1 after every test
             // passes. `--coverage=false` overrides it from any config form
             // (#17346).
+            // `scripts.test` may name the config (`jest --config <path>`);
+            // without it Jest finds none and cannot transform the file.
             let launch = local_binary_launcher(discovery.runner_hint);
-            format!("{launch} jest --coverage=false {file_str}")
+            let config = script_config_flag(discovery, TsFramework::Jest, windows)?;
+            format!("{launch} jest --coverage=false{config} {file_str}")
         }
         Some(TsFramework::NodeTest) => {
             if node_test_cannot_load(test_file) {
@@ -1738,7 +1761,7 @@ pub(crate) fn verify_command_for_test_file(
         if node_test_cannot_load(test_file) {
             return None;
         }
-        let file_str = package_relative_file_arg(discovery, test_file)?;
+        let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows))?;
         return Some(format!("node --test {file_str}"));
     }
     verify_command_for_discovery(discovery, test_file)
@@ -1780,10 +1803,21 @@ pub(crate) fn node_test_extension_blocks_verify(
     node_test_cannot_load(test_file) && discovery.framework_hint == Some(TsFramework::NodeTest)
 }
 
-/// The test file's shell-quoted path relative to the package root, so the
-/// command is runnable from there. `None` without a package root: there is no
-/// runnable CWD.
-fn package_relative_file_arg(discovery: &PackageDiscovery, test_file: &Path) -> Option<String> {
+/// The test file's path relative to the package root, quoted for the host
+/// shell, so the command is runnable from there. `None` without a package root
+/// (there is no runnable CWD), or when a Windows host cannot quote the path.
+///
+/// Quoting is [`crate::domain::shell_quote_file_arg_for_host`], the Python
+/// verify routes' owner: a hostile file name such as `x$(evil-cmd|sh).test.ts`
+/// must not become a copy-paste code-execution vector. A non-Windows host
+/// single-quotes it. A Windows host double-quotes it, because cmd.exe passes
+/// `'` through to the runner (#20657), and names no command for a path
+/// holding `$`, a backtick, `%` or a typographic double quote.
+fn package_relative_file_arg(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+    windows: bool,
+) -> Option<String> {
     let pkg_root = discovery.package_root.as_deref()?;
     // `test_file` may already be relative to the workspace root (which is
     // what the diff-mode pipeline uses), and `pkg_root` is also relative to
@@ -1794,7 +1828,28 @@ fn package_relative_file_arg(discovery: &PackageDiscovery, test_file: &Path) -> 
         .unwrap_or_else(|_| test_file.to_path_buf());
     // Normalize separators: CRITICAL for Windows-blessed goldens to pass
     // Linux CI.
-    Some(shell_quote_file_arg(&normalized_path(&rel_file)))
+    crate::domain::shell_quote_file_arg_for_host(&normalized_path(&rel_file), windows)
+}
+
+/// ` --config <path>` when `scripts.test` passes `framework` that config,
+/// else empty (#17346). `None` when the script names a config the command
+/// cannot carry (outside the package, or not quotable on the host): the
+/// command without it would load another config.
+fn script_config_flag(
+    discovery: &PackageDiscovery,
+    framework: TsFramework,
+    windows: bool,
+) -> Option<String> {
+    match &discovery.script_framework_config {
+        Some((script_framework, path)) if *script_framework == framework => {
+            if !crate::domain::verify_config_path_is_package_local(path) {
+                return None;
+            }
+            let path = crate::domain::shell_quote_file_arg_for_host(path, windows)?;
+            Some(format!(" --config {path}"))
+        }
+        _ => Some(String::new()),
+    }
 }
 
 /// The package runner's launcher for a binary installed in the package's
@@ -1809,26 +1864,6 @@ fn local_binary_launcher(runner: Option<TsRunner>) -> &'static str {
         Some(TsRunner::Yarn) => "yarn",
         Some(TsRunner::Bun) => "bun run",
     }
-}
-
-/// Shell-quote a test-file argument for the suggested verify command.
-///
-/// The primary consumer of the suggested command is an agent that may run it
-/// verbatim in a POSIX-like shell, so a hostile file name such as
-/// `x$(evil-cmd|sh).test.ts` (legal on Linux) must not become a
-/// copy-paste code-execution vector. Plain alphanumeric/relative paths pass
-/// through unchanged so the common command stays readable; anything else is
-/// single-quoted with embedded single quotes escaped POSIX-style (`'\''`),
-/// which suppresses all shell expansion.
-fn shell_quote_file_arg(file_str: &str) -> String {
-    if !file_str.is_empty()
-        && file_str
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
-    {
-        return file_str.to_string();
-    }
-    format!("'{}'", file_str.replace('\'', "'\\''"))
 }
 
 /// Convert an absolute path back to a path relative to `base`.  If the
@@ -1846,6 +1881,8 @@ fn to_relative(path: &Path, base: &Path) -> PathBuf {
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
+
+mod script_config;
 
 #[cfg(test)]
 mod tests;
