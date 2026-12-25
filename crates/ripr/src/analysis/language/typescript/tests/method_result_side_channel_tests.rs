@@ -30,13 +30,17 @@ fn test_file(body: &str) -> String {
 }
 
 fn finding(label: &str, body: &str) -> Result<Finding, String> {
-    let line = OWNER
+    finding_in(label, OWNER, body)
+}
+
+fn finding_in(label: &str, owner_source: &str, body: &str) -> Result<Finding, String> {
+    let line = owner_source
         .lines()
         .position(|line| line == CHANGED)
         .map(|index| index + 1)
         .ok_or_else(|| format!("{label}: the changed line is missing from the owner"))?;
     let root = ts_unique_tempdir(label)?;
-    ts_write_file(&root.join("src/cart.ts"), OWNER)?;
+    ts_write_file(&root.join("src/cart.ts"), owner_source)?;
     ts_write_file(&root.join("test/c.test.ts"), &test_file(body))?;
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
@@ -205,5 +209,48 @@ fn side_channel_observers_keep_their_credit() -> Result<(), String> {
         lost.is_empty(),
         "an observer of the pushed items keeps its credit: {lost:?}"
     );
+    Ok(())
+}
+
+/// A field or index read off the method's result may be the object the change
+/// writes (here `apply` returns `this`), so it keeps the side-channel reading
+/// however the result is spelled. The bare result beside it does not.
+#[test]
+fn a_field_read_off_the_method_result_keeps_its_credit() -> Result<(), String> {
+    let returns_self = OWNER.replace(
+        "        return new Cart();\n    }\n    done",
+        "        return this;\n    }\n    done",
+    );
+    assert_ne!(returns_self, OWNER, "the owner returns itself");
+    for (label, body) in [
+        (
+            "mrsc-field-of-result",
+            "const r = new Cart().apply(100, 1);\n    expect(r.items).toEqual([100]);",
+        ),
+        (
+            "mrsc-index-of-field",
+            "const r = makeCart().apply(100, 1);\n    expect(r.items[0]).toBe(100);",
+        ),
+        (
+            "mrsc-field-in-initializer",
+            "const seen = makeCart().apply(100, 1).items;\n    expect(seen).toEqual([100]);",
+        ),
+        (
+            "mrsc-field-of-wrapper-call",
+            "const f = (n: number) => new Cart().apply(n, 1);\n    const seen = f(100).items;\n    expect(seen).toEqual([100]);",
+        ),
+    ] {
+        assert_eq!(
+            finding_in(label, &returns_self, body)?.class,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let bare = finding_in(
+        "mrsc-bare-result-of-self",
+        &returns_self,
+        "const r = new Cart().apply(100, 1).done();\n    expect(r).toBe(0);",
+    )?;
+    assert_eq!(bare.class, ExposureClass::WeaklyExposed);
     Ok(())
 }

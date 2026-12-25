@@ -1800,6 +1800,10 @@ fn ts_effect_local_derives_from_owner_result(
 ///   whose arrow body returns such a value (`const f = (x) =>
 ///   match(x).with(..).exhaustive(); f(1)`, ts-pattern's house style).
 ///
+/// A field or index read off that value (`r.log`, `r[0]`, `owner(..).log`)
+/// keeps the side-channel reading: the owner may return the very object the
+/// changed effect writes (#17882).
+///
 /// A call nested inside an argument or a callback
 /// (`capture(() => c.apply(..))`) is not at the top level and keeps the
 /// side-channel reading, as does an arrow-function value. Withholding is the
@@ -1816,11 +1820,11 @@ fn ts_effect_code_derives_from_owner_result(
     if code.is_empty() || ts_effect_top_level_arrow(code) {
         return false;
     }
-    if owner_names
+    if let Some(tail) = owner_names
         .iter()
-        .any(|name| ts_effect_top_level_member_call(code, name))
+        .find_map(|name| ts_effect_after_top_level_member_call(code, name))
     {
-        return true;
+        return !ts_effect_reads_a_field(tail);
     }
     let root_end = code
         .bytes()
@@ -1831,6 +1835,9 @@ fn ts_effect_code_derives_from_owner_result(
         return false;
     }
     let rest = code[root_end..].trim_start();
+    if ts_effect_reads_a_field(rest) {
+        return false;
+    }
     let called = rest.starts_with('(') || rest.starts_with("?.(");
     if owner_names.contains(&root) {
         // The owner called, then continued: `owner(..).toFixed()`.
@@ -1842,13 +1849,12 @@ fn ts_effect_code_derives_from_owner_result(
     if called {
         return ts_effect_local_wrapper_returns_owner_result(root, owner_names, test, hops + 1);
     }
-    // Only a member read or call continued from the root (or the bare root)
-    // carries the root's value forward; `root + x` does not.
+    // Only a method call continued from the root (or the bare root) carries
+    // the root's value forward; `root + x` does not.
     let continues = rest.is_empty()
         || rest.starts_with('.')
         || rest.starts_with("?.")
-        || rest.starts_with("!.")
-        || rest.starts_with('[');
+        || rest.starts_with("!.");
     continues && ts_effect_local_derives_from_owner_result(root, owner_names, test, hops + 1)
 }
 
@@ -2032,37 +2038,75 @@ fn ts_effect_top_level_arrow(code: &str) -> bool {
     false
 }
 
-/// `true` when masked `code` calls a member named `name` outside every
-/// bracket: `.name(`, `?.name(`, `.name?.(` or `.name<T>(` (whitespace and
-/// line breaks allowed between the parts), with `name` a whole identifier.
-fn ts_effect_top_level_member_call(code: &str, name: &str) -> bool {
-    fn is_ident_byte(b: u8) -> bool {
-        b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
-    }
+/// The text after the first call of a member named `name` outside every
+/// bracket of masked `code`, from the call's own `(` or `<` on: `.name(`,
+/// `?.name(`, `.name?.(` or `.name<T>(` (whitespace and line breaks allowed
+/// between the parts), with `name` a whole identifier.
+fn ts_effect_after_top_level_member_call<'a>(code: &'a str, name: &str) -> Option<&'a str> {
     if name.is_empty() {
-        return false;
+        return None;
     }
-    let bytes = code.as_bytes();
     let mut depth = 0usize;
-    for (index, &byte) in bytes.iter().enumerate() {
+    for (index, byte) in code.bytes().enumerate() {
         match byte {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth = depth.saturating_sub(1),
             b'.' if depth == 0 => {
-                let after_dot = code[index + 1..].trim_start();
-                let Some(tail) = after_dot.strip_prefix(name) else {
+                let Some(tail) = code[index + 1..].trim_start().strip_prefix(name) else {
                     continue;
                 };
-                if tail.bytes().next().is_some_and(is_ident_byte) {
+                if tail.starts_with(super::related_tests::is_javascript_identifier_char) {
                     continue;
                 }
-                let tail = tail.trim_start();
-                let tail = tail.strip_prefix("?.").map_or(tail, str::trim_start);
-                if tail.starts_with('(') || tail.starts_with('<') {
+                if let Some(call) = ts_effect_call_after_name(tail) {
+                    return Some(call);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `tail` from its `(` or `<` when the member name before it is called:
+/// `(..)`, `?.(..)` or `<T>(..)`.
+fn ts_effect_call_after_name(tail: &str) -> Option<&str> {
+    let tail = tail.trim_start();
+    let tail = tail.strip_prefix("?.").map_or(tail, str::trim_start);
+    (tail.starts_with('(') || tail.starts_with('<')).then_some(tail)
+}
+
+/// `true` when masked `code`, the text that follows a value, reads a field or
+/// an index off it (or off anything else) outside every bracket: `.log`,
+/// `?.log`, `[0]`. A called member (`.done()`, `.map<T>(..)`) is not a field
+/// read, and type arguments are skipped.
+fn ts_effect_reads_a_field(code: &str) -> bool {
+    let mut at = 0;
+    while let Some(byte) = code.as_bytes().get(at) {
+        let rest = &code[at + 1..];
+        match byte {
+            b'(' | b'{' => match ts_effect_matching_close(rest) {
+                Some(close) => at += close + 1,
+                None => return true,
+            },
+            b'<' => at += ts_effect_type_parameters_close(rest).map_or(0, |close| close + 1),
+            b'[' => return true,
+            b'.' => {
+                let name = rest.trim_start();
+                let tail =
+                    name.trim_start_matches(super::related_tests::is_javascript_identifier_char);
+                let named = name.starts_with(|ch: char| {
+                    super::related_tests::is_javascript_identifier_char(ch) && !ch.is_ascii_digit()
+                });
+                if named && ts_effect_call_after_name(tail).is_none() {
                     return true;
                 }
             }
             _ => {}
+        }
+        at += 1;
+        while !code.is_char_boundary(at) {
+            at += 1;
         }
     }
     false
