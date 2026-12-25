@@ -2907,6 +2907,38 @@ idx + 1 });` got no pin and read as a gap although
    the pinned value (`fixtures/err_tail_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_opaque_sibling_control`).
+   An exit may also be one call `receiver.map_err(|..| Type::Sibling ..)`,
+   `receiver.map_err(Type::Sibling)`, `receiver.ok_or(Type::Sibling ..)` or
+   `receiver.ok_or_else(|| Type::Sibling ..)` (#15274). On a standard
+   `Result` or `Option` these methods return `Ok(..)` or an `Err` holding
+   exactly that value, so the exit is read as `Err(Type::Sibling ..)`
+   (`fixtures/err_early_return_converted_tail_exact_pin`). The receiver must
+   be one by construction, because no search can show that a workspace,
+   dependency or generated file defines no method of that name. It is a
+   `&str` parameter followed only by calls with literal arguments of `trim`,
+   `trim_start`, `trim_end`, `parse`, `find`, `rfind`, `split_once`,
+   `rsplit_once`, `strip_prefix`, `strip_suffix` and, after `parse`, `ok`.
+   These are inherent methods, which no trait can replace on that receiver.
+   Nothing else in the owner may bind the parameter's name (`r#name` is the
+   same name), hand it to a macro or declare an item, and no generic, item,
+   import, glob or item macro in the scopes around the owner may take the type
+   name `str`. Any other receiver, such as a helper call or a value of
+   a workspace type, refuses
+   (`fixtures/err_early_return_workspace_map_err_control`). The exit is parsed
+   whole: a converter that builds the changed variant refuses
+   (`fixtures/err_early_return_converted_same_variant_control`), and so does a
+   block or conditional closure body, a converter passed by function name, a
+   method after the conversion or an attribute inside it. The diff must
+   leave every line of the exit alone: a conversion the diff appends removes
+   no line, yet the old exit may have built the pinned error
+   (`fixtures/err_early_return_appended_conversion_control`), so without the
+   diff's lines the exit is not read either, nor when a line the diff adds to
+   the owner holds `/*` or `*/`. Limit: declarations outside the owner are
+   read only as the diff leaves them. `Type::Sibling` may have been an
+   associated constant before the diff, or `str` a workspace type the diff
+   removes, and neither is detected; nor is a derive or attribute macro that
+   emits a type named `str`. Every exit above must read the same with its
+   comments blanked.
    The gate reads only the new owner, so every error-variant pin (early
    return, tail arm or chain arm) also refuses when the diff removes lines
    of the owner other than the changed line's own old text: a removed arm or

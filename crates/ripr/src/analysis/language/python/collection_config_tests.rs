@@ -643,6 +643,26 @@ fn norecursedirs_plain_interior_slash_path_is_evaluated() -> Result<(), String> 
 }
 
 #[test]
+fn environment_default_rejects_an_explicitly_configured_pytest_plugin() -> Result<(), String> {
+    let root = scratch("environment-default-plugin")?;
+    let path = Path::new("tests/test_calc.py");
+    let test = "from calc import config\n\ndef test_cfg(monkeypatch):\n    monkeypatch.delenv('KEY', raising=False)\n    assert config() == 'before'\n";
+    write(
+        &root,
+        "pytest.ini",
+        "[pytest]\naddopts = -p custom_fixtures\n",
+    )?;
+    let mut tests = extract_source_facts(path, test).tests;
+    let [candidate] = tests.as_mut_slice() else {
+        return Err("expected one pytest test".to_owned());
+    };
+    candidate.constant_rebinding.builtin_monkeypatch = true;
+    apply_collection_config(&mut tests, &HashMap::new(), &root);
+    assert!(!tests[0].constant_rebinding.builtin_monkeypatch);
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
 fn python_classes_and_functions_options_apply_to_pytest_tests() -> Result<(), String> {
     let class_test = "from calc import price\n\n\nclass TestP:\n    def test_p(self):\n        assert price(3) == 6\n";
     let got = controls_of(

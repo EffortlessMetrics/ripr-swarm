@@ -37,7 +37,7 @@ enabled = ["rust", "typescript"]
 
 After changing `enabled`, run **ripr: Restart Server** (or reload the window).
 With no `ripr.toml`, Python auto-enables on Python project markers or
-detectable `.py` files under root `src/` or `tests/`, and TypeScript
+detectable `.py` files under root `src/`, `tests/` or `test/`, and TypeScript
 auto-enables on a `tsconfig.json`, `jsconfig.json`, `deno.json` or
 `deno.jsonc`, or detectable `.ts`, `.tsx`, `.mts` or `.cts` files under
 `src/` or `tests/`; a `package.json` or JavaScript files alone do not enable it.

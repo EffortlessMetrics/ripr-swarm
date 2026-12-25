@@ -4741,7 +4741,7 @@ fn root_relative_components_on(
 /// Cargo inputs remain recursive for workspace members. The diagnostics
 /// inputs (root gap ledger, root `.git/HEAD`) and the Python inputs
 /// are root-scoped — root marker presence and detectable `.py` source at the
-/// root or below root `src`/`tests` drive configuration reloads. Python in
+/// root or below root `src`/`tests`/`test` drive configuration reloads. Python in
 /// arbitrary child trees is not a detection input and stays unwatched.
 pub(super) fn workspace_input_path_is_relevant(root: &Path, path: &Path) -> bool {
     workspace_input_kind(root, path).is_some()
