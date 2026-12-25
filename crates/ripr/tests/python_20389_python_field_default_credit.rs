@@ -228,6 +228,91 @@ fn a_read_of_a_value_the_test_passed_does_not_observe_the_default() -> Result<()
     )
 }
 
+const TAG_SETTINGS: &str = "from pydantic_settings import BaseSettings\n\n\nclass Item(BaseSettings):\n    name: str\n    tag: str = \"none\"\n    retries: int = 3\n    note: str | None = \"none\"\n";
+const READS_NAME: &str =
+    "from models import Item\n\n\ndef test_it():\n    assert Item(name=\"x\").name == \"x\"\n";
+
+fn settings(
+    label: &'static str,
+    old_line: &'static str,
+    new_line: &'static str,
+    test: &'static str,
+) -> Case {
+    Case {
+        label,
+        source: TAG_SETTINGS,
+        old_line,
+        new_line,
+        test,
+    }
+}
+
+#[test]
+fn a_default_the_settings_class_rejects_keeps_exposed() -> Result<(), String> {
+    const CONFIGURED: &str = "from pydantic import BaseModel\n\n\nclass Item(BaseModel):\n    model_config = {\"validate_default\": True}\n    name: str\n    tag: str = \"none\"\n";
+    all_read(
+        &[
+            // pytest: 1 passed -> 1 failed (ValidationError)
+            settings("None for a str", TAG_OLD, "    tag: str = None", READS_NAME),
+            // pytest: 1 passed -> 1 failed (ValidationError)
+            settings(
+                "None for an int",
+                RETRIES_OLD,
+                "    retries: int = None",
+                READS_NAME,
+            ),
+            // pytest: 1 passed -> 1 failed (ValidationError)
+            settings(
+                "text for an int",
+                RETRIES_OLD,
+                "    retries: int = \"3s\"",
+                READS_NAME,
+            ),
+            // pytest: 1 passed -> 1 failed (ValidationError)
+            Case {
+                label: "a model that validates its defaults",
+                source: CONFIGURED,
+                old_line: TAG_OLD,
+                new_line: "    tag: str = None",
+                test: READS_NAME,
+            },
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_default_the_settings_class_accepts_is_not_observed() -> Result<(), String> {
+    all_read(
+        &[
+            // pytest: 1 passed -> 1 passed
+            settings("a str for a str", TAG_OLD, TAG_NEW, READS_NAME),
+            // pytest: 1 passed -> 1 passed
+            settings(
+                "an int for an int",
+                RETRIES_OLD,
+                "    retries: int = -4",
+                READS_NAME,
+            ),
+            // pytest: 1 passed -> 1 passed
+            settings(
+                "None for an optional",
+                "    note: str | None = \"none\"",
+                "    note: str | None = None",
+                READS_NAME,
+            ),
+            // pytest: 1 passed -> 1 passed (an unused default is not checked)
+            settings(
+                "a rejected default the test never falls back to",
+                TAG_OLD,
+                "    tag: str = None",
+                "from models import Item\n\n\ndef test_it():\n    assert Item(name=\"x\", tag=\"none\").tag == \"none\"\n",
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
 #[test]
 fn the_finding_names_the_field_and_what_the_assertion_read() -> Result<(), String> {
     let finding = classify(&tag(

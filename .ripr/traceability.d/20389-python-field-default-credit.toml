@@ -9,4 +9,6 @@ tests = [
   "crates/ripr/tests/python_20389_python_field_default_credit.rs::an_assertion_that_reads_the_default_keeps_exposed",
   "crates/ripr/tests/python_20389_python_field_default_credit.rs::a_construction_the_gate_cannot_read_keeps_exposed",
   "crates/ripr/tests/python_20389_python_field_default_credit.rs::a_class_that_can_carry_the_default_elsewhere_keeps_exposed",
+  "crates/ripr/tests/python_20389_python_field_default_credit.rs::a_default_the_settings_class_rejects_keeps_exposed",
+  "crates/ripr/tests/python_20389_python_field_default_credit.rs::a_default_the_settings_class_accepts_is_not_observed",
 ]

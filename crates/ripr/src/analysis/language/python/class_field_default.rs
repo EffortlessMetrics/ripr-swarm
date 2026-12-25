@@ -21,7 +21,12 @@
 //! - the class body holds anything but a docstring, `pass`, fields with a
 //!   literal value or none, and plain methods (no construction or attribute
 //!   hook, no `model_*` / `settings_*` hook, no decorator but `property`,
-//!   `staticmethod`, `classmethod`, `cached_property`);
+//!   `staticmethod`, `classmethod`, `cached_property`), or sets
+//!   `model_config` (`validate_default` there makes construction reject a
+//!   default of another type);
+//! - the class is a `BaseSettings`, which validates its own defaults, and the
+//!   new literal may not fit the annotation (`tag: str = None` fails every
+//!   construction that leaves the field out);
 //! - the edit is not the same field with the same annotation and a different
 //!   literal;
 //! - a related test with an oracle has any statement other than a docstring,
@@ -92,6 +97,8 @@ struct FieldLine {
     annotation: Option<String>,
     /// Whether the annotation is a plain scalar or an optional one.
     scalar: bool,
+    /// Whether the value is a literal the scalar annotation accepts as is.
+    fits: bool,
     value: String,
 }
 
@@ -144,6 +151,12 @@ pub(super) fn python_class_field_default_gap(
         return None;
     }
     let fields = plain_fields(class, &module.body)?;
+    // A settings class validates the defaults construction falls back to.
+    let new_default_may_be_rejected = !new.fits
+        && class
+            .bases
+            .iter()
+            .any(|base| known_base(base, &module.body) == Some("BaseSettings"));
     let class_text =
         source.get(usize::from(class.range.start())..usize::from(class.range.end()))?;
     // `Item.tag = ...` after the class replaces the field on the class.
@@ -176,7 +189,9 @@ pub(super) fn python_class_field_default_gap(
                 }
                 reads.supplied = true;
             } else {
-                if !(name_alone_in_file && other_field_is_alone(field)) {
+                if new_default_may_be_rejected
+                    || !(name_alone_in_file && other_field_is_alone(field))
+                {
                     return false;
                 }
                 reads.other_fields.insert(field.to_string());
@@ -259,6 +274,7 @@ fn field_line(line: &str) -> Option<FieldLine> {
     Some(FieldLine {
         name: name.id.to_string(),
         scalar: annotation.is_some_and(is_scalar_annotation),
+        fits: annotation.is_some_and(|annotation| literal_fits(annotation, value)),
         annotation: match annotation {
             Some(annotation) => Some(text(annotation)?),
             None => None,
@@ -320,12 +336,46 @@ fn is_scalar_annotation(annotation: &Expr) -> bool {
     }
 }
 
+/// Whether a scalar annotation accepts the literal without a conversion:
+/// a string for `str`, a whole number for `int`, `None` for an optional one.
+fn literal_fits(annotation: &Expr, value: &Expr) -> bool {
+    if !is_scalar_annotation(annotation) {
+        return false;
+    }
+    let value = match value {
+        Expr::UnaryOp(unary) => unary.operand.as_ref(),
+        other => other,
+    };
+    let Expr::Constant(constant) = value else {
+        return false;
+    };
+    let expected = match constant.value {
+        ast::Constant::None => return !matches!(annotation, Expr::Name(_)),
+        ast::Constant::Str(_) => ["str"].as_slice(),
+        ast::Constant::Bytes(_) => ["bytes"].as_slice(),
+        ast::Constant::Bool(_) => ["bool"].as_slice(),
+        ast::Constant::Int(_) => ["int", "float"].as_slice(),
+        ast::Constant::Float(_) => ["float"].as_slice(),
+        _ => return false,
+    };
+    let names =
+        |expr: &Expr| matches!(expr, Expr::Name(name) if expected.contains(&name.id.as_str()));
+    match annotation {
+        Expr::Subscript(subscript) => names(&subscript.slice),
+        Expr::BinOp(binary) => names(&binary.left) || names(&binary.right),
+        other => names(other),
+    }
+}
+
 /// The field names of a class this gate reads in full, or `None` when the
 /// class has a shape whose construction the file does not show.
 fn plain_fields(class: &ast::StmtClassDef, module_body: &[Stmt]) -> Option<BTreeSet<String>> {
     if !class.decorator_list.is_empty()
         || !class.keywords.is_empty()
-        || !class.bases.iter().all(|base| known_base(base, module_body))
+        || !class
+            .bases
+            .iter()
+            .all(|base| known_base(base, module_body).is_some())
     {
         return None;
     }
@@ -338,7 +388,7 @@ fn plain_fields(class: &ast::StmtClassDef, module_body: &[Stmt]) -> Option<BTree
                 let [Expr::Name(target)] = assign.targets.as_slice() else {
                     return None;
                 };
-                if !is_literal(&assign.value) {
+                if !is_literal(&assign.value) || target.id.as_str() == "model_config" {
                     return None;
                 }
                 fields.insert(target.id.to_string());
@@ -347,7 +397,9 @@ fn plain_fields(class: &ast::StmtClassDef, module_body: &[Stmt]) -> Option<BTree
                 let Expr::Name(target) = assign.target.as_ref() else {
                     return None;
                 };
-                if !assign.value.as_deref().is_none_or(is_literal) {
+                if !assign.value.as_deref().is_none_or(is_literal)
+                    || target.id.as_str() == "model_config"
+                {
                     return None;
                 }
                 fields.insert(target.id.to_string());
@@ -378,31 +430,36 @@ fn plain_method(name: &str, decorators: &[Expr]) -> Option<()> {
     .then_some(())
 }
 
-/// `object`, or a name the module binds exactly once, by a top-level
-/// absolute import of a known base.
-fn known_base(base: &Expr, module_body: &[Stmt]) -> bool {
+/// The known base class `base` names: `object`, or a name the module binds
+/// exactly once, by a top-level absolute import of a [`KNOWN_BASES`] class.
+fn known_base(base: &Expr, module_body: &[Stmt]) -> Option<&'static str> {
     let Expr::Name(base) = base else {
-        return false;
+        return None;
     };
     let base = base.id.as_str();
-    if count_bindings(module_body, base) == 0 {
-        return base == "object";
+    match count_bindings(module_body, base) {
+        0 => return (base == "object").then_some("object"),
+        1 => {}
+        _ => return None,
     }
-    count_bindings(module_body, base) == 1
-        && module_body.iter().any(|statement| {
-            let Stmt::ImportFrom(import) = statement else {
-                return false;
-            };
-            let level = import.level.map_or(0, |level| level.to_u32());
-            let Some(module) = import.module.as_ref() else {
-                return false;
-            };
-            level == 0
-                && import.names.iter().any(|alias| {
-                    alias.asname.as_ref().unwrap_or(&alias.name).as_str() == base
-                        && KNOWN_BASES.contains(&(module.as_str(), alias.name.as_str()))
-                })
+    module_body.iter().find_map(|statement| {
+        let Stmt::ImportFrom(import) = statement else {
+            return None;
+        };
+        if import.level.is_some_and(|level| level.to_u32() != 0) {
+            return None;
+        }
+        let module = import.module.as_ref()?;
+        import.names.iter().find_map(|alias| {
+            if alias.asname.as_ref().unwrap_or(&alias.name).as_str() != base {
+                return None;
+            }
+            KNOWN_BASES
+                .iter()
+                .find(|(from, class)| *from == module.as_str() && *class == alias.name.as_str())
+                .map(|(_, class)| *class)
         })
+    })
 }
 
 /// Whether `test` is made of nothing but assertions that compare a literal
