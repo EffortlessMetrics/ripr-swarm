@@ -2327,6 +2327,7 @@ impl Backend {
                         .collect::<Vec<_>>(),
                     value.analysis_outcome.clone(),
                     withheld_findings_summary(value),
+                    value.start_here.clone(),
                     value.partial_scope.clone(),
                     // Read under the snapshot guard (the commit's lock order:
                     // `latest_analysis`, then `resolved_findings`), so the
@@ -2343,18 +2344,28 @@ impl Backend {
             components,
             analysis_outcome,
             withheld_summary,
+            start_here,
             partial_scope,
             resolved_findings,
         ) = match snapshot_state {
-            Some((identity, components, analysis_outcome, withheld, partial_scope, resolved)) => (
+            Some((
                 identity,
                 components,
                 analysis_outcome,
                 withheld,
+                start_here,
+                partial_scope,
+                resolved,
+            )) => (
+                identity,
+                components,
+                analysis_outcome,
+                withheld,
+                start_here,
                 partial_scope,
                 resolved,
             ),
-            None => (None, Vec::new(), None, None, None, Vec::new()),
+            None => (None, Vec::new(), None, None, None, None, Vec::new()),
         };
         let snapshot_input = snapshot_identity.map(|identity| identity.status_payload());
         let current_input = match (
@@ -2480,6 +2491,10 @@ impl Backend {
             // and the `diagnostic_profile = "full"` recovery route, so
             // `finding_count` and the served listings reconcile on the wire.
             "withheld_findings": withheld_findings_status_payload(withheld_summary),
+            // The place of the finding `ripr check` leads with (#21212), in
+            // either profile; null without a snapshot or when no finding asks
+            // for a look.
+            "start_here": start_here.as_ref().map(super::start_here::StartHere::status_payload),
             // Gaps the committed snapshot now finds `exposed` that the
             // previous one listed as gaps (#13636): clients render these so a
             // vanished diagnostic reads as progress, not a silent failure.

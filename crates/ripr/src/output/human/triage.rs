@@ -292,23 +292,28 @@ impl HumanTriageState {
 /// establish (#15336).
 const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
 
-pub(crate) fn select_human_triage<'a>(
-    output: &'a CheckOutput,
+/// The finding `Start here` names, chosen from findings the caller has already
+/// cleared of suppressions and owner opt-outs. Shared with the editor (#21212)
+/// so the terminal and the editor point at the same change first.
+///
+/// Candidate-actionable eligibility (#3281): the lead names a current
+/// candidate-side obligation. Base-side evidence and unresolved subjects stay
+/// counted findings but never lead. On equal ranks the earliest finding wins.
+pub(crate) fn lead_finding<'a>(
+    findings: &[&'a Finding],
+    root: &std::path::Path,
     config: &RiprConfig,
-) -> HumanTriage<'a> {
+) -> Option<&'a Finding> {
     let role_context = triage_role_context(config);
-    // #13819: owner opt-outs leave triage exactly like policy suppression.
-    let suppressed_ids: BTreeSet<&str> = output.withheld_finding_ids();
     // #9346 (same-owner): decisive production verdicts. An unknown
     // production probe is shadowed only by a decisive verdict that covers
     // the same changed behavior, or when the unknown carries no distinct
     // changed behavior of its own (see `decisive_shadows_unknown`);
     // a lone production unknown, or one describing a distinct edit on a
     // different owner or changed line, is not.
-    let decisive_findings: Vec<&Finding> = output
-        .findings
+    let decisive_findings: Vec<&Finding> = findings
         .iter()
-        .filter(|finding| !suppressed_ids.contains(finding.id.as_str()))
+        .copied()
         .filter(|finding| finding.is_candidate_actionable())
         .filter(|finding| {
             matches!(
@@ -316,31 +321,38 @@ pub(crate) fn select_human_triage<'a>(
                 ExposureClass::Exposed | ExposureClass::WeaklyExposed
             )
         })
-        .filter(|finding| file_role_rank(finding, &output.root, &role_context) == 0)
+        .filter(|finding| file_role_rank(finding, root, &role_context) == 0)
         .collect();
-    let mut selected = None;
-    let mut considered: Vec<&'a Finding> = Vec::new();
-    let mut visible_findings: usize = 0;
-    for finding in &output.findings {
-        if suppressed_ids.contains(finding.id.as_str()) {
-            continue;
-        }
-        considered.push(finding);
-        // Candidate-actionable eligibility (#3281): "Start here" names a
-        // current candidate-side obligation. Base-side evidence and
-        // unresolved subjects remain counted findings (the hidden-count
-        // denominator below keeps them) but never become the top gap.
-        if !finding.is_candidate_actionable() {
-            continue;
-        }
-        visible_findings += 1;
-        if selected.is_none_or(|current| {
-            triage_rank(finding, &output.root, &role_context, &decisive_findings)
-                < triage_rank(current, &output.root, &role_context, &decisive_findings)
-        }) {
-            selected = Some(finding);
-        }
-    }
+    findings
+        .iter()
+        .copied()
+        .filter(|finding| finding.is_candidate_actionable())
+        .map(|finding| {
+            (
+                triage_rank(finding, root, &role_context, &decisive_findings),
+                finding,
+            )
+        })
+        .reduce(|best, next| if next.0 < best.0 { next } else { best })
+        .map(|(_, finding)| finding)
+}
+
+pub(crate) fn select_human_triage<'a>(
+    output: &'a CheckOutput,
+    config: &RiprConfig,
+) -> HumanTriage<'a> {
+    // #13819: owner opt-outs leave triage exactly like policy suppression.
+    let suppressed_ids: BTreeSet<&str> = output.withheld_finding_ids();
+    let considered: Vec<&'a Finding> = output
+        .findings
+        .iter()
+        .filter(|finding| !suppressed_ids.contains(finding.id.as_str()))
+        .collect();
+    let visible_findings = considered
+        .iter()
+        .filter(|finding| finding.is_candidate_actionable())
+        .count();
+    let selected = lead_finding(&considered, &output.root, config);
     let state = selected.map_or_else(
         || {
             if output.no_scope_provided || explicit_range_is_empty(output) {

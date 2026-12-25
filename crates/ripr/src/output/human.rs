@@ -2201,6 +2201,7 @@ mod no_path_note;
 mod sections;
 mod shared;
 mod triage;
+pub(crate) use triage::lead_finding;
 pub(crate) use triage::python_no_repair_packet_reason;
 
 /// Whether a finding's class names a reaching test while its reach stage does
