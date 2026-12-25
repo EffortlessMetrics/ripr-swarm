@@ -1,0 +1,23 @@
+# RIPR-SPEC-0028: a nested class's method is reached through the outer class (#20581).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/nested_class/tests.rs::a_conditionally_skipped_test_does_not_limit_a_running_one",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/nested_class/tests.rs::constructing_the_outer_class_reaches_the_nested_methods",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/nested_class/tests.rs::a_nested_method_no_route_enters_stays_unreached",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/nested_class/tests.rs::entries_through_a_construction_a_local_and_the_class_name",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/nested_class/tests.rs::a_called_outer_method_needs_a_receiver_of_the_class",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/nested_class/tests.rs::an_inherited_constructor_enters_the_subclass_it_builds",
+  "crates/ripr/src/analysis/language/python/related_tests/same_class_callers/nested_class/tests.rs::a_replaced_route_relates_nothing",
+]
+fixtures = [
+  "fixtures/python_nested_class_reached_through_outer",
+  "fixtures/python_nested_class_unreached_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_nested_class_reached_through_outer",
+  "fixtures/python_nested_class_unreached_control",
+]

@@ -712,6 +712,14 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
     let mut found = class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    // A method of a class nested in a class, through the enclosing class's
+    // methods that enter it (`self.Parser.parse(...)`, #20581).
+    let nested =
+        same_class_callers::nested_class::nested_class_candidates(owner, owners, all_tests, &found);
+    if !nested.is_empty() {
+        found.extend(nested);
+        sort_candidates(&mut found);
+    }
     // A method a function of its module calls through an attribute of a
     // typed receiver (`out.flags.is_(...)`, #19633): the tests that reach
     // that function, for a test no other caller already related.

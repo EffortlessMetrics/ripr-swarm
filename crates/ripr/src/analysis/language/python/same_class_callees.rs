@@ -9,6 +9,8 @@
 
 use rustpython_parser::ast::{self, Expr, Stmt};
 
+pub(super) mod nested_class;
+
 /// Receiver used for same-class calls. `None` for `@staticmethod` and
 /// free functions, which have no `self`/`cls` graph.
 pub(super) fn method_receiver_name<'a>(
