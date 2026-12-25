@@ -672,6 +672,21 @@ pub(crate) fn render_human_triage(
                     Some(finding) if finding.class == ExposureClass::Exposed => {
                         out.push_str(EXPOSED_PREVIEW_SAFE_ACTION);
                     }
+                    // #20451: when the classifier also stopped on another
+                    // blocker (reach only through same-module callers, an
+                    // unresolved path), that blocker decides the verdict, and
+                    // making the expected value a literal would change nothing.
+                    // Name the classifier's own step instead.
+                    Some(finding)
+                        if !finding.stop_reasons.is_empty()
+                            && typescript_dynamic_blocker_for(finding).is_some()
+                            && let Some(step) = typescript_stop_reason_step(finding) =>
+                    {
+                        let step = super::sections::name_finding_language(finding, step);
+                        out.push_str(&format!(
+                            "  Safe next action: {step}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
+                        ));
+                    }
                     // An unresolved expected value (a named TypeScript limitation)
                     // is worded for the person who must act on it: which test line
                     // and matcher, why ripr cannot tell, and what to do. The raw
@@ -2537,6 +2552,26 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
         return None;
     }
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
+}
+
+/// #20451: the classifier's own next step for a finding it stopped on, with
+/// the advisory preamble and the packet disclaimer removed, since the Safe
+/// next action line states both in its own words.
+fn typescript_stop_reason_step(finding: &Finding) -> Option<String> {
+    let step = finding.recommended_next_step.as_deref()?.trim();
+    let step = [
+        "TypeScript preview advisory: ",
+        "JavaScript preview advisory: ",
+    ]
+    .iter()
+    .find_map(|prefix| step.strip_prefix(prefix))
+    .unwrap_or(step);
+    let step = step
+        .strip_suffix("No repair packet is emitted.")
+        .unwrap_or(step)
+        .trim_end()
+        .trim_end_matches('.');
+    (!step.is_empty()).then(|| step.to_string())
 }
 
 /// #17780: the equality boundary a changed comparison sits on
