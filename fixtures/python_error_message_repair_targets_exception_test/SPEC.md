@@ -9,7 +9,8 @@ Spec: RIPR-SPEC-0028
 changes the message to `"File should be opened …"`. `test_load` passes a binary
 file and asserts the return value; it never raises. `test_incorrect_load`
 passes a text file under `assertRaises(TypeError)` and checks the message with
-`assertIn(str(...), (msg1, msg2))`, which ripr does not read as a message pin.
+`assertIn(str(...), (msg1, msg2))`, which #17436 part (a) reads as a message
+pin when only the old message is among literal members.
 
 ## When
 
@@ -17,15 +18,17 @@ passes a text file under `assertRaises(TypeError)` and checks the message with
 
 ## Then
 
-The finding stays `weakly_exposed`. The repair placement and repair card name
-`test_incorrect_load`, the related test that already expects the error, not
-`test_load`, whose exact return-value assertion sorts first.
+The finding is `exposed` (literal membership discriminates the message edit).
+No repair card is printed, because `test_incorrect_load` already tells the old
+message from the new one. The twin
+`python_error_message_repair_card_names_exception_test` leaves the message
+unpinned and checks which test the card names.
 
 ```expected-classes
-probe:src_loader.py:python_preview:v1-50de886c -> weakly_exposed
+probe:src_loader.py:python_preview:v1-50de886c -> exposed
 ```
 
 ## Must Not
 
-Suggest adding an exception assertion to `test_load`, which never enters the
-changed raise, or promote the finding.
+Print a repair card, or credit `test_load`, which never enters the changed
+raise.
