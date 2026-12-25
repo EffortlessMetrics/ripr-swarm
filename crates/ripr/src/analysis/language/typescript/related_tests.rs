@@ -5399,7 +5399,7 @@ fn factory_built_method_call(
         &callees,
         &owner.name,
         type_arguments,
-        |factory, args| pass_through_arguments_are_safe(test, &safe_constructors, factory, args),
+        |factory, args| pass_through_arguments_are_safe(&safe_constructors, factory, args),
     )
 }
 
@@ -5444,7 +5444,7 @@ fn factory_receivers_for_callees(
         constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
     let safe_constructors = pass_through_safe_constructor_names(test, owner, &constructor_names);
     factory_receiver_names(body, callees, |factory, args| {
-        pass_through_arguments_are_safe(test, &safe_constructors, factory, args)
+        pass_through_arguments_are_safe(&safe_constructors, factory, args)
     })
     .into_iter()
     .filter(|receiver| {
@@ -5659,7 +5659,6 @@ fn test_local_class_inherits_member(
 /// `undefined`, so the guard cannot pass it through; a spread at or before
 /// the position makes the position unknown.
 fn pass_through_arguments_are_safe(
-    test: &TypeScriptTest,
     safe_constructors: &[String],
     factory: &FactoryCallee,
     args: &str,
@@ -5678,44 +5677,18 @@ fn pass_through_arguments_are_safe(
     let Some(argument) = arguments.get(parameter) else {
         return true;
     };
-    pass_through_input_is_safe(test, safe_constructors, argument)
+    pass_through_input_is_safe(safe_constructors, argument)
 }
 
 /// `true` when `argument` cannot be an object whose own member overrides the
-/// owner's implementation: a primitive literal, an inline construction of a
-/// established non-overriding class, or an enclosing-scope binding shown to hold
-/// exactly such a construction. Anything else fails closed.
-fn pass_through_input_is_safe(
-    test: &TypeScriptTest,
-    safe_constructors: &[String],
-    argument: &str,
-) -> bool {
+/// owner's implementation: a primitive literal, or an inline construction of
+/// an established non-overriding class. Anything else fails closed.
+fn pass_through_input_is_safe(safe_constructors: &[String], argument: &str) -> bool {
     let expression = transparent_expression(argument);
-    if primitive_pass_through_input(expression) {
-        return true;
-    }
-    if safe_constructors
-        .iter()
-        .any(|constructor| exact_new_expression(expression, constructor))
-    {
-        return true;
-    }
-    is_safe_javascript_identifier(expression)
-        && test.scope_bindings.iter().any(|binding| {
-            binding.name == expression
-                && binding
-                    .constructed_by
-                    .as_ref()
-                    .is_some_and(|constructor| safe_constructors.contains(constructor))
-                && !local_identifier_declared_in_test_body(
-                    binding_scan_body(test, binding),
-                    &binding.name,
-                )
-                && !super::tests_extract::identifier_written_in(
-                    binding_scan_body(test, binding),
-                    &binding.name,
-                )
-        })
+    primitive_pass_through_input(expression)
+        || safe_constructors
+            .iter()
+            .any(|constructor| exact_new_expression(expression, constructor))
 }
 
 /// Strip wrappers that do not change the runtime value: parentheses,

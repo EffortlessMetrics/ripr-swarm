@@ -4488,15 +4488,14 @@ the masker.
     mentions `hasInstance`. At the test's call site (2026-12-25, #21066), the
     pass-through argument must also be statically shown not to carry an
     overriding member: a missing argument, a primitive literal (`instanceof`
-    cannot pass it through), an exact inline `new` of the owner's class or of
-    a subclass already shown to inherit the member unchanged, or an
-    enclosing-scope binding shown to hold exactly such a construction. A
+    cannot pass it through), or an exact inline `new` of the owner's class or
+    of a subclass already shown to inherit the member unchanged. A
     top-level test-file `extends` chain is followed under the same member and
     opacity rules as a source-file subclass, so `class Quiet extends Colord
     {}` keeps credit while `class Loud extends Colord { isBig() { ... } }`
     refuses. `Object.create(...)`, an unknown or conditional value, a chained
     construction, a spread that makes the pass-through position uncertain,
-    and a body-local object binding stay unknown and refuse. The direct input
+    and an object binding stay unknown and refuse. The direct input
     (`colord(10)`) and exact fresh-instance controls keep their reading.
     A bodiless class method (a TypeScript overload signature, an `abstract`
     method, or a `declare class` member) defines nothing at runtime and is
