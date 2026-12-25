@@ -1,0 +1,12 @@
+#[derive(Debug, PartialEq)]
+pub enum AmountError {
+    Negative(usize),
+    NotANumber,
+}
+
+pub fn parse_amount(text: &str) -> Result<u32, AmountError> {
+    if text.starts_with('-') {
+        return Err(AmountError::Negative(0));
+    }
+    text.parse().map_err(|_| AmountError::NotANumber)
+}

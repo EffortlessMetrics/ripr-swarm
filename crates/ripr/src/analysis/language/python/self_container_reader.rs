@@ -444,8 +444,9 @@ pub(super) fn python_self_container_reader_gap(
         Some("append" | "appendleft" | "insert")
     ) && mutator_of(new_line, &spelled)
         == mutator_of(old_line, &spelled);
-    let size_only_is_sound =
-        cardinality_preserving && !size_only.is_empty() && builtin_len_is_unshadowed(owner_source);
+    let size_only_is_sound = cardinality_preserving
+        && !size_only.is_empty()
+        && builtin_is_unshadowed(owner_source, "len");
     // When the only name a test uses is a plain reader returning a list
     // projection, inspect whether it consumes the return or discards it.
     // A discarded call could still raise or have effects through dispatch.
@@ -761,13 +762,12 @@ fn mutator_of<'a>(line: &'a str, container: &str) -> Option<&'a str> {
         .map(|(mutator, _)| mutator)
 }
 
-/// The size projection must call the builtin. Shared binding facts refuse
+/// Whether every `name` in `source` is the builtin. Shared binding facts refuse
 /// local or module rebinding, parameter shadows and opaque wildcard imports.
-/// This condition applies only when a test mentions a size-only reader.
-fn builtin_len_is_unshadowed(source: &str) -> bool {
+pub(super) fn builtin_is_unshadowed(source: &str, name: &str) -> bool {
     use rustpython_parser::ast::{Mod, Ranged, Stmt};
 
-    if super::related_tests::text_binds_name(source, "len") {
+    if super::related_tests::text_binds_name(source, name) {
         return false;
     }
     let Ok(Mod::Module(module)) =
@@ -775,7 +775,7 @@ fn builtin_len_is_unshadowed(source: &str) -> bool {
     else {
         return false;
     };
-    if !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound("len") {
+    if !super::module_constants::ModuleBindingFacts::of(source, &module.body).unbound(name) {
         return false;
     }
     let mut unshadowed = true;
@@ -790,7 +790,7 @@ fn builtin_len_is_unshadowed(source: &str) -> bool {
             return;
         };
         if super::module_constants::function_bound_names(args, body, text)
-            .is_none_or(|names| names.iter().any(|name| name == "len"))
+            .is_none_or(|names| names.iter().any(|bound| bound == name))
         {
             unshadowed = false;
         }
