@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/pinned_shape_limit.rs::a_result_taken_apart_with_let_and_checked_part_by_part_is_not_a_gap",
+  "crates/ripr/tests/pinned_shape_limit.rs::a_method_call_pin_through_a_closure_argument_is_not_a_gap",
+  "crates/ripr/tests/pinned_shape_limit.rs::a_result_taken_apart_and_checked_in_part_keeps_the_gap",
+  "crates/ripr/tests/pinned_shape_limit.rs::a_returned_tuple_checked_part_by_part_is_not_a_gap",
+  "crates/ripr/tests/pinned_shape_limit.rs::every_probe_of_a_pinned_closure_line_reads_alike",
+]
+code = [
+  "crates/ripr/src/analysis/classify/pinned_shape/bound_result.rs",
+]
