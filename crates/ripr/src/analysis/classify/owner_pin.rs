@@ -71,6 +71,7 @@ mod unseen_member;
 mod value_collapse;
 
 pub(super) mod constant_body;
+mod owner_change;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -158,16 +159,6 @@ pub(in crate::analysis) struct OwnerReturnPin {
     pointer_mask_gate: super::mask_pin::PointerMaskGate,
     /// A typed pointer must observe a value that differs from the baseline.
     pointer_return_change: Option<crate::analysis::test_grip_evidence::PointerReturnChange>,
-    /// #21004: the constant the owner's whole new body is, if it is one.
-    constant_body: Option<constant_body::ConstantBody>,
-    /// The related tests this diff edits, by file and start line, read with
-    /// `constant_body`.
-    edited_tests: BTreeSet<(PathBuf, usize)>,
-    /// #20727: the operand from the receiver's state whose zero makes both
-    /// versions agree.
-    neutral_operand: Option<crate::analysis::test_grip_evidence::NeutralStateOperand>,
-    /// The owner's declared return type, read with `constant_body`.
-    returned_type: Option<String>,
     /// The changed tail is the whole value `T(e)` / `Self(e)` of a tuple
     /// struct `T` built from one argument, so `owner(..).0` is exactly `e`
     /// (#12796). The test side still checks that `T` is a plain
@@ -202,11 +193,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// arithmetic subset, when both are and it is called by its bare name. It
     /// lets a pinned literal that neither version returns withhold the credit.
     closed_owner: Option<super::owner_value::ClosedChange>,
-    /// #8361: the edit only drops or adds whole guard operands of the bool
-    /// owner's `&&` / `||` tail. A pinned call whose literal arguments leave
-    /// every such operand at its chain's identity value runs both versions
-    /// to the same result, so it withholds the credit.
-    guard_operands: Option<short_circuit::GuardOperandChange>,
+    /// What the change says about the result whatever a test passes: guard
+    /// operands (#8361), a constant body (#21004), an operand neutral at zero
+    /// (#20727).
+    guard_operands: Option<owner_change::OwnerChange>,
     /// #20124: the changed tail is the owner's only exit and one float
     /// literal in both versions, so a pinned float equal to neither returned
     /// value fails on both versions.
@@ -6487,9 +6477,12 @@ impl OwnerReturnPin {
     /// (`"xyzzy"`) then says only that the new version passes, so just the
     /// pin on the owner's own call can show that the test notices.
     pub(in crate::analysis) fn constant_body_needs_the_pin(&self) -> bool {
-        self.constant_body
-            .as_ref()
+        self.constant_body()
             .is_some_and(|body| !body.old_is_another_constant())
+    }
+
+    fn constant_body(&self) -> Option<&constant_body::ConstantBody> {
+        self.guard_operands.as_ref()?.constant_body.as_ref()
     }
 
     /// #21004: `edited` answers whether this diff edits a test or a test
@@ -6499,8 +6492,10 @@ impl OwnerReturnPin {
         tests: impl IntoIterator<Item = &'a TestSummary>,
         edited: &dyn Fn(&TestSummary) -> bool,
     ) -> Self {
-        if self.constant_body.is_some() {
-            self.edited_tests = tests
+        if let Some(change) = self.guard_operands.as_mut()
+            && change.constant_body.is_some()
+        {
+            change.edited_tests = tests
                 .into_iter()
                 .filter(|test| edited(test))
                 .map(|test| (test.file.clone(), test.start_line))
@@ -7080,27 +7075,6 @@ impl OwnerReturnPin {
                 &owner.body,
                 index,
             ),
-            returned_type: declared_return_type(&owner.body),
-            constant_body: constant_body::ConstantBody::read(
-                &owner.body,
-                probe.before.as_deref(),
-                owner.start_line..=owner.end_line,
-                owner_file_changed_lines,
-            ),
-            edited_tests: BTreeSet::new(),
-            // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
-            // from the receiver's state may be zero at a pinned call.
-            neutral_operand: probe
-                .before
-                .as_deref()
-                .filter(|_| probe.family == ProbeFamily::ReturnValue)
-                .and_then(|before| {
-                    crate::analysis::test_grip_evidence::NeutralStateOperand::read(
-                        owner,
-                        before,
-                        &probe.expression,
-                    )
-                }),
             pointer_return_change: collapse_change.or_else(|| {
                 crate::analysis::test_grip_evidence::PointerReturnChange::new(
                     owner,
@@ -7124,7 +7098,30 @@ impl OwnerReturnPin {
             root_glob_trait: SyncMemo::default(),
             identity,
             closed_owner,
-            guard_operands,
+            guard_operands: Some(owner_change::OwnerChange {
+                guards: guard_operands,
+                returned_type: declared_return_type(&owner.body),
+                constant_body: constant_body::ConstantBody::read(
+                    &owner.body,
+                    probe.before.as_deref(),
+                    owner.start_line..=owner.end_line,
+                    owner_file_changed_lines,
+                ),
+                edited_tests: BTreeSet::new(),
+                // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
+                // from the receiver's state may be zero at a pinned call.
+                neutral_operand: probe
+                    .before
+                    .as_deref()
+                    .filter(|_| probe.family == ProbeFamily::ReturnValue)
+                    .and_then(|before| {
+                        crate::analysis::test_grip_evidence::NeutralStateOperand::read(
+                            owner,
+                            before,
+                            &probe.expression,
+                        )
+                    }),
+            }),
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
@@ -7239,10 +7236,6 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
-            constant_body: None,
-            edited_tests: BTreeSet::new(),
-            neutral_operand: None,
-            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -7386,10 +7379,6 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
-            constant_body: None,
-            edited_tests: BTreeSet::new(),
-            neutral_operand: None,
-            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -7500,10 +7489,6 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
-            constant_body: None,
-            edited_tests: BTreeSet::new(),
-            neutral_operand: None,
-            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -8787,8 +8772,12 @@ impl OwnerReturnPin {
                 return false;
             }
         } else if !is_guard
-            && let Some(operand) = self.constant_body.as_ref().and_then(|body| {
-                body.failing_side_check(&assertion.text, self.returned_type.as_deref(), index)
+            && let Some(operand) = self.guard_operands.as_ref().and_then(|change| {
+                change.constant_body.as_ref()?.failing_side_check(
+                    &assertion.text,
+                    change.returned_type.as_deref(),
+                    index,
+                )
             })
         {
             side_operand = operand;
@@ -8807,10 +8796,12 @@ impl OwnerReturnPin {
         }
         // A test this diff edits was written against the new body and may well
         // have failed before, so only an unedited one is held to have passed.
-        let edited = self
-            .edited_tests
-            .contains(&(test.file.clone(), test.start_line));
-        if self.constant_body.as_ref().is_some_and(|body| {
+        let edited = self.guard_operands.as_ref().is_some_and(|change| {
+            change
+                .edited_tests
+                .contains(&(test.file.clone(), test.start_line))
+        });
+        if self.constant_body().is_some_and(|body| {
             // `let expected = ""; assert_eq!(expected, owner(..))`.
             let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
                 match bindings.as_slice() {
@@ -8828,13 +8819,19 @@ impl OwnerReturnPin {
         }) {
             return false;
         }
-        if self.neutral_operand.as_ref().is_some_and(|operand| {
+        let neutral_operand = self
+            .guard_operands
+            .as_ref()
+            .and_then(|change| change.neutral_operand.as_ref());
+        if neutral_operand.is_some_and(|operand| {
             !operand.pin_excludes_zero(expected, unwrapped)
-                && !operand.receiver_excludes_zero(call_text, &|name| {
-                    match receiver_let_bindings(test, name)?.as_slice() {
-                        [binding] => Some(binding.trim().strip_prefix('=')?.trim().to_string()),
-                        _ => None,
-                    }
+                && !operand.receiver_excludes_zero(call_text, &|name| match receiver_let_bindings(
+                    test, name,
+                )?
+                .as_slice()
+                {
+                    [binding] => Some(binding.trim().strip_prefix('=')?.trim().to_string()),
+                    _ => None,
                 })
         }) {
             return false;
@@ -9270,7 +9267,10 @@ impl OwnerReturnPin {
                 let guard_site = call_text
                     .or_else(|| derived_call.get())
                     .unwrap_or(assertion.text.as_str());
-                if let Some(guards) = &self.guard_operands
+                if let Some(guards) = self
+                    .guard_operands
+                    .as_ref()
+                    .and_then(|change| change.guards.as_ref())
                     && guards.pinned_call_agrees(
                         test,
                         // A substituted pin reads its call in the test's own
