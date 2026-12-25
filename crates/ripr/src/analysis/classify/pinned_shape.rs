@@ -39,6 +39,9 @@ use ra_ap_syntax::{AstNode, SyntaxNode, WalkEvent, ast, ast::HasLoopBody};
 use std::ops::Range;
 
 mod propagated_error;
+mod written_local;
+
+use written_local::{changed_effect, write_destination};
 
 const LIMIT: StaticLimitKind = StaticLimitKind::RustPinnedShapeUnresolved;
 const FIRST_UNRESOLVED_EDGE: &str =
@@ -159,15 +162,22 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
                     && test.file == related.file
                     && test.start_line == related.line
             })?;
+            if shape == Shape::PropagatedError {
+                return propagated_error::pins_the_error(test, owner, line_index, index).then(
+                    || {
+                        format!(
+                            "`{}` ({}:{})",
+                            related.name,
+                            related.file.display().to_string().replace('\\', "/"),
+                            related.line
+                        )
+                    },
+                );
+            }
             // A call term's value is a function ripr may not read, so a related
             // direct test that does not credit it never reports a gap (the
             // pin check below is for the plain term).
-            let pinned = if shape == Shape::PropagatedError {
-                propagated_error::pins_the_error(test, owner, line_index, index)
-            } else {
-                call_term || pins_owner_exactly(test, &owner.name, shape, walked)
-            };
-            pinned.then(|| {
+            (call_term || pins_owner_exactly(test, &owner.name, shape, walked)).then(|| {
                 format!(
                     "`{}` ({}:{})",
                     related.name,
@@ -654,46 +664,6 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
         }
         _ => None,
     }
-}
-
-/// The expression a statement runs for its effect: an expression statement,
-/// or the initializer of `let _ = ..;`.
-fn changed_effect(statement: &ast::Stmt) -> Option<ast::Expr> {
-    match statement {
-        ast::Stmt::ExprStmt(expr) => expr.expr(),
-        ast::Stmt::LetStmt(let_stmt) => matches!(let_stmt.pat(), Some(ast::Pat::WildcardPat(_)))
-            .then(|| let_stmt.initializer())?,
-        ast::Stmt::Item(_) => None,
-    }
-}
-
-/// #20889: the local a `write!(local, ..)` or `writeln!(local, ..)` writes
-/// into, read through a trailing `.unwrap()` or `.expect(..)`.
-fn write_destination(expr: &ast::Expr) -> Option<String> {
-    let call = match expr {
-        ast::Expr::MacroExpr(expr) => expr.macro_call()?,
-        ast::Expr::MethodCallExpr(outer)
-            if matches!(outer.name_ref()?.text().trim(), "unwrap" | "expect") =>
-        {
-            let ast::Expr::MacroExpr(inner) = outer.receiver()? else {
-                return None;
-            };
-            inner.macro_call()?
-        }
-        _ => return None,
-    };
-    let name = call.path()?.segment()?.name_ref()?.text().to_string();
-    if !matches!(name.as_str(), "write" | "writeln") {
-        return None;
-    }
-    let tokens = call.token_tree()?.syntax().text().to_string();
-    let first = tokens.get(1..)?.split([',', ')']).next()?.trim();
-    let first = first.strip_prefix("&mut ").unwrap_or(first).trim();
-    (!first.is_empty()
-        && first
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
-    .then(|| first.to_string())
 }
 
 /// `let ... else { .. return value; }` whose `else` block holds the changed
