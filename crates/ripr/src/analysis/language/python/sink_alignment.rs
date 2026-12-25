@@ -35,9 +35,9 @@ use std::rc::Rc;
 mod list_subscript;
 mod owner_name_reference;
 mod raise_arguments;
+mod tuple_return;
 pub(super) use raise_arguments::same_class_raise_argument_edit;
 mod route_json;
-mod tuple_return;
 use route_json::{json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
 /// coverage is that a strong oracle credits `exposed` only when it *observes the
