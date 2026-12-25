@@ -194,6 +194,24 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
         "2",
     ),
     (
+        "method_cycle_through_type",
+        "class Meter:\n    def rate(self, n):\n        if n == 0:\n            return self.fallback()\n        if n > 100:\n            return 2\n        return 1\n\n    def fallback(self):\n        return {BACK}\n",
+        5,
+        "        if n >= 100:",
+        "from src.lib import Meter\n\n\ndef test_rate():\n    assert Meter().rate(0) == 2\n    assert Meter().rate(5) == 1\n    assert Meter().rate(500) == 2\n",
+        "type(self).rate(self, 100)",
+        "2",
+    ),
+    (
+        "method_cycle_through_class",
+        "class Meter:\n    def rate(self, n):\n        if n == 0:\n            return self.fallback()\n        if n > 100:\n            return 2\n        return 1\n\n    def fallback(self):\n        return {BACK}\n",
+        5,
+        "        if n >= 100:",
+        "from src.lib import Meter\n\n\ndef test_rate():\n    assert Meter().rate(0) == 2\n    assert Meter().rate(5) == 1\n    assert Meter().rate(500) == 2\n",
+        "self.__class__.rate(self, 100)",
+        "2",
+    ),
+    (
         "method_names_own_class_no_cycle",
         "class Meter:\n    def rate(self, n):\n        if n > 100:\n            return {BACK}\n        return 1\n\n    def other(self):\n        return 3\n",
         3,
@@ -335,7 +353,7 @@ fn a_call_back_into_the_owner_withdraws_the_missing_input_gap() -> Result<(), St
         assert_eq!(reentered, ExposureClass::Exposed, "{rule} re-entered");
         withdrawn += 1;
     }
-    assert_eq!(withdrawn, 17);
+    assert_eq!(withdrawn, 19);
     Ok(())
 }
 
