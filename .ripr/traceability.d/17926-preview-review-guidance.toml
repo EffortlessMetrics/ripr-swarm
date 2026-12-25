@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0038"
+tests = [
+  "crates/ripr/tests/generated_review_workflow/typescript_summary.rs::preview_only_guidance_keeps_the_script_language_and_changed_line",
+]
