@@ -1239,6 +1239,12 @@ fn head_presence_of_unchanged_paths_reads_the_committed_listing() -> Result<(), 
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join("pkg/tsconfig.json"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .map_err(|error| error.to_string())?;
         std::os::unix::fs::symlink("src/lib.rs", root.join("link.rs"))
             .map_err(|error| error.to_string())?;
         // Some filesystems refuse such a name; the rest of the test holds.

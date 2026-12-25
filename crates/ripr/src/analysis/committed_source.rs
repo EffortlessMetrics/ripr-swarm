@@ -66,7 +66,8 @@ pub(crate) struct CommittedSourceOverlay {
     /// differs from HEAD. Its name is outside the overlay's source namespace.
     parent_snapshot_config_changed: bool,
     /// Root-relative paths of every regular file at `HEAD`, listed once on
-    /// first use (#20414). `None` inside the cell means the listing failed.
+    /// first use (#20414). `None` inside the cell means the listing failed;
+    /// lookups then ask git about one path at a time.
     head_regular_files: OnceLock<Option<HashSet<String>>>,
 }
 
@@ -225,15 +226,21 @@ impl CommittedSourceOverlay {
     }
 
     /// Whether the unchanged path `key` is a regular file at `HEAD`, or
-    /// `None` when `HEAD` cannot be listed. Name-only layout walks ask this
+    /// `None` when git cannot answer. Name-only layout walks ask this
     /// for many paths, many times each, so the whole listing is read by one
     /// git call and kept for the overlay's lifetime rather than one call per
     /// question (#20414).
     fn regular_file_at_head(&self, key: &str) -> Option<bool> {
-        self.head_regular_files
+        match self
+            .head_regular_files
             .get_or_init(|| regular_files_at_head(&self.root))
-            .as_ref()
-            .map(|files| files.contains(key))
+        {
+            Some(files) => Some(files.contains(key)),
+            // The whole listing can fail where one path still answers (a
+            // damaged subtree elsewhere, an output over the cap), so a failed
+            // listing asks about this path alone, as before the listing.
+            None => regular_file_at_head_by_path(&self.root, key),
+        }
     }
 
     fn serves(&self, root: &Path) -> bool {
@@ -587,6 +594,21 @@ fn worktree_regular_file_present(workspace_root: &Path, relative: &Path) -> Opti
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
         Err(_) => None,
     }
+}
+
+fn regular_file_at_head_by_path(root: &Path, key: &str) -> Option<bool> {
+    let listing = git_bytes(
+        root,
+        &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", key],
+        None,
+    )
+    .ok()?;
+    for (path, entry) in parse_ls_tree_z(&listing).ok()? {
+        if path == key {
+            return Some(is_regular_file_mode(&entry.mode));
+        }
+    }
+    Some(false)
 }
 
 /// Paths of the regular files `HEAD` holds under `root`, relative to it. A
