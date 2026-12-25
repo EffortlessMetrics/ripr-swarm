@@ -215,11 +215,8 @@ fn a_masked_local_or_a_rebound_name_does_not_hide_a_call_that_shows_the_change()
         under_credited,
         [
             "let low = checkout(100).min(1);\n    assert_eq!(low + checkout(100), 91);",
-            "let low = discount(100).min(1);\n    assert_eq!(low + discount(100), 91);",
             "let low = checkout(100).min(1);\n    assert_eq!((low, checkout(100)), (1, 90));",
-            "let low = discount(100).min(1);\n    assert_eq!((low, discount(100)), (1, 90));",
             "let low = checkout(100).min(1);\n    assert_eq!(checkout(100) - low, 89);",
-            "let low = discount(100).min(1);\n    assert_eq!(discount(100) - low, 89);",
             "type u8 = u16;\n    assert_eq!((checkout(100) as u8).wrapping_add(166).max(10), 256);",
             "type u8 = u16;\n    assert_eq!((discount(100) as u8).wrapping_add(166).max(10), 256);"
         ]

@@ -43,8 +43,6 @@ const APP_TEST: &str = "use app::checkout;\n\n#[test]\nfn checkout_discounts() {
 /// The plain summary fragments the check screen prints.
 const NOTICED: &str = "1 appear noticed by tests";
 const NOT_NOTICED: &str = "0 appear noticed by tests";
-/// #17614: the merged identity gate's reading of an inline glob re-export.
-const INLINE_GLOB_REEXPORT: &str = "0 appear noticed by tests, 1 partly noticed";
 const NO_PATH: &str = "1 no test path";
 const UNCLEAR: &str = "1 unclear";
 
@@ -1384,14 +1382,11 @@ fn dependent_test_host_hint_yields_to_the_facade_witness() -> Result<(), String>
 
 #[test]
 fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), String> {
-    // #17614: since the public 0.11 sync, the identity gate withholds credit
-    // through an inline module's glob re-export (that row reads partly
-    // noticed); a named inline re-export and the file-backed module keep it.
-    // Restoring the glob row to NOTICED is that issue's acceptance. No row
+    // #17614: a named or glob re-export of the owner keeps its credit. No row
     // may read noticed where the import binds another item.
     for (module, expected) in [
         ("pub mod sub { pub use super::discount; }", NOTICED),
-        ("pub mod sub { pub use super::*; }", INLINE_GLOB_REEXPORT),
+        ("pub mod sub { pub use super::*; }", NOTICED),
         ("pub mod sub;", NOTICED),
         (
             "pub mod sub { pub use super::*; pub use super::other as r#discount; }",

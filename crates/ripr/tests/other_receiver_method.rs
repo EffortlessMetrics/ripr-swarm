@@ -240,8 +240,8 @@ fn an_assertion_on_a_number_literals_same_named_method_is_not_credited() -> Resu
 #[test]
 fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), String> {
     // History-sync join (#17712): the joined oracle-identity gate leaves the
-    // rows listed here (all ten) weakly exposed. Main reads them exposed.
-    const UNDER_CREDITED: &[usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    // rows listed here weakly exposed. Main reads all ten exposed.
+    const UNDER_CREDITED: &[usize] = &[1, 2, 3, 4, 5, 6, 7, 8];
     let mut under_credited = Vec::new();
     for (row, (extra, body)) in [
         (
