@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
+mod owner_mentions;
+mod unseen_change;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
@@ -12370,6 +12372,29 @@ fn classify_resolved_owner_once(
                 },
             ));
 
+    // #18936, #20427, #20428, #20429: the last question for a credited
+    // finding. Both versions of a small function are run on the inputs the
+    // strong assertions write; the same value everywhere is a change none
+    // sees.
+    let unseen_by_tested_inputs = || {
+        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
+            .then(|| {
+                unseen_change::ts_change_unseen_by_tested_inputs(
+                    &unseen_change::ReplacedLine {
+                        number: line,
+                        text: line_text,
+                        old_text: old_line_text,
+                    },
+                    owner,
+                    related_candidates,
+                    sources,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+            .flatten()
+    };
+
     let spread_limitation = if !boundary_witnessed
         && let TsPredicateBoundary::Parsed { left, right, .. } = &predicate_boundary
         && related_candidates
@@ -12896,6 +12921,17 @@ fn classify_resolved_owner_once(
             owner.name
         )];
     }
+    // After every rule that names a shape of its own.
+    let mut inputs_hide_change = false;
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(unseen) = unseen_by_tested_inputs()
+    {
+        inputs_hide_change = true;
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![unseen];
+    }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
     let loop_count_credit = if context.single_line_replacement
@@ -12944,10 +12980,16 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
     {
-        verdict.class = ExposureClass::Exposed;
-        verdict.observe_state = StageState::Yes;
-        verdict.discriminate_state = StageState::Yes;
-        verdict.missing = vec![witness];
+        // #20429: the default applies, and the result can still be the same
+        // for both defaults (`slugify("abc")` for a `lower` flag).
+        if let Some(unseen) = unseen_by_tested_inputs() {
+            verdict.missing = vec![unseen];
+        } else {
+            verdict.class = ExposureClass::Exposed;
+            verdict.observe_state = StageState::Yes;
+            verdict.discriminate_state = StageState::Yes;
+            verdict.missing = vec![witness];
+        }
     }
     // RIPR-SPEC-0246 rule 8: a counted-loop header change that a related test
     // reads only through a mock call count. The ladder's predicate-boundary
@@ -13138,6 +13180,8 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
+            // What the tested inputs show is known: both versions were run.
+            && (shape.behavior_neutral || !inputs_hide_change)
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
