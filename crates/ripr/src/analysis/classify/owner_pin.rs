@@ -10690,6 +10690,9 @@ impl FreeOwnerBinding<'_> {
             child.push(segment.to_string());
             if scopes.scope_with_stack(&child).is_some() {
                 stack = child;
+                if self.follow && !Self::followed_module_is_plain(&file, &stack, index, syntax) {
+                    return None;
+                }
                 continue;
             }
             let key = (file.clone(), segment.to_string());
@@ -10700,6 +10703,9 @@ impl FreeOwnerBinding<'_> {
                 }
                 file = next;
                 stack = Vec::new();
+                if self.follow && !Self::followed_module_is_plain(&file, &stack, index, syntax) {
+                    return None;
+                }
                 continue;
             }
             if reexport_hops == 0 {
@@ -10719,6 +10725,9 @@ impl FreeOwnerBinding<'_> {
             )?;
             file = next_file;
             stack = next_stack;
+            if self.follow && !Self::followed_module_is_plain(&file, &stack, index, syntax) {
+                return None;
+            }
         }
         Some((file, stack))
     }
@@ -10755,6 +10764,11 @@ impl FreeOwnerBinding<'_> {
             index,
             syntax,
         ) {
+            return false;
+        }
+        if self.follow
+            && !Self::followed_module_is_plain(&target_file, &target_stack, index, syntax)
+        {
             return false;
         }
         if target_file == *self.owner_file && target_stack.as_slice() == owner_inline {

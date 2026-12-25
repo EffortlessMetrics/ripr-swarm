@@ -216,6 +216,31 @@ fn a_name_something_else_may_supply_stays_undecided() -> Result<(), String> {
 
 #[test]
 fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> {
+    // `use fx::h::fx::{self};` gives the crate's name to a module.
+    let nested =
+        format!("pub mod rates;\npub mod h {{ pub mod fx {{ pub mod rates {{ {TWIN} }} }} }}\n");
+    expect(
+        "braced self import of the crate's name",
+        false,
+        reading(
+            &nested,
+            "use fx::h::fx::{self};\n",
+            "fx::rates::scale(2)",
+            &[],
+        )?,
+    )?;
+    // The build drops the import and the glob supplies the name.
+    let beside = format!("mod rates;\npub use rates::scale;\npub mod twin {{ {TWIN} }}\n");
+    expect(
+        "conditional import beside a glob",
+        false,
+        reading(
+            &beside,
+            "#[cfg(any())]\nuse fx::scale;\nuse fx::twin::*;\n",
+            "scale(2)",
+            &[],
+        )?,
+    )?;
     let lib = "pub mod rates;\npub use rates::*;\n";
     let helper = format!("mod h {{\n    {TWIN}}}\n");
     expect(
@@ -331,6 +356,26 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
             "use fx::scale;\n",
             "scale(2)",
             &twin,
+        )?,
+    )?;
+    // The build drops the module that holds the re-export, and a glob
+    // supplies a module of its name.
+    let dropped = format!(
+        "mod rates;\n#[cfg(any())]\npub mod api {{ pub use super::rates::scale; }}\nmod holder {{ pub mod api {{ {TWIN} }} }}\npub use holder::*;\n"
+    );
+    expect(
+        "conditional module that holds the re-export",
+        false,
+        reading(&dropped, "", "fx::api::scale(2)", &[])?,
+    )?;
+    expect(
+        "module that holds the re-export",
+        true,
+        reading(
+            "mod rates;\npub mod api { pub use super::rates::scale; }\n",
+            "",
+            "fx::api::scale(2)",
+            &[],
         )?,
     )?;
     // A raw string names the same file as a plain one.

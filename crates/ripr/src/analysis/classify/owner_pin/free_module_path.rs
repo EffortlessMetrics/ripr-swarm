@@ -11,12 +11,12 @@
 use super::{
     FreeOwnerBinding, ModuleScope, OwnerPinSyntax, ScopeContext, composed_root,
     declared_module_names, file_renames_to, file_use_statements, flattened_use_paths,
-    module_declaration_is, partition_name_uses, split_binding_use, split_glob_prefix,
-    test_crate_binds_root, use_statement_binds_name, whole_word_offsets,
+    module_declaration_is, parse_clean_source_file, partition_name_uses, split_binding_use,
+    split_glob_prefix, test_crate_binds_root, use_statement_binds_name, whole_word_offsets,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
-use ra_ap_syntax::{AstNode, ast, ast::HasAttrs};
+use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
 use std::path::{Path, PathBuf};
 
 /// Whether a `mod` declaration carries a `path` attribute spelled in any way
@@ -119,12 +119,71 @@ impl FreeOwnerBinding<'_> {
             && plain_attributes(self.owner_file)
             && plain_attributes(&test.file)
             && parents_plain
+            // A build may drop a conditional import, and then a glob beside
+            // it supplies the name.
+            && !mask_comments_and_strings(&test.body).contains("cfg")
             && syntax.file_scopes(index, &test.file).is_some_and(|scopes| {
-                scopes
-                    .scopes
-                    .iter()
-                    .all(|scope| scope.macro_calls.is_empty())
+                scopes.scopes.iter().all(|scope| {
+                    scope.macro_calls.is_empty() && scope.conditional_uses.is_empty()
+                })
             })
+    }
+
+    /// Whether no build drops or replaces the module `stack` of `file`: the
+    /// file and every file that mounts it carry no `cfg`, and each inline
+    /// module on `stack` is the only one of its name there and carries no
+    /// attribute that names `cfg`.
+    pub(super) fn followed_module_is_plain(
+        file: &Path,
+        stack: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let Some(facts) = index.files().get(file) else {
+            return false;
+        };
+        let source: &str = &facts.data().source;
+        if syntax.file_cfg_gated(index, file) || mask_comments_and_strings(source).contains("r#cfg")
+        {
+            return false;
+        }
+        if stack.is_empty() {
+            return true;
+        }
+        let Some(parse) = parse_clean_source_file(source) else {
+            return false;
+        };
+        let names_cfg =
+            |attribute: ast::Attr| attribute.syntax().text().to_string().contains("cfg");
+        let mut level = parse.tree().syntax().clone();
+        for segment in stack {
+            let mut named = level
+                .children()
+                .filter_map(ast::Module::cast)
+                .filter(|module| {
+                    module.name().is_some_and(|name| {
+                        let text = name.text().to_string();
+                        text.strip_prefix("r#").unwrap_or(&text) == segment
+                    })
+                });
+            let (Some(module), None) = (named.next(), named.next()) else {
+                return false;
+            };
+            let Some(items) = module.item_list() else {
+                return false;
+            };
+            if module.attrs().any(names_cfg)
+                || items
+                    .syntax()
+                    .children()
+                    .filter_map(ast::Attr::cast)
+                    .any(names_cfg)
+            {
+                return false;
+            }
+            level = items.syntax().clone();
+        }
+        true
     }
 
     /// The child module `first` of a crate root file. A path that starts
@@ -388,12 +447,21 @@ impl FreeOwnerBinding<'_> {
         {
             return false;
         }
+        // An import, a module or an `extern crate` in the test body may give
+        // any name on the path another meaning.
+        let body = mask_comments_and_strings(&test.body);
+        if ["use", "mod", "extern"]
+            .iter()
+            .any(|word| !whole_word_offsets(&body, word).is_empty())
+        {
+            return false;
+        }
         let start = match *root {
             "crate" => (roots.root(&test.file, index).as_ref() == Some(&owner_root))
                 .then(|| (owner_root.clone(), Vec::new())),
-            _ if self.library_root_names_owner(root, test, test_source, index, syntax) => {
-                Some((owner_root.clone(), Vec::new()))
-            }
+            _ if self.library_root_names_owner(root, test, test_source, index, syntax) => (!self
+                .crate_name_may_be_rebound(root, &test.file, index, syntax))
+            .then(|| (owner_root.clone(), Vec::new())),
             _ => self.imported_module(root, test, test_source, index, syntax),
         };
         let Some((file, stack)) = start else {
@@ -438,6 +506,23 @@ impl FreeOwnerBinding<'_> {
         let [binding] = bindings.as_slice() else {
             return None;
         };
+        // `use twin::rates::{self};` binds the name too.
+        let binders = scope
+            .uses
+            .iter()
+            .filter(|import| {
+                let path = import.path.strip_suffix("::self").unwrap_or(&import.path);
+                let bound = import
+                    .alias
+                    .as_deref()
+                    .or_else(|| path.rsplit("::").next())
+                    .map(|bound| bound.trim_start_matches("r#"));
+                bound == Some(name)
+            })
+            .count();
+        if binders != 1 {
+            return None;
+        }
         if binding.alias.is_some()
             || scope.conditional_uses.contains(binding)
             || scope.has_twin(name)
