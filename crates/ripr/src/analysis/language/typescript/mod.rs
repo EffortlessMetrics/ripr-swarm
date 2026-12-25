@@ -122,6 +122,7 @@ mod dropped_term_guard;
 mod dropped_term_reach;
 mod effect_owner_result;
 mod effect_target;
+mod enclosing_member;
 mod enum_member_guard;
 mod environment_gate;
 mod equal_partial_expected;

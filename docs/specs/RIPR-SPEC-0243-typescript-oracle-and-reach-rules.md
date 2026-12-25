@@ -2171,6 +2171,16 @@ made in a hook or at file level, `mock.method`, `Object.assign`, a getter,
 setter, computed or quoted key, and an object literal behind a type
 annotation that holds braces.
 
+Order of related tests around an inner function (#21405): when the changed
+line sits in a named function inside the owner (a method, or a function stored
+under a key or variable, such as `setOptions` in the object `persistImpl`
+builds), the tests that call that name come before tests with the same
+relation and the same strongest assertion that do not. The innermost named
+function that some related test calls decides. A mention in a comment or a
+string is not a call. The order chooses which test is shown first and named as
+the fix site; it adds, drops and credits no test. A stronger assertion still
+ranks first, whether or not its test calls the inner function.
+
 Replaced owner function (#15939): a function owner is not related through a
 test file that replaces it on its module object, wherever in the file the
 replacement sits (the test body, a hook, the top level, a sibling test). The
