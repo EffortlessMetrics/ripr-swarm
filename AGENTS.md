@@ -445,6 +445,7 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
+# Memory: the next two build the ripr library unit tests (peak ~13-14 GB RSS); prefer `cargo test -p ripr --test <name>` on machines with less than about 16 GB of memory.
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -527,7 +528,8 @@ Large-repo scans are build-heavy. Prefer `ripr check --format repo-badge-json`, 
 an explicit gap ledger or `repo-exposure-summary-report` for ordinary counts,
 badges and packet queues. Full `ripr check --format repo-exposure-json` is for intentional refresh,
 not ordinary interactive routing. Run at most one no-ledger full scan at a time;
-only intentional refreshes set `RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS`. Remove
+only intentional full-repo refreshes should raise `RIPR_REPO_SEAM_CACHE_LIMIT`
+when a larger store is required. Remove
 ad-hoc large JSON after inspection without deleting retained evidence.
 
 For extension changes, `precommit` is not npm proof:

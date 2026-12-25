@@ -39,12 +39,12 @@ it only documents where they live so consumers can find them.
 | `plans` | `plans/*/implementation-plan.md` | Implementation plans for campaigns |
 | `implementation_slices` | `.allow/spec-system/slices/*.toml` | One PR's scope and claim boundary (`ImplementationSliceV1`; no live execution state) |
 | `live_state` | GitHub issues, PRs, checks, reviews, local worktrees | Live work selection and ownership (not a tracked file) |
-| `traceability` | `.ripr/traceability.toml` | Spec-to-test-to-code traceability graph (legacy/derived compatibility context) |
+| `traceability` | `.ripr/traceability.toml`, `.ripr/traceability.d/*.toml` | Spec-to-test-to-code traceability graph (legacy/derived compatibility context) |
 | `support_tiers` | `docs/status/SUPPORT_TIERS.md` | Language/platform support tier declarations |
 | `policy_ledgers` | `policy/*.toml`, `policy/*.txt` | Controlled vocabularies and allowlists |
 | `receipts` | `target/ripr/receipts/`, `docs/handoffs/` | Proof receipts and closeout handoffs |
 | `metrics` | `metrics/*.json` | Corpus/scorecard metrics |
-| `capabilities` | `docs/CAPABILITY_MATRIX.md` | Capability status matrix |
+| `capabilities` | `metrics/capabilities.toml` | Machine-readable capability declarations, also described in `docs/CAPABILITY_MATRIX.md` |
 
 No goal file may select or authorize repository-wide live work. The legacy
 `.ripr/goals/` scheduler was deleted in #1701's PR 3; completed campaign
