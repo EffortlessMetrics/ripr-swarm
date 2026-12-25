@@ -730,6 +730,11 @@ field are unchanged, and consumers dispatch on `state: refused` plus an open
 `refusal.kind` string; consumers must treat an unrecognized kind as a generic
 refusal (exit `3`, reason as prose).
 
+When the change `ripr check` reads dropped an operand of the `&&` or `||`
+condition the seam is on, `warnings` names that operand and the values that
+tell the two versions apart (#20470). The stub text is unchanged, and any other
+edit adds no such warning.
+
 A relational boundary can also produce `same_boundary_output` when the
 proposed input returns the same known value under the selected operator and
 its strict or inclusive neighbor. A return-value assertion on that input

@@ -238,6 +238,20 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         })
     });
 
+    // #20470: the stub reads the current code only. When the change dropped an
+    // operand, the kept text alone does not say which input tells the versions
+    // apart, so name it beside the fill-ins.
+    if let Some(note) = crate::app::task_first::dropped_operand_note(
+        &options.root,
+        &resolution.seam_file,
+        &resolution.source,
+        &resolution.owner,
+        resolution.seam_line,
+        &resolution.seam_expression,
+    ) {
+        disclosure.warnings.push(note);
+    }
+
     if options.json {
         let mut document = serde_json::json!({
             "schema_version": RUST_TEST_STUB_SCHEMA_VERSION,

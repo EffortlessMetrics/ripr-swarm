@@ -2828,6 +2828,28 @@ pub(crate) fn live_check_diff_files_touching(
         .then_some(change)
 }
 
+/// What the change `ripr check` reads dropped from an `&&` or `||` chain of
+/// the stubbed seam's owner, as advice on the inputs to choose (#20470).
+/// `None` when no such diff is readable or the edit is any other shape.
+pub(crate) fn dropped_operand_note(
+    root: &Path,
+    file: &Path,
+    source: &str,
+    owner: &str,
+    line: usize,
+    expression: &str,
+) -> Option<String> {
+    let change = live_check_diff_files_touching(root, None, file)?;
+    let file = normalized_relative_path(file);
+    let changed = change
+        .files
+        .iter()
+        .find(|changed| normalized_relative_path(&changed.path) == file)?;
+    let name = owner.rsplit("::").next().unwrap_or(owner);
+    crate::analysis::dropped_operands(source, changed, name, line, expression)
+        .map(|dropped| dropped.note())
+}
+
 /// [`check_reading_of_gripped_seam`] against changed `files` the caller has
 /// already read.
 pub(crate) fn check_reading_of_gripped_seam_on_change(

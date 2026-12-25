@@ -127,6 +127,9 @@ pub(crate) struct TestStubResolution {
     /// The line of the seam this resolution stubs. It differs from a
     /// requested `--at` line when the nearest gap was substituted.
     pub(crate) seam_line: usize,
+    /// The seam's file and expression, for what the change did there (#20470).
+    pub(crate) seam_file: PathBuf,
+    pub(crate) seam_expression: String,
     /// Set when a related test already reaches the boundary and only its
     /// assertion is weak (#10683): `check`'s wording plus that test. The CLI
     /// reports this instead of a second test skeleton.
@@ -418,6 +421,8 @@ impl<'a> AtCandidate<'a> {
                     // route is invented (#8727).
                     next_repair: None,
                     seam_line: seam.display_line(),
+                    seam_file: seam.file().to_path_buf(),
+                    seam_expression: seam.expression().to_string(),
                     weak_oracle_guidance: None,
                 }
             }
@@ -1568,6 +1573,8 @@ fn return_value_direct_at_probe_line(
         at_note: None,
         next_repair: None,
         seam_line: line,
+        seam_file: seam.file().to_path_buf(),
+        seam_expression: seam.expression().to_string(),
         weak_oracle_guidance: None,
     })
 }
@@ -1851,6 +1858,8 @@ fn resolution_for(
         at_note: None,
         next_repair,
         seam_line: entry.seam.display_line(),
+        seam_file: entry.seam.file().to_path_buf(),
+        seam_expression: entry.seam.expression().to_string(),
         weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),
     }
 }
