@@ -598,6 +598,21 @@ impl MemberCrates {
         discovers && !moves_a_target
     }
 
+    /// Whether manifest authority is present and the nearest package
+    /// manifest of `file`, a root-relative file, reads and parses, so the
+    /// target-root answers for it ([`Self::is_custom_lib_path_root`],
+    /// [`Self::is_declared_target_entry`]) are real rather than the
+    /// no-authority "no" (#18314 review).
+    pub(crate) fn has_readable_package_manifest(&self, file: &Path) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let root = lexical(root);
+        let file = lexical(&root.join(file));
+        file.parent()
+            .is_some_and(|directory| nearest_package(&root, directory).is_some())
+    }
+
     /// Whether `file` (root-relative, `tests/<name>.rs`) is an integration
     /// test target Cargo builds and runs through libtest in every
     /// configuration, by discovery alone (#19210): the manifest leaves
@@ -837,6 +852,50 @@ impl MemberCrates {
             .get_or_init(|| selected_library_roots(read_root))
             .as_ref()
             .is_none_or(|roots| roots.contains(&file))
+    }
+
+    /// #16197: whether `crate_root` (root-relative) is its package's library
+    /// root and plain `cargo test` builds that library's unit tests as a
+    /// libtest binary: the committed manifest is a real (non-virtual,
+    /// non-`workspace`-redirected) package whose `[lib]` spells neither
+    /// `test = false` nor `harness = false`. A missing, unreadable or
+    /// virtual manifest, or absent manifest authority, answers no. Cargo
+    /// metadata is not consulted, so this is a sufficient witness only; a
+    /// `false` answer claims nothing.
+    pub(crate) fn library_root_runs_unit_tests(&self, crate_root: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return false;
+        };
+        let root = lexical(read_root);
+        let file = lexical(&root.join(crate_root.strip_prefix("./").unwrap_or(crate_root)));
+        let Some((directory, manifest)) = file
+            .parent()
+            .and_then(|parent| committed_package(read_root, &root, parent))
+        else {
+            return false;
+        };
+        if manifest
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .is_none_or(|package| package.contains_key("workspace"))
+        {
+            return false;
+        }
+        let lib = manifest.get("lib");
+        let switched_off = |key: &str| {
+            lib.and_then(|lib| lib.get(key))
+                .is_some_and(|value| value.as_bool() != Some(true))
+        };
+        if switched_off("test") || switched_off("harness") {
+            return false;
+        }
+        is_library_root(
+            &Package {
+                directory,
+                manifest,
+            },
+            &file,
+        )
     }
 
     /// An established binary root cannot export macros to another crate,

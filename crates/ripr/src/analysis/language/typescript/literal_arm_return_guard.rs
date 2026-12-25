@@ -121,6 +121,7 @@ fn call_leaves_changed_arm(
     change: &LiteralArmReturn,
     owner: &TypeScriptOwner,
     arguments: &[String],
+    test_file: &Path,
 ) -> bool {
     use super::guard_entry_guard::{
         CallInputs, call_excludes_arm, enclosing_conditions, parameter_defaults, parameter_shapes,
@@ -153,6 +154,7 @@ fn call_leaves_changed_arm(
         defaults: &defaults,
         options: &options,
         arguments,
+        test_file,
     };
     call_excludes_arm(&inputs, &conditions)
 }
@@ -220,9 +222,9 @@ pub(crate) fn ts_literal_arm_witness(
             let new_result_of_another_arm = !owner_reentrant
                 && expected_value.as_ref() == Some(&change.new_value)
                 && change.new_value_shared
-                && observed_arguments
-                    .as_deref()
-                    .is_some_and(|arguments| call_leaves_changed_arm(change, owner, arguments));
+                && observed_arguments.as_deref().is_some_and(|arguments| {
+                    call_leaves_changed_arm(change, owner, arguments, &candidate.test.file)
+                });
             // An assertion anywhere that expects the old or the new result,
             // alone or inside a wrapping object, array or expression, may
             // observe the changed arm directly or through a local or a
@@ -304,7 +306,7 @@ fn mentions_constant(text: &str, constant: &ArmConstant) -> bool {
 
 /// The returned literal text of a one-line `return <literal>` (an optional
 /// trailing `;`), or `None`.
-fn returned_literal_text(line_text: &str) -> Option<&str> {
+pub(super) fn returned_literal_text(line_text: &str) -> Option<&str> {
     let rest = line_text.trim().strip_prefix("return ")?.trim();
     let rest = rest.strip_suffix(';').unwrap_or(rest).trim_end();
     (!rest.is_empty()).then_some(rest)
@@ -312,7 +314,7 @@ fn returned_literal_text(line_text: &str) -> Option<&str> {
 
 /// A scalar literal (string, number, boolean, `null`, `undefined`), never a
 /// member path whose value is unknown without the declaration.
-fn scalar_constant(text: &str) -> Option<ArmConstant> {
+pub(super) fn scalar_constant(text: &str) -> Option<ArmConstant> {
     // A BigInt (`5n`) reads as the number 5, but `5n !== 5`: its identity is
     // unproven here, so it is not a readable scalar.
     let trimmed = text.trim();
@@ -328,14 +330,14 @@ fn scalar_constant(text: &str) -> Option<ArmConstant> {
 /// The owner's own returns, each as (0-based line within `source`, its value
 /// when a scalar literal), and whether a declaration or parameter in scope
 /// binds the name `undefined`.
-type OwnerReturns = (Vec<(usize, Option<ArmConstant>)>, bool);
+pub(super) type OwnerReturns = (Vec<(usize, Option<ArmConstant>)>, bool);
 
 /// Every return statement at the owner's own function level, as (0-based
 /// line within `source`, its value when a scalar literal), and whether a
 /// top-level declaration binds the name `undefined`. `None` when the owner
 /// does not parse, is a generator or a concise arrow, or declares no
 /// function body this reader can locate.
-fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
+pub(super) fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
     for (prefix, suffix) in WRAPPERS {
         let wrapped = format!("{prefix}{source}{suffix}");
         let prefix_lines = prefix.matches('\n').count();
