@@ -260,6 +260,14 @@ fn collections_and_built_in_classes_have_the_value_javascript_gives_them() {
         ),
         ("Object.prototype.toString.call(null)", r#""[object Null]""#),
         ("Object.prototype.toString.call(3n)", r#""[object BigInt]""#),
+        (
+            "Object.prototype.toString.call(Object.getPrototypeOf(new Date()))",
+            r#""[object Object]""#,
+        ),
+        (
+            "Object.prototype.toString.call(Object.getPrototypeOf([1]))",
+            r#""[object Array]""#,
+        ),
         ("Object.getPrototypeOf({}) === Object.prototype", "true"),
         ("Object.getPrototypeOf([]) === Object.prototype", "false"),
         (

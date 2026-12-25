@@ -905,7 +905,12 @@ fn class_name(value: &Value<'_>) -> Option<String> {
         Value::Host(SOME_TIME) => "Number",
         Value::Host(class) if parent_class(class) == Some("Error") => "Error",
         Value::Host(class) => class,
-        Value::Builtin("Object.prototype") => "Object",
+        // Of these prototypes only some carry a tag of their class.
+        Value::Builtin(path) if class_of(path).is_some() => match class_of(path)? {
+            "Date" | "RegExp" => "Object",
+            class if class == "Error" || parent_class(class) == Some("Error") => "Object",
+            class => class,
+        },
         Value::Builtin(_) if value.kind() == "function" => "Function",
         _ => return None,
     };
