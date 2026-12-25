@@ -6050,6 +6050,16 @@ field through a verified setter before reading it does not. Any other shape
 a non-literal) keeps today's reading. The rule only downgrades and is not a
 runtime claim.
 
+When the one changed field (#21142) is written `value.unwrap_or(K)` and only the literal
+`K` changed, an `assert_eq!` that reads that field and expects a literal equal
+to neither `K` does not confirm the change. The field held the expected value on
+the old version, so the default was not used and both versions return it. This
+holds however the input was built, and also when the changed field is on a line
+of its own. An assertion that expects the old or the new default keeps the
+credit.
+
+The tests are `crates/ripr/tests/untaken_field_default.rs`.
+
 ### A returned bare comparison is read at its boundary (#9094)
 
 A `return_value` probe whose changed expression is one bare relational
