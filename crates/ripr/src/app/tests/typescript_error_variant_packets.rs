@@ -255,6 +255,55 @@ fn bare_rejects_tothrow_error_variant_gets_an_async_packet() -> Result<(), Strin
     Ok(())
 }
 
+/// A rejection matcher returned to the runner is already asynchronous, but a
+/// packet is pasted into that callback. Keep the completion form that is valid
+/// there instead of emitting a bare `await` in a non-async callback.
+#[test]
+fn returned_rejects_tothrow_error_variant_keeps_a_paste_ready_packet() -> Result<(), String> {
+    for (label, test, expected_oracle, expected_shape) in [
+        (
+            "returned",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', () => {\n  return expect(parse('abcdefghijklmnop')).rejects.toThrow();\n});\n",
+            "return expect(...).rejects.toThrow()",
+            "return expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+        (
+            "expression-body",
+            "import { parse } from '../src/index';\n\ntest('long input rejects', () => expect(parse('abcdefghijklmnop')).rejects.toThrow());\n",
+            "expect(...).rejects.toThrow()",
+            "expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)",
+        ),
+    ] {
+        let check = check_typescript_with(label, ASYNC_PARSE_TS, ASYNC_PARSE_DIFF, test)?;
+        if check.class() != Some("weakly_exposed")
+            || check.repair_packet_ready() != Some(true)
+            || !check.any_agent_packet_eligible()
+        {
+            return Err(format!(
+                "{label}: returned rejects.toThrow lost its packet: {}",
+                check.finding
+            ));
+        }
+        let oracle = check
+            .finding
+            .pointer("/related_tests/0/oracle")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if oracle != expected_oracle {
+            return Err(format!(
+                "{label}: oracle must keep the test's completion form: {oracle}"
+            ));
+        }
+        let shape = check.assertion_shape().unwrap_or_default();
+        if shape != expected_shape {
+            return Err(format!(
+                "{label}: packet must be paste-ready in the related test: {shape}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// #12953 negative control: a test that already pins the thrown variant
 /// reads `exposed` and offers no packet or agent start.
 #[test]

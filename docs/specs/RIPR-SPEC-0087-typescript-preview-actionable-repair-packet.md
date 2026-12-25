@@ -216,9 +216,12 @@ that ineligibility and remains the sole packet-readiness authority.
   test, which carries no expected value. When the missing discriminator names
   a specific thrown class (#12953), the target is `toThrow(<Class>)`. A bare
   `.rejects.toThrow()` / `.rejects.toThrowError()` test waits for a promise
-  rejection, so its emitted target keeps that form as
-  `await expect(<call>).rejects.toThrow(<Class>)`; a synchronous bare throw
-  control keeps `expect(<thunk>).toThrow(<Class>)` (#20219). When it
+  rejection, so its emitted target keeps that form and the related test's own
+  runner-completion shape: `await expect(<call>).rejects.toThrow(<Class>)` in
+  an awaited async callback, `return expect(<call>).rejects.toThrow(<Class>)`
+  in a block-bodied returned callback, or the bare expression in an
+  expression-bodied arrow. A synchronous bare throw control keeps
+  `expect(<thunk>).toThrow(<Class>)` (#20219). When it
   names the generic `Error` with a literal message (#13827), the target is
   `toThrow('<message>')`, but only when all of these hold:
   - the changed line is exactly `throw new Error('<message>')`, with that one

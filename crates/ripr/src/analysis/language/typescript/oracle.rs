@@ -87,12 +87,15 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
 }
 
 /// Whether rendered assertion text is a Jest/Vitest rejection matcher. The
-/// rendered form may carry the `await` that the packet shape needs (#20219).
+/// rendered form may carry the runner-completion keyword the packet shape
+/// needs (#20219).
 pub(crate) fn rendered_call_is_jest_rejection(rendered: &str) -> bool {
-    let rendered = rendered.trim_start();
-    let rendered = rendered
-        .strip_prefix("await ")
-        .map_or(rendered, str::trim_start);
+    let mut rendered = rendered.trim_start();
+    for keyword in ["return ", "await "] {
+        if let Some(rest) = rendered.strip_prefix(keyword) {
+            rendered = rest.trim_start();
+        }
+    }
     rendered.starts_with("expect(...).rejects.")
 }
 
@@ -556,7 +559,7 @@ fn assertion_from_expression_any(
             context
                 .bindings
                 .runner_expect_reachable()
-                .then(|| expect_assertion_from_expression(expr, source, context.bindings))
+                .then(|| expect_assertion_from_expression(expr, source, context))
                 .flatten()
         })
         .or_else(|| {
@@ -1567,8 +1570,10 @@ pub(crate) fn collect_expect_assertions_from_statement_vec(
 pub(crate) fn expect_assertion_from_expression(
     expr: &Expression<'_>,
     source: &SourceText<'_>,
-    bindings: &TypeScriptAssertionBindings,
+    context: &AssertionContext<'_>,
 ) -> Option<TypeScriptAssertion> {
+    let bindings = context.bindings;
+    let awaited = matches!(expr, Expression::AwaitExpression(_));
     let expr = match expr {
         Expression::AwaitExpression(await_expr) => &await_expr.argument,
         _ => expr,
@@ -1799,8 +1804,17 @@ pub(crate) fn expect_assertion_from_expression(
     {
         // A bare rejection matcher otherwise renders exactly like the
         // synchronous throw form, and the packet projection cannot tell that
-        // the test waits for a promise (#20219).
-        Some(format!("await expect(...).rejects.{matcher}()"))
+        // the test waits for a promise (#20219). Keep the runner-completion
+        // keyword the related test uses so the paste-ready packet is valid
+        // in that callback.
+        let wait_prefix = if awaited {
+            "await "
+        } else if !context.expression_body && context.returned_to_runner {
+            "return "
+        } else {
+            ""
+        };
+        Some(format!("{wait_prefix}expect(...).rejects.{matcher}()"))
     } else {
         None
     };

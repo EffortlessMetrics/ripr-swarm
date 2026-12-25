@@ -2,7 +2,9 @@
 //! assertion style (#17346).
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
-use super::{is_rejection_assertion, respell, respell_rejection, style_of_assertion};
+use super::{
+    RejectionWait, is_rejection_assertion, respell, respell_rejection, style_of_assertion,
+};
 
 #[test]
 fn node_assert_spells_the_value_and_throw_shapes() {
@@ -254,21 +256,48 @@ fn a_rejection_test_gets_the_form_that_waits_for_the_promise() {
         ),
         (Chai, "expect(() => parse(-1)).to.throw(TypeError)"),
     ] {
-        assert_eq!(respell_rejection(shape, style), spelled);
+        assert_eq!(
+            respell_rejection(shape, style, RejectionWait::Await),
+            spelled
+        );
     }
     assert_eq!(
-        respell_rejection("expect(async () => parse(-1)).toThrow()", Ava),
+        respell_rejection(
+            "expect(async () => parse(-1)).toThrow()",
+            Ava,
+            RejectionWait::Await
+        ),
         "await t.throwsAsync(async () => parse(-1))"
     );
     // An argument AVA cannot spell keeps the matcher, still waiting.
     assert_eq!(
-        respell_rejection("expect(parse(-1)).toThrow('neg')", Ava),
+        respell_rejection(
+            "expect(parse(-1)).toThrow('neg')",
+            Ava,
+            RejectionWait::Await
+        ),
         "await expect(parse(-1)).rejects.toThrow('neg')"
     );
     // Only a throw shape waits for a rejection.
     assert_eq!(
-        respell_rejection("expect(f(1)).toBe(expected)", Ava),
+        respell_rejection("expect(f(1)).toBe(expected)", Ava, RejectionWait::Await),
         "t.is(f(1), expected)"
+    );
+}
+
+/// A packet is pasted into the related test, so the Jest matcher keeps the
+/// runner-completion form that is valid there: `return` in a block-bodied
+/// callback, or the bare expression in an expression-bodied arrow.
+#[test]
+fn a_rejection_matcher_keeps_the_related_tests_completion_form() {
+    let shape = "expect(parse(-1)).toThrow(TypeError)";
+    assert_eq!(
+        respell_rejection(shape, Matcher, RejectionWait::Return),
+        "return expect(parse(-1)).rejects.toThrow(TypeError)"
+    );
+    assert_eq!(
+        respell_rejection(shape, Matcher, RejectionWait::ImplicitReturn),
+        "expect(parse(-1)).rejects.toThrow(TypeError)"
     );
 }
 
@@ -281,6 +310,7 @@ fn only_a_rejection_assertion_waits() {
         "await t.assert.rejects(parse(-1))",
         "expect(...).rejects.toBe(...)",
         "await expect(...).rejects.toThrow(\"neg\")",
+        "return expect(...).rejects.toThrow()",
     ] {
         assert!(is_rejection_assertion(waited), "{waited}");
     }
