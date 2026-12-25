@@ -1345,7 +1345,8 @@ impl ClassifiedProbeEvidence {
                 context.owner_old_body.as_deref(),
             )
         });
-        let owner_return_pin = resolved_owner
+        let owner_return_pin = context
+            .owner_fn
             .and_then(|owner| {
                 use crate::analysis::probes::WholeFunctionArm;
                 // A repeated arm value is placed by the parser's arm column
@@ -1393,7 +1394,7 @@ impl ClassifiedProbeEvidence {
                 let sole_change = context
                     .owner_sole_change
                     .as_deref()
-                    .zip(resolved_owner)
+                    .zip(context.owner_fn)
                     .and_then(|(old, owner)| {
                         let line = context.probe.location.line.checked_sub(owner.start_line)?;
                         Some((owner, line, old))
@@ -1740,54 +1741,39 @@ impl ClassifiedProbeEvidence {
             if !range_input_may_pin(test, assertion) {
                 return false;
             }
-            owner_return_pin
-                .as_ref()
-                .or(tuple_rule6_withhold_pin.as_ref())
-                .is_some_and(|pin| {
-                    pin.admits(
-                        test,
-                        assertion,
-                        context.index,
-                        &|file, name| {
-                            context.index.files().get(file).is_some_and(|facts| {
-                                context.test_file_imports_foreign_callee_name(
-                                    file,
-                                    &facts.source,
-                                    name,
-                                )
-                            })
-                        },
-                        pin_syntax,
-                    ) || pin.admits_claims_payload_eq(
-                        test,
-                        assertion,
-                        context.index,
-                        &|file, name| {
-                            context.index.files().get(file).is_some_and(|facts| {
-                                context.test_file_imports_foreign_callee_name(
-                                    file,
-                                    &facts.source,
-                                    name,
-                                )
-                            })
-                        },
-                        pin_syntax,
-                    ) || pin.admits_tolerance_macro(
-                        test,
-                        assertion,
-                        context.index,
-                        &|file, name| {
-                            context.index.files().get(file).is_some_and(|facts| {
-                                context.test_file_imports_foreign_callee_name(
-                                    file,
-                                    &facts.source,
-                                    name,
-                                )
-                            })
-                        },
-                        pin_syntax,
-                    )
-                })
+            owner_return_pin.as_ref().is_some_and(|pin| {
+                pin.admits(
+                    test,
+                    assertion,
+                    context.index,
+                    &|file, name| {
+                        context.index.files().get(file).is_some_and(|facts| {
+                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
+                        })
+                    },
+                    pin_syntax,
+                ) || pin.admits_claims_payload_eq(
+                    test,
+                    assertion,
+                    context.index,
+                    &|file, name| {
+                        context.index.files().get(file).is_some_and(|facts| {
+                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
+                        })
+                    },
+                    pin_syntax,
+                ) || pin.admits_tolerance_macro(
+                    test,
+                    assertion,
+                    context.index,
+                    &|file, name| {
+                        context.index.files().get(file).is_some_and(|facts| {
+                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
+                        })
+                    },
+                    pin_syntax,
+                )
+            })
         };
         // RIPR-SPEC-0197 (#19534): the same-file tolerance macro calls the
         // pin admits, graded as the exact pin they are read as. Extraction

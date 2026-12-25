@@ -6841,11 +6841,7 @@ impl OwnerReturnPin {
         let parser_backed = index
             .files()
             .get(&owner.file)
-            .is_some_and(|facts| !facts.used_lexical_fallback)
-            || index.files().iter().any(|(path, facts)| {
-                crate::analysis::classifier::same_source_file(path, &owner.file)
-                    && !facts.used_lexical_fallback
-            });
+            .is_some_and(|facts| !facts.used_lexical_fallback);
         if !parser_backed {
             return None;
         }
@@ -7842,18 +7838,25 @@ impl OwnerReturnPin {
                     .then(|| owner_call_shape(future, name))
                     .flatten()
             }
-            (false, _) => owner_call_shape(operand, name)
-                .or_else(|| {
-                    matches!(self.path, ReturnPathGate::FixtureReceiver(_))
-                        .then(|| fixture_receiver::FixtureReceiver::inline_call(operand, name))
-                        .flatten()
-                })
-                .or_else(|| {
-                    poll_context
-                        .map(|(_, index, _)| index)
-                        .and_then(|index| self.operator_tuple_call_shape(operand, name, index))
-                }),
+            (false, _) => owner_call_shape(operand, name).or_else(|| {
+                matches!(self.path, ReturnPathGate::FixtureReceiver(_))
+                    .then(|| fixture_receiver::FixtureReceiver::inline_call(operand, name))
+                    .flatten()
+            }),
         }
+    }
+
+    /// [`Self::awaited_call_shape`], also reading the owner's operator
+    /// (`Money(2) + Money(2)`). Only the agreeing-operand rule asks this, so
+    /// operator syntax withholds credit and never pins (#19602).
+    fn agreeing_call_shape<'a>(
+        &self,
+        poll_context: Option<(&TestSummary, &RustIndex, &OwnerPinSyntax)>,
+        operand: &'a str,
+        index: &RustIndex,
+    ) -> Option<CallShape<'a>> {
+        self.awaited_call_shape(poll_context, operand, &self.name)
+            .or_else(|| self.operator_tuple_call_shape(operand, &self.name, index))
     }
 
     /// #19602: when tuple rule 6 would refuse the owner-return pin for this
@@ -7906,7 +7909,7 @@ impl OwnerReturnPin {
             let call = operands[0].trim();
             let expected = operands[1].trim();
             if self
-                .awaited_call_shape(poll_context, call, &self.name)
+                .agreeing_call_shape(poll_context, call, index)
                 .is_some()
                 && self.tuple_pin_cannot_notice(
                     call,
@@ -7998,9 +8001,12 @@ impl OwnerReturnPin {
         syntax: &OwnerPinSyntax,
     ) -> bool {
         [(0usize, 1usize), (1, 0)].into_iter().any(|(at, other)| {
-            let Some(call) =
-                self.tuple_rule6_call_operand_text(context, poll_context, operands[at].trim())
-            else {
+            let Some(call) = self.tuple_rule6_call_operand_text(
+                context,
+                poll_context,
+                operands[at].trim(),
+                index,
+            ) else {
                 return false;
             };
             self.tuple_pin_cannot_notice(
@@ -8021,10 +8027,11 @@ impl OwnerReturnPin {
         context: TupleRule6Assert<'_>,
         poll_context: Option<(&TestSummary, &RustIndex, &OwnerPinSyntax)>,
         operand: &str,
+        index: &RustIndex,
     ) -> Option<String> {
         let TupleRule6Assert { test, assertion } = context;
         if self
-            .awaited_call_shape(poll_context, operand, &self.name)
+            .agreeing_call_shape(poll_context, operand, index)
             .is_some()
         {
             return Some(operand.to_string());
@@ -8037,7 +8044,7 @@ impl OwnerReturnPin {
         if let Some(initializer) =
             tuple_rule6_bound_owner_initializer(test, assertion, binding_name, &self.name)
             && self
-                .awaited_call_shape(poll_context, initializer, &self.name)
+                .agreeing_call_shape(poll_context, initializer, index)
                 .is_some()
         {
             return Some(initializer.to_string());
@@ -8046,7 +8053,7 @@ impl OwnerReturnPin {
             if let Some(initializer) = let_bound_owner_call(
                 test, assertion, operand, projection, &self.name, false, false,
             ) && self
-                .awaited_call_shape(poll_context, initializer, &self.name)
+                .agreeing_call_shape(poll_context, initializer, index)
                 .is_some()
             {
                 return Some(initializer.to_string());
@@ -8067,7 +8074,7 @@ impl OwnerReturnPin {
                 && function.name == name
                 && function.start_line == self.owner_start_line
         })?;
-        let operator = super::operator_owner(owner, index)?;
+        let operator = super::related_tests::operator_dispatch::operator_owner(owner, index)?;
         let operand = peel_balanced_outer_parens(operand);
         let token = operator.token;
         super::owner_value::lower_tuple_call(operand, name, type_name)?;

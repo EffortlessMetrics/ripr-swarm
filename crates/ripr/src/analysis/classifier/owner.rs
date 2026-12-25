@@ -14,8 +14,8 @@ pub(in crate::analysis) fn resolve_owner_function<'index>(
 }
 
 /// Resolve the indexed function whose body contains the probe line when the
-/// probe carries no owner symbol. Used only on the owner-return pin path
-/// (`evidence.rs`); main classification keeps `probe.owner == None` as an
+/// probe carries no owner symbol. Used only where the agreeing-operand
+/// rule withholds credit (`evidence.rs`); main classification keeps `probe.owner == None` as an
 /// unresolved owner so proximity-only and macro-template probes do not read
 /// `no_static_path` merely from a same-file function span (#19602 / #3296).
 pub(in crate::analysis) fn resolve_owner_function_by_enclosing_line<'index>(

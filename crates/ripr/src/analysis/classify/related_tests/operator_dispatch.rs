@@ -116,7 +116,7 @@ const OPERATORS: [OperatorTrait; 24] = [
 /// The operator reading of an owner.
 pub(in crate::analysis) struct OperatorOwner<'a> {
     /// Self type of the operator impl (`Money`).
-    pub(in crate::analysis) impl_type: &'a str,
+    impl_type: &'a str,
     pub(in crate::analysis) token: &'static str,
     unary: bool,
     access: Option<IndexAccess>,
@@ -193,7 +193,7 @@ pub(in crate::analysis) fn operator_owner<'a>(
 }
 
 /// Whether `test` applies the owner's operator to a value of the owner's type.
-pub(in crate::analysis) fn test_applies_operator_to_owner(
+pub(super) fn test_applies_operator_to_owner(
     test: &TestSummary,
     owner: &FunctionSummary,
     operator: &OperatorOwner<'_>,
@@ -600,27 +600,6 @@ fn operand_after(masked: &str, after: usize) -> Option<(usize, &str)> {
 
 /// Whether the text before an operand ends where an expression can begin
 /// without an operator of tighter precedence taking it.
-/// How many times a test body applies the owner's operator with a used result.
-pub(in crate::analysis) fn operator_call_mentions_in_body(
-    test: &TestSummary,
-    owner: &FunctionSummary,
-    index: &RustIndex,
-) -> usize {
-    let Some(operator) = operator_owner(owner, index) else {
-        return 0;
-    };
-    let file_view = index.files().get(&test.file);
-    let source = file_view.as_ref().map(|view| view.source.as_ref());
-    if !test_applies_operator_to_owner(test, owner, &operator, source, index) {
-        return 0;
-    }
-    let masked = mask_comments_and_strings(&test.body);
-    operator_positions(&masked, operator.token, !operator.unary)
-        .into_iter()
-        .filter(|site| result_is_used(&masked, site.at))
-        .count()
-}
-
 fn stands_alone(before: &str) -> bool {
     let before = before.trim_end();
     match before.bytes().last() {

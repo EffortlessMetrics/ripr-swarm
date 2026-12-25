@@ -3179,7 +3179,7 @@ pub(super) fn peel_balanced_outer_parens(text: &str) -> &str {
 pub(super) fn lower_tuple_call(call: &str, name: &str, type_name: &str) -> Option<String> {
     let call = peel_balanced_outer_parens(call);
     lower_tuple_call_named(call, name, type_name).or_else(|| {
-        let token = crate::analysis::classify::binary_std_operator_token(name)?;
+        let token = super::related_tests::operator_dispatch::binary_std_operator_token(name)?;
         lower_tuple_binary_operator(call, name, type_name, token)
     })
 }

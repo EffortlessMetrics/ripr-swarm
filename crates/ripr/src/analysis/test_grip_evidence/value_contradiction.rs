@@ -27,10 +27,7 @@
 //! literal integer arguments. Only a completed, consistent boolean fold may
 //! pass that new pin's consistency gate; unknown is never promotion evidence.
 
-use crate::analysis::classify::{
-    operator_call_mentions_in_body, operator_owner, oracle_owner_call_is_shadowed,
-    test_applies_operator_to_owner,
-};
+use crate::analysis::classify::oracle_owner_call_is_shadowed;
 use crate::analysis::extract::{equality_assertion_arguments, outer_assertion_condition};
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionSummary, SourceText};
@@ -855,48 +852,6 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     change_is_invisible_at_receiver(owner, before, after, tests, receiver, true, None)
 }
 
-fn test_reaches_owner_by_name_or_operator(
-    test: &TestSummary,
-    owner: &FunctionSummary,
-    index: Option<&RustIndex>,
-) -> bool {
-    if code_name_tokens(test.body.as_str(), &owner.name) > 0 {
-        return true;
-    }
-    let Some(index) = index else {
-        return false;
-    };
-    let Some(operator) = operator_owner(owner, index) else {
-        return false;
-    };
-    let file_view = index.files().get(&test.file);
-    let source = file_view.as_ref().map(|view| view.source.as_ref());
-    test_applies_operator_to_owner(test, owner, &operator, source, index)
-}
-
-fn operator_pin_operand<'a>(
-    operands: &'a [ResolvedOperand],
-    owner: &FunctionSummary,
-    index: Option<&RustIndex>,
-    constructors: Option<&constructor_receiver::ReceiverConstructors>,
-) -> Option<&'a str> {
-    let index = index?;
-    let operator = operator_owner(owner, index)?;
-    let mut pinned = operands.iter().filter(|operand| {
-        owner_fold::operator_receiver_call(
-            &operand.text,
-            operator.impl_type,
-            operator.token,
-            constructors,
-        )
-        .is_some()
-    });
-    let (Some(pin), None) = (pinned.next(), pinned.next()) else {
-        return None;
-    };
-    Some(pin.text.as_str())
-}
-
 /// [`change_is_invisible_at_receiver_discriminants`], also reading a call
 /// whose receiver one of the self type's own constructors builds at literal
 /// arguments (#18865). See [`constructor_receiver`].
@@ -1023,7 +978,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     // count below.
     let naming_tests = tests
         .iter()
-        .filter(|test| test_reaches_owner_by_name_or_operator(test, owner, index));
+        .filter(|test| code_name_tokens(test.body.as_str(), &owner.name) > 0);
     naming_tests.clone().next()?;
     // A mixture of equality and relational assertions reads as relational:
     // "the same truth value on both versions" holds for every member, while
@@ -1087,29 +1042,6 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             })
             .map(|operand| count_name_tokens(&operand.text, &owner.name))
             .sum();
-        let body_owner_mentions =
-            code_name_tokens(test.body.as_str(), &owner.name).max(index.map_or(0, |index| {
-                operator_call_mentions_in_body(test, owner, index)
-            }));
-        let operator_assertions = index.map_or(0, |index| {
-            let Some(operator) = operator_owner(owner, index) else {
-                return 0;
-            };
-            resolved
-                .iter()
-                .filter(|operands| {
-                    operands.iter().any(|operand| {
-                        owner_fold::operator_receiver_call(
-                            &operand.text,
-                            operator.impl_type,
-                            operator.token,
-                            constructors,
-                        )
-                        .is_some()
-                    })
-                })
-                .count()
-        });
         // #19069: an owner call whose value is discarded for certain is not a
         // call an assertion reads, and cannot separate the versions unless it
         // panics on one of them; the fold must complete on both at its inputs.
@@ -1118,8 +1050,8 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         } else {
             0
         };
-        if body_owner_mentions
-            != resolved_mentions + relational_mentions + operator_assertions + discarded_mentions
+        if code_name_tokens(test.body.as_str(), &owner.name)
+            != resolved_mentions + relational_mentions + discarded_mentions
         {
             return None;
         }
@@ -1129,38 +1061,26 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 .iter()
                 .map(|operand| operand.text.as_str())
                 .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
-            let from_operator;
-            let actual = if let (Some(actual), None) = (holding.next(), holding.next()) {
-                from_operator = false;
-                actual
-            } else if let Some(actual) = operator_pin_operand(operands, owner, index, constructors)
-            {
-                from_operator = true;
-                actual
-            } else {
+            let (Some(actual), None) = (holding.next(), holding.next()) else {
                 return false;
             };
-            if !from_operator {
-                let mentions = count_name_tokens(actual, &owner.name);
-                if mentions > 1 && discriminants.is_none() && !current_fold.has_receiver() {
-                    // #19069: a nested owner call (`owner(owner(0))`) folds the
-                    // inner call first, each version through its own body.
-                    return match (
-                        fold_nested_owner_call(actual, &owner.name, &current_fold),
-                        fold_nested_owner_call(actual, &owner.name, &baseline_fold),
-                    ) {
-                        (Some(Folded::Scalar(Value::Bool(_))), _)
-                            if bool_operand_range.is_none() =>
-                        {
-                            false
-                        }
-                        (Some(changed), Some(unchanged)) => changed == unchanged,
-                        _ => false,
-                    };
-                }
-                if mentions != 1 {
-                    return false;
-                }
+            let mentions = count_name_tokens(actual, &owner.name);
+            if mentions > 1 && discriminants.is_none() && !current_fold.has_receiver() {
+                // #19069: a nested owner call (`owner(owner(0))`) folds the
+                // inner call first, each version through its own body.
+                return match (
+                    fold_nested_owner_call(actual, &owner.name, &current_fold),
+                    fold_nested_owner_call(actual, &owner.name, &baseline_fold),
+                ) {
+                    (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => {
+                        false
+                    }
+                    (Some(changed), Some(unchanged)) => changed == unchanged,
+                    _ => false,
+                };
+            }
+            if mentions != 1 {
+                return false;
             }
             // Invisibility only: equal owner values at the literal arguments
             // give equal results through any one-argument wrapper
@@ -1173,20 +1093,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     })
                     .map(|value| (None, vec![value.to_string()])),
                 Some(self_type) => receiver_call(actual, self_type, &owner.name, constructors)
-                    .map(|(receiver, arguments)| (Some(receiver), arguments))
-                    .or_else(|| {
-                        index
-                            .and_then(|index| operator_owner(owner, index))
-                            .and_then(|operator| {
-                                owner_fold::operator_receiver_call(
-                                    actual,
-                                    operator.impl_type,
-                                    operator.token,
-                                    constructors,
-                                )
-                                .map(|(receiver, arguments)| (Some(receiver), arguments))
-                            })
-                    }),
+                    .map(|(receiver, arguments)| (Some(receiver), arguments)),
                 None => owner_call_arguments(actual, &owner.name)
                     .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
                     .or_else(|| qualified_owner_call_arguments(actual, &owner.name))

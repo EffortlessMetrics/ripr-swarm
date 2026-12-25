@@ -383,12 +383,30 @@ fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
 
 #[test]
 fn plus_agreeing_matches_not_admitted() -> Result<(), String> {
-    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\npub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}\n";
-    let tests = "use demo::Money;\n\n#[test]\nfn agreeing() {\n    assert!(matches!(plus(Money(2), Money(2)), Money(4)));\n}\n"
-        .to_string();
-    let admitted =
-        admitted_with_before(lib, "plus", "Money(a.0 + b.0)", "Money(a.0 * b.0)", &tests)?;
-    assert_eq!(admitted, 0);
+    for (label, call, expected) in [
+        (
+            "operands both versions agree on",
+            "matches!(plus(Money(2), Money(2)), Money(4))",
+            0,
+        ),
+        (
+            "operands the versions tell apart",
+            "matches!(plus(Money(2), Money(3)), Money(5))",
+            1,
+        ),
+    ] {
+        let tests = format!(
+            "use demo::{{Money, plus}};\n\n#[test]\nfn adds() {{\n    assert!({call});\n}}\n"
+        );
+        let admitted = admitted_with_before(
+            PLUS_LIB,
+            "plus",
+            "Money(a.0 + b.0)",
+            "Money(a.0 * b.0)",
+            &tests,
+        )?;
+        assert_eq!(admitted, expected, "{label}");
+    }
     Ok(())
 }
 
@@ -563,19 +581,37 @@ fn rule6_refuses_unrelated_operator_syntax_on_free_function_owner() -> Result<()
 
 #[test]
 fn operator_syntax_withholds_when_mul_to_plus_agrees_on_literals() -> Result<(), String> {
-    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\nimpl std::ops::Add for Money {\n    type Output = Money;\n    fn add(self, other: Money) -> Money {\n        Money(self.0 * other.0)\n    }\n}\n";
-    let tests = test_file(
-        "use std::ops::Add;\n",
-        "    assert_eq!(Money(2) + Money(2), Money(4));",
-    );
-    let admitted = admitted_with_before(
-        lib,
-        "add",
-        "Money(self.0 + other.0)",
-        "Money(self.0 * other.0)",
-        &tests,
-    )?;
-    assert_eq!(admitted, 0, "operator agreeing operands");
+    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\nimpl std::ops::Add for Money {\n    type Output = Money;\n    fn add(self, other: Money) -> Money {\n        Money(self.0 + other.0)\n    }\n}\n";
+    for (label, assertion, expected) in [
+        (
+            "operands both versions agree on",
+            "    assert_eq!(Money(2) + Money(2), Money(4));",
+            true,
+        ),
+        (
+            "operands the versions tell apart",
+            "    assert_eq!(Money(2) + Money(3), Money(5));",
+            false,
+        ),
+    ] {
+        let tests = test_file("use std::ops::Add;\n", assertion);
+        let index = index(&[(LIB, lib), (TESTS, &tests)]);
+        let owner = owner(&index, "add");
+        let mut probe = return_probe(owner, "Money(self.0 + other.0)");
+        probe.before = Some("Money(self.0 * other.0)".to_string());
+        let pin =
+            OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+                .ok_or_else(|| "tuple withhold pin".to_string())?;
+        // Operator syntax withholds credit and is never a pin of its own.
+        assert_eq!(admitted_texts(&index, &pin).len(), 0, "{label}");
+        let syntax = OwnerPinSyntax::default();
+        let withheld = index.tests().iter().any(|test| {
+            test.assertions
+                .iter()
+                .any(|fact| pin.agreeing_tuple_rule6_withholds_token(test, fact, &index, &syntax))
+        });
+        assert_eq!(withheld, expected, "{label}");
+    }
     Ok(())
 }
 
