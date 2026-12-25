@@ -13,7 +13,9 @@
 
 use super::PythonOwner;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
-use super::no_behavior::{analyze_call_args, call_arglists_with_offsets, def_signature_skeleton};
+use super::no_behavior::{
+    CallArgShape, analyze_call_args, call_arglists_with_offsets, def_signature_skeleton,
+};
 use super::related_tests::{PythonRelatedCandidate, owner_module_callees};
 use crate::domain::OracleStrength;
 
@@ -112,24 +114,36 @@ pub(super) fn positional_only_marker_gap(
             (swap.before, Some(swap.room))
         }
     };
+    let calls = |candidate: &PythonRelatedCandidate<'_>,
+                 differs: &dyn Fn(&CallArgShape) -> bool| {
+        owner_call_spellings(candidate, owner)
+            .iter()
+            .any(|(callee, method_call)| {
+                call_arglists_with_offsets(&candidate.test.body_text, callee, *method_call)
+                    .into_iter()
+                    .filter_map(|(_, arglist)| analyze_call_args(arglist))
+                    .any(|shape| differs(&shape))
+            })
+    };
     let runs_differently = related_candidates.iter().any(|candidate| {
-        candidate.relation.uses_oracle()
+        let strong = candidate.relation.uses_oracle()
             && select_relevant_assertion(&candidate.test.assertions, Some(focus))
                 .assertion()
                 .is_some_and(|assertion| {
                     assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                })
-            && owner_call_spellings(candidate, owner)
-                .iter()
-                .any(|(callee, method_call)| {
-                    call_arglists_with_offsets(&candidate.test.body_text, callee, *method_call)
-                        .into_iter()
-                        .filter_map(|(_, arglist)| analyze_call_args(arglist))
-                        .any(|shape| {
-                            shape.keywords.iter().any(|name| moved.contains(name))
-                                || room.is_some_and(|room| shape.positional_count > room)
-                        })
-                })
+                });
+        // The header with `*` refuses the call outright, which any test
+        // around it notices, `pytest.raises(TypeError)` included.
+        let refused = room.is_some_and(|room| {
+            calls(candidate, &|shape: &CallArgShape| {
+                shape.positional_count > room
+            })
+        });
+        refused
+            || (strong
+                && calls(candidate, &|shape: &CallArgShape| {
+                    shape.keywords.iter().any(|name| moved.contains(name))
+                }))
     });
     (!runs_differently).then_some(moved)
 }
