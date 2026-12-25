@@ -736,7 +736,7 @@ impl<'a> SideReader<'a> {
                         })
                 }
                 Origin::Workspace => {
-                    !self.local_traits.contains(name)
+                    !self.is_local_trait(implemented, name)
                         && self
                             .originals_of(implemented, name)
                             .iter()
@@ -744,6 +744,14 @@ impl<'a> SideReader<'a> {
                 }
                 Origin::Unknown => true,
             }
+    }
+
+    /// Whether the name is the file's own trait and not a namesake reached by a
+    /// path or an import.
+    fn is_local_trait(&self, implemented: &ast::Type, name: &str) -> bool {
+        self.local_traits.contains(name)
+            && !is_qualified(implemented)
+            && self.original_names.iter().all(|(bound, _)| bound != name)
     }
 
     /// The names the trait has where the file imports it from, `Error` for
@@ -769,7 +777,7 @@ impl<'a> SideReader<'a> {
             if self.may_answer_for_the_owner(block, &implemented, &name) {
                 let kind = Kind::InScope { any_name: true };
                 self.push(node, kind, head_of(node), Names::new());
-            } else if self.local_traits.contains(&name) && self.concerns_type(block) {
+            } else if self.is_local_trait(&implemented, &name) && self.concerns_type(block) {
                 self.push(node, Kind::TraitImpl(name), head_of(node), Names::new());
             }
         }
@@ -1143,8 +1151,11 @@ fn only_comparison(function: &ast::Fn) -> Option<ast::BinExpr> {
 }
 
 fn imports_standard_library(import: &ast::Use) -> bool {
-    identifiers(import.syntax())
-        .next()
+    // `use {std::fmt, other::Write};` has no one start.
+    import
+        .use_tree()
+        .and_then(|tree| tree.path())
+        .and_then(|path| identifiers(path.syntax()).next())
         .is_some_and(|root| matches!(root.as_str(), "std" | "core" | "alloc"))
 }
 

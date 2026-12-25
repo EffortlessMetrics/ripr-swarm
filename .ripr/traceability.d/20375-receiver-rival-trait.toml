@@ -1,0 +1,16 @@
+# Registers the receiver whose call another crate's trait answers (#20375) under RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/receiver_constructor_boundary.rs::another_crates_trait_in_scope_may_answer_the_call",
+]
+fixtures = [
+  "fixtures/rust_receiver_rival_trait_answers",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer/receiver_value/old_side.rs",
+]
+outputs = [
+  "fixtures/rust_receiver_rival_trait_answers/expected/check.json",
+  "fixtures/rust_receiver_rival_trait_answers/expected/human.txt",
+]

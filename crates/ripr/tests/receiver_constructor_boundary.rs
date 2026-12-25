@@ -1200,6 +1200,25 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
             false,
         ),
         (
+            format!("\nuse {{std::collections::*, external::*}};\n{literal}"),
+            "impl Write for Quota {}",
+            false,
+        ),
+        // The file's own `assert!` writes the `impl`.
+        (
+            format!(
+                "\nmacro_rules! assert {{ ($ty:ty) => {{ impl external::Cmp for $ty {{}} }}; }}\n{literal}"
+            ),
+            "const _: () = { assert!(Quota); };",
+            false,
+        ),
+        // The file's own `Cmp` is not the one the `impl` spells.
+        (
+            format!("\npub trait Cmp {{}}\npub mod spare {{ pub use external::Cmp; }}\n{literal}"),
+            "impl crate::spare::Cmp for Quota {}",
+            false,
+        ),
+        (
             format!("\nuse std::fmt::*;\n{literal}pub mod tests {{\n    use super::*;\n}}\n"),
             "impl Write for Quota {}",
             true,
