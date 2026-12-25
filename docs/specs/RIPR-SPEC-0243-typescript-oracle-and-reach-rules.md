@@ -675,10 +675,17 @@ is a name that a parameter or local of the same declaration hides. A method of
 a class counts when the test file names both the class and the method. A test
 file does not count when it mocks a module on the way or spies on a name on
 the way, and a module that writes `module.exports` twice exports nothing here.
+A changed method or constructor starts from its class and is followed only
+where the code names the class beside it (#21371): `Ky.create(..)`,
+`new Ky(..)`, or `this.create(..)` in the class itself; a plain mention such as
+`value instanceof Ky` leads nowhere. A test file that calls the changed
+function in a top-level statement of its own, as immer's suites do with
+`enableMapSet()`, is named too, with the words "outside any test".
 The walk ignores conditions and argument values, so it says only that the code
 leads there. The rule
-relates no test, credits no oracle and offers no repair. A method, a function
-no tested declaration leads to, and a walk past 4,000 declarations or 1,500
+relates no test, credits no oracle and offers no repair. A method used only
+through a value whose class the code does not name, a function no tested
+declaration leads to, and a walk past 4,000 declarations or 1,500
 modules keep `no_static_path`.
 
 **Rule 21c. A package whose tests run under an unmodelled runner is unknown, not unreached (#16962).**

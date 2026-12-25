@@ -18,6 +18,11 @@
 //! only replaces the confident "no test found" with "cannot tell", and names
 //! the test and what it uses. A function that no used code names keeps
 //! `no_static_path`.
+//!
+//! A method or constructor starts from its class and is followed where the
+//! class is named beside it (#21371): `Ky.create(..)`, `new Ky(..)`. A test
+//! file that calls the changed function outside any test, as in immer's
+//! `enableMapSet()`, is named the same way.
 
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
@@ -45,6 +50,8 @@ const MAX_MODULES: usize = 1_500;
 pub(crate) struct CallerReach {
     pub(crate) caller: String,
     pub(crate) test_file: PathBuf,
+    /// The test file calls the changed function itself, outside any test.
+    pub(crate) setup: bool,
 }
 
 /// What one module declares, imports and exports, by name only.
@@ -53,6 +60,9 @@ struct ModuleNames {
     declarations: Vec<Declared>,
     /// What the other top-level statements use: `describe(..)` in a test file.
     loose: Uses,
+    /// What the file calls in a top-level statement that passes no function:
+    /// `enableMapSet()`, not `describe(.., () => ..)`.
+    setup: Uses,
     imports: Vec<Imported>,
     /// `export { local as exported }`; a declaration's own export is here too.
     exports: Vec<(String, String)>,
@@ -108,6 +118,9 @@ struct Place {
 
 /// The default export of a module, as `import x from` names it.
 const DEFAULT: &str = "default";
+
+/// The member a `new` uses.
+const CONSTRUCTOR: &str = "constructor";
 
 /// The reading for one run. Nothing is read before the first owner asks.
 pub(crate) struct CallerReachIndex<'a> {
@@ -182,16 +195,20 @@ impl<'a> CallerReachIndex<'a> {
 
     /// The nearest test that uses something whose code leads to `owner`.
     pub(crate) fn reach(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
-        // A method is used through an instance; which class a value has is
-        // not read here.
-        if owner.class_name.is_some() || self.asserting.is_empty() {
+        if self.asserting.is_empty() {
             return None;
         }
+        // Which class a value has is not read here, so a method is followed
+        // only where the code names its class too.
+        let (name, member) = match &owner.class_name {
+            Some(class) => (class.clone(), Some(owner.name.clone())),
+            None => (owner.name.clone(), None),
+        };
         let start = Place {
             module: normalized_module_path(&owner.file),
             exported: false,
-            name: owner.name.clone(),
-            member: None,
+            name,
+            member,
             owner: true,
         };
         // Each place with the one it was reached from.
@@ -210,6 +227,15 @@ impl<'a> CallerReachIndex<'a> {
                         }
                     }
                     User::Test(_) => {}
+                    User::Setup(test_file) => {
+                        if !self.replaces(&test_file, &place, &seen) {
+                            return Some(CallerReach {
+                                caller: shown(&place),
+                                test_file,
+                                setup: true,
+                            });
+                        }
+                    }
                     User::Place(next) => {
                         if !seen.contains_key(&next) {
                             if seen.len() > MAX_PLACES {
@@ -235,6 +261,7 @@ impl<'a> CallerReachIndex<'a> {
                 return Some(CallerReach {
                     caller: shown(&place),
                     test_file: tests.swap_remove(named.unwrap_or(0)),
+                    setup: false,
                 });
             }
         }
@@ -363,6 +390,9 @@ impl<'a> CallerReachIndex<'a> {
                 let found = declarations_using(&module, &path, locals, member.as_deref());
                 let loose = module.loose.has(locals, member.as_deref());
                 if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
+                    if place.owner && module.setup.has(locals, member.as_deref()) {
+                        users.push(User::Setup((*file).clone()));
+                    }
                     if loose || !found.is_empty() {
                         users.push(User::Test((*file).clone()));
                     }
@@ -399,12 +429,15 @@ fn file_stem(file: &Path) -> String {
 
 enum User {
     Test(PathBuf),
+    /// A test file that calls the changed function outside any test.
+    Setup(PathBuf),
     Place(Place),
 }
 
 /// `name`, or `name.member`, for the message.
 fn shown(place: &Place) -> String {
     match &place.member {
+        Some(member) if member == CONSTRUCTOR => format!("new {}", place.name),
         Some(member) if place.name == DEFAULT => member.clone(),
         Some(member) => format!("{}.{member}", place.name),
         None if place.name == DEFAULT => format!("the default export of {}", place.module),
@@ -424,13 +457,16 @@ fn declarations_using(
     let mut users = Vec::new();
     for declared in &module.declarations {
         if locals.contains(&declared.name) {
-            // `b() { this.a() }` of the class, and `b: () => this.a()`.
+            // `b() { this.a() }` of the class, `b: () => this.a()`, and
+            // `static create() { return new Ky(); }`.
             if let Some(member) = member {
                 users.extend(
                     declared
                         .members
                         .iter()
-                        .filter(|(key, value)| key != member && value.this.contains(member))
+                        .filter(|(key, value)| {
+                            key != member && (value.this.contains(member) || uses(value))
+                        })
                         .map(|(key, _)| {
                             User::Place(Place {
                                 module: path.to_string(),
@@ -576,6 +612,17 @@ impl ModuleNames {
                 if let Some(declaration) = statement.as_declaration() {
                     self.declare(declaration);
                     return;
+                }
+                if let Statement::ExpressionStatement(statement) = statement
+                    && let Expression::CallExpression(call) = &statement.expression
+                    && !call.arguments.iter().any(|argument| {
+                        matches!(
+                            argument,
+                            Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+                        )
+                    })
+                {
+                    self.setup.visit_expression(&call.callee);
                 }
                 self.loose.visit_statement(statement);
             }
@@ -865,6 +912,11 @@ impl<'a> Visit<'a> for Uses {
             }
         }
         walk::walk_member_expression(self, member);
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.properties.insert(CONSTRUCTOR.to_string());
+        walk::walk_new_expression(self, new);
     }
 
     fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {
