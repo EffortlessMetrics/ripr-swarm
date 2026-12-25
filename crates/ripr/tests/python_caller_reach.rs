@@ -153,7 +153,7 @@ fn a_function_no_tested_code_names_keeps_no_test_path() -> Result<(), String> {
     );
     let cases: &[(&str, &[(&str, &str)])] = &[
         (
-            "only an untested function holds the table",
+            "only a function no test uses holds the table",
             &[
                 ("reducers.py", REDUCERS),
                 (
