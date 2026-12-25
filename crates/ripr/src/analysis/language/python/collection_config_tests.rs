@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests pytest never collects do not credit (#11527): `__test__ = False`,
 //! conftest `collect_ignore`, and the pytest options that select files,
 //! classes and functions. Anything the pass cannot evaluate withholds credit.
@@ -5,8 +6,8 @@
 use super::collection_config::{COLLECT_IGNORE, apply_collection_config, config_file_names};
 use super::source_facts::extract_source_facts;
 use super::test_activation::activation_control;
-use super::*;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 const TEST_BODY: &str = "from calc import price\n\n\ndef test_price():\n    assert price(3) == 6\n";
 
@@ -48,7 +49,11 @@ fn controls_of(
         .map(|(_, text)| *text)
         .ok_or_else(|| format!("{test_file} is not among the files"))?;
     let mut tests = extract_source_facts(Path::new(test_file), source).tests;
-    apply_collection_config(&mut tests, &root);
+    let sources = files
+        .iter()
+        .map(|(path, text)| (PathBuf::from(path), text.to_string()))
+        .collect();
+    apply_collection_config(&mut tests, &sources, &root);
     let _ = std::fs::remove_dir_all(&root);
     Ok(tests
         .iter()
@@ -829,7 +834,7 @@ fn unreadable_higher_precedence_inifile_fails_closed() -> Result<(), String> {
         .map_err(|err| format!("truncate oversized pytest.ini: {err}"))?;
     drop(file);
     let mut tests = extract_source_facts(Path::new("tests/test_calc.py"), TEST_BODY).tests;
-    apply_collection_config(&mut tests, &root);
+    apply_collection_config(&mut tests, &HashMap::new(), &root);
     let _ = std::fs::remove_dir_all(&root);
     let got: Vec<String> = tests
         .iter()
@@ -903,7 +908,7 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
             write(&root, path, text)?;
         }
         let mut tests = extract_source_facts(Path::new(test_file), source).tests;
-        apply_collection_config(&mut tests, &root);
+        apply_collection_config(&mut tests, &HashMap::new(), &root);
         let _ = std::fs::remove_dir_all(&root);
         let [test] = tests.as_slice() else {
             return Err(format!("{label}: expected one test, got {}", tests.len()));
@@ -973,7 +978,7 @@ fn conftest_runxfail_only_invalidates_affected_tables() -> Result<(), String> {
         ] {
             let text = source.replace("pytest.mark.xfail", mark);
             let mut tests = extract_source_facts(Path::new(path), &text).tests;
-            apply_collection_config(&mut tests, &root);
+            apply_collection_config(&mut tests, &HashMap::new(), &root);
             let [test] = tests.as_slice() else {
                 return Err(format!("{path}: expected one test"));
             };
