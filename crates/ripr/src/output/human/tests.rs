@@ -6889,10 +6889,98 @@ fn explain_keeps_restated_row_when_the_window_is_truncated() {
     }
     let rendered = explained(&finding);
     assert!(
-        rendered.contains("source function argument value total = 50 at line 3"),
+        rendered
+            .contains("source function argument values: total = 50 (line 3), arg0 = 0 (line 200),"),
         "{rendered}"
     );
     assert!(rendered.contains("showing 8 of 9"), "{rendered}");
+}
+
+/// #20589: `explain` prints one row per kind of source value; `human-full`
+/// keeps one row per value.
+#[test]
+fn explain_groups_source_values_by_kind_and_full_keeps_one_row_each() {
+    let mut finding = sample_finding();
+    let fact = |line, value: &str, context| ValueFact {
+        line,
+        text: value.to_string(),
+        value: value.to_string(),
+        context,
+    };
+    finding.activation.observed_values = vec![
+        fact(4, "7", ValueContext::AssertionArgument),
+        fact(5, "limit = 9", ValueContext::FunctionArgument),
+        fact(6, "8", ValueContext::AssertionArgument),
+    ];
+
+    let rendered = explained(&finding);
+    assert!(
+        rendered.contains(
+            "  - source assertion argument values: 7 (line 4), 8 (line 6)\n  - source function argument value limit = 9 at line 5\n"
+        ),
+        "{rendered}"
+    );
+    let full = super::render_finding(&finding);
+    for row in [
+        "source assertion argument value 7 at line 4",
+        "source function argument value limit = 9 at line 5",
+        "source assertion argument value 8 at line 6",
+    ] {
+        assert!(full.contains(row), "{full}");
+    }
+}
+
+/// #20589: a reason several tests share is written out once in `explain`, and
+/// a different reason in between is never hidden behind the pointer.
+#[test]
+fn explain_states_a_reason_shared_by_consecutive_tests_once() {
+    let mut finding = sample_finding();
+    let mut row = finding.related_tests[0].clone();
+    row.miss_support = None;
+    finding.related_tests = [
+        ("first", crate::domain::RelatedTestMiss::NoCallPath),
+        ("second", crate::domain::RelatedTestMiss::NoCallPath),
+        ("third", crate::domain::RelatedTestMiss::WeakAssertion),
+        ("fourth", crate::domain::RelatedTestMiss::NoCallPath),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (name, miss))| {
+        let mut row = row.clone();
+        row.name = name.to_string();
+        row.line = 10 + index;
+        row.miss = Some(miss);
+        row
+    })
+    .collect();
+    let reason = "no established call path to the changed code";
+    let line = |text: &str, name: &str| {
+        text.lines()
+            .find(|line| line.contains("related test ") && line.contains(&format!(" {name} ")))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+
+    let rendered = explained(&finding);
+    assert!(line(&rendered, "first").contains(reason), "{rendered}");
+    assert!(
+        line(&rendered, "second").ends_with("misses: same reason as above"),
+        "{rendered}"
+    );
+    assert!(
+        !line(&rendered, "third").contains("same reason")
+            && line(&rendered, "third").contains("misses: "),
+        "{rendered}"
+    );
+    assert!(line(&rendered, "fourth").contains(reason), "{rendered}");
+    assert!(
+        rendered.contains("  - 4 tests listed under Evidence above: misses\n"),
+        "{rendered}"
+    );
+
+    let full = super::render_finding(&finding);
+    assert!(line(&full, "second").contains(reason), "{full}");
+    assert!(!full.contains("same reason as above"), "{full}");
 }
 
 /// #8389: a bare `at line N` is ambiguous once the shown window mixes
