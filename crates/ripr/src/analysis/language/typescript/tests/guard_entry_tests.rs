@@ -88,6 +88,50 @@ fn a_guard_no_test_input_enters_withdraws_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// An ESM default import can call the same owner under a different name.
+/// Other project imports and calls entering the arm still refuse a miss.
+#[test]
+fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String> {
+    let source = "export default function price(n: number) {\n  if (n > 100) {\n    return n * 3;\n  }\n  return n;\n}\n";
+    for (label, extra, call, expected, class) in [
+        (
+            "renamed-miss",
+            "",
+            "cost(5)",
+            "5",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "renamed-hit",
+            "",
+            "cost(120)",
+            "240",
+            ExposureClass::Exposed,
+        ),
+        (
+            "other-import",
+            "import helper from '../src/helper';\n",
+            "cost(5)",
+            "5",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = format!(
+            "import cost from '../src/price';\n{extra}test('price', () => {{ expect({call}).toBe({expected}); }});\n"
+        );
+        let finding = finding_at(
+            label,
+            source,
+            3,
+            "    return n * 2;",
+            "    return n * 3;",
+            &test,
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_guard_some_test_input_can_enter_keeps_exposed() -> Result<(), String> {
     // Positive control: the entering call keeps the credit.
@@ -198,24 +242,22 @@ fn unreadable_entries_keep_exposed() -> Result<(), String> {
         finding.missing
     );
 
-    // CRLF sources are not read.
-    let crlf = PRICE
-        .replace("total / 3", "total / 2")
-        .replace('\n', "\r\n");
-    let finding = finding_at(
-        "guard-crlf",
-        &crlf,
-        4,
-        "    total = total / 3;",
-        "    total = total / 2;",
-        &test_with(&[("price(2)", "20")]),
-    )?;
+    // A CRLF source reads as its LF checkout (#14230): `price(2)` never
+    // enters the arm on either, so both withhold the same way.
+    let lf = PRICE.replace("total / 3", "total / 2");
+    let crlf = lf.replace('\n', "\r\n");
+    let tests = test_with(&[("price(2)", "20")]);
+    let changed = ("    total = total / 3;", "    total = total / 2;");
+    let lf_finding = finding_at("guard-lf", &lf, 4, changed.0, changed.1, &tests)?;
+    let crlf_finding = finding_at("guard-crlf", &crlf, 4, changed.0, changed.1, &tests)?;
     assert_eq!(
-        finding.class,
-        ExposureClass::Exposed,
+        lf_finding.class,
+        ExposureClass::ReachableUnrevealed,
         "{:?}",
-        finding.missing
+        lf_finding.missing
     );
+    assert_eq!(crlf_finding.class, lf_finding.class);
+    assert_eq!(crlf_finding.missing, lf_finding.missing);
     Ok(())
 }
 
@@ -1568,5 +1610,119 @@ fn the_recursion_check_reads_the_committed_owner() -> Result<(), String> {
         committed_owner_then_arm("committed-plain-owner", plain)?,
         ExposureClass::ReachableUnrevealed
     );
+    Ok(())
+}
+
+/// #20152 case 4: a label before `if` does not hide the guard. Every call
+/// passes a falsy `vip`, so the changed return never runs; a truthy call
+/// keeps `exposed`.
+#[test]
+fn a_labeled_guard_no_test_input_enters_withdraws_exposed() -> Result<(), String> {
+    let source = "export function tier(p: number, vip: boolean): string {\n  out: if (vip) {\n    return \"VIP\";\n  }\n  return \"base\" + p;\n}\n";
+    let run = |label: &str, calls: &str| {
+        let test = format!(
+            "import {{ tier }} from \"../src/price\";\nimport {{ it, expect }} from \"vitest\";\nit(\"tier\", () => {{\n{calls}}});\n"
+        );
+        finding_at(
+            label,
+            source,
+            3,
+            "    return \"vip\";",
+            "    return \"VIP\";",
+            &test,
+        )
+    };
+    let skipped = run(
+        "labeled-guard-skipped",
+        "  expect(tier(5, false)).toBe(\"base5\");\n  expect(tier(6, false)).toBe(\"base6\");\n",
+    )?;
+    assert_eq!(
+        skipped.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        skipped.missing
+    );
+    let entered = run(
+        "labeled-guard-entered",
+        "  expect(tier(5, false)).toBe(\"base5\");\n  expect(tier(6, true)).toBe(\"VIP\");\n",
+    )?;
+    assert_eq!(
+        entered.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        entered.missing
+    );
+    Ok(())
+}
+
+/// #20152: a labeled arm that ends in `return` is not an early exit, because
+/// `break out` leaves it for the next statement. Each test below fails when
+/// the changed line is wrong, so `exposed` stays.
+#[test]
+fn a_labeled_arm_left_through_its_label_keeps_exposed() -> Result<(), String> {
+    let left = "  expect(tier(6, true)).toBe(\"BASE6\");\n";
+    let left_and_returned =
+        "  expect(tier(5, true)).toBe(\"vip5\");\n  expect(tier(6, true)).toBe(\"BASE6\");\n";
+    for (label, arm, calls) in [
+        ("plain", "    if (p > 5) break out;\n", left),
+        ("block", "    if (p > 5) {\n      break out;\n    }\n", left),
+        (
+            "loop",
+            "    for (let i = 0; i < p; i++) {\n      if (i > 4) break out;\n    }\n",
+            left,
+        ),
+        ("both", "    if (p > 5) break out;\n", left_and_returned),
+    ] {
+        let source = format!(
+            "export function tier(p: number, vip: boolean): string {{\n  out: if (vip) {{\n{arm}    return \"vip\" + p;\n  }}\n  return \"BASE\" + p;\n}}\n"
+        );
+        let line = source.lines().count() - 1;
+        let test = format!(
+            "import {{ tier }} from \"../src/price\";\nimport {{ it, expect }} from \"vitest\";\nit(\"tier\", () => {{\n{calls}}});\n"
+        );
+        let finding = finding_at(
+            &format!("labeled-arm-left-{label}"),
+            &source,
+            line,
+            "  return \"base\" + p;",
+            "  return \"BASE\" + p;",
+            &test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// Fuzz finding: a CRLF checkout of the same files must read like the LF
+/// one. The unentered-guard witness refuses `\r` text, so before sources were
+/// folded to LF a skipped guard kept the ladder's `exposed`.
+#[test]
+fn crlf_sources_read_the_unentered_guard_like_lf() -> Result<(), String> {
+    let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
+    for (label, argument, expected, class) in [
+        (
+            "skipped",
+            "{ kind: 7 }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("entered", "{ kind: 'paper' }", "5", ExposureClass::Exposed),
+    ] {
+        let test = test_with(&[(&format!("price({argument})"), expected)]);
+        let finding = finding_at(
+            &format!("crlf-{label}"),
+            &source.replace('\n', "\r\n"),
+            3,
+            "    return opts.kind.length;\r",
+            "    return opts.kind.length + 1;\r",
+            &test.replace('\n', "\r\n"),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
     Ok(())
 }
