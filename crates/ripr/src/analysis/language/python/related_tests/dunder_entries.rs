@@ -47,6 +47,11 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     pub(in crate::analysis::language::python) plain: bool,
     /// The class lists no base class. A base may define `__ne__`.
     pub(in crate::analysis::language::python) no_bases: bool,
+    /// Every class name the class's bases lead to, as far as its file shows
+    /// (`class_ancestry.rs`, #21250). `None` when a base cannot be read, or when
+    /// unknown: the class may then descend from any class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::analysis::language::python) ancestors: Option<std::sync::Arc<Vec<String>>>,
     /// Trimmed text of the single-line expression statements written directly
     /// in this method's body (not nested under a guard). Set at extraction.
     pub(in crate::analysis::language::python) direct_statements: Vec<String>,

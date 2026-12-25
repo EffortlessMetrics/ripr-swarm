@@ -312,6 +312,7 @@ mod call_chain;
 mod call_failure;
 mod caller_rows;
 mod caplog_text;
+mod class_ancestry;
 mod class_attr_pin;
 mod class_attr_reader;
 mod classify;

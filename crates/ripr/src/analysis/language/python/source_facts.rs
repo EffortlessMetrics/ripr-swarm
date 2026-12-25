@@ -813,6 +813,19 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
     }
+    let class_ancestors: std::collections::BTreeMap<String, Option<std::sync::Arc<Vec<String>>>> =
+        super::class_ancestry::file_class_ancestors(&module.body)
+            .into_iter()
+            .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
+            .collect();
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| !owner.class_path.is_empty())
+    {
+        let class = owner.class_path.rsplit('.').next().unwrap_or_default();
+        owner.class_facts.ancestors = class_ancestors.get(class).cloned().flatten();
+    }
     let value_tables: std::collections::HashMap<String, Vec<String>> =
         super::module_callees::module_value_tables(&module.body)
             .into_iter()

@@ -11,9 +11,10 @@
 //! - an edge is a `self.` / `cls.` call or bound-method alias the extractor
 //!   records in `same_class_callees` (no `getattr`, `super()`, nested function
 //!   or lambda edges);
-//! - the owner's name is defined once in its class body, and no other class in
-//!   the owner's file defines a method of that name: a subclass override would
-//!   take the `self.` call when the test's receiver is a subclass instance;
+//! - the owner's name is defined once in its class body, and no class in the
+//!   owner's file that may descend from the owner's class defines a method of
+//!   that name: a subclass override would take the `self.` call when the
+//!   test's receiver is a subclass instance;
 //! - a name defined more than once in the class body is no hop: the last
 //!   definition binds it, and the extractor does not tell which one that is;
 //! - the test must relate to the caller through an oracle-eligible relation
@@ -72,9 +73,13 @@ pub(super) fn same_class_method_callers<'o>(
             continue;
         }
         if other.class_path != owner.class_path {
-            // Another class of the file may subclass the owner's class and
-            // override the method the `self.` call dispatches to.
-            return Vec::new();
+            // A subclass of the owner's class may override the method the
+            // `self.` call dispatches to. An unrelated class of the file, such
+            // as the async twin of a sync client, may not (#21250).
+            if may_descend_from_class(other, owner_class_name(owner)) {
+                return Vec::new();
+            }
+            continue;
         }
         defined_once += 1;
     }
@@ -247,6 +252,16 @@ fn chain_may_be_replaced(
         return true;
     }
     parsed_replaces_name(body, &entry.name)
+}
+
+/// Whether the class that defines `method` may descend from `class`.
+fn may_descend_from_class(method: &PythonOwner, class: &str) -> bool {
+    owner_class_name(method) == class
+        || method
+            .class_facts
+            .ancestors
+            .as_ref()
+            .is_none_or(|ancestors| ancestors.iter().any(|ancestor| ancestor == class))
 }
 
 fn owner_class_name(owner: &PythonOwner) -> &str {

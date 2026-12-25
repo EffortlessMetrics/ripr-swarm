@@ -200,8 +200,11 @@ functions that call it (#4568) and a method reached from a protocol dunder
 relates through that dunder (#13776, example 7):
 
 1. The owner is a `Method` or `ClassMethod`, not a dunder, its name is defined
-   exactly once in its class body, and no other class of the owner's file
-   defines a method of that name (a subclass there may override the method the
+   exactly once in its class body, and no class of the owner's file that may
+   descend from the owner's class defines a method of that name. A class
+   whose bases lead only to imported, builtin or unrelated classes of the file
+   does not descend from it, such as `AsyncClient` beside `Client` (#21250); an
+   unreadable base may (a subclass there may override the method the
    `self.` call dispatches to).
 2. A caller is a method of the same file and class whose `same_class_callees`
    path reaches the owner within eight hops (the edges of the trigger

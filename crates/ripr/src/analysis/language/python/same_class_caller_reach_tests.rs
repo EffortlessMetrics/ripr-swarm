@@ -199,6 +199,51 @@ fn given_subclass_in_file_overrides_helper_when_base_helper_changes_then_unrelat
     Ok(())
 }
 
+const STRIP: &str = "return [part.strip() for part in parts]";
+
+/// `PARSER_PY` below `header`, and a class `AsyncParser` with a `_strip` of its
+/// own.
+fn with_twin(header: &str, twin_bases: &str) -> String {
+    format!(
+        "{header}\n{PARSER_PY}\nclass AsyncParser{twin_bases}:\n    def _strip(self, parts):\n        return parts\n"
+    )
+}
+
+#[test]
+fn given_an_unrelated_class_with_the_same_method_when_the_helper_changes_then_weakly_exposed()
+-> Result<(), String> {
+    for (header, bases) in [
+        ("", ""),
+        ("import abc", "(abc.ABC)"),
+        (
+            "from pkg.base import Base\nfrom typing import Generic, TypeVar\nT = TypeVar('T')",
+            "(Base, Generic[T])",
+        ),
+        ("class Shared:\n    pass\n", "(Shared)"),
+    ] {
+        let finding = finding_at(&with_twin(header, bases), CALLS_PARSE, STRIP)?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_class_that_may_descend_from_the_owners_when_the_helper_changes_then_unrelated()
+-> Result<(), String> {
+    for (bases, footer) in [
+        ("(Parser)", ""),
+        ("(Middle)", "class Middle(Parser):\n    pass\n"),
+        ("(Alias)", "Alias = Parser\n"),
+        ("(choose())", ""),
+        ("(*BASES)", ""),
+    ] {
+        let source = with_twin("", bases) + footer;
+        let finding = finding_at(&source, CALLS_PARSE, STRIP)?;
+        assert!(finding.related_tests.is_empty(), "{bases}: {finding:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn given_getattr_dispatch_when_helper_changes_then_unrelated() -> Result<(), String> {
     let source = "class Parser:
