@@ -482,6 +482,8 @@ fn drop_unreached_test_files(
             }
         }
     }
+    // The mentions above scanned every loaded file.
+    workspace::keep_module_tree_scans(root);
     if orphans.is_empty() {
         return loaded_files;
     }
@@ -804,7 +806,7 @@ fn mentioned_module_names<'a>(
         // The exact files this file's module edges resolve to (#19984), so
         // the spare above can compare resolved targets instead of names.
         let directory = path.parent().unwrap_or_else(|| Path::new(""));
-        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
+        let scan = workspace::stored_module_tree_scan(root, &String::from_utf8_lossy(bytes));
         // The directory this file's modules resolve below: its own
         // directory, plus its stem when it is not a root or `mod.rs`
         // (#19984; the landed scan carries the inline prefix on the edge,

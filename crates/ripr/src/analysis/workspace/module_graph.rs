@@ -2762,6 +2762,17 @@ struct ScanStoreState {
     dirty: bool,
 }
 
+/// `text`'s module-tree scan, from the stored scans of `workspace_root` when
+/// they hold it (#11613). [`keep_module_tree_scans`] writes the new ones.
+pub(crate) fn stored_module_tree_scan(workspace_root: &Path, text: &str) -> RustModuleTreeScan {
+    scan_store(workspace_root).scan(text)
+}
+
+/// Writes the scans made since the last write, for the next run.
+pub(crate) fn keep_module_tree_scans(workspace_root: &Path) {
+    scan_store(workspace_root).flush();
+}
+
 fn scan_store(workspace_root: &Path) -> Arc<ScanStore> {
     static STORES: OnceLock<Mutex<HashMap<PathBuf, Arc<ScanStore>>>> = OnceLock::new();
     let cache = RepoModuleTreeScanCache::at(workspace_root);

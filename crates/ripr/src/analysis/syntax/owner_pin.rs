@@ -1260,7 +1260,7 @@ fn renames_standard_crate(node: &SyntaxNode) -> bool {
 // [`macro_binding_candidates`] is a stored over-approximation of this scan:
 // a new site kind, or a wider existing one, must widen it too and bump
 // `FILE_FACT_CACHE_SCHEMA_VERSION`, or cached candidates hide the new sites.
-fn macro_binding_scan_needed(source: &str, trusted: &[&str]) -> bool {
+pub(crate) fn macro_binding_scan_needed(source: &str, trusted: &[&str]) -> bool {
     trusted.contains(&"json") && source.contains("serde_json")
         || trusted.contains(&"anyhow") && source.contains("anyhow")
         || trusted

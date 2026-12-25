@@ -6329,6 +6329,61 @@ fn a_changed_orphan_opted_in_as_production_like_stays_indexed() {
 }
 
 #[test]
+fn the_unreached_test_file_pass_stores_its_module_scans() -> Result<(), String> {
+    // #11613: the pass parsed every loaded file on every check. The next
+    // check finds the scan of each unchanged file in the stored bundle.
+    use crate::analysis::seam_cache::{RepoModuleTreeScanCache, module_tree_scan_key};
+    let root = std::env::temp_dir().join(format!(
+        "ripr-mention-scans-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "mod a;\n"),
+        ("src/a.rs", "#[test]\nfn check() {}\n"),
+        ("src/lost.rs", "#[test]\nfn lost() {}\n"),
+    ];
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    for (path, text) in files {
+        fs::write(root.join(path), text).map_err(|error| error.to_string())?;
+    }
+    let loaded = files[1..]
+        .iter()
+        .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()))
+        .collect::<Vec<_>>();
+    let kept = super::drop_unreached_test_files(
+        &root,
+        &crate::analysis::workspace::SourceRoleContext::empty(),
+        &[],
+        &[],
+        loaded,
+    );
+    let stored = RepoModuleTreeScanCache::at(&root).load();
+    let _ = fs::remove_dir_all(&root);
+    // Control: the pass read the declarations.
+    let kept = kept
+        .iter()
+        .map(|(path, _)| path.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<_>>();
+    assert_eq!(kept, ["src/lib.rs", "src/a.rs"]);
+    for (path, text) in &files[1..] {
+        assert_eq!(
+            stored.get(&module_tree_scan_key(text)),
+            Some(&crate::analysis::syntax::rust_module_tree_scan(text)),
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unreached_file_of_quickcheck_tests_drops() {
     // #6984 review: `#[quickcheck]` is a built-in test attribute that
     // never spells `test`. A file without any test attribute stays.
