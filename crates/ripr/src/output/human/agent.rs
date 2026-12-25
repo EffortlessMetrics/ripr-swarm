@@ -558,7 +558,7 @@ pub(super) fn render_finding(
     let mut out = explain_header(finding);
     let weak_row = triage::weak_assertion_row(finding);
     let currentness = finding.source_currentness_disclosure();
-    let edge_stop = unresolved_edge_stop(finding);
+    let edge_stop = unresolved_edge_stop(finding).or_else(|| unreported_gap_stop(finding));
     let (terminal, test) = if suppressed {
         // A policy-suppressed finding is never an actionable gap or a
         // `done=` claim; `check` drops it from triage the same way.
@@ -1332,6 +1332,7 @@ fn terminal_line(
             // bounded records above carry the locations.
             match shared_computed_arm_stop(triage.selected, output)
                 .or_else(|| triage.selected.and_then(unresolved_edge_stop))
+                .or_else(|| triage.selected.and_then(unreported_gap_stop))
             {
                 Some(stop) => format!("{stop}\n"),
                 None => "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
@@ -1793,29 +1794,32 @@ fn gap_row(
 /// The agent `stop=` line for a static limit whose producer named the
 /// unresolved edge: the shared human-surface action from
 /// [`crate::output::next_step::analyzer_limitation_guidance`], collapsed to
-/// one field (#17221). A finding the producer refused to report as a gap
-/// (`gap_evidence_unresolved`) carries its own next step, which names the
-/// assertion to check first (#20570). `None` keeps the generic
-/// co-located-test route.
+/// one field (#17221). `None` keeps the generic co-located-test route.
 fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
-    let guidance = crate::output::next_step::analyzer_limitation_guidance(finding)
-        .or_else(|| unreported_gap_step(finding))?;
+    let guidance = crate::output::next_step::analyzer_limitation_guidance(finding)?;
     Some(format!(
         "stop={}; static advisory, not runtime proof",
         field(guidance.trim_end_matches('.'))
     ))
 }
 
-/// The producer's next step for a current finding it did not report as a gap
-/// because it could not follow an existing test's check.
-fn unreported_gap_step(finding: &Finding) -> Option<String> {
-    (finding.is_candidate_actionable()
+/// The agent `stop=` line for a current finding the producer did not report as
+/// a gap (`gap_evidence_unresolved`) because it could not follow an existing
+/// test's check: the producer's own step, which names the assertion to check
+/// first (#20570).
+fn unreported_gap_stop(finding: &Finding) -> Option<String> {
+    let withheld = finding.is_candidate_actionable()
         && finding.class != ExposureClass::Exposed
         && finding
             .stop_reasons
-            .contains(&crate::domain::StopReason::GapEvidenceUnresolved))
-    .then(|| crate::output::next_step::reconcile_next_step(finding))
-    .filter(|step| !step.trim().is_empty())
+            .contains(&crate::domain::StopReason::GapEvidenceUnresolved);
+    let step = withheld.then(|| crate::output::next_step::reconcile_next_step(finding))?;
+    (!step.trim().is_empty()).then(|| {
+        format!(
+            "stop={}; static advisory, not runtime proof",
+            field(step.trim_end_matches('.'))
+        )
+    })
 }
 
 /// One line, `|`-safe: whitespace collapses and the field separator is

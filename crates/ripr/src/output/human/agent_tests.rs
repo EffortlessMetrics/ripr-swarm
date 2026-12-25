@@ -3491,6 +3491,41 @@ fn unreached_no_path_agent_and_human_surfaces_keep_the_co_located_test_route() {
     assert!(!note.contains("tracing limitation"), "{note}");
 }
 
+/// #18998: when the producer names a direct test that ripr can read, the Note
+/// keeps the test route. Saying tests cannot close the limit would contradict
+/// the finding's own next step.
+#[test]
+fn direct_test_route_note_keeps_the_co_located_test_route() {
+    let mut routed = analyzer_limited_no_path("probe:routed", 7);
+    routed.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    routed.evidence.push(format!(
+        "{}`matches_caret` can be called from a test in src/eval.rs",
+        crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX
+    ));
+    let step = crate::output::next_step::reconcile_next_step(&routed);
+    assert!(step.contains("is one ripr can read"), "{step}");
+
+    let note = human_note(&output(vec![routed]));
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior."),
+        "{note}"
+    );
+    assert!(!note.contains("tracing limitation"), "{note}");
+}
+
+#[test]
+fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
+    let output = output(vec![
+        analyzer_limited_no_path("probe:limited", 7),
+        unreached_no_path("probe:unreached", 9),
+    ]);
+    let note = human_note(&output);
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap."),
+        "{note}"
+    );
+}
+
 /// #20570: a finding the producer refused to report as a gap names the existing
 /// assertion to check first. Both agent `stop=` lines carry that step instead
 /// of the co-located-test route, which had an agent write a second test. The
@@ -3528,41 +3563,6 @@ fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
             "{stop}"
         );
     }
-}
-
-/// #18998: when the producer names a direct test that ripr can read, the Note
-/// keeps the test route. Saying tests cannot close the limit would contradict
-/// the finding's own next step.
-#[test]
-fn direct_test_route_note_keeps_the_co_located_test_route() {
-    let mut routed = analyzer_limited_no_path("probe:routed", 7);
-    routed.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
-    routed.evidence.push(format!(
-        "{}`matches_caret` can be called from a test in src/eval.rs",
-        crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX
-    ));
-    let step = crate::output::next_step::reconcile_next_step(&routed);
-    assert!(step.contains("is one ripr can read"), "{step}");
-
-    let note = human_note(&output(vec![routed]));
-    assert!(
-        note.contains("if none does, add co-located tests that observe the changed behavior."),
-        "{note}"
-    );
-    assert!(!note.contains("tracing limitation"), "{note}");
-}
-
-#[test]
-fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
-    let output = output(vec![
-        analyzer_limited_no_path("probe:limited", 7),
-        unreached_no_path("probe:unreached", 9),
-    ]);
-    let note = human_note(&output);
-    assert!(
-        note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap."),
-        "{note}"
-    );
 }
 
 /// An incomplete run still names the explain drill-in for the finding the
