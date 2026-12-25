@@ -148,8 +148,8 @@ fn a_constructor_the_fold_cannot_read_is_not_established_or_leaves_the_call_unre
     for constructors in [
         // The stored value comes from a call the fold does not read.
         "    pub fn b(n: u64) -> ByteSize {\n        ByteSize(shift(n))\n    }\n",
-        // An early return may store something the tail does not show.
-        "    pub fn b(n: u64) -> ByteSize {\n        if n == 0 {\n            return ByteSize(9);\n        }\n        ByteSize(n + 1)\n    }\n",
+        // An early return whose condition the fold cannot decide (#20423).
+        "    pub fn b(n: u64) -> ByteSize {\n        if small(n) {\n            return ByteSize(9);\n        }\n        ByteSize(n + 1)\n    }\n",
         // Not a tuple literal of the type at the tail.
         "    pub fn b(n: u64) -> ByteSize {\n        Default::default()\n    }\n",
         // A `cfg` could swap the constructor out.

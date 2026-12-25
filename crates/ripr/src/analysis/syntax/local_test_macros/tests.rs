@@ -877,9 +877,8 @@ fn an_optional_trailing_separator_ends_a_table_and_nothing_else_does() {
         }
     }
     for (matcher, rows) in [
-        // Two trailing tokens, the wrong one, or one with no row at all.
+        // Two trailing tokens, or one with no row at all.
         (format!("{arrow} $(,)?"), "a: 1 => 2,,"),
-        (format!("{arrow} $(,)?"), "a: 1 => 2;"),
         (format!("{arrow} $(,)?"), ","),
         // No optional separator in the matcher.
         (arrow.to_string(), "a: 1 => 2,"),

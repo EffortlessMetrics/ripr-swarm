@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::classify"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::shared_owner_value"))]
 use super::owner_call_at_root;
 
 #[test]
