@@ -44,7 +44,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_increment_prerelease`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_version.py:4 test_bump_prerelease uses no oracle"],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_increment_prerelease`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_version.py:4 test_bump_prerelease uses exact value oracle, not graded against this probe: assert Version().bump_prerelease().prerelease == \"rc.1\""],
       "flow_sinks": [
       ],
       "evidence": ["owner: Version._increment_prerelease", "owner_kind: class_method", "owner_decorators: staticmethod", "static_limit python_transitive_reach_unresolved: related tests reach `_increment_prerelease` only through its callers (`Version.bump_prerelease`)", "test_framework: pytest (test_bump_prerelease)", "test_verify_command: python -m pytest tests/test_version.py::test_bump_prerelease (test_bump_prerelease)", "related_test_relation: helper_owner_call (test_bump_prerelease)", "related_test_uncertain: helper_owner_call (test_bump_prerelease)", "helper_owner_call: Version.bump_prerelease calls _increment_prerelease (test_bump_prerelease)"],
@@ -68,8 +68,10 @@
           "file": "tests/test_version.py",
           "line": 4,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert Version().bump_prerelease().prerelease == \"rc.1\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["transitive_reach_unresolved"],

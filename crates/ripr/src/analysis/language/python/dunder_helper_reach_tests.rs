@@ -111,7 +111,7 @@ fn given_subscript_assignment_when_static_helper_changes_then_reached_not_expose
 }
 
 #[test]
-fn given_explicit_dunder_call_when_static_helper_changes_then_weakly_exposed_without_oracle()
+fn given_explicit_dunder_call_when_static_helper_changes_then_reached_without_a_gap_without_oracle()
 -> Result<(), String> {
     let tests = "from cachetools import Cache\n\n\ndef test_setitem():\n    cache = Cache(maxsize=2)\n    cache.__setitem__(1, 1)\n    assert cache is not None\n";
 
@@ -617,7 +617,8 @@ def parse_duration(value):
 ";
 
 #[test]
-fn given_operator_reaches_module_helper_from_dunder_then_weakly_reached() -> Result<(), String> {
+fn given_operator_reaches_module_helper_from_dunder_then_reached_without_a_gap()
+-> Result<(), String> {
     // isodate's shape: test_add imports Duration, constructs through the
     // module's parser, then invokes __add__ with `duration1 + duration2`.
     let tests = "from isodate import Duration\n\n@pytest.mark.parametrize(\"dur1, dur2, resadd\", [(\"P1D\", \"P2D\", \"P3D\")])\ndef test_add(dur1, dur2, resadd):\n    duration1 = parse_duration(dur1)\n    duration2 = parse_duration(dur2)\n    result_add = parse_duration(resadd)\n    assert duration1 + duration2 == result_add\n";
@@ -881,8 +882,8 @@ class Version:
 ";
 
 #[test]
-fn given_operator_reaches_module_helper_through_a_method_then_weakly_reached() -> Result<(), String>
-{
+fn given_operator_reaches_module_helper_through_a_method_then_reached_without_a_gap()
+-> Result<(), String> {
     let tests =
         "from semver import Version\n\n\ndef test_lt():\n    assert Version(1) < Version(2)\n";
     let finding = finding_at_path(
@@ -1115,7 +1116,7 @@ fn given_plain_unreached_caller_only_when_module_helper_changes_then_no_static_p
 }
 
 #[test]
-fn given_explicit_class_construction_when_module_helper_changes_then_weakly_exposed()
+fn given_explicit_class_construction_when_module_helper_changes_then_reached_without_a_gap()
 -> Result<(), String> {
     let tests =
         "from src.dur import Duration\n\n\ndef test_add():\n    assert Duration(1) + 2000 == 32\n";
@@ -1125,7 +1126,11 @@ fn given_explicit_class_construction_when_module_helper_changes_then_weakly_expo
         !finding.related_tests.is_empty(),
         "explicit class construction must keep a related test: {finding:?}"
     );
-    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+        "{finding:?}"
+    );
     Ok(())
 }
 
@@ -1155,6 +1160,10 @@ class Duration:
     let finding = issue_19921_finding(source, tests, "return 31")?;
     assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert!(!finding.related_tests.is_empty(), "{finding:?}");
-    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+        "{finding:?}"
+    );
     Ok(())
 }

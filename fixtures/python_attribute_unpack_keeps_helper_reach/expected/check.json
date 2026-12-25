@@ -44,7 +44,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 2 heuristic Python test link(s) found for owner `_check_lat`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_geo.py:7 test_boundary_ok uses no oracle", "related test tests/test_geo.py:11 test_out_of_range uses no oracle"],
+      "evidence_path": ["reach weak: 2 heuristic Python test link(s) found for owner `_check_lat`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_geo.py:7 test_boundary_ok uses exact value oracle, not graded against this probe: assert distance(0, lat) == 90", "related test tests/test_geo.py:11 test_out_of_range uses broad error oracle, not graded against this probe: pytest.raises(ValueError)"],
       "flow_sinks": [
       ],
       "evidence": ["owner: _check_lat", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `_check_lat` only through its callers (`distance`)", "test_framework: pytest (test_boundary_ok)", "test_fixtures: lat (test_boundary_ok)", "test_parametrized: pytest (test_boundary_ok)", "test_verify_command: python -m pytest tests/test_geo.py::test_boundary_ok (test_boundary_ok)", "related_test_relation: helper_owner_call (test_boundary_ok)", "related_test_uncertain: helper_owner_call (test_boundary_ok)", "helper_owner_call: distance calls _check_lat (test_boundary_ok)", "test_framework: pytest (test_out_of_range)", "test_verify_command: python -m pytest tests/test_geo.py::test_out_of_range (test_out_of_range)", "related_test_relation: helper_owner_call (test_out_of_range)", "related_test_uncertain: helper_owner_call (test_out_of_range)", "helper_owner_call: distance calls _check_lat (test_out_of_range)"],
@@ -68,16 +68,20 @@
           "file": "tests/test_geo.py",
           "line": 7,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert distance(0, lat) == 90",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "test_out_of_range",
           "file": "tests/test_geo.py",
           "line": 11,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "broad_error",
+          "oracle": "pytest.raises(ValueError)",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["transitive_reach_unresolved"],

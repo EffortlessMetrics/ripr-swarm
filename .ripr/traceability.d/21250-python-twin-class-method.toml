@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0201"
 tests = [
-  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_an_unrelated_class_with_the_same_method_when_the_helper_changes_then_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_an_unrelated_class_with_the_same_method_when_the_helper_changes_then_reached_without_a_gap",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_class_that_may_descend_from_the_owners_when_the_helper_changes_then_unrelated",
 ]
 fixtures = [

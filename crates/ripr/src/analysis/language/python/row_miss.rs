@@ -124,7 +124,7 @@ pub(super) fn annotate_row_misses(
 ) {
     // Class gate: only a concrete supported gap class carries row misses. A
     // `static_unknown` finding with a test that calls a caller of the owner
-    // (#21313) still shows what each of them asserts, without a miss.
+    // (#21313) still shows what each of them asserts.
     let only_shown = matches!(class, ExposureClass::StaticUnknown)
         && candidates
             .iter()
@@ -148,7 +148,7 @@ pub(super) fn annotate_row_misses(
     // its own.
     for (row, candidate) in rows.iter_mut().zip(candidates) {
         if show_caller_assertion(row, candidate, change.focus) {
-            row.miss = (!only_shown).then_some(RelatedTestMiss::ObservationUnconfirmed);
+            row.miss = Some(RelatedTestMiss::ObservationUnconfirmed);
             row.miss_support = None;
             continue;
         }

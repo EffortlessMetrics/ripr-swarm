@@ -807,8 +807,7 @@ evidence names the functions between the caller and the helper
 When a related test reaches the changed function this way and none calls it, the
 finding is `static_unknown` with the limit `python_transitive_reach_unresolved`: ripr
 does not evaluate what a caller does with the changed value, so it names the
-callers and claims no gap (#21313). Its rows show the same assertions, with no
-miss. Tests that never run, or that all replace
+callers and claims no gap (#21313). Its rows show the same assertions. Tests that never run, or that all replace
 the function with a stand-in, keep their own findings.
 When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed

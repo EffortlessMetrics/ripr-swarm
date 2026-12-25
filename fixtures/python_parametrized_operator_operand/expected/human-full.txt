@@ -43,7 +43,7 @@ Evidence
   - propagation unknown: Analysis limit (python transitive reach unresolved) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
   - discriminator unknown: Analysis limit (python transitive reach unresolved) prevents a safe Python discriminator claim
-  - related test tests/test_duration.py:12 test_add uses no oracle
+  - related test tests/test_duration.py:12 test_add uses exact value oracle, not graded against this probe: assert left + right == months; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - Analysis limit (python transitive reach unresolved): related tests reach `fquotmod` only through `Duration.__add__`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `fquotmod` directly in a test with an exact-value assertion

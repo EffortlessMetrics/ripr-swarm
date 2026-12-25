@@ -44,7 +44,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `parse_escape`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_parser.py:4 test_loads_newline uses no oracle"],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `parse_escape`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_parser.py:4 test_loads_newline uses exact value oracle, not graded against this probe: assert loads(\"n\") == \"\\n\""],
       "flow_sinks": [
       ],
       "evidence": ["owner: parse_escape", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `parse_escape` only through its callers (`loads`)", "test_framework: pytest (test_loads_newline)", "test_verify_command: python -m pytest tests/test_parser.py::test_loads_newline (test_loads_newline)", "related_test_relation: helper_owner_call (test_loads_newline)", "related_test_uncertain: helper_owner_call (test_loads_newline)", "helper_owner_call: loads calls parse_escape through parse_str (test_loads_newline)"],
@@ -68,8 +68,10 @@
           "file": "tests/test_parser.py",
           "line": 4,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert loads(\"n\") == \"\\n\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["transitive_reach_unresolved"],

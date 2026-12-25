@@ -44,7 +44,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `fquotmod`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_duration.py:12 test_add uses no oracle"],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `fquotmod`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_duration.py:12 test_add uses exact value oracle, not graded against this probe: assert left + right == months"],
       "flow_sinks": [
       ],
       "evidence": ["owner: fquotmod", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `fquotmod` only through its callers (`Duration.__add__`)", "test_framework: pytest (test_add)", "test_fixtures: left, months, right (test_add)", "test_parametrized: pytest (test_add)", "test_verify_command: python -m pytest tests/test_duration.py::test_add (test_add)", "related_test_relation: helper_owner_call (test_add)", "related_test_uncertain: helper_owner_call (test_add)", "helper_owner_call: Duration.__add__ calls fquotmod (test_add)"],
@@ -68,8 +68,10 @@
           "file": "tests/test_duration.py",
           "line": 12,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert left + right == months",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["transitive_reach_unresolved"],

@@ -71,3 +71,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_attribute_unpack_keeps_helper_reach (7)
+
+Reason:
+RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
+
+Command:
+`cargo xtask goldens bless python_attribute_unpack_keeps_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

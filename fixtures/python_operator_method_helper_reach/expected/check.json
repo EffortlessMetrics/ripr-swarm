@@ -44,7 +44,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_cmp`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_compare.py:4 test_lt uses no oracle"],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_cmp`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_compare.py:4 test_lt uses relational check oracle, not graded against this probe: assert Version(1) < Version(2)"],
       "flow_sinks": [
       ],
       "evidence": ["owner: _cmp", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `_cmp` only through its callers (`Version.__lt__`)", "test_framework: pytest (test_lt)", "test_verify_command: python -m pytest tests/test_compare.py::test_lt (test_lt)", "related_test_relation: helper_owner_call (test_lt)", "related_test_uncertain: helper_owner_call (test_lt)", "helper_owner_call: Version.__lt__ calls _cmp through compare (test_lt)"],
@@ -68,8 +68,10 @@
           "file": "tests/test_compare.py",
           "line": 4,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "relational_check",
+          "oracle": "assert Version(1) < Version(2)",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["transitive_reach_unresolved"],

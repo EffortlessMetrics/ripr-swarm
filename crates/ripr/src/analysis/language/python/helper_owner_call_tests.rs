@@ -63,7 +63,7 @@ fn given_a_test_that_constructs_the_caller_class_when_the_private_helper_changes
         "a helper_owner_call row shows the assertion on the caller's result"
     );
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
-    assert_eq!(row.miss, None);
+    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
     for expected in [
         "related_test_relation: helper_owner_call (test_epoch_zero)",
         "related_test_uncertain: helper_owner_call (test_epoch_zero)",
@@ -97,7 +97,7 @@ fn given_only_caller_tests_when_the_helper_changes_then_the_limit_names_the_call
     // Tests that cannot notice the change, or that call the helper, keep
     // their own findings.
     let skipped = VERSION_TEST_PY.replace("def test", "@pytest.mark.skip\ndef test");
-    let patched = "from unittest.mock import patch\nfrom src.version import Version\n\n\n@patch('src.version._validate_epoch')\ndef test_epoch(epoch):\n    assert Version('0').epoch is not None\n";
+    let patched = "from src.version import Version\n\n\ndef test_epoch(monkeypatch):\n    monkeypatch.setattr(\"src.version._validate_epoch\", lambda epoch: 0)\n    assert Version('0').epoch == 0\n";
     let direct = "from src.version import Version, _validate_epoch\n\n\ndef test_direct():\n    assert _validate_epoch(0)\n\n\ndef test_epoch():\n    assert Version('0').epoch == 0\n";
     for (case, tests, class) in [
         (
@@ -429,7 +429,12 @@ fn given_more_callers_than_the_walk_follows_then_the_nearest_are_kept_and_the_re
         helper_relations(&source, near, "leaf")?,
         vec!["test_near via c000 as helper_owner_call".to_string()]
     );
-    assert_eq!(chain_finding(&source, near)?.static_limit_kind, None);
+    let finding = chain_finding(&source, near)?;
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert_eq!(finding.related_tests.len(), 1);
 
     // The caller past the cap is not followed, and the edit is not a gap.
     let far = format!(
@@ -1575,7 +1580,7 @@ fn given_a_two_hop_caller_test_then_its_assertion_is_shown_ungraded_and_the_chai
     );
     assert_eq!(row.oracle_kind, OracleKind::ExactValue);
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
-    assert_eq!(row.miss, None);
+    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
     let expected = "helper_owner_call: slugify calls _truncate through _modern (test_cut)";
     assert!(
         finding.evidence.iter().any(|line| line == expected),

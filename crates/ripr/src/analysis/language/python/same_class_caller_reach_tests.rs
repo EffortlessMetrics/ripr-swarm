@@ -83,7 +83,11 @@ fn assert_related_through(finding: &Finding, caller: &str) {
         "expected `{prefix}`: {:?}",
         finding.evidence
     );
-    assert_eq!(finding.static_limit_kind, None, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+        "{finding:?}"
+    );
 }
 
 fn assert_unrelated(finding: &Finding) {
@@ -116,7 +120,7 @@ const CHAIN_TESTS: &str =
 const CALLS_PARSE: &str = "from pkg.parser import Parser\n\n\ndef test_parse():\n    parser = Parser('a')\n    assert parser.parse('x, y') == ['x', 'y']\n";
 
 #[test]
-fn given_test_calls_public_method_when_private_callee_changes_then_weakly_exposed_without_oracle()
+fn given_test_calls_public_method_when_private_callee_changes_then_reached_without_a_gap_without_oracle()
 -> Result<(), String> {
     let finding = finding_at(
         PARSER_PY,
@@ -153,7 +157,7 @@ fn given_two_self_hops_when_innermost_method_changes_then_related_through_the_en
 }
 
 #[test]
-fn given_test_constructs_class_when_helper_called_from_init_changes_then_weakly_exposed()
+fn given_test_constructs_class_when_helper_called_from_init_changes_then_reached_without_a_gap()
 -> Result<(), String> {
     let tests = "from pkg.parser import Parser\n\n\ndef test_width():\n    parser = Parser('ab')\n    assert parser.width == 3\n";
 
@@ -210,7 +214,7 @@ fn with_twin(header: &str, twin_bases: &str) -> String {
 }
 
 #[test]
-fn given_an_unrelated_class_with_the_same_method_when_the_helper_changes_then_weakly_exposed()
+fn given_an_unrelated_class_with_the_same_method_when_the_helper_changes_then_reached_without_a_gap()
 -> Result<(), String> {
     for (header, bases) in [
         ("", ""),
@@ -366,8 +370,8 @@ fn given_nine_self_hops_when_innermost_method_changes_then_unrelated() -> Result
 }
 
 #[test]
-fn given_six_seven_and_eight_self_hops_when_owner_changes_then_weakly_exposed() -> Result<(), String>
-{
+fn given_six_seven_and_eight_self_hops_when_owner_changes_then_reached_without_a_gap()
+-> Result<(), String> {
     for hops in [6usize, 7, 8] {
         let source = self_hop_chain_source(hops);
         let finding = finding_at(&source, CHAIN_TESTS, "return 42")?;
@@ -377,7 +381,8 @@ fn given_six_seven_and_eight_self_hops_when_owner_changes_then_weakly_exposed() 
 }
 
 #[test]
-fn given_mutual_same_class_calls_when_leaf_changes_then_weakly_exposed() -> Result<(), String> {
+fn given_mutual_same_class_calls_when_leaf_changes_then_reached_without_a_gap() -> Result<(), String>
+{
     let source = "class Loop:
     def run(self):
         return self.a()

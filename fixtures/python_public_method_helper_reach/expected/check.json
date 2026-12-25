@@ -44,7 +44,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach weak: 2 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_gauge.py:25 test_show_with_limit uses no oracle", "related test tests/test_gauge.py:10 test_show_small uses no oracle"],
+      "evidence_path": ["reach weak: 2 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_gauge.py:25 test_show_with_limit uses exact value oracle, not graded against this probe: assert gauge.show(9) == \"[4]\"", "related test tests/test_gauge.py:10 test_show_small uses exact value oracle, not graded against this probe: assert gauge.show(2) == \"[2]\""],
       "flow_sinks": [
       ],
       "evidence": ["owner: Gauge._clamp", "owner_kind: method", "static_limit python_transitive_reach_unresolved: related tests reach `_clamp` only through its callers (`Gauge.show`)", "test_framework: pytest (test_show_with_limit)", "test_verify_command: python -m pytest tests/test_gauge.py::test_show_with_limit (test_show_with_limit)", "related_test_relation: helper_owner_call (test_show_with_limit)", "related_test_uncertain: helper_owner_call (test_show_with_limit)", "helper_owner_call: Gauge.show calls _clamp (test_show_with_limit)", "test_framework: pytest (test_show_small)", "test_verify_command: python -m pytest tests/test_gauge.py::test_show_small (test_show_small)", "related_test_relation: helper_owner_call (test_show_small)", "related_test_uncertain: helper_owner_call (test_show_small)", "helper_owner_call: Gauge.show calls _clamp (test_show_small)"],
@@ -68,16 +68,20 @@
           "file": "tests/test_gauge.py",
           "line": 25,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert gauge.show(9) == \"[4]\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "test_show_small",
           "file": "tests/test_gauge.py",
           "line": 10,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert gauge.show(2) == \"[2]\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["transitive_reach_unresolved"],

@@ -43,7 +43,7 @@ Evidence
   - propagation unknown: Analysis limit (python transitive reach unresolved) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
   - discriminator unknown: Analysis limit (python transitive reach unresolved) prevents a safe Python discriminator claim
-  - related test tests/test_platforms.py:4 test_skips_unreleased_versions uses no oracle
+  - related test tests/test_platforms.py:4 test_skips_unreleased_versions uses exact value oracle, not graded against this probe: assert list(ios_platforms([17, 18, 19, 25, 26])) == ["ios_17", "ios_18", "ios_26"]; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - Analysis limit (python transitive reach unresolved): related tests reach `is_skipped` only through `ios_platforms`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `is_skipped` directly in a test with an exact-value assertion
