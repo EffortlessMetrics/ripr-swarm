@@ -31,7 +31,8 @@ Linked specs:
 Follow-on implementation graph (out of scope for this document):
 
 - #5683 ADR substrate boundaries
-- #5684–#5694 analysis, evidence, output, and eval slices in epic #5590
+- #5684, #5685, #5687–#5691, #5829, #5834–#5837 analysis, evidence, output, and
+  eval slices in epic #5590
 
 Support-tier impact:
 
@@ -70,8 +71,8 @@ dependencies, or launch Xcode merely to obtain passive facts.
 ### Contract posture
 
 This spec defines **evidence law and portable fact shapes** only. Producers named in
-#5683–#5690 must emit facts that validate against the schemas below. RIPR consumes
-them through the existing language-neutral spine ([RIPR-SPEC-0026](RIPR-SPEC-0026-language-adapter-contract.md))
+#5683–#5685, #5687–#5690 and #5829 must emit facts that validate against the schemas
+below. RIPR consumes them through the existing language-neutral spine ([RIPR-SPEC-0026](RIPR-SPEC-0026-language-adapter-contract.md))
 with `language` ∈ `{swift, objective_c}` and `language_status = "preview"`.
 
 Initial disposition for every capability cell in Appendix B is `not_proven`. A cell
@@ -324,7 +325,7 @@ Representative limits:
 
 Appendix B registers every language × framework × analysis mode × capability family ×
 platform context cell for the Apple epic. Cells use `support_state = "not_proven"` and
-`tier_ceiling = "preview"` until #5694 adjudication.
+`tier_ceiling = "preview"` until #5837 adjudication.
 
 Doc/traceability registration for this spec:
 
@@ -343,12 +344,12 @@ This spec PR proves registration only:
 - `cargo xtask check-traceability`
 - `cargo xtask precommit` (docs/policy delta)
 
-Follow-on producers (#5685–#5690) must add:
+Follow-on producers (#5685, #5687–#5690, #5829) must add:
 
 - fixture corpora with positive/negative examples listed under Acceptance Examples;
 - registry unit tests for Appendix schemas;
 - capability cell pins copying Appendix B into the binary registry;
-- judged corpora (#5694) before any promotion discussion.
+- judged corpora (#5836) before any promotion discussion.
 
 ## Non-Goals
 
@@ -475,13 +476,13 @@ Planned mappings (implementation slices):
 | Slice | Proof owner |
 | --- | --- |
 | #5685 SwiftPM/Xcode packet parse | `fixtures/apple-project-facts-v1/` |
-| #5686 Swift owners/probes | `fixtures/apple-swift-verdict-corpus/` |
+| #5829 Swift owners/probes | `fixtures/apple-swift-verdict-corpus/` |
 | #5687 Objective-C owners/probes | `fixtures/apple-objc-verdict-corpus/` |
 | #5688 Swift Testing oracles | framework corpus + spec-scope rows |
 | #5689 Swift XCTest oracles | framework corpus + spec-scope rows |
 | #5690 Objective-C XCTest oracles | framework corpus + spec-scope rows |
 | #5691 cross-language relations | `fixtures/cross-language-edge-registry-corpus/` extensions |
-| #5694 judged corpora | `metrics/apple-verdict-corpus/` |
+| #5836 judged corpora | `metrics/apple-verdict-corpus/` |
 
 Spec PR mapping:
 
@@ -497,19 +498,19 @@ Spec PR mapping:
 | ADR | #5683 | Producer substrate choice |
 | Scaffold | #5684 | `LanguageId`, routing, Appendix B cells in registry |
 | Project facts | #5685 | `apple-project-facts-v1` producer |
-| Swift owners | #5686 | Swift adapter owners/probes |
+| Swift owners | #5829 | Swift adapter owners/probes |
 | ObjC owners | #5687 | Objective-C adapter owners/probes |
 | Framework oracles | #5688–#5690 | Separate test/oracle producers |
 | Relations | #5691 | Bridge/async/runtime limits |
-| Repo mode | #5692 | Multi-platform completeness |
-| Output | #5693 | Shared surfaces |
-| Eval | #5694 | Judged corpora and support adjudication |
+| Repo mode | #5834 | Multi-platform completeness |
+| Output | #5835 | Shared surfaces |
+| Eval | #5836, #5837 | Judged corpora and support adjudication |
 
 ## Metrics
 
 - `spec_contract_registered` for this PR.
 - Later: packet parse success, limitation distribution, false bridge rate, framework
-  oracle precision, corpus adjudication pass rates (#5694).
+  oracle precision, corpus adjudication pass rates (#5836).
 
 ---
 

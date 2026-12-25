@@ -39,7 +39,7 @@ Policy impact:
 - Add `docs/spec-index.d/RIPR-SPEC-0394.md`.
 - Register `.ripr/traceability.toml` behavior `RIPR-SPEC-0394`.
 - Register `fixtures/*/verdict-corpus/spec-scopes/RIPR-SPEC-0394.toml` as out of
-  scope for runtime mutant corpora until JVM judged corpora land (#5659).
+  scope for runtime mutant corpora until JVM judged corpora land (#5802).
 - No adapter, parser, routing, feature gate, or `LanguageId` registration is
   introduced by this document alone.
 
@@ -52,7 +52,7 @@ flatten overloads into names, treat classpath membership as test reach, or
 promote Groovy/Clojure co-location into Java support.
 
 Epic #5586 needs one reusable **project/build substrate** law and three
-separate **language evidence** laws before ADR selection (#5647), routing (#5648),
+separate **language evidence** laws before ADR selection (#5647), routing (#5791),
 or adapters ship.
 
 ## Behavior
@@ -121,7 +121,7 @@ classification vocabulary. There is no JVM-specific JSON, SARIF, or PR output
 schema; a JVM field that cannot be expressed in the shared model stays in the
 fact document and does not reach output. The `jvm_*` limit kinds enter the
 shared `static_limit_kind` vocabulary only through a RIPR-SPEC-0026 amendment
-(output projection, #5658); until then they remain fact-document-only.
+(output projection, #5801); until then they remain fact-document-only.
 
 #### Shared substrate (`jvm_project_substrate.v1`)
 
@@ -286,7 +286,7 @@ Capability cells use identity shape
 `{language}/{framework}/{mode}/{family}` per
 [RIPR-SPEC-0365](RIPR-SPEC-0365-capability-manifest-cell-join.md). The table
 registers every initial JVM cell for docs/traceability/manifest joins;
-runtime registry entries land in later implementation slices (#5648, #5659).
+runtime registry entries land in later implementation slices (#5791, #5802).
 
 | Cell id | Support state (initial) | Tier ceiling |
 | --- | --- | --- |
@@ -313,8 +313,8 @@ spec registers the ids for index completeness only.
 - `cargo xtask check-spec-format`, `check-spec-numbering`, `check-doc-artifacts`,
   and `check-traceability` pass with this spec and its index registrations.
 - Acceptance examples in this document are keyed for future JVM judged corpora
-  (#5659) as `RIPR-SPEC-0394#<slug>`.
-- Implementation slices (#5647–#5658) must add executable proof; this document
+  (#5802) as `RIPR-SPEC-0394#<slug>`.
+- Implementation slices (#5647, #5791–#5801) must add executable proof; this document
   alone does not satisfy runtime or adapter evidence.
 
 ## Non-Goals
@@ -372,20 +372,20 @@ spec registers the ids for index completeness only.
 ## Test Mapping
 
 See `.ripr/traceability.toml` behavior `RIPR-SPEC-0394`. Executable tests land
-with analysis slices (#5648–#5655) and judged corpora (#5659). Until then,
+with analysis slices (#5791–#5798) and judged corpora (#5802). Until then,
 `fixtures/*/verdict-corpus/spec-scopes/RIPR-SPEC-0394.toml` marks the spec out
 of runtime mutant corpora.
 
 ## Implementation Mapping
 
-- Substrate modeling: #5649
-- Java owners/probes: #5650; Java tests: #5653
-- Kotlin owners/probes: #5651; Kotlin tests: #5654
-- Scala owners/probes: #5652; Scala tests: #5655
-- Relations and limits emission: #5656
-- Repo mode completeness: #5657
-- Output projection: #5658
-- Support evaluation: #5659
+- Substrate modeling: #5792
+- Java owners/probes: #5793; Java tests: #5794
+- Kotlin owners/probes: #5795; Kotlin tests: #5796
+- Scala owners/probes: #5797; Scala tests: #5798
+- Relations and limits emission: #5799
+- Repo mode completeness: #5800
+- Output projection: #5801
+- Support evaluation: #5802, #5803
 - ADR for fact substrate boundaries: #5647
 
 ## Metrics
@@ -398,4 +398,4 @@ of runtime mutant corpora.
 - Treating substrate classpath facts as reach or oracle eligibility.
 - Collapsing Java, Kotlin, and Scala into one owner namespace or support row.
 - Promoting preview JVM findings to gate or badge eligibility without promotion
-  policy and proof (#5648–#5659).
+  policy and proof (#5791–#5803).
