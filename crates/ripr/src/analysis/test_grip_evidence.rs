@@ -6714,6 +6714,22 @@ fn branch_gate_withholds(
                     index,
                     false,
                 )
+            })
+            // #20682: the same call spelled through the package's own library
+            // path (`pkg::owner(..)`), under the authority `check` uses.
+            .or_else(|| {
+                value_contradiction::seam_branch_reached_by_qualified_call(
+                    owner,
+                    seam.expression(),
+                    seam.display_line(),
+                    &oracle.text,
+                    test,
+                    || {
+                        crate::analysis::classify::own_crate_qualified_owner_path(
+                            index, test, owner,
+                        )
+                    },
+                )
             }) == Some(false)
         })
 }

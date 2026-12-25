@@ -110,11 +110,16 @@ answers `Some(true)`, `Some(false)` or `None` for one (seam, oracle) pair.
   `let` in a nested block that closed earlier is skipped (#14569). An
   initializer that reads the name itself (`let got = got.unwrap();`) is not
   resolved. Without that single anchor only a sole plain binding resolves.
-- Exactly one operand must be a call to the owner whose arguments all fold to
-  integers: the bare `owner(..)` form, `owner(..).await`, or a
+- Exactly one operand must be a call to the owner whose arguments are each
+  `true`, `false` or an expression that folds to an integer: the bare `owner(..)` form, `owner(..).await`, or a
   single-identifier wrapper (`wrapper(owner(..))`), matching the sibling
   invisibility path. A wrapper that changes the arguments is not modelled
   and answers `None`.
+- An integration test may spell the call through its package's own library
+  path with no `use` (`pkg::owner(..)`, `pkg::module::owner(..)`, #20682).
+  That spelling is read as the bare call when
+  `own_crate_qualified_owner_path` establishes it, the authority the diff
+  reading uses. A path it does not establish answers `None`.
 - For a same-file free call passing a literal one-field tuple struct, a
   comparison such as `a.0 > 100` can select the other arm of a tail `if`.
   The constructor and its primitive field type must be established, and both

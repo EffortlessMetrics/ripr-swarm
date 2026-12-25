@@ -5356,8 +5356,8 @@ fn fold_expression_with_width(
 /// Whether a branch-local return-value seam is statically reached by the
 /// oracle's call (#14496). `None` when the seam is not the tail expression or
 /// `return` statement of a single `if` branch of the owner, the oracle does not
-/// name a bare owner call with literal arguments, the owner rebinds or mutates
-/// a parameter, or a condition does not fold. `Some(false)` only when every
+/// name a bare owner call with literal arguments (integers, `true`, `false`),
+/// the owner rebinds or mutates a parameter, or a condition does not fold. `Some(false)` only when every
 /// condition on the path folds and one of them is not the taken branch, so a
 /// caller can withhold credit without guessing.
 ///
@@ -5373,13 +5373,34 @@ pub(super) fn seam_branch_reached_by_call(
     oracle_text: &str,
     test: &TestSummary,
 ) -> Option<bool> {
+    seam_branch_reached_in(
+        owner,
+        seam_expression,
+        seam_line,
+        oracle_text,
+        test.body.as_str(),
+    )
+}
+
+/// [`seam_branch_reached_by_call`] over a test body given as text.
+fn seam_branch_reached_in(
+    owner: &FunctionSummary,
+    seam_expression: &str,
+    seam_line: usize,
+    oracle_text: &str,
+    test_body: &str,
+) -> Option<bool> {
     // The assertion may pin a local the call was bound to
     // (`let got = owner(..); assert_eq!(got, 50)`), so resolve the compared
     // operands through their `let` initializers before looking for the call.
-    let call_arguments = single_compared_owner_call(owner, oracle_text, test, true)?;
+    let call_arguments = single_compared_owner_call_in(owner, oracle_text, test_body, true)?;
     let mut values = Vec::with_capacity(call_arguments.len());
     for argument in &call_arguments {
-        values.push(fold_expression(argument, &BTreeMap::new())?);
+        values.push(match argument.trim() {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            text => Value::Int(fold_expression(text, &BTreeMap::new())?),
+        });
     }
     // #11738: the owner's branch structure is read once per owner text.
     let index = branch_index::owner_branch_index(owner.body.as_str());
@@ -5395,6 +5416,34 @@ pub(super) fn seam_branch_reached_by_call(
         .reached(values, seam_expression, seam_body_line)
 }
 
+/// [`seam_branch_reached_by_call`] for an integration test that spells the
+/// owner through its package's own library path with no `use`
+/// (`pkg::owner(..)`, #20682). `qualified_owner_path` gives the path the test
+/// is established to call the owner by; that spelling is read as the bare
+/// call. It is asked only for a seam some `if` arm holds, because finding the
+/// path scans files. `None` when the assertion or the `let` it reads does not
+/// spell that path.
+pub(super) fn seam_branch_reached_by_qualified_call(
+    owner: &FunctionSummary,
+    seam_expression: &str,
+    seam_line: usize,
+    oracle_text: &str,
+    test: &TestSummary,
+    qualified_owner_path: impl FnOnce() -> Option<String>,
+) -> Option<bool> {
+    let seam_body_line = seam_line.checked_sub(owner.start_line)? + 1;
+    if !branch_index::owner_branch_index(owner.body.as_str())
+        .as_ref()
+        .as_ref()?
+        .holds(seam_expression, seam_body_line)
+    {
+        return None;
+    }
+    let path = qualified_owner_path()?;
+    let (oracle_text, test_body) = spell_owner_bare(owner, oracle_text, Some(&path), test)?;
+    seam_branch_reached_in(owner, seam_expression, seam_line, &oracle_text, &test_body)
+}
+
 /// The arguments of the one owner call among the assertion's compared
 /// operands, read through a `let` the assertion pins when there is one.
 /// `None` when no operand or more than one operand calls the owner, or when
@@ -5402,16 +5451,6 @@ pub(super) fn seam_branch_reached_by_call(
 /// 2`), which leaves one compared value unknown (#14496 review). With
 /// `through_wrapper`, a value-transparent single-identifier wrapper
 /// (`wrapper(owner(..))`) counts too.
-fn single_compared_owner_call(
-    owner: &FunctionSummary,
-    oracle_text: &str,
-    test: &TestSummary,
-    through_wrapper: bool,
-) -> Option<Vec<String>> {
-    single_compared_owner_call_in(owner, oracle_text, test.body.as_str(), through_wrapper)
-}
-
-/// [`single_compared_owner_call`] over a test body given as text.
 fn single_compared_owner_call_in(
     owner: &FunctionSummary,
     oracle_text: &str,
@@ -6312,13 +6351,22 @@ fn normalized_expression(text: &str) -> String {
 
 /// Fold one `if` condition with the call's literal argument bindings.
 fn fold_condition(text: &str, environment: &BTreeMap<String, i128>) -> Option<bool> {
+    fold_condition_with_bools(text, environment, None)
+}
+
+/// [`fold_condition`] with `bools` binding the `bool` names it reads.
+fn fold_condition_with_bools(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    bools: Option<&BTreeMap<String, bool>>,
+) -> Option<bool> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let tokens = tokenize(&masked)?;
     let mut parser = Parser {
         tokens: &tokens,
         position: 0,
         environment,
-        bools: None,
+        bools,
         range: None,
         literal_range: None,
         uniform: None,

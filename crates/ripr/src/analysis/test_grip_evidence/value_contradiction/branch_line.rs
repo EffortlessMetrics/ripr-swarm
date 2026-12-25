@@ -8,7 +8,9 @@
 //! test and owner whose every run of the owner is visible may answer
 //! `Some(false)`; anything else is `None` and keeps today's reading.
 
-use super::{branch_index, declared_integer_range, integer_literal_in_type, whole_integer_literal};
+use super::{
+    Value, branch_index, declared_integer_range, integer_literal_in_type, whole_integer_literal,
+};
 use crate::analysis::classify::{callee_is_unique, macro_names_rebound};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::{NameScopes, parse_clean_source_file_memoized};
@@ -117,7 +119,10 @@ fn changed_line_reached(
             values.push(integer_literal_in_type(argument, ty)?);
         }
         reached |= match record {
-            Some(record) => branches.reached(values, record, body_line)?,
+            Some(record) => {
+                let values = values.into_iter().map(Value::Int).collect();
+                branches.reached(values, record, body_line)?
+            }
             None => branches.line_reached(values, body_line)?,
         };
     }

@@ -7,7 +7,10 @@
 //! Before, each (seam, oracle) pair parsed the owner and walked every `if` of
 //! it, so one owner with many changed branches paid its length squared.
 
-use super::{fold_condition, normalized_expression, parameter_is_rebound_or_mutated};
+use super::{
+    Value, fold_condition, fold_condition_with_bools, normalized_expression,
+    parameter_is_rebound_or_mutated,
+};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo::{self, Product};
 use ra_ap_syntax::{AstNode, ast, ast::HasName};
@@ -152,20 +155,38 @@ impl BranchIndex {
         })
     }
 
+    /// Whether exactly one `if` arm holds the seam's text on its line, so
+    /// [`Self::reached`] can answer for some call.
+    pub(super) fn holds(&self, seam_expression: &str, line: usize) -> bool {
+        self.arm_at(seam_expression, line).is_some()
+    }
+
     /// The per-call half: `values` bound to the parameters, `target` the
     /// seam's normalized text and `line` its body-relative line.
     pub(super) fn reached(
         &self,
-        values: Vec<i128>,
+        values: Vec<Value>,
         seam_expression: &str,
         line: usize,
     ) -> Option<bool> {
         if self.names.len() != values.len() {
             return None;
         }
-        let environment: BTreeMap<String, i128> = self.names.iter().cloned().zip(values).collect();
+        let mut ints = BTreeMap::new();
+        let mut bools = BTreeMap::new();
+        for (name, value) in self.names.iter().cloned().zip(values) {
+            match value {
+                Value::Int(value) => {
+                    ints.insert(name, value);
+                }
+                Value::Bool(value) => {
+                    bools.insert(name, value);
+                }
+            }
+        }
+        let fold = |condition: &str| fold_condition_with_bools(condition, &ints, Some(&bools));
         let (indexed, in_then) = self.arm_at(seam_expression, line)?;
-        let condition = fold_condition(indexed.condition.as_ref()?, &environment)?;
+        let condition = fold(indexed.condition.as_ref()?)?;
         let reached = if in_then { condition } else { !condition };
         if !reached {
             return Some(false);
@@ -174,7 +195,7 @@ impl BranchIndex {
             if !enclosing.in_then && !enclosing.in_else {
                 return None;
             }
-            let condition = fold_condition(enclosing.condition.as_ref()?, &environment)?;
+            let condition = fold(enclosing.condition.as_ref()?)?;
             let reached = if enclosing.in_then {
                 condition
             } else {
