@@ -1016,6 +1016,39 @@ fn debug_assert_eq_earns_the_assert_eq_exact_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// #20707: a brace inside a string is text unless it renders, or spells the
+/// rendering of, a whole object.
+#[test]
+fn a_brace_in_a_string_literal_is_not_a_whole_object() {
+    for text in [
+        r#"assert_eq!(s.name(), "{buf}");"#,
+        r#"assert_eq!("{1, 2}", format!("{}", s));"#,
+        r#"assert_eq!(s.open(), '{');"#,
+        r#"assert_eq!(s.len(), 1, "{:?}", s);"#,
+        r#"assert_eq!(format!("{{:?}}"), text);"#,
+        r#"assert_eq!(text, "see Config {here}");"#,
+    ] {
+        assert_ne!(
+            classify_assertion(text).kind,
+            OracleKind::WholeObjectEquality,
+            "{text}"
+        );
+    }
+    for text in [
+        r#"assert_eq!(s, Buf { cells: vec![7] });"#,
+        r#"assert_eq!(format!("{:?}", s), expected);"#,
+        r#"assert_eq!(format!("{s:#?}"), expected);"#,
+        r#"assert_eq!(text, "Buf { cells: [7] }");"#,
+        r#"assert_eq!(text, "Buf {\n    cells: [7],\n}");"#,
+    ] {
+        assert_eq!(
+            classify_assertion(text).kind,
+            OracleKind::WholeObjectEquality,
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn spec_0231_rules_4_to_6_match_whole_names() -> Result<(), String> {
     use OracleKind::{BroadError, ExactValue, MockExpectation, RelationalCheck, SmokeOnly};

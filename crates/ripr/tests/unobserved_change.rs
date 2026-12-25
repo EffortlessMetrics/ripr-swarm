@@ -1,0 +1,174 @@
+//! Assertions that pass on both versions of a change and look like a pin of
+//! it. Each reads `weakly_exposed`; the row beside it that does tell the
+//! versions apart keeps `exposed`.
+//!
+//! - a brace inside a string is text, not a struct literal (#20707)
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MANIFEST: &str =
+    "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
+
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `source` with `«old||new»` read as `old` (`side` 0) or `new` (`side` 1).
+fn version(source: &str, side: usize) -> Result<String, String> {
+    let (head, rest) = source.split_once('«').ok_or("the edit is marked")?;
+    let (edit, tail) = rest.split_once('»').ok_or("the edit is closed")?;
+    let text = edit.split("||").nth(side).ok_or("the edit has two sides")?;
+    Ok(format!("{head}{text}{tail}"))
+}
+
+/// A one-hunk diff between two versions of `src/lib.rs`.
+fn diff(old: &str, new: &str) -> String {
+    let (old, new): (Vec<_>, Vec<_>) = (old.lines().collect(), new.lines().collect());
+    let shared = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let most = old.len().min(new.len()) - shared;
+    let trailing = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(most)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut text = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n",
+        old.len(),
+        new.len()
+    );
+    let mut push = |sign: char, lines: &[&str]| {
+        for line in lines {
+            text.push_str(&format!("{sign}{line}\n"));
+        }
+    };
+    push(' ', &old[..shared]);
+    push('-', &old[shared..old.len() - trailing]);
+    push('+', &new[shared..new.len() - trailing]);
+    push(' ', &old[old.len() - trailing..]);
+    text
+}
+
+/// The class of the changed line's probe of `family` when the crate is `lib`
+/// and its one inline test has the body `body`.
+fn class_of(lib: &str, family: ProbeFamily, body: &str) -> Result<ExposureClass, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "ripr-unobserved-change-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    let source = format!(
+        "{lib}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+    );
+    let (old, new) = (version(&source, 0)?, version(&source, 1)?);
+    let patch = diff(&old, &new);
+    std::fs::create_dir_all(fixture.0.join("src")).map_err(|error| error.to_string())?;
+    for (relative, text) in [
+        ("Cargo.toml", MANIFEST),
+        ("src/lib.rs", new.as_str()),
+        ("diff.patch", patch.as_str()),
+    ] {
+        std::fs::write(fixture.0.join(relative), text).map_err(|error| error.to_string())?;
+    }
+    let output = check_workspace(CheckInput {
+        root: fixture.0.clone(),
+        diff_file: Some(fixture.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| finding.probe.family == family)
+        .ok_or_else(|| format!("no {family:?} probe: {:?}", output.findings))?;
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .any(|related| related.name == "t"),
+        "the test must be related to the change: {finding:?}"
+    );
+    Ok(finding.class.clone())
+}
+
+fn assert_rows(
+    lib: &str,
+    family: ProbeFamily,
+    expected: ExposureClass,
+    bodies: &[&str],
+) -> Result<(), String> {
+    for body in bodies {
+        assert_eq!(
+            class_of(lib, family.clone(), body)?,
+            expected,
+            "{family:?} under: {body}"
+        );
+    }
+    Ok(())
+}
+
+const BUF: &str = "\
+#[derive(Default, Debug, PartialEq)]
+pub struct Buf { cells: Vec<u32>, log: Vec<u32> }
+#[derive(Default, Debug)]
+pub struct Other(pub u32);
+impl std::fmt::Display for Buf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, \"{}\", self.cells.len())
+    }
+}
+impl Buf {
+    pub fn name(&self) -> &'static str { \"{buf}\" }
+    pub fn len(&self) -> usize { self.cells.len() }
+    pub fn add(&mut self, value: u32) {
+        self.cells.push(value);
+«||        self.log.push(value);
+»    }
+}
+";
+
+#[test]
+fn a_brace_in_a_string_is_not_a_whole_object_comparison() -> Result<(), String> {
+    for family in [ProbeFamily::SideEffect, ProbeFamily::CallDeletion] {
+        assert_rows(
+            BUF,
+            family,
+            ExposureClass::WeaklyExposed,
+            &[
+                "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(s.name(), \"{buf}\");",
+                "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(\"1\", format!(\"{}\", s));",
+                "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(s.to_string(), \"1\");",
+                "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(s.len(), 1);",
+                "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(s.len(), 1, \"{:?}\", s);",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_whole_receiver_still_observes_the_write() -> Result<(), String> {
+    for family in [ProbeFamily::SideEffect, ProbeFamily::CallDeletion] {
+        assert_rows(
+            BUF,
+            family,
+            ExposureClass::Exposed,
+            &[
+                "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(format!(\"{:?}\", s), \"Buf { cells: [7], log: [7] }\");",
+                "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(s, Buf { cells: vec![7], log: vec![7] });",
+                "let mut s = Buf::default();\n        s.add(7);\n        let text = format!(\"{:?}\", s);\n        assert_eq!(text, \"Buf { cells: [7], log: [7] }\");",
+            ],
+        )?;
+    }
+    Ok(())
+}

@@ -23,7 +23,7 @@ Shared evidence and guidance
   E7 [findings 1, 2]: related test src/lib.rs:17 direct_smoke uses no oracle; misses: has no assertion
   E8 [findings 1, 2]: related test src/lib.rs:37 fresh_handle_after_dispatch uses strong whole object equality oracle: assert_eq!(Observation { sink:fresh }, Observation { sink:Rc::new(RefCell::new(vec![7])) }); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   E9 [findings 1, 2]: related test src/lib.rs:31 parser_before_dispatch uses strong exact value oracle: assert_eq!(parse_note("x"), expected); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  E10 [findings 1, 2]: related test src/lib.rs:23 parser_only uses strong whole object equality oracle: assert_eq!(parse_note(&format!("{input}")), expected); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  E10 [findings 1, 2]: related test src/lib.rs:23 parser_only uses strong exact value oracle: assert_eq!(parse_note(&format!("{input}")), expected); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   E11 [findings 1, 2]: source assertion argument value "{input}" at line 27
   E12 [findings 1, 2]: source assertion argument value "x" at line 33
   E13 [findings 1, 2]: source assertion argument value 7 at line 40

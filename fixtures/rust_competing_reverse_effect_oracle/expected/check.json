@@ -48,7 +48,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach record: direct_smoke", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence state write: output.borrow_mut().push(1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches state write: output.borrow_mut().push(1) (line 4)", "related test src/lib.rs:19 direct_smoke uses no oracle", "related test src/lib.rs:32 implicit_observer uses strong whole object equality oracle: assert_eq!(Observation { sink }, Observation { sink:Rc::new(RefCell::new(vec![1])) });", "related test src/lib.rs:25 parser_only uses strong whole object equality oracle: assert_eq!(parse_note(&format!(\"{input}\")), expected);", "source assertion argument value \"{input}\" at line 28", "source assertion argument value 1 at line 36"],
+      "evidence_path": ["reach yes: Related tests appear to reach record: direct_smoke", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence state write: output.borrow_mut().push(1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches state write: output.borrow_mut().push(1) (line 4)", "related test src/lib.rs:19 direct_smoke uses no oracle", "related test src/lib.rs:32 implicit_observer uses strong whole object equality oracle: assert_eq!(Observation { sink }, Observation { sink:Rc::new(RefCell::new(vec![1])) });", "related test src/lib.rs:25 parser_only uses strong exact value oracle: assert_eq!(parse_note(&format!(\"{input}\")), expected);", "source assertion argument value \"{input}\" at line 28", "source assertion argument value 1 at line 36"],
       "flow_sinks": [
         {"kind":"state_write","text":"output.borrow_mut().push(1)","line":4}
       ],
@@ -119,7 +119,7 @@
           "file": "src/lib.rs",
           "line": 25,
           "oracle_strength": "strong",
-          "oracle_kind": "whole_object_equality",
+          "oracle_kind": "exact_value",
           "oracle": "assert_eq!(parse_note(&format!(\"{input}\")), expected);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
@@ -174,7 +174,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach record: direct_smoke", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence state write: output.borrow_mut().push(1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches state write: output.borrow_mut().push(1) (line 4)", "related test src/lib.rs:19 direct_smoke uses no oracle", "related test src/lib.rs:32 implicit_observer uses strong whole object equality oracle: assert_eq!(Observation { sink }, Observation { sink:Rc::new(RefCell::new(vec![1])) });", "related test src/lib.rs:25 parser_only uses strong whole object equality oracle: assert_eq!(parse_note(&format!(\"{input}\")), expected);", "source assertion argument value \"{input}\" at line 28", "source assertion argument value 1 at line 36"],
+      "evidence_path": ["reach yes: Related tests appear to reach record: direct_smoke", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence state write: output.borrow_mut().push(1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches state write: output.borrow_mut().push(1) (line 4)", "related test src/lib.rs:19 direct_smoke uses no oracle", "related test src/lib.rs:32 implicit_observer uses strong whole object equality oracle: assert_eq!(Observation { sink }, Observation { sink:Rc::new(RefCell::new(vec![1])) });", "related test src/lib.rs:25 parser_only uses strong exact value oracle: assert_eq!(parse_note(&format!(\"{input}\")), expected);", "source assertion argument value \"{input}\" at line 28", "source assertion argument value 1 at line 36"],
       "flow_sinks": [
         {"kind":"state_write","text":"output.borrow_mut().push(1)","line":4}
       ],
@@ -245,7 +245,7 @@
           "file": "src/lib.rs",
           "line": 25,
           "oracle_strength": "strong",
-          "oracle_kind": "whole_object_equality",
+          "oracle_kind": "exact_value",
           "oracle": "assert_eq!(parse_note(&format!(\"{input}\")), expected);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",

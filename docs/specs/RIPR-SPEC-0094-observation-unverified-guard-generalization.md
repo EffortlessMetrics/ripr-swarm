@@ -358,6 +358,21 @@ counterexample `rust_unused_trait_effect_oracle`, and their independent
 honesty-corpus invariant. Native removal experiments are separate runtime
 evidence rather than a static mutation claim.
 
+#### A brace inside a string is text (#20707)
+
+An equality is a whole-object equality when a brace stands in its code (a
+struct literal operand, `Config { retries: 3 }`), when a `format!` operand
+renders with `Debug` (`format!("{:?}", inv)`, `format!("{inv:#?}")`), which a
+derive prints field by field, or when a string holds the text of such a
+rendering (`assert_eq!(text, "Config { retries: 3 }")`). Any other brace inside a string or character
+literal is text: `assert_eq!(s.name(), "{buf}")`, a `Display` rendering
+(`format!("{}", s)`) and a `{:?}` in the assertion's own message say nothing
+about the object's other fields, so none of them confirms an effect.
+
+Proof: `a_brace_in_a_string_is_not_a_whole_object_comparison` and
+`the_whole_receiver_still_observes_the_write` in
+`crates/ripr/tests/unobserved_change.rs`.
+
 ## Part D: a whole-object effect observer must be able to carry the effect
 
 Part C lets any whole-object equality confirm an effect-family probe. That is
