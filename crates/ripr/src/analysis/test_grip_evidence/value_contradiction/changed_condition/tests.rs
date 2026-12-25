@@ -91,6 +91,13 @@ fn a_condition_that_gives_one_answer_at_every_call_is_read() -> Result<(), Strin
         ),
         // Two widths, compared but not computed with.
         ("a: u8, n: i64", EDIT, "owner(0, 5);", "owner(0, 5)"),
+        // Only `a` is computed with, so its width alone holds the arithmetic.
+        (
+            "a: i32, n: i64",
+            ("a + 1 > 5 && n > 5", "a + 1 > 5 && n >= 5"),
+            "owner(0, 5);",
+            "owner(0, 5)",
+        ),
     ] {
         assert_eq!(
             agreement(parameters, edit, body)?.as_deref(),
@@ -131,10 +138,10 @@ fn a_condition_that_reads_more_than_unchanged_parameters_refuses() -> Result<(),
         ("a: i32, mut n: i32", EDIT),
         ("a: i32, n: f64", EDIT),
         ("a: i32, n: Money", EDIT),
-        // `a + 1` of an `i32` and `n` of an `i64`: no one width holds both.
+        // `a + 1` of an `i32` and `n + 1` of an `i64`: no one width holds both.
         (
             "a: i32, n: i64",
-            ("a + 1 > 5 && n > 5", "a + 1 > 5 && n >= 5"),
+            ("a + 1 > 5 && n + 1 > 5", "a + 1 > 5 && n + 1 >= 5"),
         ),
         // No input tells these apart.
         (PAIR, ("a > 0 && n > 5", "n > 5 && a > 0")),
