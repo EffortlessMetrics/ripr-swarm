@@ -7,8 +7,8 @@ use super::super::owners_tests::{extract_owners, extract_tests};
 use crate::domain::ExposureClass;
 use std::path::Path;
 
-fn classify(header: &str, old: &str, new: &str, body: &str) -> Result<ExposureClass, String> {
-    let source = format!("{header}def triple(a, b, c):\n    {new}\n");
+fn classify(old: &str, new: &str, body: &str) -> Result<ExposureClass, String> {
+    let source = format!("def triple(a, b, c):\n    {new}\n");
     let line = source.lines().count();
     let owners = extract_owners(Path::new("src/m.py"), &source);
     let body = body.replace('\n', "\n    ");
@@ -47,7 +47,7 @@ fn an_assertion_on_unchanged_tuple_elements_does_not_observe_the_edit() -> Resul
             "out = triple(1, 2, 3)\nassert out[0] == 1",
         ] {
             assert_eq!(
-                classify("", old, new, body)?,
+                classify(old, new, body)?,
                 ExposureClass::WeaklyExposed,
                 "{new}: {body}"
             );
@@ -70,7 +70,7 @@ fn an_assertion_that_may_read_the_changed_element_keeps_the_credit() -> Result<(
             "assert triple(1, 2, 3)[0] == 1 and triple(1, 2, 3)[2] == 4",
         ] {
             assert_eq!(
-                classify("", old, new, body)?,
+                classify(old, new, body)?,
                 ExposureClass::Exposed,
                 "{new}: {body}"
             );
@@ -87,11 +87,7 @@ fn a_return_that_is_not_one_plain_tuple_keeps_the_credit() -> Result<(), String>
         ("return *a, b, c", "return *a, b, c + 1"),
         ("return a, b, c", "return a, b"),
     ] {
-        assert_eq!(
-            classify("", old, new, body)?,
-            ExposureClass::Exposed,
-            "{new}"
-        );
+        assert_eq!(classify(old, new, body)?, ExposureClass::Exposed, "{new}");
     }
     Ok(())
 }
