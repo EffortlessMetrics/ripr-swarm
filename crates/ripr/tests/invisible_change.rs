@@ -166,6 +166,8 @@ mod tests {
         ("src/macros.rs", "include!(\"shadow.rs\");"),
         ("src/shadow.rs", rebound[0].1),
     ];
+    // #16197: the same E0659 holds for an include ripr cannot read, so in a
+    // crate that compiles the test keeps the standard assertion.
     let opaque = [("src/macros.rs", "include!(env!(\"HIDDEN_MACROS\"));")];
     for (shape, modules, class) in [
         ("unrelated", &unrelated[..], ExposureClass::WeaklyExposed),
@@ -180,7 +182,7 @@ mod tests {
             &included[..],
             ExposureClass::ReachableUnrevealed,
         ),
-        ("opaque include", &opaque[..], ExposureClass::StaticUnknown),
+        ("opaque include", &opaque[..], ExposureClass::WeaklyExposed),
         ("unresolved", &[][..], ExposureClass::StaticUnknown),
     ] {
         let findings = findings_with_modules(LIB, 2, "    x * 2", "", modules)?;
@@ -188,10 +190,190 @@ mod tests {
         assert_eq!(finding.class, class, "{shape}: {finding:?}");
         assert_eq!(
             reads_same_value(finding),
-            shape == "unrelated",
+            matches!(shape, "unrelated" | "opaque include"),
             "{shape}: {finding:?}"
         );
     }
+    Ok(())
+}
+
+/// #16197: rustc refuses a bare `assert_eq!` a macro expansion would rebind
+/// (E0659), so an `include!` ripr cannot read leaves the library's unit tests
+/// their credit. The readings that hold a credit back must look past it too:
+/// no test here that passes on both versions may read `exposed`, and each
+/// test that only the new version passes keeps the class it has without the
+/// `include!`.
+#[test]
+fn an_unread_include_does_not_credit_inputs_where_both_versions_agree() -> Result<(), String> {
+    const POINT: &str = "#[derive(Debug, PartialEq)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+pub fn shift(dx: i32) -> Point {
+    if dx > 0 {
+        Point { x: dx, y: 1 }
+    } else {
+        Point { x: 0, y: 9 }
+    }
+}
+";
+    const MONEY: &str = "#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Money(pub i64);
+pub fn fee(a: Money, b: Money) -> Money {
+    if a.0 > 100 {
+        Money(b.0 - a.0)
+    } else {
+        Money(0)
+    }
+}
+";
+    const PUSH: &str = "pub fn add(v: &mut Vec<u32>, x: u32) {
+    if x > 5 {
+        v.push(x + 2);
+    }
+}
+";
+    // (owner, changed line, its old text, a test both versions pass, a test
+    // only the new version passes)
+    let owners = [
+        (
+            "pub fn scale(x: u32) -> u32 {\n    x * 3\n}\n",
+            2,
+            "    x * 2",
+            "assert_eq!(scale(0), 0);",
+            "assert_eq!(scale(1), 3);",
+        ),
+        (
+            POINT,
+            8,
+            "        Point { x: dx, y: 0 }",
+            "assert_eq!(shift(-1).y, 9);",
+            "assert_eq!(shift(1).y, 1);",
+        ),
+        (
+            MONEY,
+            5,
+            "        Money(b.0 + a.0)",
+            "assert_eq!(fee(Money(2), Money(3)), Money(0));",
+            "assert_eq!(fee(Money(102), Money(3)), Money(-99));",
+        ),
+        (
+            PUSH,
+            3,
+            "        v.push(x + 1);",
+            "let mut v = Vec::new();\n        add(&mut v, 1);\n        assert_eq!(v.len(), 0);",
+            "let mut v = Vec::new();\n        add(&mut v, 6);\n        assert_eq!(v[0], 8);",
+        ),
+        (
+            "pub fn either(a: u32, b: u32) -> bool {\n    a > 1 || b > 1\n}\n",
+            2,
+            "    a > 1 && b > 1",
+            "assert_eq!(either(0, 0), false);",
+            "assert_eq!(either(0, 2), true);",
+        ),
+    ];
+    let hidden = "include!(env!(\"HIDDEN_MACROS\"));";
+    let inline = format!("mod macros {{ {hidden} }}\n");
+    let declared = "#[macro_use]\nmod macros;\n";
+    let module = [("src/macros.rs", hidden)];
+    // The literals spell a file name here, so the base side is read another way.
+    let spelled = "mod macros { include!(concat!(env!(\"HIDDEN\"), \"/generated.rs\")); }\n";
+    for (owner, line, old, agrees, separates) in owners {
+        let classes = |prelude: &str, body: &str, modules: &[(&str, &str)]| {
+            let lib = format!(
+                "{owner}{prelude}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+            );
+            findings_with_modules(&lib, line, old, "", modules).map(|findings| {
+                findings
+                    .into_iter()
+                    .map(|finding| (finding.probe.family.as_str(), finding.class))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let plain = classes("", separates, &[])?;
+        // The predicate probe of a returned `||` is not credited either way.
+        assert!(
+            plain
+                .iter()
+                .any(|(_, class)| *class == ExposureClass::Exposed),
+            "{separates}: {plain:?}"
+        );
+        for (prelude, modules) in [
+            (inline.as_str(), &[][..]),
+            (spelled, &[][..]),
+            (declared, &module[..]),
+        ] {
+            assert_eq!(classes(prelude, separates, modules)?, plain, "{separates}");
+            let agreeing = classes(prelude, agrees, modules)?;
+            assert!(
+                !agreeing.is_empty()
+                    && agreeing
+                        .iter()
+                        .all(|(_, class)| *class != ExposureClass::Exposed),
+                "{agrees}: {prelude}: {agreeing:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #16197: the whole-repository seam view credits through the same pin, so its
+/// unentered-guard reading looks past the same `include!`.
+#[test]
+fn the_seam_view_does_not_credit_a_missed_guard_beside_an_unread_include() -> Result<(), String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let push_grips = |include: &str, input: u32, length: usize| {
+        let repo = TempRepo {
+            root: std::env::temp_dir().join(format!(
+                "ripr-invisible-seam-{}-{}",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            )),
+        };
+        let write = |path: &str, text: &str| {
+            std::fs::write(repo.root.join(path), text)
+                .map_err(|error| format!("write {path}: {error}"))
+        };
+        std::fs::create_dir_all(repo.root.join("src"))
+            .map_err(|error| format!("src dir: {error}"))?;
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"invisible\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )?;
+        write(
+            "src/lib.rs",
+            &format!(
+                "pub fn add(v: &mut Vec<u32>, x: u32) {{\n    if x > 5 {{\n        v.push(x + 2);\n    }}\n}}\n{include}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        let mut v = Vec::new();\n        add(&mut v, {input});\n        assert_eq!(v.len(), {length});\n    }}\n}}\n"
+            ),
+        )?;
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(["check", "--root", ".", "--format", "repo-exposure-json"])
+            .current_dir(&repo.root)
+            .output()
+            .map_err(|error| format!("run ripr: {error}"))?;
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("parse report: {error}: {output:?}"))?;
+        let grips: Vec<String> = report["seams"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|seam| seam["expression"] == "v.push(x + 2)")
+            .filter_map(|seam| seam["grip_class"].as_str().map(str::to_string))
+            .collect();
+        if grips.is_empty() {
+            return Err(format!("no push seam: {report}"));
+        }
+        Ok(grips)
+    };
+    let include = "mod macros { include!(env!(\"HIDDEN_MACROS\")); }\n";
+    let skipped = push_grips("", 1, 0)?;
+    assert!(
+        skipped.iter().all(|grip| grip == "activation_unknown"),
+        "{skipped:?}"
+    );
+    assert_eq!(push_grips(include, 1, 0)?, skipped);
+    assert_eq!(push_grips(include, 9, 1)?, push_grips("", 9, 1)?);
     Ok(())
 }
 

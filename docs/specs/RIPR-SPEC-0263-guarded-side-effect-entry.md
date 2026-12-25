@@ -114,6 +114,16 @@ counterpart for side effects.
    `include!` are refused too, since the included code is not read. An
    unrelated test that calls the owner, or a local, field or doc text
    sharing its name, also refuses; that is a known over-refusal.
+
+   Refusing here leaves the finding its credit, which is wrong when the
+   owner-value pin looks past the same `include!`. A name a macro expansion
+   binds cannot replace the standard assertion for a call outside that
+   expansion (rustc E0659), so the pin still credits a unit test beside an
+   unread `include!` or a macro call that spells `assert_eq` (#16197). In
+   that case the mention rule is asked again without the `include!`. When
+   every related test misses the guard, infection reads `unknown`: the
+   included code may run the owner, but these tests do not run the change.
+   The seam view reads the same answer as activation unknown.
 4. **Every test misses the guard.** For each related test, all of these
    must hold:
    - the test names the owner;
@@ -244,6 +254,8 @@ no fact is emitted.
   - `a_named_const_bound_that_the_input_misses_names_the_guard`
   - `an_unreadable_guard_names_nothing`
   - `recursion_a_same_line_else_or_a_helper_names_no_guard`
+- `crates/ripr/tests/invisible_change.rs::an_unread_include_does_not_credit_inputs_where_both_versions_agree`
+  covers the guard beside an unread `include!`.
 - `crates/ripr/tests/guarded_error_return_unentered.rs` covers example 7:
   `an_exact_variant_assertion_on_another_branch_does_not_read_exposed`,
   `a_call_that_enters_the_guard_keeps_the_exposed_reading` and
