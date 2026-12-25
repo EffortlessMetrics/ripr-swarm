@@ -406,6 +406,19 @@ fn a_second_side_assertion_keeps_the_weak_reading_of_the_first() -> Result<(), S
             "another function's result at {limit}"
         );
     }
+    // `is_ok` reads whether the closure panicked, not what `check` returned.
+    // At 256 the shared literal still relates the two.
+    assert_eq!(
+        edge_class(
+            "n > 10",
+            "n >= 10",
+            &[
+                "assert!(std::panic::catch_unwind(|| check(10)).is_ok());".to_string(),
+                "assert!(other(1).is_ok());".to_string(),
+            ]
+        )?,
+        ExposureClass::ReachableUnrevealed
+    );
     Ok(())
 }
 

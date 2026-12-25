@@ -3,7 +3,7 @@
 //!
 //! `qty >= 10` to `qty > 10` changes the result at `qty == 10` alone. A test
 //! that passes `*q` after `let q = &11;`, or a table row name the loop body
-//! rebinds, calls the owner at one definite value no input row carries. The
+//! rebinds to a computed value, calls the owner at one definite value no input row carries. The
 //! real test passes on both versions at 11, so the return-value reading must
 //! not say `exposed`; it reads the boundary input as unresolved.
 //!
@@ -152,11 +152,21 @@ fn dereferenced_reference_binding_is_not_credited() -> Result<(), String> {
 }
 
 #[test]
-fn table_row_name_rebound_in_the_loop_body_is_not_credited() -> Result<(), String> {
-    assert_unresolved(
-        "        for (q, e) in [(10, true), (12, true)] {\n            let q = 11;\n            assert_eq!(over(q), e);\n        }\n",
-        "q",
-    )
+fn table_row_name_rebound_in_the_loop_body_is_read_at_its_new_value() -> Result<(), String> {
+    let looped = |rows: &str, value: u32| {
+        boundary_reading(&format!(
+            "        for (q, e) in [{rows}] {{\n            let q = {value};\n            assert_eq!(over(q), e);\n        }}\n"
+        ))
+    };
+    // Row 10 never reaches the call, and both versions agree at 11 (#21148).
+    let same = "evaluate to the same value";
+    let (class, infect) = looped("(10, true), (12, true)", 11)?;
+    assert_eq!(class, "weakly_exposed", "{infect}");
+    assert!(infect.contains(same), "{infect}");
+    // The versions differ at 10, whatever the rows say.
+    let (_, infect) = looped("(11, true), (12, true)", 10)?;
+    assert!(!infect.contains(same), "{infect}");
+    Ok(())
 }
 
 #[test]

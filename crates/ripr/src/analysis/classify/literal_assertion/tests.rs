@@ -138,3 +138,24 @@ fn owner_result_readers_call_the_owner_or_read_its_binding() {
         );
     }
 }
+
+#[test]
+fn an_owner_call_in_a_passed_body_is_not_the_asserted_result() {
+    for (text, nested) in [
+        ("assert!(g(2).is_err())", false),
+        ("assert!(matches!(g(P { a: 2 }), Err(_)))", false),
+        ("assert!(on || g(2).is_err())", false),
+        ("assert!(other(\"{\").is_ok() && g(2).is_err())", false),
+        ("assert!(other().is_ok())", false),
+        ("spawn(async { g(2).await; }).await.unwrap()", true),
+        ("assert!(catch_unwind(|| g(2)).is_ok())", true),
+        ("run(1, move |n| g(n)).unwrap()", true),
+    ] {
+        assert_eq!(
+            calls_owner_in_a_nested_body(&fact(text), Some("g")),
+            nested,
+            "{text}"
+        );
+    }
+    assert!(!calls_owner_in_a_nested_body(&fact("run(|| g(2))"), None));
+}

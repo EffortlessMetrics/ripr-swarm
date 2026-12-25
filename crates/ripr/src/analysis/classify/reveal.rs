@@ -5614,6 +5614,10 @@ fn analyze_related_assertions(
                     assertion,
                     match_context.owner_callee,
                     return_admission.owner_is_free_function,
+                )
+                && !super::literal_assertion::calls_owner_in_a_nested_body(
+                    assertion,
+                    match_context.owner_callee,
                 );
             let matched = (matched || owner_side_read)
                 && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);

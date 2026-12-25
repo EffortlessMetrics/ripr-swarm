@@ -273,5 +273,22 @@ pub(super) fn reads_owner_result(
     )
 }
 
+/// Whether `assertion` calls `owner` inside a block or closure it passes on
+/// (`tokio::spawn(async { g(2).await }).await.unwrap()`,
+/// `catch_unwind(|| g(2)).is_ok()`). The outer result says that the body ended
+/// without a panic, not what the owner returned (#21130).
+pub(super) fn calls_owner_in_a_nested_body(assertion: &OracleFact, owner: Option<&str>) -> bool {
+    let masked = mask_comments_and_strings(&assertion.text);
+    owner
+        .and_then(|owner| masked.find(&format!("{owner}(")))
+        .is_some_and(|call| {
+            let before: String = masked[..call].split_whitespace().collect();
+            before.contains('{')
+                || ["(|", ",|", "move|"]
+                    .iter()
+                    .any(|open| before.contains(open))
+        })
+}
+
 #[cfg(test)]
 mod tests;
