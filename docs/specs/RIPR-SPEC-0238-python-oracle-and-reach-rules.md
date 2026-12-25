@@ -1469,9 +1469,20 @@ This order is the existing behavior and is normative:
      outside the workspace. The handler has no decorator but its routes and
      is defined at the top level of its module. No code gives the class
      another name or a subclass or edits the route table, and no test adds a
-     handler, a middleware or a route to the application. A library function
-     that the handler calls and that answers the request by itself is not
-     seen. Another
+     handler, a middleware or a route to the application. The application is
+     bound once, in the handler's module, to a plain `FastAPI(...)` or
+     `APIRouter(...)`, and is used only in listed forms: route decorators,
+     `include_router` of a workspace router, `add_middleware` and
+     `add_exception_handler`, a test client, `uvicorn.run` and attributes
+     that answer nothing. A middleware is one of the framework's that pass a
+     status through, or a workspace `BaseHTTPMiddleware` or function that
+     returns the response of `call_next` or one it constructs; an exception
+     handler is held to the same reading. For a pinned 404, which the
+     framework also answers for a path without a route, the test file and the
+     `conftest.py` files construct the framework's `TestClient`, or
+     `httpx.AsyncClient`, over that application with no path in `base_url`,
+     and only send requests with it. A library function that the handler
+     calls and that answers the request by itself is not seen. Another
      handler of the same router is exempt when nothing names it and its path
      or method cannot match the request. The credited assertion is reported as
      a `module_value_read` of `status_code` or `detail`.

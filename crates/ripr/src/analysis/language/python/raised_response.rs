@@ -24,6 +24,12 @@
 //! - the handler is registered unconditionally, and no code, the tests
 //!   included, edits the routes or adds a handler or a route to the
 //!   application from a test;
+//! - the application is bound once, is handed to no code that is not read, and
+//!   its middleware and exception handlers pass a raised status through
+//!   ([`application`]);
+//! - for a pinned 404, which the framework also answers for a path without a
+//!   route, the client is the framework's own over that application, with no
+//!   `base_url` that adds to the path;
 //! - the test sends one request, and an unconditional assertion compares the
 //!   response of that request with the pinned value.
 
@@ -37,8 +43,13 @@ use super::source_facts::parse_module_result;
 use super::source_utils::is_test_file;
 use super::{PythonImport, PythonOwner, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+
+mod application;
+
+/// The status the framework answers for a path without a route.
+const NOT_FOUND: u16 = 404;
 
 const EXCEPTION: &str = "HTTPException";
 
@@ -128,6 +139,9 @@ pub(super) struct RaisedLiteralEdit {
     new: Literal,
     old_is_sole: bool,
     new_is_sole: bool,
+    /// The test files whose client sends its requests to the application.
+    /// Read only when one of the values is the framework's own 404.
+    reaching_files: BTreeSet<PathBuf>,
 }
 
 /// One assertion that tells the two values apart.
@@ -164,6 +178,7 @@ pub(super) fn raised_literal_edit(
             .any(|name| mentions_identifier(source, name))
             && (!is_test_file(file) || test_side_answers_nothing(file, source))
     }) || !registered_unconditionally(edit.file, edit.new_source, handler)
+        || !application::application_answers_plainly(handler, sources)
     {
         return None;
     }
@@ -180,7 +195,13 @@ pub(super) fn raised_literal_edit(
                     only_raise_makes(value, file, source, own, handler, owners, sources)
                 })
     };
+    let not_found = Literal::Status(NOT_FOUND);
     let edit = RaisedLiteralEdit {
+        reaching_files: if old == not_found || new == not_found {
+            application::files_reaching_application(sources)
+        } else {
+            BTreeSet::new()
+        },
         old_is_sole: sole(&old),
         new_is_sole: sole(&new),
         old,
@@ -628,6 +649,10 @@ pub(super) fn raised_literal_credits<'a>(
                 } else {
                     return None;
                 };
+                if pinned == Literal::Status(NOT_FOUND) && !edit.reaching_files.contains(&test.file)
+                {
+                    return None;
+                }
                 Some(RaisedLiteralCredit {
                     credit: ModuleValueCredit {
                         test,

@@ -360,3 +360,193 @@ fn a_test_that_may_read_another_response_is_not_credited() -> Result<(), String>
     }
     Ok(())
 }
+
+#[test]
+fn an_answer_that_something_else_may_hide_is_not_credited() -> Result<(), String> {
+    let wired = |line: &str| APP.replace("items = {", &format!("{line}\nitems = {{"));
+    let imported = |import: &str, line: &str| format!("{import}\n{}", wired(line));
+    let logging = "from starlette.middleware.base import BaseHTTPMiddleware\n\n\nclass Log(BaseHTTPMiddleware):\n    async def dispatch(self, request, call_next):\n        response = await call_next(request)\n        response.headers[\"x\"] = \"1\"\n        return response\n\n";
+    for (app, credited, why) in [
+        (
+            imported(
+                "from fastapi.middleware.cors import CORSMiddleware",
+                "app.add_middleware(CORSMiddleware, allow_origins=[\"*\"])",
+            ),
+            1,
+            "a framework middleware",
+        ),
+        (
+            imported(logging, "app.add_middleware(Log)"),
+            1,
+            "a middleware that decorates the response",
+        ),
+        (
+            imported(
+                &logging.replace("return response", "return hide(response)"),
+                "app.add_middleware(Log)",
+            ),
+            0,
+            "a middleware that hands the response on",
+        ),
+        (
+            imported(
+                &logging.replace(
+                    "    async def dispatch",
+                    "    def __init__(self, app):\n        super().__init__(Hide(app))\n\n    async def dispatch",
+                ),
+                "app.add_middleware(Log)",
+            ),
+            0,
+            "a middleware that wraps its application",
+        ),
+        (
+            imported("from package import Hide", "app.add_middleware(Hide)"),
+            0,
+            "a middleware from a package",
+        ),
+        (
+            imported(
+                "from package import on_error",
+                "app.add_exception_handler(HTTPException, on_error)",
+            ),
+            0,
+            "an exception handler from a package",
+        ),
+        (
+            imported("from package import install", "install(app)"),
+            0,
+            "an installer from a package",
+        ),
+        (
+            imported("from package import Hide", "app = Hide(app)"),
+            0,
+            "a wrapped application",
+        ),
+        (
+            wired("app.host(\"testserver\", other)"),
+            0,
+            "an application for one host",
+        ),
+        (
+            APP.replace("FastAPI()", "FastAPI(exception_handlers=HANDLERS)"),
+            0,
+            "handlers given to the constructor",
+        ),
+        (
+            APP.to_string() + "\n\napp = FastAPI(title=\"second\")\n",
+            0,
+            "a second application of that name",
+        ),
+        (
+            APP.to_string()
+                + "\n\nclass Raw:\n    def __init__(self, app):\n        self.app = app\n\n\napp.add_middleware(Raw)\n",
+            0,
+            "a middleware that takes the whole protocol",
+        ),
+        (
+            imported(
+                logging,
+                "Log.dispatch = package.dispatch\napp.add_middleware(Log)",
+            ),
+            0,
+            "a dispatch assigned later",
+        ),
+        (
+            wired("FastAPI.build_middleware_stack = package.build"),
+            0,
+            "a changed framework class",
+        ),
+        (
+            wired("package.install(globals()[\"app\"])"),
+            0,
+            "an application reached without its name",
+        ),
+    ] {
+        assert_eq!(plain(&app, TEST)?.len(), credited, "{why}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_client_that_may_miss_the_route_pins_no_404() -> Result<(), String> {
+    let client = "    return TestClient(app)\n";
+    let import = "from main import app\n";
+    for (from, to, credited, why) in [
+        (
+            client,
+            "    return TestClient(app, base_url=\"http://testserver\")\n",
+            1,
+            "a base address without a path",
+        ),
+        (
+            client,
+            "    with TestClient(app) as c:\n        yield c\n",
+            1,
+            "a client in a `with` block",
+        ),
+        (
+            client,
+            "    return TestClient(app, base_url=\"http://testserver/v2\")\n",
+            0,
+            "a base address with a path",
+        ),
+        (
+            client,
+            "    return TestClient(app, root_path=\"/v2\")\n",
+            0,
+            "a root path",
+        ),
+        (
+            client,
+            "    c = TestClient(app)\n    c.base_url = \"http://testserver/v2\"\n    return c\n",
+            0,
+            "a base address set later",
+        ),
+        (
+            client,
+            "    c = TestClient(app)\n    move(c)\n    return c\n",
+            0,
+            "a client handed to a function",
+        ),
+        (
+            client,
+            "    c = TestClient(app)\n    other = c\n    move(other)\n    return c\n",
+            0,
+            "another name for the client",
+        ),
+        (
+            client,
+            "    c = TestClient(app)\n    c.__setattr__(\"base_url\", \"http://t/v2\")\n    return c\n",
+            0,
+            "a base address set without an assignment",
+        ),
+        (
+            import,
+            "from main import app\n\napp = FastAPI()\n",
+            0,
+            "an empty application of that name",
+        ),
+        (
+            "from fastapi.testclient import TestClient\n",
+            "from fastapi.testclient import TestClient as TC\n\n\nclass TestClient(TC):\n    pass\n",
+            0,
+            "a subclass of the client",
+        ),
+    ] {
+        assert_eq!(
+            plain(APP, &TEST.replace(from, to))?.len(),
+            credited,
+            "{why}"
+        );
+    }
+    // The framework never answers 409 itself, so the address does not matter.
+    let moved = TEST
+        .replace(
+            "TestClient(app)",
+            "TestClient(app, base_url=\"http://t/v2\")",
+        )
+        .replace("404", "409");
+    let old = OLD.replace("404", "410");
+    assert_eq!(credits(APP, &old, "status_code=409", &moved, &[])?.len(), 1);
+    Ok(())
+}
