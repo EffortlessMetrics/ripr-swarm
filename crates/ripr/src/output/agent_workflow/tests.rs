@@ -228,3 +228,50 @@ fn missing_inputs_disclose_when_powershell_form_is_unavailable() {
     let missing_same = same.split("## Missing Inputs").nth(1).unwrap_or(&same);
     assert!(!missing_same.contains("(PowerShell)"), "{missing_same}");
 }
+
+/// #20589: a missing input whose step is printed above names that step. Its
+/// command, in either shell form, appears once in the document.
+#[test]
+fn missing_inputs_name_the_step_instead_of_repeating_its_command() {
+    let value = manifest();
+    let command = value.commands[0].command.as_str();
+    let rendered = render_agent_workflow_commands_md(&value);
+    let (steps, missing) = rendered
+        .split_once("## Missing Inputs")
+        .unwrap_or((rendered.as_str(), ""));
+    assert!(steps.contains("### before snapshot"), "{rendered}");
+    assert_eq!(rendered.matches(command).count(), 1, "{rendered}");
+    assert!(
+        missing.contains(
+            "- `target/ripr/workflow/before.repo-exposure.json`: run the \"before snapshot\" step above\n"
+        ),
+        "{missing}"
+    );
+    assert!(!missing.contains("(PowerShell)"), "{missing}");
+    assert!(
+        missing.contains("Not present when this file was written"),
+        "{missing}"
+    );
+}
+
+/// Control: a missing input that no printed step runs keeps its full command,
+/// so a pointer never names a step the reader cannot find or a different
+/// command under the same name.
+#[test]
+fn a_missing_input_without_its_step_keeps_the_command() {
+    let mut other_command = manifest();
+    other_command.missing_inputs[0].command = "ripr check --root other".to_string();
+    let mut no_step = manifest();
+    no_step.commands.clear();
+    for value in [other_command, no_step] {
+        let rendered = render_agent_workflow_commands_md(&value);
+        assert!(
+            rendered.contains(&format!(
+                "is missing; run `{}`",
+                value.missing_inputs[0].command
+            )),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("step above"), "{rendered}");
+    }
+}
