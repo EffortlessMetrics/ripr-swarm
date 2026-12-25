@@ -414,7 +414,10 @@ existing rules and limits.
   `GIT_WORK_TREE`, `GIT_INDEX_FILE` or `GIT_COMMON_DIR` set (for example from
   a Git hook) also stays medium.
 - The superproject check goes upward only. A submodule below the analysis
-  root is not checked against its own `HEAD`.
+  root is not checked against its own `HEAD`. Its `.snap`
+  files are absent from the root repository's tracked list, so they stay
+  medium; when that list is unavailable (for example with `GIT_INDEX_FILE`
+  set), a runner config removed there without a commit can read strong.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).
