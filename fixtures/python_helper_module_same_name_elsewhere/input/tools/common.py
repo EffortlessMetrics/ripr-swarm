@@ -1,2 +1,2 @@
-def assert_equal(expected, result):
+def check_equal(expected, result):
     print(expected, result)

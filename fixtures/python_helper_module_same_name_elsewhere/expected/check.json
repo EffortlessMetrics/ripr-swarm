@@ -4,7 +4,7 @@
   "mode": "fast",
   "root": "fixtures/python_helper_module_same_name_elsewhere/input",
   "config_path": "<cwd>/fixtures/python_helper_module_same_name_elsewhere/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:6865f76b1f82dc2a","base_revision":null,"input_identity":"sha256:ceddccd0392415b011a7b93b944ffb4a8354c75fae244ef05032f7821c5216a7","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -12,15 +12,27 @@
   "findings": [
     {
       "id": "probe:lib.py:python_preview:021c601d",
-      "classification": "static_unknown",
-      "severity": "note",
-      "confidence": 0.20,
+      "canonical_gap_id": "gap:python:lib.py:afterpoint:return_value:return_value:len_text-pos-1",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:lib.py:afterpoint:return_value:return_value:len_text-pos-1",
+        "language": "python",
+        "file": "lib.py",
+        "owner": "afterpoint",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "len_text-pos-1"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:lib.py:python_preview:021c601d",
         "family": "return_value",
@@ -32,34 +44,45 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `afterpoint`"},
-        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim."},
-        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim."},
-        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
-        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim."}
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return len(text) - pos - 1`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
-        {"stage":"infect","state":"unknown","confidence":"low"},
-        {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"low"},
-        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `afterpoint`", "infection unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim.", "propagation unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim.", "observation yes: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim.", "related test test/test_lib.py:5 test_afterpoint uses an unclassified oracle, not graded against this probe: assert_equal(2, lib.afterpoint(\"123.45\"))"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `afterpoint`", "infection yes: Changed Python return expression can alter the owner return value: `return len(text) - pos - 1`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return len(text) - pos - 1 (line 3)", "related test test/test_lib.py:5 test_afterpoint uses no oracle", "missing discriminator return value == <expected value>: changed Python returned-value at line 3 lacks a concrete repair discriminator"],
       "flow_sinks": [
+        {"kind":"return_value","text":"return len(text) - pos - 1","line":3}
       ],
-      "evidence": ["owner: afterpoint", "owner_kind: function", "static_limit opaque_custom_assertion_helper: related test uses an opaque custom assertion helper", "test_framework: pytest (test_afterpoint)", "test_verify_command: python -m pytest test/test_lib.py::test_afterpoint (test_afterpoint)", "related_test_relation: import_alias_call (test_afterpoint)", "test_oracle: unknown unknown (test_afterpoint)", "test_oracle_shape: unknown_custom_helper (test_afterpoint)"],
-      "missing": ["Static limit `opaque_custom_assertion_helper`: a related Python test uses a custom assertion helper such as `assert_*(...)`; the preview adapter cannot inspect the helper body or determine whether it already observes the changed discriminator."],
+      "evidence": ["owner: afterpoint", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: test/test_lib.py", "suggested_test_name: test_afterpoint", "suggested_test_node_id: test/test_lib.py::test_afterpoint", "suggested_verify_command: python -m pytest test/test_lib.py::test_afterpoint", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_afterpoint)", "test_verify_command: python -m pytest test/test_lib.py::test_afterpoint (test_afterpoint)", "related_test_relation: import_alias_call (test_afterpoint)", "test_oracle_shape: reach_only (test_afterpoint)", "test_assertion_admission: assertion_like_present_but_unresolved (test_afterpoint)"],
+      "missing": ["Related Python test reaches `afterpoint` but the strongest extracted oracle is `unknown`; add or strengthen a focused assertion for the returned value."],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
+          {
+            "value": "return value == <expected value>",
+            "reason": "changed Python returned-value at line 3 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return len(text) - pos - 1","line":3}
+          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
+        {
+          "value": "return value == <expected value>",
+          "reason": "changed Python returned-value at line 3 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return len(text) - pos - 1","line":3}
+        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -69,18 +92,55 @@
           "line": 5,
           "oracle_strength": "unknown",
           "oracle_kind": "unknown",
-          "oracle": "assert_equal(2, lib.afterpoint(\"123.45\"))"
+          "oracle": ""
         }
       ],
-      "stop_reasons": ["static_probe_unknown"],
+      "repair_placement": {
+        "suggested_test_file": "test/test_lib.py",
+        "suggested_test_name": "test_afterpoint",
+        "suggested_test_node_id": "test/test_lib.py::test_afterpoint",
+        "verify_command": "python -m pytest test/test_lib.py::test_afterpoint",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:lib.py:afterpoint:return_value:return_value:len_text-pos-1",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "afterpoint",
+        "changed_behavior": "return_value changed at lib.py:3: `return len(text) - pos - 1`",
+        "current_test_evidence": "test/test_lib.py:5 test_afterpoint currently has oracle_strength=unknown, oracle_kind=unknown",
+        "missing_discriminator": "return value == <expected value>",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "test/test_lib.py",
+          "test_name": "test_afterpoint",
+          "pytest_node_id": "test/test_lib.py::test_afterpoint"
+         },
+        "verify": {
+          "command": "python -m pytest test/test_lib.py::test_afterpoint",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "unknown",
-      "recommended_next_step": "",
-      "suggested_next_action": "",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
-      "static_limit_kind": "opaque_custom_assertion_helper",
       "changed_sink": "len, text, pos",
       "oracle_alignment": "unknown",
       "alignment_reason": "no_strong_oracle",
@@ -98,5 +158,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"lib.py","digest":"sha256:22b3154bbd50e3fa0a4a9131c31450eec16c51565e0818e6e8213b8d0c0d9280"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"lib.py","digest":"sha256:22b3154bbd50e3fa0a4a9131c31450eec16c51565e0818e6e8213b8d0c0d9280"},{"path":"test/test_lib.py","digest":"sha256:928cc33df91e19ffa211d7d0a43c88a50b84283bad70f0b7ccb72b93042c373b"}]}
 }

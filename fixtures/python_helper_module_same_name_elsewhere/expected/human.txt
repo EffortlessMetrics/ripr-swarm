@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_helper_module_same_name_elsewhere/input
 config: <cwd>/fixtures/python_helper_module_same_name_elsewhere/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
 
 Changed file(s) by language: python = 1
 
@@ -24,28 +24,33 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: an analysis limit (a custom assertion helper ripr cannot read) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it
   File: lib.py:3
   Language: python
   Language status: preview
-  Static exposure: unknown (severity: note, confidence 0.20)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
-  Why unknown: the analysis could not determine a static exposure state
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:python:lib.py:afterpoint:return_value:return_value:len_text-pos-1
   Changed behavior: return len(text) - pos - 1
-  Analyzer limit: a custom assertion helper ripr cannot read; a related Python test uses a custom
-    assertion helper such as `assert_*(...)`; the preview adapter cannot inspect the helper body or
-    determine whether it already observes the changed discriminator
+  Missing check (1 of 2): Related Python test reaches `afterpoint` but the strongest extracted oracle is `unknown`; add or strengthen a focused assertion for the returned value
   Related test: test/test_lib.py:5 test_afterpoint
-  Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
+  Suggested test file: test/test_lib.py
+  Suggested test: test_afterpoint
+  Test node: test/test_lib.py::test_afterpoint
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_helper_module_same_name_elsewhere/input && python -m pytest test/test_lib.py::test_afterpoint)
+  Verify confidence: high
+  Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+  Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `afterpoint`
-    - infection unknown: Analysis limit (a custom assertion helper ripr cannot read) prevents a safe Python infection claim
-    - 4 more detail line(s) in --format human-full
+    - infection yes: Changed Python return expression can alter the owner return value: `return len(text) - pos - 1`
+    - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_helper_module_same_name_elsewhere/input --diff <cwd>/fixtures/python_helper_module_same_name_elsewhere/diff.patch --mode fast probe:lib.py:python_preview:021c601d
   ripr context --root <cwd>/fixtures/python_helper_module_same_name_elsewhere/input --diff <cwd>/fixtures/python_helper_module_same_name_elsewhere/diff.patch --mode fast --at probe:lib.py:python_preview:021c601d
-  no repair start offered: ripr has no complete repair packet for this Python finding (analysis limit: a custom assertion helper ripr cannot read); follow the Safe next action above, then rerun `ripr check`
+  no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this Python finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
 
 More:
   Full evidence: rerun with --format human-full
