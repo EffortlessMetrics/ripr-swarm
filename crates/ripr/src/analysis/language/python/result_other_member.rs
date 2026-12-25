@@ -32,7 +32,7 @@ use super::module_parse::parse_module_shared;
 use super::related_tests::{is_python_identifier_char, python_text_hides_code};
 use super::sink_alignment::blank_quoted_strings;
 use super::{PythonOwner, PythonTest};
-use rustpython_parser::ast::{Constant, Expr, Mod, Operator, Ranged, Stmt};
+use rustpython_parser::ast::{Arguments, Constant, Expr, Mod, Operator, Ranged, Stmt};
 
 /// The one member of the returned object the changed line decides.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,18 +79,6 @@ impl MemberStore {
         {
             return None;
         }
-        // A name the edit introduces must already hold a value in the owner:
-        // an unbound one raises, and any assertion notices that.
-        let bound = |name: &str| {
-            owner_lines
-                .iter()
-                .zip(owner.start_line..)
-                .any(|(text, at)| at != line && mentions_identifier(text, name))
-        };
-        if !cannot_misbehave(old.value(), new.value(), &bound) {
-            return None;
-        }
-
         let module = parse_module_shared(&owner.file, source).ok()?;
         let Mod::Module(module) = &*module else {
             return None;
@@ -112,11 +100,33 @@ impl MemberStore {
             _ if !nested => &function.body,
             _ => return None,
         };
-        let body = match &suite[..] {
-            [Stmt::FunctionDef(function)] => &function.body,
-            [Stmt::AsyncFunctionDef(function)] => &function.body,
+        let (body, parameters) = match &suite[..] {
+            [Stmt::FunctionDef(function)] => (&function.body, &function.args),
+            [Stmt::AsyncFunctionDef(function)] => (&function.body, &function.args),
             _ => return None,
         };
+        // A name the edit introduces must hold a value when the line runs: an
+        // unbound one raises, and any assertion notices that.
+        let changed_line = line - owner.start_line + usize::from(nested);
+        let bound = |name: &str| {
+            let unbound_again = owner_lines.iter().any(|text| {
+                let code = text.trim_start();
+                (code.starts_with("del ") || code.starts_with("except"))
+                    && mentions_identifier(code, name)
+            });
+            !unbound_again
+                && (is_parameter(parameters, name)
+                    || body.iter().any(|statement| {
+                        assigns(statement, name)
+                            && text[..statement.range().end().to_usize()]
+                                .matches('\n')
+                                .count()
+                                < changed_line
+                    }))
+        };
+        if !cannot_misbehave(old.value(), new.value(), &bound) {
+            return None;
+        }
         // An owner that calls itself may read the stored member from its own
         // result and put it under the asserted one. Its `def` line names it
         // once.
@@ -476,7 +486,8 @@ fn stored_member(target: &Expr) -> Option<(&str, Member)> {
 /// Whether evaluating `new` instead of `old` can change nothing but the value
 /// itself. A new call, lookup or operator could raise, or could change an
 /// object another member holds, and then any assertion on the result sees the
-/// edit. `bound` says whether a name is known to hold a value.
+/// edit. `bound` says whether a name is known to hold a value; a name the old
+/// value read holds one too.
 fn cannot_misbehave(old: Spelled<'_>, new: Spelled<'_>, bound: &dyn Fn(&str) -> bool) -> bool {
     if old.same_code(new) {
         return true;
@@ -488,14 +499,19 @@ fn cannot_misbehave(old: Spelled<'_>, new: Spelled<'_>, bound: &dyn Fn(&str) -> 
                 || ((from.same_code(to) || matches!(from.expr, Expr::BinOp(_)))
                     && cannot_misbehave(from, to, bound))
         };
-        let numeric = is_number(&new_op.left) || is_number(&new_op.right);
+        // `s + 1` ran, so `s` is a number and takes any of the three. `s * 2`
+        // also runs for a string or a list, which takes no other operator.
+        let numeric = (is_number(&old_op.left) && is_number(&old_op.right))
+            || (old_op.op != Operator::Mult
+                && (is_number(&old_op.left) || is_number(&old_op.right)));
         return total(&old_op.op)
             && total(&new_op.op)
             && (old_op.op == new_op.op || numeric)
             && operand(old.part(&old_op.left), new.part(&new_op.left))
             && operand(old.part(&old_op.right), new.part(&new_op.right));
     }
-    is_inert(old.expr, &|_| true) && is_inert(new.expr, bound)
+    let read_before = |name: &str| !is_inert(old.expr, &|read| read != name);
+    is_inert(old.expr, &|_| true) && is_inert(new.expr, &|name| read_before(name) || bound(name))
 }
 
 /// A value built from constants and bound names alone.
@@ -521,8 +537,35 @@ fn is_number(value: &Expr) -> bool {
         if matches!(constant.value, Constant::Int(_) | Constant::Float(_)))
 }
 
+fn is_float(value: &Expr) -> bool {
+    matches!(value, Expr::Constant(constant) if matches!(constant.value, Constant::Float(_)))
+}
+
+fn is_parameter(parameters: &Arguments, name: &str) -> bool {
+    parameters
+        .posonlyargs
+        .iter()
+        .chain(&parameters.args)
+        .chain(&parameters.kwonlyargs)
+        .map(|parameter| &parameter.def)
+        .chain(parameters.vararg.as_deref())
+        .chain(parameters.kwarg.as_deref())
+        .any(|parameter| parameter.arg.as_str() == name)
+}
+
+/// Whether the statement is a plain `name = value`.
+fn assigns(statement: &Stmt, name: &str) -> bool {
+    match statement {
+        Stmt::Assign(assign) => assign.targets.iter().any(|target| names(target, name)),
+        Stmt::AnnAssign(assign) => assign.value.is_some() && names(&assign.target, name),
+        _ => false,
+    }
+}
+
+/// Two numbers or two strings, one of which can stand for the other in an
+/// operation. A float cannot stand for an int: `"x" * 2.5` raises.
 fn same_kind_constants(old: &Expr, new: &Expr) -> bool {
-    (is_number(old) && is_number(new))
+    (is_number(old) && is_number(new) && (is_float(old) || !is_float(new)))
         || matches!((old, new), (Expr::Constant(old), Expr::Constant(new))
             if matches!((&old.value, &new.value), (Constant::Str(_), Constant::Str(_))))
 }

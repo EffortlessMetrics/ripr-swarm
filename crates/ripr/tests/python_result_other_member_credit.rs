@@ -146,6 +146,7 @@ fn read_as(rows: &[Row], class: &str) -> Result<Vec<serde_json::Value>, String> 
 
 const DICT: &str = "def h(s):\n    out = {\"a\": 1}\n    out[\"b\"] = \"x\"\n    return out\n";
 const OTHER_KEY: &str = "from m import h\n\ndef test_p():\n    assert h(1)[\"a\"] == 1\n";
+const TEXT_INPUT: &str = "from m import h\n\ndef test_p():\n    assert h(\"ab\")[\"a\"] == 1\n";
 const OBJECT: &str = "class Out:\n    pass\n\ndef h(s):\n    out = Out()\n    out.a = 1\n    out.b = \"x\"\n    return out\n";
 
 #[test]
@@ -208,6 +209,27 @@ fn an_assertion_on_another_member_is_not_credited() -> Result<(), String> {
                 "s + 1",
                 "s + 2",
                 OTHER_KEY,
+            ),
+            (
+                "a number added, then multiplied",
+                "def h(s):\n    out = {\"a\": 1}\n    out[\"b\"] = s + 1\n    return out\n",
+                "s + 1",
+                "s * 1",
+                OTHER_KEY,
+            ),
+            (
+                "another parameter",
+                "def h(s, k=2):\n    out = {\"a\": 1}\n    out[\"b\"] = s\n    return out\n",
+                "= s",
+                "= k",
+                OTHER_KEY,
+            ),
+            (
+                "a name assigned before the changed line",
+                "class V():\n    def h(self, s):\n        t = 5\n        out = {\"a\": 1}\n        out[\"b\"] = s\n        return out\n",
+                "= s",
+                "= t",
+                "from m import V\n\ndef test_p():\n    assert V().h(1)[\"a\"] == 1\n",
             ),
             (
                 "the asserted literal is the new value",
@@ -378,6 +400,55 @@ fn a_new_value_that_can_raise_or_run_code_keeps_exposed() -> Result<(), String> 
                 "def h(s):\n    out = {\"a\": 1}\n    out[\"b\"] = s + 1\n    return out\n",
                 "s + 1",
                 "s / 0",
+                OTHER_KEY,
+            ),
+            (
+                "a string multiplied before the edit",
+                "def h(s):\n    out = {\"a\": 1}\n    out[\"b\"] = s * 2\n    return out\n",
+                "s * 2",
+                "s + 2",
+                TEXT_INPUT,
+            ),
+            (
+                "a string multiplied from the left",
+                "def h(s):\n    out = {\"a\": 1}\n    out[\"b\"] = 2 * s\n    return out\n",
+                "2 * s",
+                "2 + s",
+                TEXT_INPUT,
+            ),
+            (
+                "a string multiplied by a float",
+                "def h(s):\n    out = {\"a\": 1}\n    out[\"b\"] = s * 2\n    return out\n",
+                "s * 2",
+                "s * 2.5",
+                TEXT_INPUT,
+            ),
+            (
+                "a name bound after the changed line",
+                "def h(s):\n    out = {\"a\": 1}\n    out[\"b\"] = s\n    t = 5\n    return out\n",
+                "= s",
+                "= t",
+                OTHER_KEY,
+            ),
+            (
+                "an f-string name bound after the changed line",
+                "def h(s):\n    out = {\"a\": 1}\n    out[\"b\"] = f\"{s}\"\n    t = 5\n    return out\n",
+                "{s}",
+                "{t}",
+                OTHER_KEY,
+            ),
+            (
+                "a name bound in a branch",
+                "def h(s):\n    out = {\"a\": 1}\n    if s > 5:\n        t = 5\n    out[\"b\"] = s\n    return out\n",
+                "= s",
+                "= t",
+                OTHER_KEY,
+            ),
+            (
+                "a name only a comment holds",
+                "def h(s):\n    out = {\"a\": 1}\n    # u\n    out[\"b\"] = s\n    return out\n",
+                "= s",
+                "= u",
                 OTHER_KEY,
             ),
             (
