@@ -141,7 +141,7 @@ export function fee(x: number): any {
 /// A Vitest file that imports the owner.
 fn file(rest: &str) -> String {
     format!(
-        "import {{ beforeEach, expect, it }} from \"vitest\";\nimport {{ fee }} from \"./m\";\n{rest}"
+        "import {{ beforeEach, describe, expect, it }} from \"vitest\";\nimport {{ fee }} from \"./m\";\n{rest}"
     )
 }
 
@@ -238,6 +238,19 @@ it("c", () => {
                     r#"const WANT = fee(1);
 it("c", () => {
   expect(fee(1)).toBe(WANT);
+});
+"#,
+                ),
+            ),
+            (
+                "a constant of the group",
+                &FEE,
+                file(
+                    r#"describe("fee", () => {
+  const want = fee(1);
+  it("c", () => {
+    expect(fee(1)).toBe(want);
+  });
 });
 "#,
                 ),

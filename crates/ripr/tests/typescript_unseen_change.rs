@@ -787,6 +787,13 @@ it("c", () => { expect(f(3)).toBe(3); });
     )
 }
 
+/// The pattern gains a letter; the module gives the function a second name.
+const DASHED: Edit = Edit {
+    source: "export function f(word: string): string {\n  return word.replace(@@, \"-\");\n}\nexport const h = f;\n",
+    old: "/[a-c]/g",
+    new: "/[a-d]/g",
+};
+
 /// `v <= t` loses its boundary; the module gives the function a second name.
 const BELOW: Edit = Edit {
     source: r#"export function f(v: number, t: number) {
@@ -815,11 +822,11 @@ it("b", () => { const g = f; expect(g(5, 5)).toBe(true); });
             ),
             (
                 "a name of the module",
-                &BELOW,
+                &DASHED,
                 file(
                     r#"import { f, h } from "./m";
-it("a", () => { expect(f(3, 5)).toBe(true); });
-it("b", () => { expect(h(5, 5)).toBe(true); });
+it("a", () => { expect(f("xyz")).toBe("xyz"); });
+it("b", () => { expect(h("d")).toBe("d"); });
 "#,
                 ),
             ),
@@ -827,15 +834,26 @@ it("b", () => { expect(h(5, 5)).toBe(true); });
         "exposed",
     )?;
     assert_class(
-        &[(
-            "no boundary check",
-            &BELOW,
-            file(
-                r#"import { f } from "./m";
+        &[
+            (
+                "no boundary check",
+                &BELOW,
+                file(
+                    r#"import { f } from "./m";
 it("a", () => { expect(f(3, 5)).toBe(true); });
 "#,
+                ),
             ),
-        )],
+            (
+                "no check of the second name",
+                &DASHED,
+                file(
+                    r#"import { f } from "./m";
+it("a", () => { expect(f("xyz")).toBe("xyz"); });
+"#,
+                ),
+            ),
+        ],
         "weakly_exposed",
     )
 }
