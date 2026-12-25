@@ -418,3 +418,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_slice_table_zero_elements (34)
+
+Reason:
+RIPR-SPEC-0227: a result-side assertion on the owner observes the changed guard at weak strength, so the finding reads weakly_exposed (#21130)
+
+Command:
+`cargo xtask goldens bless rust_slice_table_zero_elements --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

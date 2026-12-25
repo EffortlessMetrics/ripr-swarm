@@ -448,3 +448,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — parser_formatted_input_provenance (36)
+
+Reason:
+RIPR-SPEC-0227: is_some assertions on the owner's result are related oracles of the changed guard; the class stays infection_unknown (#21130)
+
+Command:
+`cargo xtask goldens bless parser_formatted_input_provenance --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

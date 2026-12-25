@@ -431,3 +431,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_slice_table_boundary (35)
+
+Reason:
+RIPR-SPEC-0227: an is_empty, unwrap or relational assertion on the owner's result observes the changed guard at weak strength, so the finding reads weakly_exposed as SPEC.md states (#21130)
+
+Command:
+`cargo xtask goldens bless rust_slice_table_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
