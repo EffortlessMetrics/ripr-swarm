@@ -44,6 +44,23 @@ pub(super) fn changed_callee(owner: &FunctionFact, line_index: usize) -> Option<
     called_name(&call).filter(|_| changed)
 }
 
+/// Whether the old line already holds the whole call the owner's `?` is on:
+/// `Ok(half(x)? / 2)` to `Ok(half(x)? >> 1)` changes what follows a success, so
+/// the pinned error is the same on both versions and the gap is real.
+pub(super) fn call_is_unchanged(owner: &FunctionFact, before: Option<&str>) -> bool {
+    let without_space = |text: &str| text.split_whitespace().collect::<String>();
+    let call = parse_clean_source_file(&owner.body).and_then(|parse| {
+        let tried = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::TryExpr::cast)?;
+        Some(without_space(&tried.syntax().text().to_string()))
+    });
+    call.zip(before)
+        .is_some_and(|(call, before)| without_space(before).contains(&call))
+}
+
 /// The last segment of the path a call names.
 fn called_name(call: &ast::CallExpr) -> Option<String> {
     let ast::Expr::PathExpr(path) = call.expr()? else {

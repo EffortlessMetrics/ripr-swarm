@@ -125,7 +125,8 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
         unread_shape(&owner.body, changed_line - owner.start_line, family).or_else(|| {
             (matches!(family, ProbeFamily::ErrorPath | ProbeFamily::ReturnValue)
                 && propagated_error::changed_callee(owner, changed_line - owner.start_line)
-                    .is_some())
+                    .is_some()
+                && !propagated_error::call_is_unchanged(owner, finding.probe.before.as_deref()))
             .then_some(Shape::PropagatedError)
         })
     else {
