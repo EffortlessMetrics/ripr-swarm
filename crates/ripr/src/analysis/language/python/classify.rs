@@ -195,6 +195,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) sole_unpaired_line: bool,
     /// The complete unpaired literal case that contains this probe, on its own side.
     pub(super) whole_match_arm: Option<super::match_alternatives::WholeArmEdit>,
+    /// The first body line of the `if`/`elif` arm this line opens, when the
+    /// diff inserted the whole arm (`inserted_guard.rs`, #11739).
+    pub(super) inserted_arm_body: Option<usize>,
     /// The current per-file import check used the raw workspace write view
     /// and all admitted module spellings, before legacy path refusal flags.
     pub(super) module_import_unshadowed: bool,
@@ -2162,13 +2165,34 @@ fn classify_change_for_owner_inner<'a>(
                     .brackets
                     .span
                     .map_or(line, |(open, _)| open.min(line));
-                guard_activation::python_guarded_arm_gap(
+                // #17965: an `if` arm inside a loop body that no observed
+                // element satisfies. It names only that `if`, so it answers
+                // before the walk that also counts the loop's own entry.
+                loop_entry::python_unentered_in_loop_if_gap(
                     owner,
                     source,
                     statement_line,
                     related_candidates,
                     &focus,
                 )
+                .or_else(|| {
+                    guard_activation::python_guarded_arm_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
+                .or_else(|| {
+                    super::inserted_guard::python_inserted_guard_gap(
+                        owner,
+                        source,
+                        no_behavior.inserted_arm_body?,
+                        related_candidates,
+                        &focus,
+                    )
+                })
                 .or_else(|| {
                     // #9429: a `match` arm or a `.get` default that no
                     // observed input reaches reads the same way.
@@ -2210,17 +2234,6 @@ fn classify_change_for_owner_inner<'a>(
                     // #17965: the fall-through `return` of a search loop
                     // that provably every observed input returns inside.
                     loop_entry::python_unentered_loop_fallthrough_gap(
-                        owner,
-                        source,
-                        statement_line,
-                        related_candidates,
-                        &focus,
-                    )
-                })
-                .or_else(|| {
-                    // #17965: an `if` arm inside a loop body that no
-                    // observed element satisfies.
-                    loop_entry::python_unentered_in_loop_if_gap(
                         owner,
                         source,
                         statement_line,
@@ -3101,6 +3114,11 @@ fn classify_change_for_owner_inner<'a>(
                 "A strong Python oracle reaches `{}`, but {}; no test input can run the changed line (observation_unverified).",
                 owner.name, gap.reason,
             )
+        } else if gap.inserted_header {
+            format!(
+                "A strong Python oracle reaches `{}`, but static evidence does not place a related test input inside the inserted arm `{}`; no observed input runs its body (observation_unverified). Add a test input that satisfies the guarding condition.",
+                owner.name, gap.discriminator,
+            )
         } else {
             format!(
                 "A strong Python oracle reaches `{}`, but static evidence does not place a related test input inside the guarding arm `{}`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition.",
@@ -3549,6 +3567,12 @@ fn classify_change_for_owner_inner<'a>(
                 .is_some_and(|gap| gap.no_input_runs)
         {
             "Related tests reach the changed owner, but the changed line sits in a clause that runs under no input.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| gap.inserted_header)
+        {
+            "Related tests reach the inserted condition, but every strong related test call provably skips the arm it opens, so the arm never runs under an observed input.".to_string()
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {

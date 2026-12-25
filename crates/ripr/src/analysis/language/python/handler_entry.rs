@@ -210,6 +210,7 @@ pub(super) fn python_unentered_try_clause_gap(
         reason,
         chained_receiver: false,
         no_input_runs,
+        inserted_header: false,
     })
 }
 

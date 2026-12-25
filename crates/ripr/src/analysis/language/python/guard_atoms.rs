@@ -21,6 +21,9 @@
 //!   when every operand is provably false, true at the first provably true
 //!   operand when every operand before it was readable.
 //!
+//! `loop_element_guard.rs` reads the same forms on the element of a loop over
+//! a literal argument (#11739).
+//!
 //! Like the comparison reader it only ever EXCLUDES a row, so everything it
 //! cannot read (a computed operand, a non-literal binding, a rebound
 //! name, a container the owner may have changed, any other shape) answers
@@ -170,6 +173,29 @@ fn conjunction_holds(
         }
     }
     (!unreadable).then_some(true)
+}
+
+/// The scalar literals `name` holds when `line` runs: the call spells a
+/// display for it and the owner has not rebound or changed it before.
+pub(super) fn unchanged_literal_elements(
+    owner: &PythonOwner,
+    line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+    name: &str,
+) -> Option<Vec<String>> {
+    let reader = Reader {
+        owner,
+        condition_line: line,
+        row,
+        constants,
+        owner_source,
+    };
+    if !reader.stable(name) {
+        return None;
+    }
+    reader.elements(name).cloned()
 }
 
 struct Reader<'a> {
