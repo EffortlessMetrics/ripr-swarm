@@ -1,0 +1,12 @@
+diff --git a/src/checks.py b/src/checks.py
+index 1111111..2222222 100644
+--- a/src/checks.py
++++ b/src/checks.py
+@@ -1,6 +1,6 @@
+ def check(x):
+     if x < 0:
+-        raise ValueError("negative value: must be at least zero")
++        raise ValueError("negative value: must be at most zero")
+     if x > 9:
+         raise ValueError("negative value: must be at least zero")
+     return x

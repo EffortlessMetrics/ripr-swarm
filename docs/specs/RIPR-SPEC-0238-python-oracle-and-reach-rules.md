@@ -30,6 +30,8 @@ Linked issues:
 - #6733 (a removed term that is zero at every asserted input; rule 20)
 - #9185 (a message-only change under a literal pattern that fits both
   messages; rule 2)
+- #17016 (a stale literal pattern beside an unchanged sibling raise that
+  carries the same old message; rule 2)
 - #7586 (a mock passed for a called parameter, and the wrapped-argument
   gate; rule 17, example 9)
 - #14803 (async test styles: `IsolatedAsyncioTestCase`, `asyncSetUp`,
@@ -426,6 +428,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    specifier), an exception class change and a
    matches-neither pattern under any other raised class fail open and keep
    the existing verdict.
+   Same-message sibling reach (#17016): a literal pattern that matches the old
+   message and rejects the new one can pass on an unchanged sibling `raise` of
+   the same exception that still carries the old message, without executing
+   the edited raise. When the owner's own body holds such a sibling, that
+   pattern keeps the existing verdict only when static evidence establishes
+   that every strong owner call represented by the candidate reaches the
+   edited raise before any same-message sibling. The reach proof is strict:
+   an opaque input, an unreadable owner call, a potentially intercepted owner,
+   or control flow outside the plain literal `if` proof cannot establish it.
+   In those shapes the pattern counts with the non-discriminating patterns and
+   the finding is `weakly_exposed` with missing discriminator
+   `message "<new message>"`; a missed credit is allowed, a false `exposed`
+   is not.
    Argument evaluated first (#18850): when the changed line is a predicate
    and EVERY strong `exact_error_variant` assertion of the strong related
    tests carries such a literal pattern that matches none of the owner's
