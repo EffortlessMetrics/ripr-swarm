@@ -133,6 +133,17 @@ The SARIF layer should:
   `run_status: "limited_results_bound"` in `repo-sarif` (#17458);
   `analysis_complete` keeps the analysis verdict, and a status that already
   names a limit is kept.
+- disclose the same cut where code scanning and people look (#20332): code
+  scanning does not read run properties, so a bounded `sarif` or `repo-sarif`
+  document declares a `limited_results_bound` notification and carries one
+  warning-level `toolExecutionNotifications` entry with that id, naming the
+  omitted and total counts, the byte budget and `RIPR_SARIF_RESULTS_BYTES`.
+  `executionSuccessful` stays `true`; an invocation written by another
+  disclosure keeps its value and entries, and no result or rule is added. The
+  notification is outside the results array the budget measures. `ripr check`
+  prints one stderr warning, `ripr reports ci-packet` logs the omitted count,
+  and `ripr reports ci-summary` states it for the SARIF it uploads. An uncut
+  run adds none of these.
 
 ## Rule IDs
 
