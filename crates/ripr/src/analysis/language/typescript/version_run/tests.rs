@@ -396,3 +396,10 @@ fn an_edit_that_changes_nothing_is_not_called_unseen() {
     let test = "import { f } from \"./m\";\nit(\"c\", () => { expect(f(3)).toBe(6); });\n";
     assert!(unseen(source, "n + n", "n * 2", test, &["f(3)"]).is_none());
 }
+
+#[test]
+fn state_that_a_returned_closure_keeps_ends_the_reading() {
+    let source = "export function f(n: number) {\n  let i = n;\n  return { get: () => (@@ ? 9 : i++), at: () => i };\n}\n";
+    let test = "import { f } from \"./m\";\nconst k = f(1);\nit(\"a\", () => { expect(k.get()).toBe(1); });\nit(\"b\", () => { expect(k.get()).toBe(2); });\n";
+    assert!(unseen(source, "i > 2", "i > 1", test, &["k.get()"]).is_none());
+}
