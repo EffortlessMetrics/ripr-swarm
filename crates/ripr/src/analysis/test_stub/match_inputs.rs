@@ -567,7 +567,7 @@ pub(super) fn unstable_before_offset(owner: &ast::Fn, name: &str, start: TextSiz
         .any(|node| binds_or_assigns(&node, name))
 }
 
-fn binds_or_assigns(node: &SyntaxNode, name: &str) -> bool {
+pub(super) fn binds_or_assigns(node: &SyntaxNode, name: &str) -> bool {
     if let Some(ident) = ast::IdentPat::cast(node.clone()) {
         return ident.name().is_some_and(|n| unraw(n.text()) == unraw(name));
     }
