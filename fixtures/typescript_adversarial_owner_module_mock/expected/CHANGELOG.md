@@ -3,6 +3,19 @@
 ## Pending
 
 Reason:
+RIPR-SPEC-0429: #16963 heuristic-only related test uses heuristic_related_test_only cap instead of no_related_test
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending
+
+Reason:
 issue #2269: initial golden for TypeScript owner-module mock false-exposed guard fixture (RIPR-SPEC-0108)
 
 Command:
@@ -677,3 +690,107 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (42)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (43)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (44)
+
+Reason:
+RIPR-SPEC-0108: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+
+## Pending — typescript_adversarial_owner_module_mock (46)
+
+Reason:
+RIPR-SPEC-0108: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (47)
+
+Reason:
+RIPR-SPEC-0108: TypeScript production-side limit next step says a test change cannot clear it (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (48)
+
+Reason:
+RIPR-SPEC-0122: TypeScript static-limit next step routed through the shared next_step_for_language guidance after #17693; a test-side limit's Safe next action says follow the Next step by hand, then rerun (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (45)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (46)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (49)
+
+Reason:
+RIPR-SPEC-0243: mocked_module limitation sample cites the mock call site (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

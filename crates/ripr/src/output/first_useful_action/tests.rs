@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::markdown::{push_wrapped_paragraph, str_or, with_period};
 use super::*;
 use crate::output::first_pr::{MANUAL_RECEIPT_LABEL, MANUAL_VERIFY_LABEL, VERIFY_AFTER_EDIT_LABEL};
@@ -18,6 +19,7 @@ fn first_useful_action_matches_actionable_fixture() -> Result<(), String> {
     let ledger =
             repo_root.join("fixtures/boundary_gap/expected/test-oracle-assistant-loop/canonical/pr-evidence-ledger.json");
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: "fixtures/boundary_gap/input".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some(fixture_path(&repo_root, &pr_guidance)),
@@ -29,6 +31,7 @@ fn first_useful_action_matches_actionable_fixture() -> Result<(), String> {
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(read_file(&pr_guidance)?)),
         assistant_proof_json: Some(Ok(read_file(&proof)?)),
         gap_ledger_json: None,
@@ -71,6 +74,7 @@ fn first_useful_action_actionable_commands_write_every_file_the_receipt_reads() 
     let ledger = repo_root.join(format!("{canonical}/pr-evidence-ledger.json"));
     let root = "fixtures/boundary_gap/input";
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: root.to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some(fixture_path(&repo_root, &pr_guidance)),
@@ -82,6 +86,7 @@ fn first_useful_action_actionable_commands_write_every_file_the_receipt_reads() 
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(read_file(&pr_guidance)?)),
         assistant_proof_json: Some(Ok(read_file(&proof)?)),
         gap_ledger_json: None,
@@ -166,6 +171,7 @@ fn first_useful_action_matches_unchanged_after_attempt_fixture() -> Result<(), S
     );
     let receipt = base.join("agent-receipt.json");
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: fixture_path(&repo_root, &repo_root.join("fixtures/boundary_gap/input")),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some(fixture_path(&repo_root, &pr_guidance)),
@@ -177,6 +183,7 @@ fn first_useful_action_matches_unchanged_after_attempt_fixture() -> Result<(), S
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(read_file(&pr_guidance)?)),
         assistant_proof_json: Some(Ok(read_file(&proof)?)),
         gap_ledger_json: None,
@@ -205,6 +212,7 @@ fn first_useful_action_matches_unchanged_after_attempt_fixture() -> Result<(), S
 #[test]
 fn first_useful_action_reports_stale_editor_context_first() -> Result<(), String> {
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: "fixtures/boundary_gap/input".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: None,
@@ -216,6 +224,7 @@ fn first_useful_action_reports_stale_editor_context_first() -> Result<(), String
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: Some("target/ripr/workflow/evidence-context.json".to_string()),
+        pr_guidance_sha256: None,
         pr_guidance_json: None,
         assistant_proof_json: None,
         gap_ledger_json: None,
@@ -245,6 +254,7 @@ fn first_useful_action_reports_stale_editor_context_first() -> Result<(), String
 #[test]
 fn first_useful_action_routes_missing_assistant_proof() -> Result<(), String> {
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some("comments.json".to_string()),
@@ -256,6 +266,7 @@ fn first_useful_action_routes_missing_assistant_proof() -> Result<(), String> {
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(
             r#"{"comments":[{"seam_id":"seam-a","missing_discriminator":"x == 1"}]}"#.to_string(),
         )),
@@ -289,6 +300,7 @@ fn first_useful_action_routes_missing_assistant_proof() -> Result<(), String> {
 #[test]
 fn first_useful_action_routes_gap_record_without_assistant_proof() -> Result<(), String> {
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some("comments.json".to_string()),
@@ -300,11 +312,13 @@ fn first_useful_action_routes_gap_record_without_assistant_proof() -> Result<(),
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(
             r#"{"comments":[{"seam_id":"raw-a","classification":"static_unknown"}]}"#.to_string(),
         )),
         assistant_proof_json: None,
         gap_ledger_json: Some(Ok(r#"{
+  "schema_version": "0.1",
   "kind": "gap_decision_ledger",
   "records": [
     {
@@ -377,6 +391,7 @@ fn first_useful_action_supports_gap_record_shapes_and_output_routes() -> Result<
     assert!(first_actionable_gap_record(&fixture_cases).is_some());
 
     let report = build_first_useful_action_report(FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: None,
@@ -388,6 +403,7 @@ fn first_useful_action_supports_gap_record_shapes_and_output_routes() -> Result<
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: None,
         assistant_proof_json: None,
         gap_ledger_json: Some(Ok(format!(
@@ -450,6 +466,7 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
 
 fn bare_input() -> FirstUsefulActionInput {
     FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-01-01T00:00:00Z".to_string(),
         pr_guidance_path: None,
@@ -461,6 +478,7 @@ fn bare_input() -> FirstUsefulActionInput {
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: None,
         assistant_proof_json: None,
         gap_ledger_json: None,
@@ -2801,6 +2819,7 @@ fn blank_carried_repair_start_is_not_a_repair_start() -> Result<(), String> {
 
 fn gap_route_input(repair_route_extra: &str) -> FirstUsefulActionInput {
     FirstUsefulActionInput {
+        gap_base: None,
         root: ".".to_string(),
         generated_at: "2026-05-09T12:00:00Z".to_string(),
         pr_guidance_path: Some("comments.json".to_string()),
@@ -2812,12 +2831,14 @@ fn gap_route_input(repair_route_extra: &str) -> FirstUsefulActionInput {
         gate_decision_path: None,
         coverage_frontier_path: None,
         editor_context_path: None,
+        pr_guidance_sha256: None,
         pr_guidance_json: Some(Ok(
             r#"{"comments":[{"seam_id":"raw-a","classification":"static_unknown"}]}"#.to_string(),
         )),
         assistant_proof_json: None,
         gap_ledger_json: Some(Ok(format!(
             r#"{{
+  "schema_version": "0.1",
   "kind": "gap_decision_ledger",
   "records": [
     {{

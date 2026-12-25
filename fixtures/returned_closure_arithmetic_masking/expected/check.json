@@ -294,8 +294,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -318,8 +318,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -330,8 +330,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "token_unit_pin",
@@ -347,8 +347,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`masked_pin` (src/lib.rs:48) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`masked_pin` (src/lib.rs:48) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -638,8 +638,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -662,8 +662,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -674,13 +674,13 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`unit_pin` (src/lib.rs:50) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`unit_pin` (src/lib.rs:50) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -989,8 +989,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -1013,8 +1013,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -1025,8 +1025,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "token_unit_pin",
@@ -1042,8 +1042,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`identifier_pin` (src/lib.rs:52) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`identifier_pin` (src/lib.rs:52) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -1354,8 +1354,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -1378,8 +1378,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -1390,13 +1390,13 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`uppercase_pin` (src/lib.rs:54) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`uppercase_pin` (src/lib.rs:54) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -1695,8 +1695,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -1719,8 +1719,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -1731,13 +1731,13 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`token_unit_pin` (src/lib.rs:56) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`token_unit_pin` (src/lib.rs:56) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -2070,8 +2070,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -2094,8 +2094,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -2106,13 +2106,13 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `token_unused_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `token_unused_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -2449,8 +2449,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -2461,8 +2461,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "token_unit_pin",
@@ -2478,8 +2478,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `overwritten_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `overwritten_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -2804,8 +2804,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -2828,8 +2828,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "token_unit_pin",
@@ -2845,8 +2845,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `shadowed_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `shadowed_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -3171,8 +3171,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -3195,8 +3195,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "token_unit_pin",
@@ -3212,8 +3212,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `replaced_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `replaced_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -3505,8 +3505,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "replaced_pin",
@@ -3517,8 +3517,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -3529,8 +3529,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "token_unit_pin",
@@ -3546,8 +3546,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `qualified_rival_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `qualified_rival_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -3815,8 +3815,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "qualified_rival_pin",
@@ -3839,8 +3839,8 @@
           "oracle": "assert_eq!(captured(3), 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "shadowed_pin",
@@ -3851,8 +3851,8 @@
           "oracle": "assert_eq!(captured, 5);",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "token_unit_pin",
@@ -3868,8 +3868,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`imported_rival_pin` (src/lib.rs:68) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`imported_rival_pin` (src/lib.rs:68) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",

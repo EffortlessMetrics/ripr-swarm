@@ -147,7 +147,11 @@ status fields are additive and snake_case.
 A pull is a pure LSP round-trip: it never launches analysis, git, network
 beyond the LSP connection, or edits. Applying changed effective settings
 reschedules analysis only through the existing config-reload invalidation
-path, exactly as a pushed configuration change does today.
+path, exactly as a pushed configuration change does today. A refresh that
+was triggered earlier and is still waiting out its interactive debounce reads
+the settings when it submits its request, not when it was triggered, so it
+cannot supersede that config-reload refresh with the settings the pull
+replaced (#16982).
 
 ### Fallback
 
@@ -492,9 +496,9 @@ then the recorded outcome stays superseded (first-cancel-wins).
 - #1972 amendment: `crates/ripr-contract/src/cancellation.rs` — the
   `DeadlineExceeded` abort kind; `crates/ripr/src/lsp/config.rs` — the
   `refreshDeadlineMs` governed key (`DEFAULT_LSP_REFRESH_DEADLINE_MS`);
-  `crates/ripr/src/lsp/backend.rs` — deadline arming in
-  `run_refresh_request`, the named `cancellation_outcome` arm, and the
-  progress-end mapping; `crates/ripr/src/lsp/refresh_scheduler.rs` — the
+  `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` — deadline arming in
+  `run_refresh_request`; `crates/ripr/src/lsp/backend.rs` — the named
+  `cancellation_outcome` arm and the progress-end mapping; `crates/ripr/src/lsp/refresh_scheduler.rs` — the
   `DeadlineExceeded` attempt outcome;
   `crates/ripr/src/lsp/progress.rs` — the "analysis deadline exceeded" end
   message; `crates/ripr/src/analysis/language/rust/mod.rs`,

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::super::repair_attempt::{
     REPAIR_ATTEMPT_SCHEMA_VERSION, RepairAttemptId, RepairAttemptState,
 };
@@ -8,6 +9,7 @@ use crate::analysis::seams::{
 use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{Confidence, FixInstructionState, StageEvidence, StageState};
+use std::collections::BTreeMap;
 
 fn stage(state: StageState) -> StageEvidence {
     StageEvidence::new(state, Confidence::Medium, "test stage")
@@ -249,6 +251,7 @@ fn weakly_gripped_entry_for_seam(seam: RepoSeam) -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     }
@@ -405,6 +408,7 @@ fn facts_for<'a>(entry: &'a ClassifiedSeam, packet_json: &'a str) -> SeamCardFac
         workspace_identity: "workspace:demo",
         currentness: RepairCardSnapshotCurrentness::Current,
         next_command: None,
+        analysis_base: None,
     }
 }
 
@@ -977,6 +981,7 @@ fn rust_producer_gap_does_not_bind_a_seam_witness_by_id_coincidence() -> Result<
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     };
@@ -1075,6 +1080,7 @@ pub(crate) fn producer_gap_finding(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -1449,6 +1455,81 @@ fn fix_instruction_route_quotes_a_path_bearing_finding_id() -> Result<(), String
     Ok(())
 }
 
+/// #16981: a card bound from an analysis against an explicit base names
+/// that base on its `ripr explain` and `ripr check` detail routes, quoted
+/// like every printed drill-in, so a checkout with no default base (a
+/// `trunk`-only repository) can run them. A default-base card keeps the
+/// short routes, and the base never changes card identity.
+#[test]
+fn detail_routes_carry_an_explicit_analysis_base() -> Result<(), String> {
+    let entry = weakly_gripped_entry();
+    let packet = packet_for(&entry);
+    let witness = super::super::repair_card_usability::measurement_witness();
+    let finding_id = "probe:src_lib.rs:predicate:22ee76f4";
+    let routes =
+        |base: Option<&str>| -> Result<(Vec<(RepairCardDetailFamily, String)>, String), String> {
+            let mut facts = facts_for(&entry, &packet);
+            facts.witness = Some(&witness);
+            facts.finding_id = Some(finding_id);
+            facts.analysis_base = base;
+            let card = assemble_repair_card(&facts)?;
+            let routes = card
+                .detail_references
+                .iter()
+                .filter_map(|reference| {
+                    reference
+                        .route
+                        .as_ref()
+                        .map(|route| (reference.family, route.clone()))
+                })
+                .collect();
+            Ok((routes, card.repair_card_id.clone()))
+        };
+    let route_of = |routes: &[(RepairCardDetailFamily, String)], family: RepairCardDetailFamily| {
+        routes
+            .iter()
+            .find(|(candidate, _)| *candidate == family)
+            .map(|(_, route)| route.clone())
+            .ok_or_else(|| format!("{family:?} route missing: {routes:?}"))
+    };
+
+    let (named, named_id) = routes(Some("trunk"))?;
+    assert_eq!(
+        route_of(&named, RepairCardDetailFamily::FixInstruction)?,
+        format!("ripr explain --base trunk {finding_id}")
+    );
+    assert_eq!(
+        route_of(&named, RepairCardDetailFamily::LimitationDetail)?,
+        format!("ripr explain --base trunk {finding_id}")
+    );
+    assert_eq!(
+        route_of(&named, RepairCardDetailFamily::WitnessStageEvidence)?,
+        "ripr check --base trunk --json"
+    );
+
+    // A base with shell metacharacters stays one quoted argument.
+    let hostile = "feat;rm -rf x";
+    let (quoted, _) = routes(Some(hostile))?;
+    assert_eq!(
+        route_of(&quoted, RepairCardDetailFamily::WitnessStageEvidence)?,
+        format!("ripr check --base {} --json", shell_arg(hostile))
+    );
+    assert_ne!(shell_arg(hostile), hostile);
+
+    let (default, default_id) = routes(None)?;
+    assert_eq!(
+        route_of(&default, RepairCardDetailFamily::FixInstruction)?,
+        format!("ripr explain {finding_id}")
+    );
+    assert_eq!(
+        route_of(&default, RepairCardDetailFamily::WitnessStageEvidence)?,
+        "ripr check --json"
+    );
+    // Routes are presentation: the base never changes card identity.
+    assert_eq!(named_id, default_id);
+    Ok(())
+}
+
 #[test]
 fn oversized_card_expression_needs_the_exact_current_packet() -> Result<(), String> {
     let budget = RepairCardBudget::default();
@@ -1677,6 +1758,7 @@ fn evidence_probe_paths_keep_the_filesystem_spelling() -> Result<(), String> {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     };
@@ -1943,6 +2025,141 @@ fn agent_card_error_split_carries_kind_and_prose() -> Result<(), String> {
     match AgentCardError::operational("ops prose".to_string()) {
         AgentCardError::Operational(message) if message == "ops prose" => {}
         _ => return Err("operational failures must stay operational".to_string()),
+    }
+    Ok(())
+}
+
+#[test]
+fn seams_a_finding_join_reads_keeps_every_seam_the_route_can_read() -> Result<(), String> {
+    // #18343: the repair route classifies only the seams this selection
+    // keeps. Every join that reads a seam for the selected finding must give
+    // the same answer on the kept seams as on the whole file, and an excluded
+    // seam must never bind to the selected finding. Mixed `file::owner`
+    // spellings make a competing finding name a seam the selected one does
+    // not.
+    let seam = |owner: &str, offset: usize, line: usize| {
+        RepoSeam::new(
+            "src/pricing.rs",
+            owner,
+            SeamKind::PredicateBoundary,
+            offset,
+            line,
+            "amount >= discount_threshold",
+            RequiredDiscriminator::BoundaryValue {
+                description: "amount >= discount_threshold".to_string(),
+            },
+            ExpectedSink::ReturnValue,
+        )
+    };
+    let seams = vec![
+        seam("pricing::discounted_total", 10, 2),
+        seam("src/pricing.rs::pricing::discounted_total", 20, 5),
+        seam(
+            "src/pricing.rs::src/pricing.rs::pricing::discounted_total",
+            30,
+            5,
+        ),
+        seam("pricing::other", 40, 2),
+    ];
+    let selected = producer_gap_finding(
+        "probe:selected",
+        "gap:selected",
+        "src/pricing.rs",
+        "pricing::discounted_total",
+        "predicate",
+    );
+    let competing = producer_gap_finding(
+        "probe:competing",
+        "gap:competing",
+        "src/pricing.rs",
+        "src/pricing.rs::pricing::discounted_total",
+        "predicate",
+    );
+    let unrelated = producer_gap_finding(
+        "probe:unrelated",
+        "gap:unrelated",
+        "src/pricing.rs",
+        "pricing::other",
+        "predicate",
+    );
+    let findings = vec![selected.clone(), competing, unrelated];
+    let gap = selected
+        .canonical_gap
+        .as_ref()
+        .ok_or_else(|| "the selected finding must carry a canonical gap".to_string())?;
+
+    let kept = seams_a_finding_join_reads(gap, &findings, &seams);
+    if kept != vec![true, true, true, false] {
+        return Err(format!(
+            "expected the competing finding's seam kept, got {kept:?}"
+        ));
+    }
+    let alone = seams_a_finding_join_reads(gap, std::slice::from_ref(&selected), &seams);
+    if alone != vec![true, true, false, false] {
+        return Err(format!(
+            "without competitors only named seams stay, got {alone:?}"
+        ));
+    }
+
+    let whole: Vec<ClassifiedSeam> = seams
+        .iter()
+        .cloned()
+        .map(weakly_gripped_entry_for_seam)
+        .collect();
+    let filtered: Vec<ClassifiedSeam> = whole
+        .iter()
+        .zip(&kept)
+        .filter(|(_, keep)| **keep)
+        .map(|(entry, _)| entry.clone())
+        .collect();
+    // The route passes each entry's canonical gap id; any `Some` id reaches
+    // the producer branch, which is the join this selection mirrors.
+    let gap_id = |entry: &ClassifiedSeam| {
+        crate::analysis::canonical_gap::canonical_gap_identity(entry)
+            .map(|identity| identity.id)
+            .unwrap_or_else(|| "gap:none".to_string())
+    };
+    let mut selected_bound = 0;
+    for (entry, keep) in whole.iter().zip(&kept) {
+        let id = gap_id(entry);
+        let on_whole =
+            finding_for_seam(&findings, entry, Some(id.as_str()), &whole).map(|f| f.id.clone());
+        if on_whole.as_deref() == Some("probe:selected") {
+            selected_bound += 1;
+        }
+        let by_location = finding_names_seam_by_location(&selected, entry, &whole);
+        if *keep {
+            let on_kept = finding_for_seam(&findings, entry, Some(id.as_str()), &filtered)
+                .map(|f| f.id.clone());
+            if on_whole != on_kept {
+                return Err(format!(
+                    "{}: binding differs, whole {on_whole:?} kept {on_kept:?}",
+                    entry.seam.owner()
+                ));
+            }
+            if by_location != finding_names_seam_by_location(&selected, entry, &filtered) {
+                return Err(format!("{}: location join differs", entry.seam.owner()));
+            }
+        } else if on_whole.as_deref() == Some("probe:selected") || by_location {
+            return Err(format!(
+                "excluded seam {} names the selected finding",
+                entry.seam.owner()
+            ));
+        }
+    }
+    if selected_bound != 1 {
+        return Err(format!(
+            "the fixture must bind exactly one seam to the selected finding, got {selected_bound}"
+        ));
+    }
+    let tied_owners = |candidates: &[ClassifiedSeam]| -> Vec<String> {
+        seams_tied_on_finding_line(&selected, candidates)
+            .into_iter()
+            .map(|entry| entry.seam.owner().to_string())
+            .collect()
+    };
+    if tied_owners(&whole) != tied_owners(&filtered) {
+        return Err("the tied-seam join differs on the kept seams".to_string());
     }
     Ok(())
 }

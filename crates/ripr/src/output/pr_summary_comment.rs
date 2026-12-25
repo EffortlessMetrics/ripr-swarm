@@ -12,6 +12,7 @@
 //! block merging.
 
 use crate::output::ci_summary::gate_verdict::GateVerdict;
+use crate::output::review_comments::digest::ReviewDigest;
 use serde_json::{Value, json};
 
 /// First line of the comment. Only a comment posted by the workflow's own
@@ -62,30 +63,18 @@ pub(crate) fn summary_request(
     run_url: &str,
     gate: &GateState,
 ) -> Option<SummaryRequest> {
-    let rows = guidance
-        .get("comments")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    // The producer states summary-only items as a count and as a top-level
-    // array; trust the larger so a missing count is never a false clean.
-    let counted = guidance["summary"]["summary_only"].as_u64().unwrap_or(0);
-    let listed = guidance
-        .get("summary_only")
-        .and_then(Value::as_array)
-        .map_or(0, |items| items.len() as u64);
-    let summary_only = counted.max(listed);
+    let digest = ReviewDigest::read(guidance);
     let existing = existing_summary_id(pages);
-    let incomplete = !analysis_complete(guidance);
-    // A failing gate is news on its own, even with no finding rows.
-    if rows.is_empty()
-        && summary_only == 0
-        && !incomplete
+    // Changed preview-language files alone add no row this comment could
+    // show, so they do not start a comment; an existing one is still updated
+    // and then carries the digest's note (#17884).
+    if (digest.is_clean() || digest.only_preview_unlisted())
         && existing.is_none()
         && gate.verdict.is_none()
     {
         return None;
     }
-    let body = render_body(rows, summary_only, incomplete, head_sha, run_url, gate);
+    let body = render_body(&digest, head_sha, run_url, gate);
     Some(match existing {
         Some(id) => SummaryRequest {
             method: "PATCH",
@@ -102,9 +91,34 @@ pub(crate) fn summary_request(
     })
 }
 
-/// Missing or false `analysis_complete` is not a clean result.
-fn analysis_complete(guidance: &Value) -> bool {
-    guidance["analysis_outcome"]["analysis_complete"].as_bool() == Some(true)
+/// A mismatch between the asserted pull-request head and the head the guidance
+/// producer resolved. Revision names and abbreviated recorded values are not
+/// evidence of a mismatch: the caller may pass an abbreviated SHA, but the
+/// producer's resolved value must be full before a prefix comparison means
+/// anything. This mirrors `pr-ledger record`'s subject-identity rule.
+pub(crate) fn head_identity_mismatch(guidance: &Value, head_sha: &str) -> Option<String> {
+    let recorded = guidance
+        .pointer("/run_receipt/head_sha")
+        .and_then(Value::as_str)
+        .filter(|value| is_full_sha(value))
+        .or_else(|| guidance.get("head").and_then(Value::as_str))?;
+    if !is_comparable_revision(head_sha) || !is_full_sha(recorded) {
+        return None;
+    }
+    if recorded[..head_sha.len()].eq_ignore_ascii_case(head_sha) {
+        return None;
+    }
+    Some(format!(
+        "pr identity mismatch: pr-comments summary received --head-sha `{head_sha}`, but the guidance producer subject resolved head `{recorded}`; regenerate review-comments for the pull request head or pass its actual --head-sha, then rerun"
+    ))
+}
+
+fn is_full_sha(value: &str) -> bool {
+    value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_comparable_revision(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 40 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Id of the first marked comment the workflow bot posted.
@@ -129,9 +143,7 @@ fn existing_summary_id(pages: &Value) -> Option<u64> {
 }
 
 fn render_body(
-    rows: &[Value],
-    summary_only: u64,
-    incomplete: bool,
+    digest: &ReviewDigest<'_>,
     head_sha: &str,
     run_url: &str,
     gate: &GateState,
@@ -141,44 +153,38 @@ fn render_body(
         body.push_str(&verdict.comment_line(code));
         body.push_str("\n\n");
     }
-    if rows.is_empty() && summary_only == 0 {
-        if incomplete {
-            body.push_str(
-                "The analysis did not complete for this revision, so this is not a clean result. See the full report.\n",
-            );
+    let rows = &digest.changed;
+    let total = rows.len();
+    for note in digest.notes() {
+        body.push_str(&format!("{note}\n\n"));
+    }
+    if let Some(row) = digest.limited.first() {
+        body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), code(&crate::output::review_comments::digest::limitation_label(row))));
+    }
+    if digest.is_clean() {
+        body.push_str("RIPR found no weak-evidence spots on the changed lines of this revision (static, advisory; not a statement that the tests are sufficient).\n");
+    }
+    if !rows.is_empty() {
+        let spots = if total == 1 {
+            "1 changed-behavior spot".to_string()
         } else {
-            body.push_str(
-                "RIPR found no weak-evidence spots in this revision (static, advisory; not a statement that the tests are sufficient).\n",
-            );
-        }
-    } else {
-        let total = rows.len() as u64 + summary_only;
+            format!("{total} changed-behavior spots")
+        };
         body.push_str(&format!(
-            "{total} changed-behavior spot(s) where the tests may not notice a wrong result. Findings on changed lines also appear as check annotations in the Files tab.\n\n"
+            "{spots} where the tests may not notice a wrong result.\n\n"
         ));
-        if rows.is_empty() {
-            body.push_str("The items are in the full report.\n");
-        } else {
-            body.push_str("| Where | Behavior | Missing check |\n| --- | --- | --- |\n");
-        }
+        body.push_str("| Where | Changed code | What the tests may miss |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
-            let place = format!(
-                "{}:{}",
-                text(&row["seam"]["file"]),
-                row["seam"]["line"].as_u64().unwrap_or(0)
-            );
-            let owner = text(&row["owner"]);
-            let discriminator = row["missing_discriminator"]
-                .as_str()
-                .unwrap_or("see the full report");
+            let (file, line) = crate::output::review_comments::digest::row_location(row);
+            let place = format!("{}:{line}", clean(&file));
             body.push_str(&format!(
                 "| {} | {} | {} |\n",
                 code(&place),
-                code(&format!("{} in {}", text(&row["kind"]), owner)),
-                code(discriminator)
+                changed_code(row),
+                prose(may_miss(row))
             ));
         }
-        let hidden = total.saturating_sub(MAX_ROWS.min(rows.len()) as u64);
+        let hidden = total.saturating_sub(MAX_ROWS);
         if hidden > 0 {
             body.push_str(&format!("\n…and {hidden} more in the full report.\n"));
         }
@@ -191,6 +197,9 @@ fn render_body(
         {
             body.push_str(&format!("\nStart the top repair: `{command}`\n"));
         }
+    }
+    if let Some(context) = digest.context_note() {
+        body.push_str(&format!("\n{context}\n"));
     }
     if let Some(url) = safe_url(run_url) {
         body.push_str(&format!("\n[Full report and artifacts]({url})\n"));
@@ -211,6 +220,45 @@ fn render_body(
     body
 }
 
+/// The changed expression and the short name of its owner, or the seam kind
+/// and full owner when the row carries no expression (#17807).
+fn changed_code(row: &Value) -> String {
+    let owner = row["owner"]
+        .as_str()
+        .filter(|owner| !owner.trim().is_empty());
+    let Some(expression) = non_blank(&row["seam"]["expression"]) else {
+        // A gap-ledger card has no seam or owner: its kind alone (#17926).
+        return code(&clean(
+            &crate::output::review_comments::digest::row_behavior(row),
+        ));
+    };
+    let expression = if expression.chars().count() > MAX_CELL_CHARS {
+        let mut cut: String = expression.chars().take(MAX_CELL_CHARS - 1).collect();
+        cut.push('…');
+        cut
+    } else {
+        expression.to_string()
+    };
+    match owner.and_then(|owner| owner.rsplit("::").next()) {
+        Some(short) if !short.trim().is_empty() => {
+            format!("{} in {}", expression_code(&expression), code(short.trim()))
+        }
+        _ => expression_code(&expression),
+    }
+}
+
+/// The missing discriminator, else the row's own reason, else a pointer to
+/// the full report.
+fn may_miss(row: &Value) -> &str {
+    non_blank(&row["missing_discriminator"])
+        .or_else(|| non_blank(&row["reason"]))
+        .unwrap_or("see the full report")
+}
+
+fn non_blank(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| !value.trim().is_empty())
+}
+
 pub(crate) fn is_plain_command(command: &str) -> bool {
     command.len() <= 400
         && command.chars().all(|c| {
@@ -225,11 +273,21 @@ fn text(value: &Value) -> String {
 /// One line, no markup or mention can survive: the text comes from the
 /// analyzed pull request.
 fn clean(raw: &str) -> String {
+    clean_for(raw, false)
+}
+
+/// `clean`, except that with `in_code_span` the `<` and `>` are kept: GitHub
+/// renders a code span literally, so no HTML can start there, and a changed
+/// comparison such as `a >= b` must not read as `a )= b` (#18748). The
+/// backtick (which would end the span) and `|` (which would end the table
+/// cell) are still replaced.
+fn clean_for(raw: &str, in_code_span: bool) -> String {
     let mut out = String::new();
     for ch in raw.chars().take(MAX_CELL_CHARS) {
         match ch {
             '`' => out.push('\''),
             '|' => out.push('/'),
+            '<' | '>' if in_code_span => out.push(ch),
             '<' => out.push('('),
             '>' => out.push(')'),
             '@' => out.push_str("@\u{200b}"),
@@ -246,6 +304,30 @@ fn clean(raw: &str) -> String {
 
 fn code(raw: &str) -> String {
     format!("`{}`", clean(raw))
+}
+
+/// The changed expression as a code span. Only here are `<` and `>` kept:
+/// the expression is the code under review, and a comparison must read as
+/// written (#18748). Other code spans (paths, gate text) keep `clean`.
+fn expression_code(raw: &str) -> String {
+    format!("`{}`", clean_for(raw, true))
+}
+
+/// Cleaned plain text for a table cell outside a code span: the emphasis,
+/// link and entity markup `clean` leaves alone is escaped as well.
+fn prose(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in clean(raw).chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '\\' | '*' | '_' | '[' | ']' | '~' | '!' | '#' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Only the run URL GitHub gave the workflow: https, no whitespace or

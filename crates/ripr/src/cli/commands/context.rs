@@ -96,13 +96,8 @@ pub(in crate::cli) fn context(args: &[String]) -> Result<(), String> {
                 i += 1;
                 scope_exclude.push(expect_value(args, i, "--exclude")?.to_string());
             }
-            "--at" => {
-                i += 1;
-                selector = Some(expect_value(args, i, "--at")?.to_string());
-            }
-            "--finding" => {
-                i += 1;
-                selector = Some(expect_value(args, i, "--finding")?.to_string());
+            "--at" | "--finding" => {
+                super::take_flagged_finding_selector("context", args, &mut i, &mut selector)?;
             }
             "--max-related-tests" => {
                 i += 1;
@@ -340,7 +335,7 @@ pub(in crate::cli) fn context(args: &[String]) -> Result<(), String> {
     // `--from` artifact path runs no pipeline and wires no sink.
     let progress = (!crate::cli::progress::progress_silenced(quiet, true)).then(|| {
         crate::cli::progress::CliProgressSink::for_stderr(
-            std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            crate::cli::progress::stderr_interactive(),
             crate::cli::progress::ProgressPolicy::STANDARD,
         )
     });

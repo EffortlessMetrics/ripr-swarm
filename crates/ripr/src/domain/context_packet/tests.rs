@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "domain"))]
 use super::*;
 use crate::domain::{
     ActivationEvidence, Confidence, DeltaKind, DiscriminatorShape, ExposureClass, Finding,
@@ -219,6 +220,7 @@ fn sample_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }

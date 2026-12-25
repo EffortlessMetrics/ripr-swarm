@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 //! Source-preserving recovery through the real gap tool/resource owners.
 //! Payload guards establish which byte boundary each case actually reaches.
 
@@ -44,6 +45,7 @@ fn captured_server(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcomeCounts, AnalysisRecovery,
@@ -99,6 +100,7 @@ fn output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -116,6 +118,7 @@ fn session_with(kind: AnalysisOutcomeKind, findings: u64) -> Result<WorkspaceSes
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -123,6 +126,7 @@ fn session_with(kind: AnalysisOutcomeKind, findings: u64) -> Result<WorkspaceSes
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -333,6 +337,7 @@ fn complete_zero_and_incomplete_zero_stay_distinct() -> Result<(), String> {
         in_flight: false,
         last_good: Some(Arc::new(limited_snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -340,6 +345,7 @@ fn complete_zero_and_incomplete_zero_stay_distinct() -> Result<(), String> {
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     let _ = complete
         .list_gaps(
@@ -566,6 +572,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -579,6 +586,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -586,6 +594,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -658,6 +667,7 @@ fn session_with_varied_findings_plus(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -671,6 +681,7 @@ fn session_with_varied_findings_plus(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -678,6 +689,7 @@ fn session_with_varied_findings_plus(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -1639,8 +1651,10 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
     );
 
     // Oversized diff scope: a nearer base, never the identical call.
-    let oversized = CoreError::message(
-        "diff_scope_oversized: at least 100001 changed lines exceed the RIPR_MAX_DIFF_CHANGED_LINES limit (100000)",
+    let oversized = CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_lines(
+            100_000, 100_001,
+        ),
     );
     let big = check_failure(&oversized, &dir, Some("HEAD~200"), RefreshSource::Committed);
     assert!(big.recovery.contains("nearer `base`"), "{}", big.recovery);
@@ -1688,6 +1702,7 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
     for error in [
         &cancelled,
         &CoreError::message("unrelated io failure"),
+        &CoreError::message("diff_scope_oversized: at least 100001 changed lines exceed the limit"),
         &bare,
         &root_phrase,
     ] {
@@ -1719,9 +1734,7 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
         typed.recovery
     );
     // The oversized guard matches through a Context wrapper too.
-    let wrapped_big =
-        CoreError::message("diff_scope_oversized: at least 100001 changed lines exceed the limit")
-            .with_context("loading diff");
+    let wrapped_big = oversized.with_context("loading diff");
     let failure = check_failure(&wrapped_big, &dir, Some("main"), RefreshSource::Committed);
     assert!(
         failure.recovery.contains("nearer `base`"),
@@ -3041,10 +3054,10 @@ fn failure_detail_is_bounded_and_documents_carry_schema() -> Result<(), String> 
 }
 
 #[test]
-fn refresh_limitations_distinguish_cancel_commit_from_teardown_abandon() -> Result<(), String> {
-    // A cancel notification does not stop a running attempt: it still
-    // commits as completed. Only transport teardown abandons an attempt
-    // before commit (#5254 item 2).
+fn refresh_limitations_state_cancel_aborts_the_attempt_without_commit() -> Result<(), String> {
+    // A cancel notification or stdin EOF aborts the running analysis; the
+    // attempt settles as failed and commits nothing (#18022, superseding the
+    // cancel-still-commits wording of #5254 item 2).
     let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
     let document = refresh_document(&session);
     let limitations = document
@@ -3052,8 +3065,10 @@ fn refresh_limitations_distinguish_cancel_commit_from_teardown_abandon() -> Resu
         .and_then(Value::as_array)
         .ok_or_else(|| "refresh document lost its limitations".to_string())?;
     let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-    if !text.contains("still commits as a completed snapshot")
-        || !text.contains("only transport teardown abandons an attempt before it commits")
+    if !text
+        .contains("aborts the analysis through the bounded cancellation a termination signal uses")
+        || !text.contains("commits nothing and keeps the last-known-good snapshot")
+        || text.contains("still commits as a completed snapshot")
     {
         return Err(format!("cancel/commit limitations drifted: {text}"));
     }
@@ -3101,6 +3116,41 @@ fn refresh_document_reports_failure_without_dropping_last_known_good() -> Result
     Ok(())
 }
 
+/// #17007: a failed later attempt must not present the retained snapshot as
+/// the answer to the failed request; the stale marker sits on the fields an
+/// agent reads first, on both the refresh and the status session surfaces.
+#[test]
+fn failed_attempt_marks_retained_snapshot_stale_on_refresh_and_status() -> Result<(), String> {
+    let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
+    let healthy = refresh_document(&session);
+    if healthy.pointer("/snapshot/stale").is_some() || healthy.pointer("/scope/stale").is_some() {
+        return Err(format!(
+            "a healthy refresh must carry no stale marker: {healthy}"
+        ));
+    }
+    session.last_failure = Some(AttemptFailure::new(CODE_ANALYSIS_FAILED, "hiccup", "retry"));
+    session.last_failure_base = Some("no-such-base".to_string());
+    let document = refresh_document(&session);
+    for pointer in ["/snapshot", "/scope"] {
+        let value = document.pointer(pointer).unwrap_or(&Value::Null);
+        if value.is_null() && pointer == "/scope" {
+            continue;
+        }
+        if value.get("stale") != Some(&json!(true))
+            || value.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("retained_from") != Some(&json!("last_good"))
+            || value.get("failed_request_base") != Some(&json!("no-such-base"))
+        {
+            return Err(format!("{pointer} lost its stale marker: {document}"));
+        }
+    }
+    let status = session.session_document(&SessionProfile::built_in());
+    if status.pointer("/last_completed_snapshot/stale") != Some(&json!(true)) {
+        return Err(format!("status lost its stale marker: {status}"));
+    }
+    Ok(())
+}
+
 /// #5995: the refresh analyzes only the committed default-branch diff.
 /// On a dirty tracked file it reports `no_scope` with zero findings
 /// while `ripr check --worktree` and an LSP session both report the
@@ -3128,6 +3178,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3135,6 +3186,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
 
     let refresh = refresh_document(&session);
@@ -3212,6 +3264,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         in_flight: false,
         last_good: Some(Arc::new(untracked_snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3219,6 +3272,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     let untracked_refresh = refresh_document(&untracked_session);
     let note = untracked_refresh
@@ -3614,6 +3668,7 @@ fn snapshot_identity_binds_same_length_evidence_with_the_original_digest() -> Re
             in_flight: false,
             last_good: Some(Arc::new(snapshot)),
             last_failure: None,
+            last_failure_base: None,
             workspace_failure: None,
             repairs: std::collections::BTreeMap::new(),
             superseded_attempts: std::collections::BTreeMap::new(),
@@ -3621,6 +3676,7 @@ fn snapshot_identity_binds_same_length_evidence_with_the_original_digest() -> Re
             desired_source: RefreshSource::Committed,
             desired_source_defaulted: false,
             superseded_order: std::collections::VecDeque::new(),
+            previous_good: None,
         };
         let item = original_items
             .first()
@@ -3856,7 +3912,9 @@ fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
             ));
         }
         // No last-good snapshot: no hint at all, even with a desired base
-        // pending; only the verify route falls back to the request's base.
+        // pending. With the failed attempt still recorded there is nothing
+        // to re-check, so no verify route either (#17486); without the
+        // failure the route falls back to the request's base.
         let snapshot_slot = session.last_good.take();
         let no_snapshot_doc = refresh_document(&session);
         if no_snapshot_doc.get("empty_scope_hint").is_some() {
@@ -3864,12 +3922,20 @@ fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
                 "no last-good snapshot must yield no hint: {no_snapshot_doc}"
             ));
         }
-        let no_snapshot = no_snapshot_doc["verify"]["mcp"]["arguments"].clone();
+        if no_snapshot_doc.get("verify").is_some() {
+            return Err(format!(
+                "a failed attempt with no snapshot must offer no verify route: {no_snapshot_doc}"
+            ));
+        }
+        let failure_slot = session.last_failure.take();
+        let pending_doc = refresh_document(&session);
+        let no_snapshot = pending_doc["verify"]["mcp"]["arguments"].clone();
         if no_snapshot != json!({ "source": "worktree", "base": "origin/main" }) {
             return Err(format!(
                 "no-snapshot fallback lost the request base: {no_snapshot}"
             ));
         }
+        session.last_failure = failure_slot;
         session.last_good = snapshot_slot;
         session.last_failure = None;
         if let Some(snapshot) = session.last_good.as_mut().and_then(Arc::get_mut) {
@@ -4008,6 +4074,150 @@ fn worktree_tests_only_snapshot_names_the_base_retry() -> Result<(), String> {
         refresh_document(&with_findings)
             .get("worktree_base_hint")
             .is_none()
+    );
+    Ok(())
+}
+
+/// #16977: a committed `no_scope` snapshot whose diff only deleted files
+/// names the deletion as the cause and offers no base retry, which cannot
+/// make deleted code analyzable. Controls: the same snapshot with nothing
+/// deleted keeps the base retry, and a deletion beside a changed file
+/// (`no_changed_lines`) keeps today's hint.
+#[test]
+fn deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry() -> Result<(), String> {
+    let session_for = |kind: AnalysisOutcomeKind,
+                       changed_files: u64,
+                       deleted: &[&str],
+                       other_sections: bool,
+                       base: Option<&str>|
+     -> Result<WorkspaceSession, String> {
+        let mut empty = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
+        let mut outcome = AnalysisOutcome::new(
+            kind,
+            Default::default(),
+            AnalysisOutcomeCounts {
+                changed_file_count: changed_files,
+                ..Default::default()
+            },
+            Vec::new(),
+        )?;
+        let mut index = crate::analysis_outcome::ChangedLineIndex::default();
+        for path in deleted {
+            index.record_deleted((*path).to_string());
+        }
+        if other_sections {
+            index.record_other_file_sections();
+        }
+        outcome.changed_lines = Some(index);
+        empty.analysis_outcome = Some(outcome);
+        let mut snapshot = Snapshot::from_output(&empty, Some("root:sha256:test"))
+            .map_err(|failure| failure.detail)?;
+        snapshot.base = base.map(str::to_string);
+        let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
+        session.last_good = Some(Arc::new(snapshot));
+        Ok(session)
+    };
+
+    for base in [Some("main"), None] {
+        let document = refresh_document(&session_for(
+            AnalysisOutcomeKind::NoScope,
+            0,
+            &["calc.py"],
+            false,
+            base,
+        )?);
+        let hint = document.get("empty_scope_hint").ok_or_else(|| {
+            format!("{base:?}: deletion-only snapshot must carry a hint: {document}")
+        })?;
+        let why = hint["why"].as_str().unwrap_or_default();
+        if !why.contains("only deleted files")
+            || !why.contains("diff deleted 1 file(s) (calc.py)")
+            || !why.contains("not an all-clear")
+        {
+            return Err(format!("{base:?}: why must name the deletion: {why}"));
+        }
+        if base.is_some_and(|base| !why.contains(&format!("requested base `{base}`"))) {
+            return Err(format!("{base:?}: why must name the analyzed base: {why}"));
+        }
+        if hint.get("pass_base").is_some() || hint.get("pass_base_last_commit").is_some() {
+            return Err(format!(
+                "{base:?}: deletion-only hint offered a base retry: {hint}"
+            ));
+        }
+        assert_eq!(hint["deleted_file_count"], json!(1), "{hint}");
+        assert_eq!(
+            hint["pass_source"],
+            json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_SOURCE_RETRY_ROUTE),
+            "{hint}"
+        );
+        // The primary fields still say nothing was analyzed.
+        assert_eq!(
+            document["snapshot"]["analysis_status"],
+            json!("not_analyzed")
+        );
+        assert_eq!(document["snapshot"]["clean"], json!(false));
+    }
+
+    // Control: nothing deleted keeps the base retry.
+    let plain = refresh_document(&session_for(
+        AnalysisOutcomeKind::NoScope,
+        0,
+        &[],
+        false,
+        Some("main"),
+    )?);
+    assert_eq!(
+        plain["empty_scope_hint"]["pass_base"],
+        json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE),
+        "{plain}"
+    );
+    assert!(
+        plain["empty_scope_hint"]
+            .get("deleted_file_count")
+            .is_none(),
+        "{plain}"
+    );
+
+    // Control: a deletion beside a changed file is not deletion-only.
+    let mixed = refresh_document(&session_for(
+        AnalysisOutcomeKind::NoChangedLines,
+        1,
+        &["calc.py"],
+        false,
+        Some("main"),
+    )?);
+    assert_eq!(
+        mixed["empty_scope_hint"]["pass_base"],
+        json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE),
+        "{mixed}"
+    );
+    assert!(
+        mixed["empty_scope_hint"]
+            .get("deleted_file_count")
+            .is_none(),
+        "{mixed}"
+    );
+
+    // Control: a deletion beside a file section ripr reads no line of (an
+    // empty added file, a submodule bump) is still `no_scope` with zero
+    // changed files, but not deletion-only, so it keeps the base retry.
+    let beside_empty_add = refresh_document(&session_for(
+        AnalysisOutcomeKind::NoScope,
+        0,
+        &["calc.py"],
+        true,
+        Some("main"),
+    )?);
+    assert_eq!(
+        beside_empty_add["empty_scope_hint"]["pass_base"],
+        json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE),
+        "{beside_empty_add}"
+    );
+    assert!(
+        beside_empty_add["empty_scope_hint"]
+            .get("deleted_file_count")
+            .is_none(),
+        "{beside_empty_add}"
     );
     Ok(())
 }
@@ -4155,12 +4365,30 @@ fn failure_recovery_bound_is_exact_byte_counted_and_never_truncated() {
 
 #[test]
 fn available_root_serves_the_resolved_root_and_names_a_restart_otherwise() -> Result<(), String> {
+    // A root that does not exist resolves unavailable with `root_missing`.
+    let (status, resolved) = crate::workspace_status::WorkspaceStatus::resolve_with_root(Some(
+        PathBuf::from("target/ripr-17445-no-such-root/nested"),
+    ));
+    if resolved.is_some() {
+        return Err("a missing explicit root must not resolve".to_string());
+    }
     let root = PathBuf::from("resolved-root");
-    assert_eq!(available_root(Some(&root)), Ok(root.as_path()));
-    let Err(failure) = available_root(None) else {
+    assert_eq!(available_root(Some(&root), &status), Ok(root.as_path()));
+    let Err(failure) = available_root(None, &status) else {
         return Err("an unresolved root must not yield a path".to_string());
     };
     assert_eq!(failure.code, CODE_WORKSPACE_UNAVAILABLE);
+    // #17445: the reply names the startup cause and its next step, not only
+    // that the root is unusable; the code rides `data` for clients.
+    assert_eq!(failure.data["root_error_code"], json!("root_missing"));
+    assert!(
+        failure
+            .detail
+            .contains("the configured root does not exist")
+            && failure.detail.contains("check the path for typos"),
+        "{}",
+        failure.detail
+    );
     assert!(
         failure
             .recovery
@@ -4443,31 +4671,125 @@ fn worktree_custody_fails_closed_on_missing_findings_or_unobserved_head() -> Res
     use crate::domain::LanguageId::Rust;
     // Agreeing digests and an observed matching head establish a commitment.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
-    let commitment = worktree_custody(&out, &findings, &inventory)?;
+    let commitment = worktree_custody(&out, &findings, &inventory).map_err(|miss| miss.reason)?;
     assert!(!commitment.is_empty());
     // No findings: nothing was bound, so no commitment is claimed.
     let (mut none, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
     none.findings.clear();
-    let Err(reason) = worktree_custody(&none, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&none, &findings, &inventory) else {
         return Err("an empty refresh must not claim custody".to_string());
     };
-    assert!(reason.contains("no findings"), "{reason}");
-    // Unlike the committed path, an unobserved producer head is a refusal.
+    assert!(miss.reason.contains("no findings"), "{}", miss.reason);
+    assert!(
+        !miss.source_moved,
+        "an empty refresh is not a move (#17764)"
+    );
+    // Unlike the committed path, an unobserved producer head is a refusal,
+    // but a missing fact, not a move.
     let (out, findings, inventory) = refusal_inputs(Rust, None, b"a", b"a")?;
-    let Err(reason) = worktree_custody(&out, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("an unobserved head must not establish custody".to_string());
     };
-    assert!(reason.contains("or was not observed"), "{reason}");
+    assert!(
+        miss.reason.contains("or was not observed"),
+        "{}",
+        miss.reason
+    );
+    assert!(
+        !miss.source_moved,
+        "an unobserved head is not a move (#17764)"
+    );
     // A moved head refuses even though the source digests agree.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-b"), b"a", b"a")?;
-    if worktree_custody(&out, &findings, &inventory).is_ok() {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("a moved head must not establish custody".to_string());
-    }
+    };
+    assert!(
+        miss.source_moved,
+        "an observed head that differs moved (#17764)"
+    );
     // Moved source bytes refuse and name the owner's path.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"b")?;
-    let Err(reason) = worktree_custody(&out, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("moved source must not establish custody".to_string());
     };
-    assert!(reason.contains("src/lib.rs"), "{reason}");
+    assert!(miss.reason.contains("src/lib.rs"), "{}", miss.reason);
+    assert!(miss.source_moved, "moved source bytes are a move (#17764)");
+    Ok(())
+}
+
+/// #18063: the re-check comparison names added, removed, class-changed and
+/// related-test-count-changed items, counts the rest as unchanged, lists the
+/// unchanged items that still carry a static limitation, caps each list at
+/// 20 beside an exact total, and reads another base as not comparable.
+#[test]
+fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), String> {
+    let item = |class: &str, related: Option<u64>, limit: Option<&str>| ItemDigest {
+        class: class.to_string(),
+        related_tests_total: related,
+        static_limitation: limit.map(str::to_string),
+    };
+    let digest = |id: &str, base: Option<&str>, items: Vec<(String, ItemDigest)>| SnapshotDigest {
+        snapshot_id: id.to_string(),
+        base: base.map(str::to_string),
+        source: RefreshSource::Committed,
+        items: items.into_iter().collect(),
+    };
+    let before = vec![
+        ("gone".to_string(), item("weakly_exposed", Some(1), None)),
+        ("moved".to_string(), item("weakly_exposed", Some(1), None)),
+        (
+            "more_tests".to_string(),
+            item("weakly_exposed", Some(1), None),
+        ),
+        (
+            "limited".to_string(),
+            item("static_unknown", None, Some("lim")),
+        ),
+    ];
+    let mut after = vec![
+        ("moved".to_string(), item("exposed", Some(2), None)),
+        (
+            "more_tests".to_string(),
+            item("weakly_exposed", Some(3), None),
+        ),
+        (
+            "limited".to_string(),
+            item("static_unknown", None, Some("lim")),
+        ),
+    ];
+    for n in 0..25 {
+        after.push((format!("new_{n:02}"), item("weakly_exposed", Some(0), None)));
+    }
+    let previous = digest("a", None, before);
+    let now = digest("b", None, after);
+    let delta = since_previous_digests(&previous, &now);
+    assert_eq!(delta["comparable"], true, "{delta}");
+    assert_eq!(delta["identical"], false, "{delta}");
+    assert_eq!(delta["added_total"], 25, "{delta}");
+    assert_eq!(delta["added"].as_array().map(Vec::len), Some(20), "{delta}");
+    assert_eq!(delta["removed"], json!(["gone"]), "{delta}");
+    assert_eq!(
+        delta["class_changed"],
+        json!([{ "canonical_id": "moved", "before": "weakly_exposed", "after": "exposed" }]),
+        "{delta}"
+    );
+    assert_eq!(delta["related_tests_changed_total"], 2, "{delta}");
+    assert_eq!(delta["unchanged"], 2, "{delta}");
+    assert_eq!(
+        delta["unchanged_with_static_limitation"],
+        json!([{ "canonical_id": "limited", "static_limitation": "lim" }]),
+        "{delta}"
+    );
+    let other_base = digest("c", Some("HEAD"), Vec::new());
+    let cross = since_previous_digests(&previous, &other_base);
+    assert_eq!(cross["comparable"], false, "{cross}");
+    assert!(
+        cross["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("different base"),
+        "{cross}"
+    );
     Ok(())
 }

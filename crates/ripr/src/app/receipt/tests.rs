@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 
 fn write_opts(gap: &str, status: &str) -> ReceiptWriteOptions {
@@ -17,6 +18,7 @@ fn write_opts(gap: &str, status: &str) -> ReceiptWriteOptions {
 
 #[test]
 fn receipt_write_valid_args_writes_json() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = ReceiptWriteOptions {
         canonical_gap_id: "crates_ripr_src_lib.rs:error_path:c1a03250".to_string(),
         packet_id: Some("packet-abc123".to_string()),
@@ -62,6 +64,7 @@ fn receipt_write_valid_args_writes_json() -> Result<(), String> {
 
 #[test]
 fn receipt_write_without_packet_id_records_null() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = write_opts("crates_ripr_src_lib.rs:error_path:c1a03250", "not_run");
     let rendered = write_receipt(&opts)?;
     let value: serde_json::Value = serde_json::from_str(&rendered)
@@ -79,6 +82,7 @@ fn receipt_write_without_packet_id_records_null() -> Result<(), String> {
 
 #[test]
 fn receipt_write_all_valid_statuses_accepted() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     for status in VALID_VERIFY_STATUSES {
         write_receipt(&write_opts("gap:test:aabbccdd", status))
             .map_err(|e| format!("status {status:?} should be accepted: {e}"))?;
@@ -90,6 +94,7 @@ fn receipt_write_all_valid_statuses_accepted() -> Result<(), String> {
 
 #[test]
 fn receipt_write_missing_gap_exits_nonzero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = ReceiptWriteOptions {
         canonical_gap_id: "".to_string(),
         packet_id: None,
@@ -114,6 +119,7 @@ fn receipt_write_missing_gap_exits_nonzero() -> Result<(), String> {
 
 #[test]
 fn receipt_write_invalid_status_exits_nonzero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = write_opts("gap:demo:aabbccdd", "bogus");
     match write_receipt(&opts) {
         Ok(_) => Err("write_receipt should have failed with invalid status".to_string()),
@@ -131,6 +137,7 @@ fn receipt_write_invalid_status_exits_nonzero() -> Result<(), String> {
 
 #[test]
 fn receipt_write_invalid_current_head_exits_nonzero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     for current_head in ["abc1234567890", "0123456789abcdef0123456789abcdef0123456g"] {
         let mut opts = write_opts("gap:demo:aabbccdd", "passed");
         opts.current_head = Some(current_head.to_string());
@@ -153,6 +160,7 @@ fn receipt_write_invalid_current_head_exits_nonzero() -> Result<(), String> {
 
 #[test]
 fn receipt_write_rejects_plausible_but_stale_current_head() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let mut opts = write_opts("gap:demo:aabbccdd", "passed");
     opts.current_head = Some("0123456789abcdef0123456789abcdef01234567".to_string());
     match write_receipt(&opts) {
@@ -166,6 +174,7 @@ fn receipt_write_rejects_plausible_but_stale_current_head() -> Result<(), String
 
 #[test]
 fn receipt_write_missing_verify_command_exits_nonzero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let opts = ReceiptWriteOptions {
         canonical_gap_id: "gap:demo:aabbccdd".to_string(),
         packet_id: None,
@@ -191,7 +200,44 @@ fn receipt_write_missing_verify_command_exits_nonzero() -> Result<(), String> {
 // ── check happy path ──────────────────────────────────────────────────────
 
 #[test]
+fn receipt_check_names_the_rewrite_for_a_not_run_receipt() -> Result<(), String> {
+    // A ledger-printed receipt command records `--status not_run`; the check
+    // says how to turn it into a verification record. A passed receipt gets
+    // no such step.
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
+    let dir =
+        std::env::temp_dir().join(format!("ripr-receipt-check-not-run-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
+    let check = |status: &str| -> Result<String, String> {
+        let path = dir.join(format!("{status}.json"));
+        let rendered = write_receipt(&write_opts("gap:check:notrun", status))?;
+        std::fs::write(&path, &rendered).map_err(|e| format!("write temp receipt failed: {e}"))?;
+        let (message, _) = check_receipt(&ReceiptCheckOptions {
+            gap: None,
+            path: Some(path),
+            ledger: None,
+            json: false,
+            root: None,
+        })?;
+        Ok(message)
+    };
+    let not_run = check("not_run")?;
+    assert!(not_run.contains("structurally valid"), "{not_run}");
+    assert!(
+        not_run.contains("verify_status is not_run")
+            && not_run.contains("`--status passed`")
+            && not_run.contains("same --gap, --verify-command and --out"),
+        "{not_run}"
+    );
+    let passed = check("passed")?;
+    assert!(!passed.contains("not_run"), "{passed}");
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn receipt_check_valid_receipt_exits_zero() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let dir = std::env::temp_dir().join(format!("ripr-receipt-check-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
     let path = dir.join("receipt.json");
@@ -205,6 +251,7 @@ fn receipt_check_valid_receipt_exits_zero() -> Result<(), String> {
         path: Some(path.clone()),
         ledger: None,
         json: false,
+        root: None,
     };
     let (result, cross_ref) = check_receipt(&check_opts)?;
     assert!(
@@ -233,6 +280,7 @@ fn receipt_check_missing_file_exits_nonzero() -> Result<(), String> {
         )),
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&opts) {
         Ok(_) => Err("check_receipt should have failed for missing file".to_string()),
@@ -285,6 +333,7 @@ fn receipt_check_missing_ledger_names_recovery_route() -> Result<(), String> {
         path: Some(receipt_path),
         ledger: Some(dir.join("missing-ledger.json")),
         json: false,
+        root: None,
     };
     match check_receipt(&opts) {
         Ok(_) => {
@@ -327,6 +376,7 @@ fn receipt_check_malformed_json_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&check_opts) {
         Ok(_) => {
@@ -368,6 +418,7 @@ fn receipt_check_missing_required_field_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&check_opts) {
         Ok(_) => {
@@ -389,6 +440,7 @@ fn receipt_check_missing_required_field_exits_nonzero() -> Result<(), String> {
 /// ripr writes; a writer-produced receipt in the same test stays valid.
 #[test]
 fn receipt_check_rejects_foreign_identity_fields() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let dir = std::env::temp_dir().join(format!(
         "ripr-receipt-check-identity-{}",
         std::process::id()
@@ -413,6 +465,7 @@ fn receipt_check_rejects_foreign_identity_fields() -> Result<(), String> {
             path: Some(path),
             ledger: None,
             json: false,
+            root: None,
         }))
     };
     let long = "x".repeat(200);
@@ -535,6 +588,7 @@ fn receipt_check_missing_current_head_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     });
     let _ = std::fs::remove_dir_all(&dir);
     match result {
@@ -584,6 +638,7 @@ fn receipt_check_invalid_current_head_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     });
     let _ = std::fs::remove_dir_all(&dir);
     match result {
@@ -618,6 +673,7 @@ fn receipt_check_invalid_status_in_file_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&check_opts) {
         Ok(_) => {
@@ -644,6 +700,7 @@ fn receipt_check_no_path_no_gap_exits_nonzero() -> Result<(), String> {
         path: None,
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&opts) {
         Ok(_) => Err("check_receipt should have failed with no path and no gap".to_string()),
@@ -660,6 +717,7 @@ fn receipt_check_no_path_no_gap_exits_nonzero() -> Result<(), String> {
 // ── RIPR-SPEC-0110 controls: cross-reference tests ────────────────────────
 
 fn make_receipt_file(dir: &std::path::Path, gap_id: &str) -> Result<PathBuf, String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let path = dir.join("receipt.json");
     let json = serde_json::json!({
         "schema_version": "0.1",
@@ -718,6 +776,7 @@ fn receipt_check_orphan_when_gap_absent_from_ledger() -> Result<(), String> {
         path: Some(receipt_path),
         ledger: Some(ledger_path),
         json: false,
+        root: None,
     };
     let (msg, cross_ref) = check_receipt(&opts)?;
     assert_eq!(
@@ -749,6 +808,7 @@ fn receipt_check_cross_reference_not_available_when_ledger_absent() -> Result<()
         path: Some(receipt_path),
         ledger: None, // ← no ledger
         json: false,
+        root: None,
     };
     let (msg, cross_ref) = check_receipt(&opts)?;
 
@@ -796,6 +856,7 @@ fn receipt_check_fails_when_named_ledger_is_unreadable_or_unparsable() -> Result
             path: Some(receipt_path.clone()),
             ledger: Some(ledger),
             json: true,
+            root: None,
         })
     };
     let missing_result = check(dir.join("nope.json"));
@@ -831,6 +892,7 @@ fn receipt_check_refuses_receipt_for_a_different_gap() -> Result<(), String> {
             path: Some(receipt_path.clone()),
             ledger: None,
             json: false,
+            root: None,
         })
     };
     let other = check("gap:two:aabbccdd");
@@ -864,6 +926,7 @@ fn receipt_check_ok_when_gap_present() -> Result<(), String> {
         path: Some(receipt_path),
         ledger: Some(ledger_path),
         json: false,
+        root: None,
     };
     let (msg, cross_ref) = check_receipt(&opts)?;
     assert_eq!(
@@ -954,6 +1017,7 @@ fn receipt_write_and_check_resolve_the_same_default_path() -> Result<(), String>
         path: None,
         ledger: None,
         json: false,
+        root: None,
     };
     let check_path = resolve_check_path(&check_opts)?;
     assert_eq!(write_path, check_path);
@@ -983,6 +1047,7 @@ fn receipt_check_resolves_a_0_10_raw_gap_id_file_name() -> Result<(), String> {
         path: None,
         ledger: None,
         json: false,
+        root: None,
     };
     let encoded = receipt_default_path(gap);
     let legacy = PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join("gap:4b5fdc1a2a157b0d.json");
@@ -1022,6 +1087,7 @@ fn receipt_check_keeps_a_dangling_current_path_over_the_0_10_name() -> Result<()
         path: None,
         ledger: None,
         json: false,
+        root: None,
     };
     let encoded = receipt_default_path(gap);
     let legacy = PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join("gap:4b5fdc1a2a157b0d.json");
@@ -1091,6 +1157,7 @@ fn gap_check_opts(gap: &str) -> ReceiptCheckOptions {
         path: None,
         ledger: None,
         json: false,
+        root: None,
     }
 }
 
@@ -1281,10 +1348,7 @@ fn written_at_rfc3339_produces_valid_timestamp() -> Result<(), String> {
 
 /// Create a temp git repo with one commit and return (root, head_sha).
 fn temp_git_repo() -> Result<(std::path::PathBuf, String), String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| err.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-receipt-head-{stamp}"));
     std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let run = |args: &[&str]| -> Result<(), String> {
@@ -1404,4 +1468,57 @@ fn head_binding_rejects_mismatched_head() -> Result<(), String> {
         "error must explain the mismatch: {err}"
     );
     Ok(())
+}
+
+/// #16511: only a failed cross-reference carries advice, and neither failure
+/// prescribes rewriting the receipt under its own id or passing `--gap`.
+#[test]
+fn failure_advice_is_state_specific() {
+    let report = |cross_ref, fingerprint: Option<&str>, rewrite_passes| ReceiptCheckReport {
+        message: String::new(),
+        cross_ref,
+        receipt_path: "stale.json".to_string(),
+        receipt_gap_id: "gap:old".to_string(),
+        ledger_fingerprint: fingerprint.map(str::to_string),
+        rewrite_passes,
+    };
+    assert_eq!(
+        report(ReceiptCrossRefResult::ReceiptOk, None, false).failure_advice(),
+        None
+    );
+    assert_eq!(
+        report(ReceiptCrossRefResult::NotAvailable, None, false).failure_advice(),
+        None
+    );
+
+    let orphan = report(ReceiptCrossRefResult::OrphanReceipt, None, false)
+        .failure_advice()
+        .unwrap_or_default();
+    let rewrite = report(
+        ReceiptCrossRefResult::ReceiptGapMismatch,
+        Some("gap:new"),
+        true,
+    )
+    .failure_advice()
+    .unwrap_or_default();
+    let no_rewrite = report(
+        ReceiptCrossRefResult::ReceiptGapMismatch,
+        Some("gap:elsewhere"),
+        false,
+    )
+    .failure_advice()
+    .unwrap_or_default();
+
+    assert!(orphan.contains("`gap:old`") && orphan.contains("receipt_missing"));
+    assert!(rewrite.contains("`ripr receipt write --gap gap:new "));
+    assert!(!no_rewrite.contains("ripr receipt write"));
+    assert!(!orphan.contains("ripr receipt write"));
+    for advice in [&orphan, &rewrite, &no_rewrite] {
+        assert!(
+            advice.contains("delete the stale receipt `stale.json`"),
+            "{advice}"
+        );
+        assert!(!advice.contains("regenerate the receipt"), "{advice}");
+        assert!(!advice.contains("--gap gap:old"), "{advice}");
+    }
 }

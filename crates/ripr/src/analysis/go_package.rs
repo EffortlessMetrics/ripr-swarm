@@ -311,3 +311,6 @@ fn directory_names<'a>(names: &BTreeMap<&'a str, bool>) -> DirectoryNames<'a> {
         _ => DirectoryNames::Conflict,
     }
 }
+
+#[cfg(test)]
+mod tests;

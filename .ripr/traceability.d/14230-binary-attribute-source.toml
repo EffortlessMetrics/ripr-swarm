@@ -1,0 +1,14 @@
+# Registers the text read of binary-rendered source sections on the shared
+# git diff loader (#14230) under the RIPR-SPEC-0001 determinism contract: a
+# `-diff` or `binary` attribute cannot change the loaded patch for a text
+# source file.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/diff/load/binary_rendering/tests.rs::only_a_binary_rendered_source_section_is_read_again",
+  "crates/ripr/src/analysis/diff/load/binary_rendering/tests.rs::a_text_section_replaces_the_binary_one_and_nothing_else_moves",
+  "crates/ripr/src/analysis/diff/load/binary_rendering/tests.rs::a_section_that_is_not_text_stays_binary",
+  "crates/ripr/tests/cli_smoke/diff_ambient_settings.rs::a_personal_binary_attribute_does_not_change_the_analyzed_input",
+  "crates/ripr/tests/cli_smoke/diff_ambient_settings.rs::a_binary_attribute_leaves_a_file_that_is_not_text_disclosed",
+  "crates/ripr/tests/cli_smoke/diff_ambient_settings.rs::ci_packet_diff_capture_ignores_a_personal_binary_attribute",
+]

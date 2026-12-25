@@ -1,0 +1,13 @@
+diff --git a/lib/res.js b/lib/res.js
+--- a/lib/res.js
++++ b/lib/res.js
+@@ -1,7 +1,7 @@
+ var res = Object.create(null);
+ res.set =
+ res.header = function header(field, val) {
+-  if (val === undefined) { return field; }
+-  return field + ':' + val;
++  if (val !== undefined) { return field + ':' + val; }
++  return field;
+ };
+ module.exports = res;
