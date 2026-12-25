@@ -1864,6 +1864,21 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // #21212: a line that only gains or loses the comma after an
+            // element runs as before.
+            let separator_lines: std::collections::BTreeSet<usize> = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| {
+                    crate::analysis::diff::separator_only_lines(
+                        changed,
+                        source,
+                        crate::analysis::diff::SeparatorSyntax::TypeScript,
+                    )
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(added, _)| added)
+                .collect();
             // #21212: overloads, abstract members and `declare` fields are
             // erased when TypeScript compiles, so their lines hold no behavior.
             let bodiless_lines = source_by_normalized
@@ -1875,6 +1890,7 @@ impl TypeScriptAdapter {
             for added in &changed.added_lines {
                 if inside_private_member_boundary(&private_boundaries, added.line)
                     || bodiless_lines.contains(&added.line)
+                    || separator_lines.contains(&added.line)
                 {
                     continue;
                 }

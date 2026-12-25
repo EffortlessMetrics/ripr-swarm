@@ -55,16 +55,13 @@ class Box {
 function f(a: number): void; start();
 function f(a: any) {}
 ";
-    assert_eq!(lines("src/a.ts", source), []);
+    assert!(lines("src/a.ts", source).is_empty());
 }
 
 #[test]
 fn a_file_that_does_not_parse_or_holds_no_types_is_not_read() {
-    assert_eq!(
-        lines("src/a.ts", "function f(a: number): void;\nconst = 1;\n"),
-        []
-    );
-    assert_eq!(lines("src/a.js", "function f(a);\nfunction f(a) {}\n"), []);
+    assert!(lines("src/a.ts", "function f(a: number): void;\nconst = 1;\n").is_empty());
+    assert!(lines("src/a.js", "function f(a);\nfunction f(a) {}\n").is_empty());
 }
 
 /// The added lines read as erased when line 2 of a class changes from `old`
@@ -94,9 +91,6 @@ fn a_signature_that_replaced_code_that_ran_keeps_its_finding() {
         replaced("  size(a: number): number;", "  size(a: string): number;"),
         [2]
     );
-    assert_eq!(
-        replaced("  size() { return 1; }", "  abstract size(): number;"),
-        []
-    );
-    assert_eq!(replaced("  size = 1;", "  declare size: number;"), []);
+    assert!(replaced("  size() { return 1; }", "  abstract size(): number;").is_empty());
+    assert!(replaced("  size = 1;", "  declare size: number;").is_empty());
 }

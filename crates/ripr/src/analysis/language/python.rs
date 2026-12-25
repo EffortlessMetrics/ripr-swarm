@@ -2713,6 +2713,23 @@ impl PythonAdapter {
                 );
             new_export_ranges.extend(new_header_ranges);
             old_export_ranges.extend(old_header_ranges);
+            // And so is a line that only gains or loses the comma after an
+            // element (#21212).
+            let separators = workspace_read
+                .sources
+                .get(&changed.path)
+                .map(|source| {
+                    crate::analysis::diff::separator_only_lines(
+                        changed,
+                        source,
+                        crate::analysis::diff::SeparatorSyntax::Python,
+                    )
+                })
+                .unwrap_or_default();
+            for (added, removed) in separators {
+                new_export_ranges.push(added..=added);
+                old_export_ranges.push(removed..=removed);
+            }
             let (new_export_ranges, old_export_ranges) = (new_export_ranges, old_export_ranges);
             let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();

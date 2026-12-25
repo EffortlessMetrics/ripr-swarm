@@ -286,6 +286,25 @@ pub(crate) fn probes_for_file_with_relations(
             skip_removed[removed_index] = true;
         }
     }
+    // #21212: a line that only gains or loses the comma after an element runs
+    // as before. A project's own macro can read its commas.
+    if let Some(facts) = find_file_facts(index, &changed.path) {
+        let separators = crate::analysis::diff::separator_only_lines(
+            changed,
+            &facts.source,
+            crate::analysis::diff::SeparatorSyntax::Rust,
+        );
+        for (new_side_line, old_line) in &separators {
+            if let (Some(&added_index), Some(&removed_index)) =
+                (added_at.get(new_side_line), removed_at.get(old_line))
+                && !added_custom_macros.contains(new_side_line)
+                && !removed_custom_macros.contains(old_line)
+            {
+                skip_added[added_index] = true;
+                skip_removed[removed_index] = true;
+            }
+        }
+    }
     // #14760: a line that only applies an identifier rename this file's diff
     // proves at the declaration (`HEADER_NAME_MAP[b]` -> `TOKEN_MAP[b]`)
     // reads the same item, and the declaration line only renames it.
