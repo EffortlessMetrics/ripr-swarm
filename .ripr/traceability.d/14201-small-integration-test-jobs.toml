@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0280"
 tests = [
   "xtask/src/cargo_job_cap.rs::tests::only_integration_test_selections_of_ripr_are_recognized",
+  "xtask/src/cargo_job_cap.rs::tests::a_test_program_is_sized_with_the_files_its_root_mounts",
   "xtask/src/cargo_job_cap.rs::tests::a_large_or_unreadable_integration_test_keeps_the_cap",
   "xtask/src/cargo_job_cap.rs::tests::job_envs_pair_the_cap_with_a_bounded_small_test_count",
   "xtask/src/policy/file_policy.rs::tests::covered_by_children_keep_the_job_cap_except_for_small_integration_tests",

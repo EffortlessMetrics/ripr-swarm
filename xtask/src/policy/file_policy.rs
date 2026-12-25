@@ -664,10 +664,9 @@ fn validate_test_covered_by_recorded(
     // Only local precommit supplies a resolver and a bounded build-job cap.
     let jobs = in_source.map(|_| crate::cargo_job_cap::local_precommit_job_envs());
     let source_bytes = |source: &str| {
-        std::fs::metadata(source)
-            .ok()
-            .filter(std::fs::Metadata::is_file)
-            .map(|metadata| metadata.len())
+        crate::cargo_job_cap::test_program_source_bytes(source, &|path| {
+            std::fs::read_to_string(path).ok()
+        })
     };
     let envs_for = |args: &[String]| covered_by_child_envs(jobs, args, &source_bytes);
     validate_test_covered_by_resolved_with(

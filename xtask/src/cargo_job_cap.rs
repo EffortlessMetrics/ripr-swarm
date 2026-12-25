@@ -16,7 +16,7 @@
 //! One kind of child has a single large unit and is not held to one job
 //! (#14201): a `covered_by` build or listing that selects only small
 //! integration-test targets of `ripr`. Those programs depend on the `ripr`
-//! library, so they compile after it rather than beside it, and the library
+//! library, so they start only once its metadata is written, and the library
 //! may generate code in parallel. A host with less than 12 GiB keeps one job
 //! for that child too. See
 //! [`selects_only_small_integration_tests`] and RIPR-SPEC-0280 Rule 8.
@@ -35,10 +35,10 @@ const JOBS_VARIABLE: &str = "CARGO_BUILD_JOBS";
 /// has been measured above one job.
 const SMALL_INTEGRATION_TEST_PACKAGES: &[(&str, &str)] = &[("ripr", "crates/ripr/tests")];
 
-/// A `--test` target whose root source is larger than this keeps the one-job
-/// cap. The largest target measured is `cli_smoke`: 1.6 MB of source, 1.17 GB
-/// to build alone. Only the root file is sized: modules it mounts are not
-/// counted.
+/// A `--test` target whose source is larger than this keeps the one-job cap.
+/// The source is the root file plus the files it mounts
+/// ([`test_program_source_bytes`]). The largest program in the measured build
+/// is `mcp_stdio`, 0.46 MB; `cli_smoke`, 3.1 MB, is over the limit.
 pub(crate) const SMALL_TEST_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// The widest job count measured for the small-integration-test exception.
@@ -136,10 +136,58 @@ fn integration_test_only_sources(args: &[String]) -> Option<Vec<String>> {
     )
 }
 
+/// The source size of one integration-test program: its root file plus every
+/// file the root mounts, one level deep. `read` returns the text of a
+/// repository-relative file, or `None`.
+///
+/// A mount is a `#[path = "…"]` literal anywhere in the root's text, read
+/// relative to the root's directory, or a `mod name;` line with no path
+/// attribute on it or on the line before it, read as `name.rs` or `name/mod.rs`
+/// beside the root. This is a text scan, so a literal in a comment counts
+/// too. A mount that cannot be read makes the whole size `None`, which keeps
+/// the cap. Files the mounted files mount themselves are not followed.
+pub(crate) fn test_program_source_bytes(
+    root: &str,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Option<u64> {
+    let text = read(root)?;
+    let directory = root.rsplit_once('/').map_or("", |(directory, _)| directory);
+    let beside = |relative: &str| format!("{directory}/{relative}");
+    let size = |path: &str| read(path).and_then(|text| u64::try_from(text.len()).ok());
+    let mut total = u64::try_from(text.len()).ok()?;
+    let mut rest = text.as_str();
+    while let Some((_, after)) = rest.split_once("#[path") {
+        let literal = after.trim_start().strip_prefix('=')?.trim_start();
+        let (path, tail) = literal.strip_prefix('"')?.split_once('"')?;
+        total = total.saturating_add(size(&beside(path))?);
+        rest = tail;
+    }
+    let mut previous = "";
+    for line in text.lines().map(str::trim) {
+        // `mod name;` after nothing, or after a visibility such as `pub(crate)`.
+        let declared = line
+            .strip_suffix(';')
+            .and_then(|item| item.rsplit_once("mod "))
+            .filter(|(before, _)| before.is_empty() || before.ends_with([' ', ']']))
+            .map(|(_, name)| name.trim())
+            .filter(|_| !line.starts_with("//") && !line.contains("#[path"))
+            .filter(|_| !previous.contains("#[path"));
+        if let Some(name) = declared {
+            let file = size(&beside(&format!("{name}.rs")));
+            total =
+                total.saturating_add(file.or_else(|| size(&beside(&format!("{name}/mod.rs"))))?);
+        }
+        if !line.is_empty() {
+            previous = line;
+        }
+    }
+    Some(total)
+}
+
 /// Whether a `cargo` argv builds only small integration-test programs beside
 /// their package's library, so that no second large unit can run next to it.
 /// True only when [`integration_test_only_sources`] recognizes the argv and
-/// every selected root source is readable and no larger than
+/// `source_bytes` gives every selected root a size no larger than
 /// [`SMALL_TEST_SOURCE_BYTES`].
 pub(crate) fn selects_only_small_integration_tests(
     args: &[String],
@@ -482,7 +530,8 @@ mod tests {
         JobEnvs, LOW_MEMORY_BYTES, SMALL_TEST_MIN_MEMORY_BYTES, SMALL_TEST_SOURCE_BYTES,
         WINDOWS_PROBE_REMOVED_ENVS, WindowsMemoryUnit, capped_jobs, cgroup_limit_bytes,
         integration_test_only_sources, job_envs, meminfo_total_bytes, parse_windows_memory,
-        selects_only_small_integration_tests, smallest_memory_bound, windows_memory_bytes_with,
+        selects_only_small_integration_tests, smallest_memory_bound, test_program_source_bytes,
+        windows_memory_bytes_with,
     };
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -654,6 +703,7 @@ mod tests {
             "test -p xtask --test file_policy_packet_acceptance",
             "test -p xtask --bin xtask --test file_policy_packet_acceptance",
             "test -p ripr -p xtask --test mcp_stdio",
+            "test -p xtask -p ripr --test mcp_stdio",
             "test -p ripr --workspace --test mcp_stdio",
             "test --test mcp_stdio",
             // Spellings and flags this does not read.
@@ -683,6 +733,54 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// #14201: a test program is sized with the files its root mounts, so a
+    /// small root over large members is not small, and a mount that cannot
+    /// be read gives no size at all.
+    #[test]
+    fn a_test_program_is_sized_with_the_files_its_root_mounts() {
+        let files = |root: &'static str| {
+            move |path: &str| match path {
+                "crates/ripr/tests/suite.rs" => Some(root.to_string()),
+                "crates/ripr/tests/one.rs" => Some("1".repeat(10)),
+                "crates/ripr/tests/support/two.rs" => Some("2".repeat(200)),
+                "crates/ripr/tests/common/mod.rs" => Some("3".repeat(3000)),
+                "crates/ripr/tests/../src/shared.rs" => Some("4".repeat(40_000)),
+                _ => None,
+            }
+        };
+        let sized = |root: &'static str| {
+            test_program_source_bytes("crates/ripr/tests/suite.rs", &files(root))
+                .and_then(|total| usize::try_from(total).ok())
+                .map(|total| total - root.len())
+        };
+        assert_eq!(sized("fn alone() {}\n"), Some(0));
+        assert_eq!(sized("#[path = \"one.rs\"]\nmod first;\n"), Some(10));
+        assert_eq!(sized("#[path = \"one.rs\"] mod first;\n"), Some(10));
+        assert_eq!(
+            sized("#[cfg(unix)]\n#[path=\"support/two.rs\"]\n\npub(crate) mod second;\n"),
+            Some(200)
+        );
+        assert_eq!(sized("mod one;\npub mod common;\n"), Some(3010));
+        assert_eq!(sized("#[cfg(test)] mod one;\n"), Some(10));
+        assert_eq!(
+            sized("#[path = \"../src/shared.rs\"]\nmod shared;\nmod one;\n"),
+            Some(40_010)
+        );
+        // Inline modules and comments mount nothing.
+        assert_eq!(
+            sized("mod inline {\n    fn f() {}\n}\n// mod absent;\n"),
+            Some(0)
+        );
+        // A mount that cannot be read, or a path attribute this cannot read.
+        assert_eq!(sized("mod absent;\n"), None);
+        assert_eq!(sized("#[path = \"absent.rs\"]\nmod one;\n"), None);
+        assert_eq!(sized("#[path(\"one.rs\")]\nmod one;\n"), None);
+        assert_eq!(
+            test_program_source_bytes("crates/ripr/tests/absent.rs", &files("")),
+            None
+        );
     }
 
     /// #14201: a recognized selection is small only when every root source is
