@@ -105,20 +105,20 @@ hanging git. Each call also buffered up to 512 MiB in memory per blob.
 
 ## Test Mapping
 
-- `crates/ripr/src/git.rs::tests::cat_file_batch_stream_reads_across_chunk_boundaries`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_stream_fails_closed_on_truncated_blob`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_stream_times_out_when_budget_is_spent`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_stream_enforces_the_absolute_deadline`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_stream_rejects_ready_bytes_past_the_deadline`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_session_round_trips_blobs_and_reports_missing`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_session_enforces_the_overall_budget`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_cancellation_interrupts_a_stalled_header`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_cancellation_interrupts_a_stalled_body`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_cancellation_interrupts_a_stalled_delimiter`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_cancellation_rejects_a_buffered_delimiter`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_stream_preserves_received_failures_over_a_later_budget`
-- `crates/ripr/src/git.rs::tests::cat_file_batch_cancellation_reap_observer_rejects_kill_without_wait`
-- `crates/ripr/src/analysis/git_candidate_execution.rs::tests::batched_materialization_preserves_bytes_at_scale`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_stream_reads_across_chunk_boundaries`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_stream_fails_closed_on_truncated_blob`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_stream_times_out_when_budget_is_spent`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_stream_enforces_the_absolute_deadline`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_stream_rejects_ready_bytes_past_the_deadline`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_session_round_trips_blobs_and_reports_missing`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_session_enforces_the_overall_budget`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_cancellation_interrupts_a_stalled_header`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_cancellation_interrupts_a_stalled_body`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_cancellation_interrupts_a_stalled_delimiter`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_cancellation_rejects_a_buffered_delimiter`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_stream_preserves_received_failures_over_a_later_budget`
+- `crates/ripr/src/git/tests.rs::cat_file_batch_cancellation_reap_observer_rejects_kill_without_wait`
+- `crates/ripr/src/analysis/git_candidate_execution/tests.rs::batched_materialization_preserves_bytes_at_scale`
 - Existing `git_candidate_execution.rs` byte-parity, attribute, long-path,
   worktree-isolation, and pipeline tests (unchanged, exercising the new
   path)
