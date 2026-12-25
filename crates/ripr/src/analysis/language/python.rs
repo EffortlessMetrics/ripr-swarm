@@ -428,6 +428,7 @@ mod self_container_reader;
 mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
+mod sole_element;
 mod source_facts;
 mod table_readers;
 mod table_reads;
