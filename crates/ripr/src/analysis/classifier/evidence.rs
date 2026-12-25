@@ -327,9 +327,23 @@ impl ClassifiedProbeEvidence {
             // chain caller that is such a trait method leaves reach
             // undecided rather than ruled out.
             Some(owner) if reach.state == StageState::No && context.related_tests.is_empty() => {
-                match context.helper_chain.as_ref().and_then(|chain| {
-                    crate::analysis::classify::chain_language_dispatch_caller(chain, context.index)
-                }) {
+                let chain = context.helper_chain.as_ref();
+                let caller = match chain {
+                    Some(chain) if !chain.hops.is_empty() => {
+                        crate::analysis::classify::chain_language_dispatch_caller(
+                            chain,
+                            context.index,
+                        )
+                    }
+                    // #20999: the chain stopped before any hop because it
+                    // could not bind the call (a local receiver, two
+                    // callers), not because nothing calls the owner.
+                    _ => crate::analysis::classify::unchained_language_dispatch_caller(
+                        owner,
+                        context.index,
+                    ),
+                };
+                match caller {
                     Some(caller) => StageEvidence::new(
                         StageState::Weak,
                         Confidence::Low,

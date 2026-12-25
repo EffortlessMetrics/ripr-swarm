@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a changed private helper that a standard-trait method calls on a local value (`let d = D { .. }; d.is_valid()` inside `impl FromStr for D`), through the type path (`D::is_valid(&d)`), or together with a second trait method no longer reads `no_static_path`. No test spells `from_str`, so reach is now undecided and names the trait method, as it already was when `from_str` calls a free function. No finding gains a related test or `exposed`, and a helper that no such method calls keeps `no_static_path` (#20999).

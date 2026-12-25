@@ -153,6 +153,30 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
         .iter()
         .find(|hop| owner_runs_through_language_dispatch(&hop.caller, index))?
         .caller;
+    trait_method_name_is_unshared(caller, index).then_some(caller.name.as_str())
+}
+
+/// [`chain_language_dispatch_caller`] for an owner whose helper chain stopped
+/// before any hop (#20999): `D::from_str` calls the changed `is_valid` on a
+/// local `D`, or two trait methods call it. The first established caller, in
+/// index order, that the language may dispatch to and whose name no other
+/// production trait impl shares.
+pub(in crate::analysis) fn unchained_language_dispatch_caller<'a>(
+    owner: &FunctionSummary,
+    index: &'a RustIndex,
+) -> Option<&'a str> {
+    super::helper_transfer::established_callers(owner, index)
+        .into_iter()
+        .find(|caller| {
+            owner_runs_through_language_dispatch(caller, index)
+                && trait_method_name_is_unshared(caller, index)
+        })
+        .map(|caller| caller.name.as_str())
+}
+
+/// Whether `caller`'s name belongs to fewer than two production trait impl
+/// methods, the #11719 bound [`chain_language_dispatch_caller`] describes.
+fn trait_method_name_is_unshared(caller: &FunctionSummary, index: &RustIndex) -> bool {
     let same_name_trait_impls = index
         .functions()
         .iter()
@@ -168,7 +192,7 @@ pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
                 })
         })
         .count();
-    (same_name_trait_impls < 2).then_some(caller.name.as_str())
+    same_name_trait_impls < 2
 }
 
 /// Whether a test could run `owner` without any indexed test body calling it
