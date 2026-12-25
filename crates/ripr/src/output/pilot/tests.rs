@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::agent::loop_commands::check_repo_exposure_command;
 use crate::analysis::seams::SeamGripClass;
@@ -22,6 +23,7 @@ use crate::output::markdown::powershell_command;
 use crate::output::path::display_path;
 use crate::output::pilot::ranking::{top_actionable_seams, withheld_static_limitations};
 use crate::output::python_repair_card::PythonRepairCard;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod framework_snapshot;
@@ -63,6 +65,7 @@ fn missing() -> MissingDiscriminatorFact {
 
 fn related_test() -> RelatedTestGrip {
     RelatedTestGrip {
+        assertion_targets_non_function: None,
         test_name: "below_threshold_has_no_discount".to_string(),
         file: PathBuf::from("tests/pricing.rs"),
         line: 12,
@@ -93,6 +96,7 @@ fn pilot_artifacts() -> PilotArtifacts {
 
 fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
     PilotSummaryContext {
+        config: None,
         root: Path::new("."),
         mode: &Mode::Draft,
         config_path: Some(Path::new("ripr.toml")),
@@ -106,6 +110,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -139,6 +144,8 @@ fn python_repair_card() -> PythonRepairCard {
         ),
         verify_command:
             "pytest tests/test_pricing.py::test_calculate_discount_above_threshold".to_string(),
+        verify_cwd: None,
+        project_verify: None,
         verify_command_confidence: "high".to_string(),
         receipt_command: None,
         receipt_status: "unavailable_until_python_gap_ledger".to_string(),
@@ -175,6 +182,7 @@ fn pilot_context_with_python<'a>(
     python_first_use: &'a PilotPythonFirstUse,
 ) -> PilotSummaryContext<'a> {
     PilotSummaryContext {
+        config: None,
         root: Path::new("."),
         mode: &Mode::Draft,
         config_path: None,
@@ -188,6 +196,7 @@ fn pilot_context_with_python<'a>(
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -204,6 +213,7 @@ fn classified_with(
             seam_id: seam.id().clone(),
             related_tests: related_tests.into_iter().map(std::sync::Arc::new).collect(),
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -212,6 +222,7 @@ fn classified_with(
             missing_discriminators,
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -236,7 +247,7 @@ fn pilot_ranking_prefers_actionable_class_order_before_tie_breakers() {
     );
 
     let entries = [ungripped, weak];
-    let ranked = top_actionable_seams(&entries, 5, None);
+    let ranked = top_actionable_seams(&entries, 5, None, None);
     assert_eq!(ranked[0].class, SeamGripClass::WeaklyGripped);
     assert_eq!(ranked[1].class, SeamGripClass::Ungripped);
 }
@@ -273,7 +284,7 @@ fn pilot_ranking_uses_evidence_tie_breakers_then_stable_location() {
     );
 
     let entries = [stable_second, stable_first, no_missing, with_missing];
-    let ranked = top_actionable_seams(&entries, 5, None);
+    let ranked = top_actionable_seams(&entries, 5, None, None);
     assert_eq!(display_path(ranked[0].seam.file()), "src/b.rs");
     assert_eq!(display_path(ranked[1].seam.file()), "src/a.rs");
     assert_eq!(display_path(ranked[2].seam.file()), "src/c.rs");
@@ -324,7 +335,7 @@ fn pilot_ranking_takes_one_seam_per_owner_before_a_second() {
     ];
 
     assert_eq!(
-        ranked_places(&top_actionable_seams(&entries, 3, None)),
+        ranked_places(&top_actionable_seams(&entries, 3, None, None)),
         [
             ("a::clone".to_string(), 10),
             ("a::as_str".to_string(), 40),
@@ -333,7 +344,7 @@ fn pilot_ranking_takes_one_seam_per_owner_before_a_second() {
     );
     // Past one round, the owner's remaining seams follow in location order.
     assert_eq!(
-        ranked_places(&top_actionable_seams(&entries, 5, None))[3..],
+        ranked_places(&top_actionable_seams(&entries, 5, None, None))[3..],
         [("a::clone".to_string(), 11), ("a::clone".to_string(), 12)]
     );
 }
@@ -348,7 +359,7 @@ fn pilot_ranking_spreads_owners_without_crossing_class_order() {
         classified_in_owner(SeamGripClass::WeaklyGripped, "src/c.rs", "fmt", 1),
     ];
 
-    let ranked = top_actionable_seams(&entries, 4, None);
+    let ranked = top_actionable_seams(&entries, 4, None, None);
     assert_eq!(
         ranked
             .iter()
@@ -385,7 +396,7 @@ fn pilot_ranking_counts_owner_rounds_across_classes() {
     ];
 
     assert_eq!(
-        ranked_places(&top_actionable_seams(&entries, 4, None)),
+        ranked_places(&top_actionable_seams(&entries, 4, None, None)),
         [
             ("z::fmt".to_string(), 1),
             ("b::parse".to_string(), 1),
@@ -433,13 +444,13 @@ fn pilot_ranking_counts_owner_rounds_inside_the_in_change_bucket() {
     ];
     let forward = [z_weak, z_unrevealed, b_first, b_second];
     assert_eq!(
-        ranked_places(&top_actionable_seams(&forward, 4, Some(&change))),
+        ranked_places(&top_actionable_seams(&forward, 4, Some(&change), None)),
         expected
     );
     let mut reversed = forward.clone();
     reversed.reverse();
     assert_eq!(
-        ranked_places(&top_actionable_seams(&reversed, 4, Some(&change))),
+        ranked_places(&top_actionable_seams(&reversed, 4, Some(&change), None)),
         expected
     );
 }
@@ -482,13 +493,13 @@ fn pilot_ranking_counts_owner_rounds_across_the_in_change_boundary() {
     ];
     let forward = [a10, a11, a90, b20, b21, c1, c2];
     assert_eq!(
-        ranked_places(&top_actionable_seams(&forward, 7, Some(&change))),
+        ranked_places(&top_actionable_seams(&forward, 7, Some(&change), None)),
         expected
     );
     let mut reversed = forward.clone();
     reversed.reverse();
     assert_eq!(
-        ranked_places(&top_actionable_seams(&reversed, 7, Some(&change))),
+        ranked_places(&top_actionable_seams(&reversed, 7, Some(&change), None)),
         expected
     );
 
@@ -609,6 +620,7 @@ fn pilot_summary_discloses_the_repo_exposure_byte_bound_and_only_then() -> Resul
         Some((1, crate::analysis::SeamLimitSource::Configured)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("one entry over a one-byte budget must be cut")?;
     let artifacts = pilot_artifacts();
@@ -854,7 +866,7 @@ fn pilot_ranking_excludes_solved_governed_classes() {
     // #5497: opaque is a static limitation, so it is withheld rather than
     // ranked; the solved and governed classes are neither.
     let entries = [strong, intentional, suppressed, opaque];
-    let ranked = top_actionable_seams(&entries, 5, None);
+    let ranked = top_actionable_seams(&entries, 5, None, None);
     assert!(ranked.is_empty());
     assert_eq!(withheld_static_limitations(&entries), 1);
 }
@@ -871,7 +883,7 @@ fn pilot_ranking_admits_gap_classes_only() {
         .map(|(idx, class)| classified_in_owner(class, "src/lib.rs", &format!("f{idx}"), idx + 1))
         .collect::<Vec<_>>();
 
-    let ranked = top_actionable_seams(&entries, entries.len(), None)
+    let ranked = top_actionable_seams(&entries, entries.len(), None, None)
         .iter()
         .map(|entry| entry.class)
         .collect::<Vec<_>>();
@@ -970,7 +982,7 @@ fn pilot_ranking_uses_is_static_limited_not_class_alone_for_gap_classes() {
     );
     let true_gap = classified_in_owner(SeamGripClass::Ungripped, "src/b.rs", "b::g", 11);
     let entries = [limited_gap_class, true_gap];
-    let ranked = top_actionable_seams(&entries, 5, None);
+    let ranked = top_actionable_seams(&entries, 5, None, None);
     assert_eq!(ranked.len(), 1);
     assert_eq!(ranked[0].class, SeamGripClass::Ungripped);
     assert_eq!(withheld_static_limitations(&entries), 1);
@@ -1002,9 +1014,9 @@ fn pilot_ranks_an_unreached_ungripped_seam_whose_activation_is_unknown() {
     let mut unresolved = classified_in_owner(SeamGripClass::Ungripped, "src/c.rs", "c::h", 12);
     unresolved.evidence.reach = stage(StageState::No);
     unresolved.evidence.activate = stage(StageState::Unknown);
-    unresolved.evidence.activate.summary = "Boundary activation operand is a local computed value for seam `x > limit`; add analyzer support before emitting an actionable repair packet".to_string();
+    unresolved.evidence.activate.summary = "activation_boundary_input_unresolved: Boundary activation operands are local or computed for seam `x > limit`; add analyzer support for local/computed boundary operand resolution before emitting an actionable repair packet".to_string();
     let entries = [unreached, quoting, limited, unresolved];
-    let ranked = top_actionable_seams(&entries, 5, None);
+    let ranked = top_actionable_seams(&entries, 5, None, None);
     assert_eq!(
         ranked_places(&ranked),
         vec![("a::f".to_string(), 10), ("d::k".to_string(), 13)]
@@ -1136,11 +1148,12 @@ fn pilot_terminal_discloses_actionable_total_and_max_seams_escape() {
     ];
     let artifacts = pilot_artifacts();
     let context = pilot_context(&artifacts);
-    let ranked = "more are in target/ripr/pilot/pilot-summary.md; --max-seams N shows more";
+    let ranked =
+        "the ranked list is in target/ripr/pilot/pilot-summary.md; --max-seams N lists more there";
 
     let terminal = render_pilot_terminal(&entries, context);
     assert!(
-        terminal.contains(&format!("  3 gaps to fix; showing the top 1 ({ranked})\n")),
+        terminal.contains(&format!("  3 gaps to fix in the whole repo (`ripr check` counts only your change); showing the top 1 ({ranked})\n")),
         "{terminal}"
     );
 
@@ -1152,6 +1165,7 @@ fn pilot_terminal_discloses_actionable_total_and_max_seams_escape() {
         source: crate::analysis::SeamLimitSource::Configured,
     };
     let limited = PilotSummaryContext {
+        config: None,
         seam_limit: Some(&limit),
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
@@ -1160,7 +1174,7 @@ fn pilot_terminal_discloses_actionable_total_and_max_seams_escape() {
     let terminal = render_pilot_terminal(&entries, limited);
     assert!(
         terminal.contains(&format!(
-            "  at least 3 gaps to fix; showing the top 1 ({ranked})\n"
+            "  at least 3 gaps to fix in the whole repo (`ripr check` counts only your change); showing the top 1 ({ranked})\n"
         )),
         "{terminal}"
     );
@@ -1172,15 +1186,16 @@ fn pilot_terminal_discloses_actionable_total_and_max_seams_escape() {
         reason: "static limit rust_nesting_budget".to_string(),
     }];
     let routes =
-        PilotLanguageRoutes::from_discovered(Path::new("."), true, &[LanguageId::Rust], &[])
+        PilotLanguageRoutes::from_discovered(Path::new("."), true, &[LanguageId::Rust], false, &[])
             .with_declined_rust_files(declined);
     let declined_context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         ..pilot_context(&artifacts)
     };
     let terminal = render_pilot_terminal(&entries, declined_context);
     assert!(
-        terminal.contains("  at least 3 gaps to fix; showing the top 1"),
+        terminal.contains("  at least 3 gaps to fix in the whole repo (`ripr check` counts only your change); showing the top 1"),
         "{terminal}"
     );
 
@@ -1196,7 +1211,10 @@ fn pilot_terminal_discloses_actionable_total_and_max_seams_escape() {
         terminal.contains("  1 gap to fix; showing it\n"),
         "{terminal}"
     );
-    assert!(!terminal.contains("--max-seams N shows more"), "{terminal}");
+    assert!(
+        !terminal.contains("--max-seams N lists more there"),
+        "{terminal}"
+    );
 }
 
 #[test]
@@ -1216,6 +1234,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         pilot_summary_md: PathBuf::from("target/ripr/pilot/pilot-summary.md"),
     };
     let context = PilotSummaryContext {
+        config: None,
         root: Path::new("."),
         mode: &Mode::Draft,
         config_path: Some(Path::new("ripr.toml")),
@@ -1229,6 +1248,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1266,7 +1286,8 @@ fn pilot_summary_md_spells_out_first_screen_recommendation() {
         " weak (`weakly_gripped`) src/pricing.rs:88 ",
         "- weak, weakly_gripped\n",
         "- Why it matters: missing discriminator: input that hits the boundary: amount >= discount_threshold",
-        "- Focused test: none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here",
+        // #17340: the route's own missing evidence, not a generic placement example.
+        "- Focused test: none that `ripr agent repair` can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
         "Target seam:",
         "Target placement blocked:",
         "## Ranked Seams\n\nOrder: change-touched seams first, then seams ripr can start a repair for, then grip class, then one pick per owning function per round, then missing-discriminator evidence, related tests, and assertion readiness.\n\nNone of these seams can start a repair attempt (`ripr agent repair`); they are ranked for inspection by hand. Repair scope: `ripr agent repair --help`.",
@@ -1346,7 +1367,7 @@ fn pilot_human_output_labels_seams_exploratory_not_ranked_by_mutant_yield() {
 
     // Ordering is unchanged (label-only): the existing static-evidence
     // order still puts the weakly gripped seam first, in every surface.
-    let ranked = top_actionable_seams(&entries, 5, None);
+    let ranked = top_actionable_seams(&entries, 5, None, None);
     assert_eq!(ranked[0].class, SeamGripClass::WeaklyGripped);
     assert_eq!(ranked[1].class, SeamGripClass::Ungripped);
 
@@ -1480,6 +1501,7 @@ fn pilot_terminal_keeps_unchecked_count_guidance_when_limit_cut_an_empty_ranking
         source: crate::analysis::SeamLimitSource::Configured,
     };
     let limited = PilotSummaryContext {
+        config: None,
         seam_limit: Some(&limit),
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
@@ -1505,6 +1527,60 @@ fn pilot_terminal_keeps_unchecked_count_guidance_when_limit_cut_an_empty_ranking
     );
 }
 
+/// #16534: with zero actionable seams the Markdown Next Commands names no
+/// focused test to add and prints no snapshot pair, matching the terminal;
+/// a seam limit keeps its unchecked-count guidance, and a ranked gap keeps
+/// the focused-test preamble with its comparison commands.
+#[test]
+fn pilot_markdown_next_commands_prescribe_no_edit_when_nothing_ranked() {
+    let gripped = [
+        classified_in_owner(SeamGripClass::StronglyGripped, "src/a.rs", "a::f", 1),
+        classified_in_owner(SeamGripClass::StronglyGripped, "src/b.rs", "b::g", 2),
+    ];
+    let artifacts = pilot_artifacts();
+
+    let clean = render_pilot_summary_md(&gripped, pilot_context(&artifacts));
+    assert!(
+        clean.contains("No gap was found, so there is no test to add;"),
+        "{clean}"
+    );
+    assert!(!clean.contains("After adding one focused test"), "{clean}");
+    assert!(!clean.contains("```bash"), "{clean}");
+
+    let limit = crate::analysis::SeamLimitInfo {
+        analyzed: 2,
+        total: 9,
+        source: crate::analysis::SeamLimitSource::Configured,
+    };
+    let limited = PilotSummaryContext {
+        config: None,
+        seam_limit: Some(&limit),
+        repo_exposure_byte_bound: None,
+        inventory_evidence_limitations: &[],
+        ..pilot_context(&artifacts)
+    };
+    let capped = render_pilot_summary_md(&gripped, limited);
+    assert!(
+        capped.contains("7 of 9 were not checked and may hold gaps"),
+        "{capped}"
+    );
+    assert!(
+        !capped.contains("After adding one focused test"),
+        "{capped}"
+    );
+    assert!(!capped.contains("so there is no test to add"), "{capped}");
+
+    let gap = [classified_in_owner(
+        SeamGripClass::Ungripped,
+        "src/a.rs",
+        "a::f",
+        1,
+    )];
+    let ranked = render_pilot_summary_md(&gap, pilot_context(&artifacts));
+    assert!(!ranked.contains("so there is no test to add"), "{ranked}");
+    assert!(ranked.contains("```bash"), "{ranked}");
+}
+
 /// #10694 review: declined Rust files keep the limited-result closing line.
 #[test]
 fn pilot_terminal_qualifies_empty_ranking_when_rust_files_were_declined() {
@@ -1515,9 +1591,10 @@ fn pilot_terminal_qualifies_empty_ranking_when_rust_files_were_declined() {
         reason: "static limit rust_nesting_budget".to_string(),
     }];
     let routes =
-        PilotLanguageRoutes::from_discovered(Path::new("."), true, &[LanguageId::Rust], &[])
+        PilotLanguageRoutes::from_discovered(Path::new("."), true, &[LanguageId::Rust], false, &[])
             .with_declined_rust_files(declined);
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         ..pilot_context(&artifacts)
     };
@@ -1543,15 +1620,21 @@ fn pilot_route_lines_say_no_gaps_only_about_the_rust_code_it_checked() {
         path: PathBuf::from("src/deep.rs"),
         reason: "static limit rust_nesting_budget".to_string(),
     }];
-    let routes =
-        PilotLanguageRoutes::from_discovered(Path::new("."), false, &[LanguageId::Python], &files)
-            .with_declined_rust_files(declined);
+    let routes = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        false,
+        &[LanguageId::Python],
+        false,
+        &files,
+    )
+    .with_declined_rust_files(declined);
     let limit = crate::analysis::SeamLimitInfo {
         analyzed: 2,
         total: 9,
         source: crate::analysis::SeamLimitSource::Configured,
     };
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         seam_limit: Some(&limit),
         repo_exposure_byte_bound: None,
@@ -1598,12 +1681,13 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "Top recommendation:",
         "gap ",
         "why it matters: the tests we looked at do not check input that hits the boundary: amount >= discount_threshold (",
-        "test to add: none: `ripr agent repair` has no test file to use for this gap (for example, the only tests are inline `#[cfg(test)]` in a file outside the test paths, or live in another crate), so it will not start a repair here",
+        "test to add: none that ripr can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
         "assertion: not_applicable",
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
         "Machine-readable (JSON):",
-        "target/ripr/pilot/agent-seam-packets.json",
+        "target/ripr/pilot/pilot-summary.json (scope and counts)",
+        "target/ripr/pilot/agent-seam-packets.json (ranked seam handoff)",
         "Next, by hand: add a test for `pricing::discounted_total` in the crate that owns src/pricing.rs, then compare against this run:",
         "ripr outcome --before <cwd>/target/ripr/pilot/repo-exposure.json",
     ] {
@@ -1742,6 +1826,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         pilot_summary_md: PathBuf::from("target/ripr/pilot/pilot-summary.md"),
     };
     let context = PilotSummaryContext {
+        config: None,
         root: Path::new("."),
         mode: &Mode::Draft,
         config_path: None,
@@ -1755,6 +1840,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1805,6 +1891,7 @@ fn timeout_summary_json_records_loaded_config_path() {
 
 fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSummaryContext<'a> {
     PilotSummaryContext {
+        config: None,
         root: Path::new("."),
         mode: &Mode::Draft,
         config_path: None,
@@ -1818,6 +1905,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -1957,9 +2045,51 @@ fn suggested_retry_timeout_ms_floors_doubles_caps_and_never_shrinks() {
 }
 
 #[test]
+fn complete_summary_discloses_an_automatic_timeout_extension() -> Result<(), String> {
+    let artifacts = pilot_artifacts();
+    let entries = [];
+    let extended = PilotSummaryContext {
+        timeout_ms: 270_000,
+        timeout_extension_ms: 240_000,
+        ..pilot_context(&artifacts)
+    };
+    let terminal = render_pilot_terminal(&entries, extended);
+    let md = render_pilot_summary_md(&entries, extended);
+    let json = render_pilot_summary_json(&entries, extended);
+    let label = "270000 ms (30000 default + 240000 automatic extension)";
+    assert!(
+        terminal.contains(&format!("  timeout: {label}\n")),
+        "{terminal}"
+    );
+    assert!(md.contains(&format!("- Timeout: {label}\n")), "{md}");
+    let parsed: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|err| format!("complete pilot JSON must parse: {err}\n{json}"))?;
+    assert_eq!(parsed["timeout_ms"], 270_000);
+    assert_eq!(parsed["timeout_extension_ms"], 240_000);
+
+    let explicit = PilotSummaryContext {
+        timeout_ms: 270_000,
+        timeout_extension_ms: 0,
+        ..pilot_context(&artifacts)
+    };
+    let explicit_md = render_pilot_summary_md(&entries, explicit);
+    let explicit_json = render_pilot_summary_json(&entries, explicit);
+    assert!(
+        explicit_md.contains("- Timeout: 270000 ms\n"),
+        "an explicit 270s budget keeps the plain control wording:\n{explicit_md}"
+    );
+    assert!(
+        !explicit_json.contains("timeout_extension_ms"),
+        "an explicit budget has no automatic extension to disclose:\n{explicit_json}"
+    );
+    Ok(())
+}
+
+#[test]
 fn timeout_summary_after_default_extension_names_the_default_and_caps_retry() {
     let artifacts = pilot_artifacts();
     let context = PilotSummaryContext {
+        config: None,
         timeout_ms: 270_000,
         timeout_extension_ms: 240_000,
         ..pilot_context(&artifacts)
@@ -2015,6 +2145,7 @@ fn timeout_summary_explicit_270s_does_not_claim_an_automatic_extension() {
     // extension sentence when the user set a hard `--timeout-ms 270000`.
     let artifacts = pilot_artifacts();
     let context = PilotSummaryContext {
+        config: None,
         timeout_ms: 270_000,
         timeout_extension_ms: 0,
         ..pilot_context(&artifacts)
@@ -2032,6 +2163,7 @@ fn timeout_summary_explicit_270s_does_not_claim_an_automatic_extension() {
 fn timeout_summary_explicit_large_timeout_never_suggests_a_smaller_retry() {
     let artifacts = pilot_artifacts();
     let context = PilotSummaryContext {
+        config: None,
         timeout_ms: 400_000,
         timeout_extension_ms: 0,
         ..pilot_context(&artifacts)
@@ -2277,6 +2409,7 @@ fn why_line_uses_static_discriminator_summary_when_no_missing_discriminator() {
             seam_id: seam.id().clone(),
             related_tests: vec![std::sync::Arc::new(related_test())],
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2289,6 +2422,7 @@ fn why_line_uses_static_discriminator_summary_when_no_missing_discriminator() {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: SeamGripClass::WeaklyGripped,
@@ -2307,6 +2441,7 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             seam_id: seam.id().clone(),
             related_tests: Vec::new(),
             reach: stage(StageState::Yes),
+            unresolved_reach_limit: None,
             activate: stage(StageState::Yes),
             propagate: stage(StageState::Yes),
             observe: stage(StageState::Yes),
@@ -2315,14 +2450,62 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
-        class: SeamGripClass::Ungripped,
+        class: SeamGripClass::Opaque,
     };
     assert_eq!(
         super::render::why_line(&entry),
-        "ungripped static seam evidence"
+        format!("{} static seam evidence", SeamGripClass::Opaque.as_str())
     );
+}
+
+/// #17340: pilot printed the producer's `Strongest oracle for seam kind
+/// `field_construction` is `strong` (kind-match true)` record as its "why",
+/// beside "tests only loosely check this". Every pilot surface now says what
+/// the related tests miss, and an unreached seam never reads "a related test
+/// checks this".
+#[test]
+fn pilot_why_reads_the_strongest_oracle_summary_in_plain_words() {
+    let raw = "Strongest oracle for seam kind `predicate_boundary` is `strong` (kind-match true)";
+    let mut entry = classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        Vec::new(),
+        vec![related_test()],
+    );
+    entry.evidence.discriminate = StageEvidence::new(StageState::Weak, Confidence::Medium, raw);
+    let plain = "related tests have strong assertions, but ripr found none that checks this comparison itself";
+    assert_eq!(super::render::why_line(&entry), plain);
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(&format!(
+            "why it matters: ripr's reading of the code: {plain}\n"
+        )),
+        "{terminal}"
+    );
+    let md = render_pilot_summary_md(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(md.contains(&format!("- Why it matters: {plain}\n")), "{md}");
+    // The "why" lines never carry the raw record. (The detailed work order,
+    // shared with editor code actions, keeps it as its evidence line.)
+    let why_lines = terminal.lines().chain(md.lines()).filter(|line| {
+        line.contains("why it matters")
+            || line.contains("Why it matters:")
+            || line.contains("- Why:")
+    });
+    for line in why_lines {
+        assert!(!line.contains("kind-match"), "{line}");
+        assert!(!line.contains("Strongest oracle"), "{line}");
+    }
+
+    // The same record on a seam no test reaches names the missing call.
+    entry.class = SeamGripClass::Ungripped;
+    let why = super::render::why_line(&entry);
+    assert!(why.starts_with("no test is seen calling `"), "{why}");
+    assert!(!why.contains("checks this"), "{why}");
 }
 
 /// A route-ready seam related to one test per file in `test_files` (#3906).
@@ -2531,7 +2714,7 @@ fn pilot_offers_no_gap_or_repair_while_an_unreadable_path_was_skipped() -> Resul
     // The closing guidance must not offer the snapshot pair either (JSON nulls it).
     for (name, text) in [("terminal", &terminal), ("markdown", &md)] {
         assert!(
-            text.contains("Restore read access to the Rust path"),
+            text.contains("Restore read access to the skipped workspace paths"),
             "{name}\n{text}"
         );
         assert!(
@@ -2539,6 +2722,45 @@ fn pilot_offers_no_gap_or_repair_while_an_unreadable_path_was_skipped() -> Resul
             "{name} offered an outcome\n{text}"
         );
         assert!(!text.contains("--phase after"), "{name}\n{text}");
+    }
+    Ok(())
+}
+
+/// #16494: a line break in an unreadable path is spelled, never printed as a
+/// forged output line in either human inventory surface.
+#[test]
+fn pilot_inventory_limitation_spells_line_breaks_in_paths() -> Result<(), String> {
+    const HOSTILE_PATH: &str = "src/x\n```\necho forged\n.rs";
+    const ESCAPED_PATH: &str = "src/x\\n```\\necho forged\\n.rs";
+
+    let artifacts = pilot_artifacts();
+    let entries = [route_ready_entry(&["tests/pricing.rs"])];
+    let limitations = [AnalysisLimitation::new(
+        AnalysisLimitationKind::LanguageScopeUnsupported,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::Retry,
+            "Restore read access, then re-run.",
+        )?,
+    )
+    .with_path(HOSTILE_PATH)?
+    .with_affected_items(1)?
+    .with_detail("unchanged Rust path could not be read")?];
+    let mut context = pilot_context(&artifacts);
+    context.inventory_evidence_limitations = &limitations;
+
+    for (name, text) in [
+        ("terminal", render_pilot_terminal(&entries, context)),
+        ("markdown", render_pilot_summary_md(&entries, context)),
+    ] {
+        assert!(
+            text.lines().all(|line| line != "echo forged"),
+            "{name} printed the path tail as its own line\n{text}"
+        );
+        assert!(
+            text.contains(ESCAPED_PATH),
+            "{name} must spell the path on one line\n{text}"
+        );
     }
     Ok(())
 }
@@ -2562,7 +2784,7 @@ fn has_repair_route_agrees_with_repair_start_command_for() -> Result<(), String>
     let mut routes = 0;
     for entry in &entries {
         let expected = repair_start_command_for(entry, ".").is_some();
-        if has_repair_route(entry) != expected {
+        if has_repair_route(entry, None) != expected {
             return Err(format!("predicates disagree for {:?}", entry.seam.id()));
         }
         routes += usize::from(expected);
@@ -2570,6 +2792,136 @@ fn has_repair_route_agrees_with_repair_start_command_for() -> Result<(), String>
     if routes == 0 || routes == entries.len() {
         return Err("fixtures must include both routable and unroutable seams".to_string());
     }
+    Ok(())
+}
+
+/// #11977: every `top_actionable_seams` row states whether pilot offers a
+/// repair start for it and, when it does not, the failing gate. Three rows,
+/// one per answer: a routable seam, a seam that passes the repair-packet flip
+/// but has no edit target the cage can route, and a seam whose route is not
+/// ready. The row answer must match `has_repair_route` and
+/// `next.repair_command` for the top row, so a consumer never reads a ready
+/// row beside a withheld command.
+#[test]
+fn pilot_json_rows_state_repair_eligibility_and_the_failing_gate() -> Result<(), String> {
+    use super::commands::has_repair_route;
+    use crate::analysis::repair_route::repair_packet_eligibility;
+
+    let routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
+    let no_target = route_ready_entry(&["src/pricing.rs"]);
+    let not_ready = classified_in_owner(SeamGripClass::WeaklyGripped, "src/a.rs", "f", 1);
+    if !has_repair_route(&routable, None)
+        || !repair_packet_eligibility(&no_target).eligible()
+        || has_repair_route(&no_target, None)
+        || repair_packet_eligibility(&not_ready).eligible()
+    {
+        return Err(
+            "fixture: one routable seam, one eligible seam with no edit target, one not-ready seam"
+                .to_string(),
+        );
+    }
+    let expected_missing = repair_packet_eligibility(&not_ready)
+        .readiness
+        .missing_evidence;
+    if expected_missing.is_empty() {
+        return Err("fixture: the not-ready seam must name missing evidence".to_string());
+    }
+    let entries = [routable, no_target, not_ready];
+    let artifacts = pilot_artifacts();
+    let mut context = pilot_context(&artifacts);
+    context.max_seams = entries.len();
+    let json = render_pilot_summary_json(&entries, context);
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+    let rows = document["top_actionable_seams"]
+        .as_array()
+        .ok_or("top_actionable_seams must be an array")?;
+    assert_eq!(rows.len(), entries.len(), "{json}");
+    let row = |file: &str| {
+        rows.iter()
+            .find(|row| row["file"] == file)
+            .ok_or_else(|| format!("no row for {file}\n{json}"))
+    };
+
+    let ready = row("src/zeta.rs")?;
+    assert_eq!(ready["repair_eligible"], true, "{json}");
+    assert!(ready["repair_ineligibility"].is_null(), "{json}");
+    // The routable seam ranks first, so the command the summary offers is
+    // the start of the row that reads eligible.
+    assert_eq!(rows[0]["file"], "src/zeta.rs", "{json}");
+    assert!(document["next"]["repair_command"].is_string(), "{json}");
+
+    let held = row("src/pricing.rs")?;
+    assert_eq!(held["repair_eligible"], false, "{json}");
+    assert_eq!(
+        held["repair_ineligibility"],
+        serde_json::json!({"reason": "no_editable_test_target", "missing_evidence": []}),
+        "{json}"
+    );
+
+    let weak = row("src/a.rs")?;
+    assert_eq!(weak["repair_eligible"], false, "{json}");
+    assert_eq!(
+        weak["repair_ineligibility"],
+        serde_json::json!({"reason": "route_not_ready", "missing_evidence": expected_missing}),
+        "{json}"
+    );
+    Ok(())
+}
+
+/// #11977: the reason tokens are part of the JSON contract
+/// (`docs/OUTPUT_SCHEMA.md`), so a renamed token fails here.
+#[test]
+fn repair_ineligibility_reason_tokens_are_pinned() {
+    use crate::analysis::repair_route::RepairPacketIneligibility as Reason;
+
+    let tokens = [
+        Reason::ClassNotHeadlineEligible,
+        Reason::CrossLanguageOracleVisibilityUnresolved,
+        Reason::CrossLanguageTestTargetUnresolved,
+        Reason::RouteNotReady,
+        Reason::NamedStaticLimitation,
+    ]
+    .map(Reason::as_str);
+    assert_eq!(
+        tokens,
+        [
+            "class_not_headline_eligible",
+            "cross_language_oracle_visibility_unresolved",
+            "cross_language_test_target_unresolved",
+            "route_not_ready",
+            "named_static_limitation",
+        ]
+    );
+    assert_eq!(
+        super::commands::PilotRepairIneligibilityReason::NoEditableTestTarget.as_str(),
+        "no_editable_test_target"
+    );
+    assert_eq!(
+        super::commands::PilotRepairIneligibilityReason::ConfiguredOff.as_str(),
+        "configured_off"
+    );
+    assert_eq!(
+        super::commands::PilotRepairIneligibilityReason::Packet(Reason::RouteNotReady).as_str(),
+        "route_not_ready"
+    );
+}
+
+/// #11977: a summary whose top row has no repair start offers no
+/// `next.repair_command`, and that row reads ineligible with the same gate.
+#[test]
+fn pilot_json_top_row_without_a_route_reads_ineligible_beside_a_null_command() -> Result<(), String>
+{
+    let entries = [route_ready_entry(&["src/pricing.rs"])];
+    let artifacts = pilot_artifacts();
+    let json = render_pilot_summary_json(&entries, pilot_context(&artifacts));
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+    let top = &document["top_actionable_seams"][0];
+    assert_eq!(top["repair_eligible"], false, "{json}");
+    assert_eq!(
+        top["repair_ineligibility"]["reason"], "no_editable_test_target",
+        "{json}"
+    );
+    assert!(document["next"]["repair_command"].is_null(), "{json}");
     Ok(())
 }
 
@@ -2588,17 +2940,17 @@ fn pilot_headline_prefers_a_gap_that_has_a_repair_route() -> Result<(), String> 
     let unroutable = route_ready_entry(&["src/pricing.rs"]);
     let mut routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
     routable.class = SeamGripClass::Ungripped;
-    if !repair_packet_eligibility(&unroutable).eligible() || has_repair_route(&unroutable) {
+    if !repair_packet_eligibility(&unroutable).eligible() || has_repair_route(&unroutable, None) {
         return Err("fixture: pricing seam must be eligible but have no edit target".to_string());
     }
-    if !has_repair_route(&routable) {
+    if !has_repair_route(&routable, None) {
         return Err("fixture: zeta seam must have a repair route".to_string());
     }
     let entries = [unroutable, routable];
     // Mutation record: with `has_repair_route` removed from the rank key this
     // order is `pricing:88, zeta:5` and the assertion below fails.
     assert_eq!(
-        ranked_places(&top_actionable_seams(&entries, 2, None)),
+        ranked_places(&top_actionable_seams(&entries, 2, None, None)),
         ranked_places(&[&entries[1], &entries[0]])
     );
 
@@ -2619,7 +2971,7 @@ fn pilot_route_note_is_absent_when_a_routable_gap_exists_elsewhere() -> Result<(
 
     let unroutable = route_ready_entry(&["src/pricing.rs"]);
     let routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
-    if has_repair_route(&unroutable) || !has_repair_route(&routable) {
+    if has_repair_route(&unroutable, None) || !has_repair_route(&routable, None) {
         return Err("fixture: one routable and one unroutable seam".to_string());
     }
     let entries = [unroutable, routable];
@@ -2627,7 +2979,7 @@ fn pilot_route_note_is_absent_when_a_routable_gap_exists_elsewhere() -> Result<(
     let artifacts = pilot_artifacts();
     let mut context = pilot_context(&artifacts);
     context.current_change = Some(&change);
-    let top = top_actionable_seams(&entries, 1, context.current_change);
+    let top = top_actionable_seams(&entries, 1, context.current_change, None);
     assert_eq!(ranked_places(&top), ranked_places(&[&entries[0]]));
     let terminal = render_pilot_terminal(&entries, context);
     assert!(terminal.contains("src/pricing.rs:88"), "{terminal}");
@@ -2643,18 +2995,18 @@ fn pilot_route_preference_does_not_cross_current_change_buckets() -> Result<(), 
 
     let unroutable = route_ready_entry(&["src/pricing.rs"]);
     let routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
-    if has_repair_route(&unroutable) || !has_repair_route(&routable) {
+    if has_repair_route(&unroutable, None) || !has_repair_route(&routable, None) {
         return Err("fixture: one routable and one unroutable seam".to_string());
     }
     let entries = [routable, unroutable];
     let change = changed("src/pricing.rs", 88);
-    let ranked = top_actionable_seams(&entries, 2, Some(&change));
+    let ranked = top_actionable_seams(&entries, 2, Some(&change), None);
     assert_eq!(
         ranked_places(&ranked),
         ranked_places(&[&entries[1], &entries[0]])
     );
     // Without the change the routable seam leads.
-    let ranked = top_actionable_seams(&entries, 2, None);
+    let ranked = top_actionable_seams(&entries, 2, None, None);
     assert_eq!(
         ranked_places(&ranked),
         ranked_places(&[&entries[0], &entries[1]])
@@ -2733,7 +3085,7 @@ fn pilot_repair_line_follows_the_canonical_pilot_decision() -> Result<(), String
     let root = Path::new(".");
 
     let eligible = route_ready_entry(&["tests/pricing.rs"]);
-    let action = commands::canonical_next_action_for_pilot(root, &eligible)?;
+    let action = commands::canonical_next_action_for_pilot(root, &eligible, None)?;
     assert_eq!(action.producer(), NextActionProducer::PilotDelegation);
     assert_eq!(action.action_class(), NextActionClass::InspectDetails);
     let Some(NextActionStop::PilotDelegated {
@@ -2748,7 +3100,7 @@ fn pilot_repair_line_follows_the_canonical_pilot_decision() -> Result<(), String
     };
     assert_eq!(transaction_ref, eligible.seam.id().as_str());
     assert_eq!(
-        commands::repair_start_command(root, &eligible).as_deref(),
+        commands::repair_start_command(root, &eligible, None).as_deref(),
         Some(route.as_str())
     );
     let entries = [eligible];
@@ -2759,17 +3111,63 @@ fn pilot_repair_line_follows_the_canonical_pilot_decision() -> Result<(), String
     // Negative control: past the flip no delegation is bound, so the decision
     // is a typed limitation and the screen carries no repair route.
     let ineligible = route_ready_entry(&["tests/pricing.rs", "tests/pricing.test.ts"]);
-    let action = commands::canonical_next_action_for_pilot(root, &ineligible)?;
+    let action = commands::canonical_next_action_for_pilot(root, &ineligible, None)?;
     assert_eq!(action.action_class(), NextActionClass::UnsupportedOrLimited);
     assert!(matches!(
         action.stop(),
         Some(NextActionStop::Unsupported { .. })
     ));
-    assert_eq!(commands::repair_start_command(root, &ineligible), None);
+    assert_eq!(
+        commands::repair_start_command(root, &ineligible, None),
+        None
+    );
     let entries = [ineligible];
     let terminal = render_pilot_terminal(&entries, pilot_context(&artifacts));
     assert!(!terminal.contains("agent repair --root"), "{terminal}");
     assert!(!terminal.contains("Next, in order:"), "{terminal}");
+    Ok(())
+}
+
+/// #16381 review: the CLI's dirty-premise probe runs only when the top seam's
+/// repair start will be printed. A seam with no start keeps its old (zero)
+/// spawn count with the probe enabled; a seam with a start pays for the
+/// probe once, though both surfaces render from it.
+#[test]
+fn pilot_premise_probe_runs_only_when_a_repair_start_is_printed() -> Result<(), String> {
+    let artifacts = pilot_artifacts();
+    let context = pilot_context(&artifacts);
+    let spawns = |entry: &ClassifiedSeam, observe: bool| {
+        let entries = std::slice::from_ref(entry);
+        let before = crate::git::test_process_spawns();
+        let _ = render_pilot_human_summaries_with_premise(entries, context, observe);
+        crate::git::test_process_spawns() - before
+    };
+    let ineligible = route_ready_entry(&["tests/pricing.rs", "tests/pricing.test.ts"]);
+    assert_eq!(
+        commands::repair_start_command(context.root, &ineligible, None),
+        None
+    );
+    assert_eq!(spawns(&ineligible, false), 0);
+    assert_eq!(spawns(&ineligible, true), 0, "no start, so no probe");
+
+    let eligible = route_ready_entry(&["tests/pricing.rs"]);
+    if commands::repair_start_command(context.root, &eligible, None).is_none() {
+        return Err("fixture seam must offer a repair start".to_string());
+    }
+    let without = spawns(&eligible, false);
+    let with = spawns(&eligible, true);
+    assert!(
+        with > without,
+        "a printed start is probed: {without} -> {with}"
+    );
+    // One observation: a second probe would at least double the delta.
+    let probe = with - without;
+    let single = {
+        let before = crate::git::test_process_spawns();
+        let _ = crate::app::seam_start_premise(context.root, None, &eligible);
+        crate::git::test_process_spawns() - before
+    };
+    assert_eq!(probe, single, "both surfaces share one probe");
     Ok(())
 }
 
@@ -2868,7 +3266,7 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
                   change: &PilotCurrentChange,
                   expected_spawns: usize|
      -> Result<(String, String), String> {
-        let route = commands::repair_start_command(render_root, entry)
+        let route = commands::repair_start_command(render_root, entry, None)
             .ok_or_else(|| "fixture seam must offer a repair start".to_string())?;
         let mut context = pilot_context(&artifacts);
         context.root = render_root;
@@ -2913,7 +3311,7 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
 
     // Worktree edit: the line sits between heading and step 1.
     write("src/pricing.rs", "pub fn price() { let _ = 1; }\n")?;
-    let route = commands::repair_start_command(root, &inline_entry)
+    let route = commands::repair_start_command(root, &inline_entry, None)
         .ok_or_else(|| "inline fixture must offer a repair start".to_string())?;
     let (inline_dirty, markdown) = render(root, &inline_entry, &change, 5)?;
     let positions = (
@@ -2980,7 +3378,7 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
     context.root = root;
     context.current_change = Some(&preferred_change);
     assert!(
-        top_actionable_seams(&entries, 1, context.current_change)
+        top_actionable_seams(&entries, 1, context.current_change, None)
             .first()
             .is_some_and(|entry| std::ptr::eq(*entry, &entries[1]))
     );
@@ -3023,7 +3421,7 @@ fn pilot_next_steps_name_the_dirty_target_precondition_only_when_it_applies() ->
 fn pilot_repair_start_preserves_a_literal_backslash_unix_root() -> Result<(), String> {
     let entry = route_ready_entry(&["tests/pricing.rs"]);
     let root = Path::new("/tmp/team\\repo");
-    let route = commands::repair_start_command(root, &entry)
+    let route = commands::repair_start_command(root, &entry, None)
         .ok_or_else(|| "eligible seam must offer a repair start".to_string())?;
     if cfg!(unix) {
         assert!(
@@ -3057,11 +3455,17 @@ fn pilot_language_routes_split_real_discovery_javascript_files() {
     let root = Path::new(".");
     let enabled = [LanguageId::Rust, LanguageId::TypeScript];
     let routes_of = |entries: &[(LanguageId, &str)]| {
-        PilotLanguageRoutes::from_discovered(root, false, &enabled, &discovered_files(entries))
-            .routes
-            .iter()
-            .map(|route| (route.language, route.file_count))
-            .collect::<Vec<_>>()
+        PilotLanguageRoutes::from_discovered(
+            root,
+            false,
+            &enabled,
+            false,
+            &discovered_files(entries),
+        )
+        .routes
+        .iter()
+        .map(|route| (route.language, route.file_count))
+        .collect::<Vec<_>>()
     };
 
     assert_eq!(
@@ -3095,10 +3499,14 @@ fn pilot_language_routes_split_real_discovery_javascript_files() {
 fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
     use super::language_routes::PilotLanguageRoutesState;
     use crate::domain::LanguageId;
-    use crate::output::repo_exposure::{PythonRepoExposureGuidance, TsFullRepoGuidance};
+    use crate::domain::language_availability::{
+        AvailabilityState, availability_report_for_detected,
+    };
+    use crate::output::repo_exposure::TsFullRepoGuidance;
 
     let root = Path::new(".");
-    let rust_only = PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Rust], &[]);
+    let rust_only =
+        PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Rust], false, &[]);
     assert_eq!(rust_only.state, PilotLanguageRoutesState::NotDetected);
     assert!(rust_only.routes.is_empty());
     assert!(rust_only.required().is_none());
@@ -3111,17 +3519,20 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
         (LanguageId::TypeScript, "web/d.ts"),
     ]);
     let enabled = [LanguageId::Rust, LanguageId::TypeScript];
-    let required = PilotLanguageRoutes::from_discovered(root, false, &enabled, &files);
+    let required = PilotLanguageRoutes::from_discovered(root, false, &enabled, false, &files);
     assert_eq!(required.state, PilotLanguageRoutesState::Required);
     assert_eq!(required.state.as_str(), "required");
     // A language this binary cannot analyze (#4252: TypeScript and Python
     // in a Rust-only build, Perl without `lang-perl`) gets the unavailable
     // route whatever ripr.toml enables: no command, the adapter notice.
-    let assert_unavailable = |route: &super::language_routes::PilotLanguageRoute| {
+    let assert_unavailable = |route: &super::language_routes::PilotLanguageRoute,
+                              guidance_expected: bool| {
         assert_eq!(route.language_status(), "unavailable");
         assert_eq!(route.route(), "unavailable_in_this_binary");
         assert_eq!(route.command, None);
-        assert_eq!(route.guidance, route.language.unavailable_adapter_notice());
+        if !guidance_expected {
+            assert_eq!(route.guidance, None);
+        }
     };
     let typescript_available = LanguageId::TypeScript.is_available();
     let summary = required
@@ -3141,7 +3552,18 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
     );
     for route in &required.routes[..2] {
         if !typescript_available {
-            assert_unavailable(route);
+            let report = availability_report_for_detected(
+                route.language,
+                route.file_count,
+                Some(&enabled),
+                false,
+            );
+            assert_eq!(
+                report.state,
+                AvailabilityState::ConfiguredEnabledButUnavailable
+            );
+            assert_unavailable(route, true);
+            assert_eq!(route.guidance, route.language.unavailable_adapter_notice());
             continue;
         }
         assert_eq!(route.command.as_deref(), Some(route_command().as_str()));
@@ -3154,23 +3576,24 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
     let python = &required.routes[2];
     if LanguageId::Python.is_available() {
         assert_eq!(python.command.as_deref(), Some(route_command().as_str()));
-        assert_eq!(
-            python.guidance_category,
-            Some(PythonRepoExposureGuidance::CATEGORY)
-        );
-        assert_eq!(
-            python.guidance.as_deref(),
-            Some(PythonRepoExposureGuidance::REPAIR_ROUTE)
+        assert!(!python.enabled);
+        assert!(
+            python
+                .guidance
+                .as_deref()
+                .is_some_and(|text| text.contains("[languages]")),
+            "{:?}",
+            python.guidance
         );
     } else {
-        assert_unavailable(python);
+        assert_unavailable(python, false);
     }
     let perl = &required.routes[3];
     if LanguageId::Perl.is_available() {
         assert_eq!(perl.language_status(), "preview");
         assert_eq!(perl.command.as_deref(), Some(route_command().as_str()));
     } else {
-        assert_unavailable(perl);
+        assert_unavailable(perl, false);
     }
     let route = route_command();
     let expected_commands: Vec<&str> = if typescript_available || LanguageId::Python.is_available()
@@ -3197,9 +3620,13 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
         assert!(required.supported_headline_route().is_none());
     }
 
-    let supplementary = PilotLanguageRoutes::from_discovered(root, true, &enabled, &files);
+    let supplementary = PilotLanguageRoutes::from_discovered(root, true, &enabled, false, &files);
     assert_eq!(supplementary.state, PilotLanguageRoutesState::Supplementary);
     assert_eq!(supplementary.routes, required.routes);
+    assert_eq!(
+        supplementary.disclosure(),
+        Some(supplementary.routes.as_slice())
+    );
     assert!(supplementary.required().is_none());
     assert!(supplementary.supported_headline_route().is_none());
 }
@@ -3223,7 +3650,8 @@ fn pilot_terminal_route_label_has_one_shape_for_every_language() {
         (LanguageId::Python, "src/pricing.py"),
     ]);
     let enabled = [LanguageId::Rust, LanguageId::TypeScript, LanguageId::Python];
-    let routes = PilotLanguageRoutes::from_discovered(Path::new("."), false, &enabled, &files);
+    let routes =
+        PilotLanguageRoutes::from_discovered(Path::new("."), false, &enabled, false, &files);
     let runnable: Vec<_> = routes
         .routes
         .iter()
@@ -3245,6 +3673,7 @@ fn pilot_terminal_route_label_has_one_shape_for_every_language() {
     );
 
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         seam_limit: None,
         repo_exposure_byte_bound: None,
@@ -3277,11 +3706,15 @@ fn pilot_names_unanalyzed_languages_instead_of_an_empty_complete_ranking() -> Re
     // "complete", "none ranked", and offered a test-then-compare loop.
     let artifacts = pilot_artifacts();
     let root = Path::new(".");
-    let go_only = PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Rust], &[])
-        .with_unanalyzed(vec![("Go", 2)], false);
+    let go_only =
+        PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Rust], false, &[])
+            .with_unanalyzed(vec![("Go", 2)], false);
     assert_eq!(go_only.state, PilotLanguageRoutesState::UnanalyzedOnly);
+    let no_change = PilotCurrentChange::from_diff_text(root, None, "");
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&go_only),
+        current_change: Some(&no_change),
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
@@ -3305,6 +3738,11 @@ fn pilot_names_unanalyzed_languages_instead_of_an_empty_complete_ranking() -> Re
     let md = render_pilot_summary_md(&[], context);
     assert!(md.contains("Found: Go (2 files)."), "{md}");
     assert!(!md.contains("ripr outcome --before"), "{md}");
+    for text in [&terminal, &md] {
+        assert!(text.contains("no repository-wide ranking"), "{text}");
+        assert!(!text.contains("whole repository"), "{text}");
+    }
+    assert!(!md.contains("Actionable seams: 0 total"), "{md}");
     let json = render_pilot_summary_json(&[], context);
     let parsed: serde_json::Value = serde_json::from_str(&json)
         .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
@@ -3323,22 +3761,51 @@ fn pilot_names_unanalyzed_languages_instead_of_an_empty_complete_ranking() -> Re
     assert!(parsed["next"]["outcome_command"].is_null(), "{json}");
     assert!(parsed["next"]["repair_command"].is_null(), "{json}");
 
-    // Rust seams present: the ranking stands and the Go files stay a JSON
-    // note, so Rust users' output is unchanged.
-    let with_rust = PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], &[])
-        .with_unanalyzed(vec![("Go", 2)], true);
+    // Retain #16580's unsupported-language control: the actual Rust ranking
+    // stands, but Go remains outside both the human scope and the count.
+    let rust_entries = [
+        classified_with(
+            SeamGripClass::WeaklyGripped,
+            "src/pricing.rs",
+            88,
+            vec![missing()],
+            vec![related_test()],
+        ),
+        classified_in_owner(SeamGripClass::Ungripped, "src/tax.rs", "tax::rate", 42),
+    ];
+    let with_rust = PilotLanguageRoutes::from_discovered(
+        root,
+        !rust_entries.is_empty(),
+        &[LanguageId::Rust],
+        false,
+        &[],
+    )
+    .with_unanalyzed(vec![("Go", 2)], true);
     assert_eq!(with_rust.state, PilotLanguageRoutesState::NotDetected);
     assert!(with_rust.unanalyzed_only().is_none());
-    let json = render_pilot_summary_json(
-        &[],
-        PilotSummaryContext {
-            language_routes: Some(&with_rust),
-            seam_limit: None,
-            repo_exposure_byte_bound: None,
-            inventory_evidence_limitations: &[],
-            ..pilot_context(&artifacts)
-        },
-    );
+    assert!(with_rust.routes.is_empty());
+    assert_eq!(with_rust.unanalyzed, vec![("Go", 2)]);
+    let rust_context = PilotSummaryContext {
+        config: None,
+        language_routes: Some(&with_rust),
+        current_change: Some(&no_change),
+        ..pilot_context(&artifacts)
+    };
+    for entries in [&rust_entries[..1], rust_entries.as_slice()] {
+        assert!(!top_actionable_seams(entries, 5, None, None).is_empty());
+        let terminal = render_pilot_terminal(entries, rust_context);
+        let md = render_pilot_summary_md(entries, rust_context);
+        for text in [&terminal, &md] {
+            assert!(text.contains("the repository's Rust files"), "{text}");
+            assert!(!text.contains("whole repository"), "{text}");
+            assert!(text.contains("Go"), "{text}");
+            assert!(text.contains("2 files"), "{text}");
+        }
+        assert!(terminal.contains("to fix in the Rust files"), "{terminal}");
+        assert!(!terminal.contains("to fix in the whole repo"), "{terminal}");
+        assert!(md.contains("Actionable seams in the Rust files:"), "{md}");
+    }
+    let json = render_pilot_summary_json(&rust_entries, rust_context);
     let parsed: serde_json::Value = serde_json::from_str(&json)
         .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
     assert_eq!(
@@ -3346,17 +3813,38 @@ fn pilot_names_unanalyzed_languages_instead_of_an_empty_complete_ranking() -> Re
         "Go"
     );
 
+    let gripped = [classified_in_owner(
+        SeamGripClass::StronglyGripped,
+        "src/pricing.rs",
+        "pricing::discount",
+        12,
+    )];
+    assert!(top_actionable_seams(&gripped, 5, None, None).is_empty());
+    for text in [
+        render_pilot_terminal(&gripped, rust_context),
+        render_pilot_summary_md(&gripped, rust_context),
+    ] {
+        assert!(
+            text.contains("review changes in these languages with their own tests"),
+            "{text}"
+        );
+        assert!(!text.contains("so there is no test to add"), "{text}");
+        assert!(!text.contains("After adding one focused test"), "{text}");
+    }
+
     // A Rust crate with no seams yet (a lone `pub const`) plus a CI script
     // is a Rust repository, not an unanalyzed one.
-    let seamless_rust = PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Rust], &[])
-        .with_unanalyzed(vec![("Shell", 1)], true);
+    let seamless_rust =
+        PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Rust], false, &[])
+            .with_unanalyzed(vec![("Shell", 1)], true);
     assert!(seamless_rust.unanalyzed_only().is_none());
 
     // Nothing unanalyzed: the JSON shape is unchanged for Rust users.
-    let plain = PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], &[]);
+    let plain = PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], false, &[]);
     let json = render_pilot_summary_json(
         &[],
         PilotSummaryContext {
+            config: None,
             language_routes: Some(&plain),
             seam_limit: None,
             repo_exposure_byte_bound: None,
@@ -3386,16 +3874,29 @@ fn pilot_rust_exclusion_of_an_unreadable_only_tree_has_no_invented_count() {
     use crate::domain::LanguageId;
 
     let artifacts = pilot_artifacts();
-    let excluded =
-        PilotLanguageRoutes::from_discovered(Path::new("."), false, &[LanguageId::Python], &[])
-            .with_unanalyzed(Vec::new(), true)
-            .with_rust_exclusion(Some(0));
+    let excluded = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        false,
+        &[LanguageId::Python],
+        false,
+        &[],
+    )
+    // The discovery list is empty, while the separate existence observation
+    // still establishes Rust source under the unreadable path.
+    .with_unanalyzed(Vec::new(), false)
+    .with_rust_exclusion(Some(0));
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&excluded),
         ..pilot_context(&artifacts)
     };
     let terminal = render_pilot_terminal(&[], context);
     let md = render_pilot_summary_md(&[], context);
+    assert!(
+        md.contains("Rust scan: not run (Rust is not enabled)"),
+        "{md}"
+    );
+    assert!(!md.contains("no Rust code found"), "{md}");
     for (name, text) in [("terminal", &terminal), ("markdown", &md)] {
         assert!(
             text.contains("an unreadable path (file count unknown)"),
@@ -3414,11 +3915,13 @@ fn pilot_names_rust_exclusion_instead_of_silently_ranking_nothing() -> Result<()
     // config, not by merit, and all three surfaces say so.
     let artifacts = pilot_artifacts();
     let root = Path::new(".");
-    let excluded = PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Python], &[])
-        .with_unanalyzed(Vec::new(), true)
-        .with_rust_exclusion(Some(3));
+    let excluded =
+        PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Python], false, &[])
+            .with_unanalyzed(Vec::new(), true)
+            .with_rust_exclusion(Some(3));
     assert_eq!(excluded.rust_exclusion(), Some(3));
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&excluded),
         seam_limit: None,
         repo_exposure_byte_bound: None,
@@ -3442,6 +3945,12 @@ fn pilot_names_rust_exclusion_instead_of_silently_ranking_nothing() -> Result<()
         "{md}"
     );
     assert!(md.contains("To rank Rust seams:"), "{md}");
+    assert!(md.contains("Rust scan: not run"), "{md}");
+    assert!(!md.contains("Actionable seams: 0 total"), "{md}");
+    assert!(
+        !md.contains("Actionable seams in the Rust files: 0"),
+        "{md}"
+    );
     let json = render_pilot_summary_json(&[], context);
     let parsed: serde_json::Value = serde_json::from_str(&json)
         .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
@@ -3457,11 +3966,12 @@ fn pilot_names_rust_exclusion_instead_of_silently_ranking_nothing() -> Result<()
     assert!(parsed["next"]["outcome_command"].is_null(), "{json}");
 
     // No exclusion: the JSON shape is unchanged for Rust users.
-    let plain = PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], &[])
+    let plain = PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], false, &[])
         .with_rust_exclusion(None);
     let json = render_pilot_summary_json(
         &[],
         PilotSummaryContext {
+            config: None,
             language_routes: Some(&plain),
             seam_limit: None,
             repo_exposure_byte_bound: None,
@@ -3490,9 +4000,10 @@ fn pilot_names_declined_rust_files_in_every_surface() -> Result<(), String> {
         reason: "static limit rust_nesting_budget: estimated nesting depth 10001 exceeds the 256-level parse budget; parse refused to avoid a stack overflow".to_string(),
     }];
     let routes =
-        PilotLanguageRoutes::from_discovered(Path::new("."), true, &[LanguageId::Rust], &[])
+        PilotLanguageRoutes::from_discovered(Path::new("."), true, &[LanguageId::Rust], false, &[])
             .with_declined_rust_files(declined);
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         seam_limit: None,
         repo_exposure_byte_bound: None,
@@ -3528,10 +4039,11 @@ fn pilot_names_declined_rust_files_in_every_surface() -> Result<(), String> {
 
     // Nothing declined: the JSON shape is unchanged.
     let plain =
-        PilotLanguageRoutes::from_discovered(Path::new("."), true, &[LanguageId::Rust], &[]);
+        PilotLanguageRoutes::from_discovered(Path::new("."), true, &[LanguageId::Rust], false, &[]);
     let json = render_pilot_summary_json(
         &[],
         PilotSummaryContext {
+            config: None,
             language_routes: Some(&plain),
             seam_limit: None,
             repo_exposure_byte_bound: None,
@@ -3546,7 +4058,494 @@ fn pilot_names_declined_rust_files_in_every_surface() -> Result<(), String> {
 }
 
 #[test]
-fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), String> {
+fn enabled_perl_keeps_fact_packet_prerequisites_in_all_renderers() -> Result<(), String> {
+    use crate::domain::LanguageId;
+
+    if !LanguageId::Perl.is_available() {
+        return Ok(());
+    }
+    let artifacts = pilot_artifacts();
+    let files = discovered_files(&[(LanguageId::Perl, "lib/App.pm")]);
+    let routes = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        false,
+        &[LanguageId::Rust, LanguageId::Perl],
+        false,
+        &files,
+    );
+    let prerequisite = LanguageId::Perl
+        .enable_prerequisite()
+        .ok_or("Perl must have an enable prerequisite")?;
+    assert_eq!(routes.routes[0].guidance, Some(prerequisite.clone()));
+    let context = PilotSummaryContext {
+        config: None,
+        language_routes: Some(&routes),
+        seam_limit: None,
+        repo_exposure_byte_bound: None,
+        ..pilot_context(&artifacts)
+    };
+    let terminal = render_pilot_terminal(&[], context);
+    assert!(terminal.contains(&prerequisite), "{terminal}");
+    let md = render_pilot_summary_md(&[], context);
+    assert!(md.contains(&prerequisite), "{md}");
+    let json = render_pilot_summary_json(&[], context);
+    let parsed: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
+    assert_eq!(
+        parsed["language_routes"]["routes"][0]["guidance"],
+        prerequisite
+    );
+    Ok(())
+}
+
+#[test]
+fn explicitly_disabled_typescript_invents_no_rebuild_step() -> Result<(), String> {
+    use crate::domain::LanguageId;
+
+    if LanguageId::TypeScript.is_available() {
+        return Ok(());
+    }
+    let artifacts = pilot_artifacts();
+    let files = discovered_files(&[(LanguageId::TypeScript, "web/c.ts")]);
+    let routes = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        false,
+        &[LanguageId::Rust],
+        false,
+        &files,
+    );
+    assert_eq!(routes.routes[0].guidance, None);
+    let context = PilotSummaryContext {
+        config: None,
+        language_routes: Some(&routes),
+        seam_limit: None,
+        repo_exposure_byte_bound: None,
+        ..pilot_context(&artifacts)
+    };
+    let notice = LanguageId::TypeScript
+        .unavailable_adapter_notice()
+        .ok_or("an unavailable adapter must have a notice")?;
+    let terminal = render_pilot_terminal(&[], context);
+    assert!(!terminal.contains(&notice), "{terminal}");
+    let md = render_pilot_summary_md(&[], context);
+    assert!(!md.contains(&notice), "{md}");
+    let json = render_pilot_summary_json(&[], context);
+    let parsed: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
+    assert!(parsed["language_routes"]["routes"][0]["guidance"].is_null());
+    Ok(())
+}
+
+#[test]
+fn pilot_strongly_gripped_rust_keeps_supplementary_language_follow_up() -> Result<(), String> {
+    use super::language_routes::PilotLanguageRoutesState;
+    use crate::domain::LanguageId;
+
+    let artifacts = pilot_artifacts();
+    let entries = [classified_in_owner(
+        SeamGripClass::StronglyGripped,
+        "src/pricing.rs",
+        "pricing::discount",
+        12,
+    )];
+    assert!(!entries.is_empty());
+    assert!(top_actionable_seams(&entries, 5, None, None).is_empty());
+    assert_eq!(withheld_static_limitations(&entries), 0);
+    let files = discovered_files(&[(LanguageId::TypeScript, "web/pricing.ts")]);
+    let routes = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        !entries.is_empty(),
+        &[LanguageId::Rust, LanguageId::TypeScript],
+        false,
+        &files,
+    )
+    .with_unanalyzed(Vec::new(), true);
+    assert_eq!(routes.state, PilotLanguageRoutesState::Supplementary);
+    assert!(routes.required().is_none());
+    assert_eq!(routes.routes.len(), 1);
+    assert_eq!(routes.routes[0].file_count, 1);
+    let context = PilotSummaryContext {
+        config: None,
+        language_routes: Some(&routes),
+        ..pilot_context(&artifacts)
+    };
+    let terminal = render_pilot_terminal(&entries, context);
+    let md = render_pilot_summary_md(&entries, context);
+    for text in [&terminal, &md] {
+        assert!(!text.contains("so there is no test to add"), "{text}");
+        assert!(!text.contains("After adding one focused test"), "{text}");
+        assert!(!text.contains("ripr outcome --before"), "{text}");
+    }
+    assert!(
+        md.contains("Actionable seams in the Rust files: 0 total"),
+        "the Rust scan ran and its zero remains measured: {md}"
+    );
+    if LanguageId::TypeScript.is_available() {
+        let check = route_command();
+        assert!(routes.routes[0].enabled);
+        assert!(!routes.routes[0].blocked_by_work_tree);
+        assert_eq!(routes.routes[0].command.as_deref(), Some(check.as_str()));
+        assert!(
+            terminal.ends_with(&format!(
+                "Next, analyze the changed code in these languages:\n  {check}\n"
+            )),
+            "{terminal}"
+        );
+        assert!(
+            md.contains("Analyze the changed code in the languages outside the Rust seam scan"),
+            "{md}"
+        );
+        assert!(md.contains(&format!("```bash\n{check}\n```")), "{md}");
+        let blocked = routes
+            .clone()
+            .with_check_blocker(Path::new("."), CheckBlocker::NotWorkTree);
+        assert!(blocked.routes[0].blocked_by_work_tree);
+        assert!(blocked.routes[0].command.is_none());
+        assert!(PilotLanguageRoutes::commands(&blocked.routes).is_empty());
+        assert_eq!(blocked.routes[0].route(), "needs_git_work_tree");
+        let blocked_context = PilotSummaryContext {
+            config: None,
+            language_routes: Some(&blocked),
+            ..context
+        };
+        for text in [
+            render_pilot_terminal(&entries, blocked_context),
+            render_pilot_summary_md(&entries, blocked_context),
+        ] {
+            assert!(text.contains("commit the files there"), "{text}");
+            // The saved-patch remedy includes the bare check as a prefix;
+            // reject a runnable bare check, not its valid --diff alternative.
+            assert!(text.contains(&format!("`{check} --diff PATH`")), "{text}");
+            assert!(!text.lines().any(|line| line.trim() == check), "{text}");
+            assert!(!text.contains(&format!("route: {check}\n")), "{text}");
+            assert!(!text.contains(&format!("- Route: `{check}`")), "{text}");
+            assert!(!text.contains("Next, analyze the changed code"), "{text}");
+        }
+        let blocked_json = render_pilot_summary_json(&entries, blocked_context);
+        let blocked_json: serde_json::Value = serde_json::from_str(&blocked_json)
+            .map_err(|err| format!("blocked summary JSON must parse: {err}\n{blocked_json}"))?;
+        assert_eq!(blocked_json["language_routes"]["state"], "supplementary");
+        let blocked_route = &blocked_json["language_routes"]["routes"][0];
+        assert_eq!(blocked_route["language"], "typescript");
+        assert_eq!(blocked_route["file_count"], 1);
+        assert_eq!(blocked_route["enabled"], true);
+        assert_eq!(blocked_route["route"], "needs_git_work_tree");
+        assert!(blocked_route["command"].is_null());
+    } else {
+        for text in [&terminal, &md] {
+            assert!(
+                text.contains("No follow-up command applies: this ripr binary cannot analyze the languages listed above."),
+                "{text}"
+            );
+            assert!(!text.contains(&route_command()), "{text}");
+        }
+    }
+    let json = render_pilot_summary_json(&entries, context);
+    let parsed: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
+    assert_eq!(parsed["language_routes"]["state"], "supplementary");
+    assert_eq!(parsed["top_actionable_seams"], serde_json::json!([]));
+    assert_eq!(parsed["actionable_seams_total"], 0);
+
+    // A route disclosure must not erase the existing Rust recovery action.
+    let limit = crate::analysis::SeamLimitInfo {
+        analyzed: 1,
+        total: 3,
+        source: crate::analysis::SeamLimitSource::Configured,
+    };
+    let limited_context = PilotSummaryContext {
+        config: None,
+        seam_limit: Some(&limit),
+        ..context
+    };
+    for text in [
+        render_pilot_terminal(&entries, limited_context),
+        render_pilot_summary_md(&entries, limited_context),
+    ] {
+        assert!(
+            text.contains("2 of 3 were not checked and may hold gaps"),
+            "{text}"
+        );
+        assert!(!text.contains("Next, analyze the changed code"), "{text}");
+        assert!(!text.contains("After adding one focused test"), "{text}");
+    }
+    let withheld = [classified_in_owner(
+        SeamGripClass::Opaque,
+        "src/pricing.rs",
+        "pricing::discount",
+        12,
+    )];
+    assert_eq!(withheld_static_limitations(&withheld), 1);
+    for text in [
+        render_pilot_terminal(&withheld, context),
+        render_pilot_summary_md(&withheld, context),
+    ] {
+        assert!(
+            text.contains("which step ripr could not work out"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Analyze the changed code in the languages"),
+            "{text}"
+        );
+        assert!(!text.contains("Next, analyze the changed code"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn pilot_mixed_scope_keeps_incomplete_counts_and_follow_up() -> Result<(), String> {
+    use super::commands::has_repair_route;
+    use super::language_routes::PilotLanguageRoutesState;
+    use crate::domain::LanguageId;
+
+    let artifacts = pilot_artifacts();
+    let limitation = AnalysisLimitation::new(
+        AnalysisLimitationKind::ProducerFailure,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::InspectFailure,
+            "Inspect the unavailable path-dependency graph.",
+        )?,
+    );
+    let change = changed("src/pricing.rs", 12).with_scope_limitations(vec![PilotScopeLimitation {
+        limitation,
+        recovery_root: None,
+    }]);
+    assert_eq!(change.scope_limitations().len(), 1);
+    let files = discovered_files(&[(LanguageId::TypeScript, "web/pricing.ts")]);
+    for (class, expected_total, expected_state, typescript_enabled) in [
+        (
+            Some(SeamGripClass::StronglyGripped),
+            0,
+            PilotLanguageRoutesState::Supplementary,
+            true,
+        ),
+        (
+            Some(SeamGripClass::Ungripped),
+            1,
+            PilotLanguageRoutesState::Supplementary,
+            true,
+        ),
+        (None, 0, PilotLanguageRoutesState::Required, true),
+        (None, 0, PilotLanguageRoutesState::Required, false),
+    ] {
+        // A changed Rust constant can produce no seam, while the TS file
+        // makes the route Required. That does not clear its package limit.
+        let entries: Vec<_> = class
+            .into_iter()
+            .map(|class| classified_in_owner(class, "src/pricing.rs", "pricing::discount", 12))
+            .collect();
+        assert_eq!(entries.is_empty(), class.is_none());
+        assert_eq!(
+            top_actionable_seams(&entries, 5, None, None).len(),
+            expected_total
+        );
+        assert_eq!(withheld_static_limitations(&entries), 0);
+        assert!(entries.iter().all(|entry| !has_repair_route(entry, None)));
+        let enabled: &[LanguageId] = if typescript_enabled {
+            &[LanguageId::Rust, LanguageId::TypeScript]
+        } else {
+            &[LanguageId::Rust]
+        };
+        let routes = PilotLanguageRoutes::from_discovered(
+            Path::new("."),
+            !entries.is_empty(),
+            enabled,
+            false,
+            &files,
+        )
+        .with_unanalyzed(Vec::new(), true);
+        assert_eq!(routes.state, expected_state);
+        assert_eq!(routes.required().is_some(), class.is_none());
+        let context = PilotSummaryContext {
+            config: None,
+            current_change: Some(&change),
+            language_routes: Some(&routes),
+            ..pilot_context(&artifacts)
+        };
+        let json = render_pilot_summary_json(&entries, context);
+        let parsed: serde_json::Value = serde_json::from_str(&json)
+            .map_err(|err| format!("pilot summary JSON must parse: {err}\n{json}"))?;
+        assert_eq!(parsed["analysis_status"], "incomplete");
+        assert_eq!(parsed["actionable_seams_total"], expected_total);
+        assert_eq!(parsed["actionable_seams_total_is_lower_bound"], true);
+        assert_eq!(parsed["language_routes"]["state"], expected_state.as_str());
+        let route = &parsed["language_routes"]["routes"][0];
+        assert_eq!(route["language"], "typescript");
+        assert_eq!(route["file_count"], 1);
+        assert_eq!(
+            route["enabled"],
+            typescript_enabled && LanguageId::TypeScript.is_available()
+        );
+        assert_eq!(
+            route["command"].as_str(),
+            routes.routes[0].command.as_deref()
+        );
+        assert!(parsed["next"]["repair_command"].is_null());
+        assert!(parsed["next"]["after_snapshot_command"].is_null());
+        assert!(parsed["next"]["outcome_command"].is_null());
+        assert!(parsed["next"].get("before_snapshot_command").is_none());
+        let terminal = render_pilot_terminal(&entries, context);
+        let md = render_pilot_summary_md(&entries, context);
+        assert!(
+            md.contains(&format!(
+                "Actionable seams in the Rust files: at least {expected_total}"
+            )),
+            "{md}"
+        );
+        if expected_total > 0 {
+            assert!(
+                terminal.contains("at least 1 gap to fix in the Rust files"),
+                "{terminal}"
+            );
+        }
+        assert!(
+            terminal.contains("Not scanned by pilot (it scans Rust):\n  typescript: 1 file"),
+            "{terminal}"
+        );
+        assert!(
+            md.contains("## Languages Outside The Rust Seam Scan\n\n- `typescript`: 1 file"),
+            "{md}"
+        );
+        for text in [&terminal, &md] {
+            assert!(
+                text.contains("no snapshot comparison applies yet"),
+                "{text}"
+            );
+            assert!(!text.contains("in the whole repo"), "{text}");
+            assert!(!text.contains("so there is no test to add"), "{text}");
+            assert!(!text.contains("Next, analyze the changed code"), "{text}");
+            assert!(!text.contains("analyze the TypeScript diff"), "{text}");
+            assert!(!text.contains("Analyze the TypeScript diff"), "{text}");
+            assert!(!text.contains("ripr outcome --before"), "{text}");
+            if let Some(command) = routes.routes[0].command.as_deref() {
+                assert!(!text.contains(command), "{text}");
+                assert!(
+                    text.contains("check route withheld until analysis scope is complete"),
+                    "{text}"
+                );
+                assert!(!text.contains("run the command below"), "{text}");
+                if !typescript_enabled {
+                    assert!(
+                        text.contains("not enabled in ripr.toml [languages]"),
+                        "{text}"
+                    );
+                }
+            }
+        }
+        if class.is_none() && typescript_enabled && LanguageId::TypeScript.is_available() {
+            let blocked = routes
+                .clone()
+                .with_check_blocker(Path::new("."), CheckBlocker::NotWorkTree);
+            assert!(blocked.routes[0].command.is_none());
+            let blocked_context = PilotSummaryContext {
+                config: None,
+                language_routes: Some(&blocked),
+                ..context
+            };
+            let check = route_command();
+            for text in [
+                render_pilot_terminal(&entries, blocked_context),
+                render_pilot_summary_md(&entries, blocked_context),
+            ] {
+                assert!(text.contains(&format!("`{check} --diff PATH`")), "{text}");
+                assert!(!text.contains(&format!("route: {check}\n")), "{text}");
+                assert!(!text.contains(&format!("- Route: `{check}`")), "{text}");
+                assert!(
+                    text.contains("no snapshot comparison applies yet"),
+                    "{text}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pilot_supplementary_routes_preserve_rust_and_python_repair_priority() -> Result<(), String> {
+    use super::commands::has_repair_route;
+    use super::language_routes::PilotLanguageRoutesState;
+    use crate::domain::LanguageId;
+
+    let artifacts = pilot_artifacts();
+    let rust = [route_ready_entry(&["tests/pricing.rs"])];
+    assert!(has_repair_route(&rust[0], None));
+    assert_eq!(top_actionable_seams(&rust, 5, None, None).len(), 1);
+    let python = python_first_use();
+    assert!(python.top_repair_card.is_some());
+    let files = discovered_files(&[
+        (LanguageId::TypeScript, "web/pricing.ts"),
+        (LanguageId::Python, "pricing/__init__.py"),
+    ]);
+    let routes = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        !rust.is_empty(),
+        &[LanguageId::Rust, LanguageId::TypeScript, LanguageId::Python],
+        false,
+        &files,
+    )
+    .with_unanalyzed(Vec::new(), true);
+    assert_eq!(routes.state, PilotLanguageRoutesState::Supplementary);
+    let context = PilotSummaryContext {
+        config: None,
+        language_routes: Some(&routes),
+        ..pilot_context_with_python(&artifacts, &python)
+    };
+    let rust_command = format!(
+        "ripr agent repair --root {} --seam-id {} --phase before",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(".")),
+        rust[0].seam.id().as_str()
+    );
+    let terminal = render_pilot_terminal(&rust, context);
+    assert!(
+        terminal.contains(&format!("  1. {rust_command}\n")),
+        "{terminal}"
+    );
+    assert!(
+        !terminal.contains("Next, analyze the changed code"),
+        "{terminal}"
+    );
+    let md = render_pilot_summary_md(&rust, context);
+    let next = md
+        .split("## Next Commands")
+        .nth(1)
+        .ok_or_else(|| format!("missing Next Commands: {md}"))?;
+    assert!(next.contains(&rust_command), "{next}");
+    assert!(!next.contains("ripr first-pr"), "{next}");
+    assert!(!next.contains("ripr check --root"), "{next}");
+
+    let gripped = [classified_in_owner(
+        SeamGripClass::StronglyGripped,
+        "src/pricing.rs",
+        "pricing::discount",
+        12,
+    )];
+    assert!(top_actionable_seams(&gripped, 5, None, None).is_empty());
+    let terminal = render_pilot_terminal(&gripped, context);
+    assert!(
+        terminal.contains("Next, in order:\n  1. ripr first-pr"),
+        "{terminal}"
+    );
+    assert!(
+        !terminal.contains("Next, analyze the changed code"),
+        "{terminal}"
+    );
+    assert!(terminal.contains("  typescript:"), "{terminal}");
+    assert!(!terminal.contains("  python:"), "{terminal}");
+    let md = render_pilot_summary_md(&gripped, context);
+    let next = md
+        .split("## Next Commands")
+        .nth(1)
+        .ok_or_else(|| format!("missing Next Commands: {md}"))?;
+    assert!(next.contains("ripr first-pr"), "{next}");
+    assert!(!next.contains("ripr check --root"), "{next}");
+    assert!(!next.contains("ripr outcome"), "{next}");
+    Ok(())
+}
+
+#[test]
+fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Result<(), String> {
     use crate::domain::LanguageId;
 
     let artifacts = pilot_artifacts();
@@ -3556,31 +4555,69 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
     ]);
     let root = Path::new(".");
 
-    // Rust seams exist: terminal and Markdown are byte-identical to a run
-    // without language routes, and JSON lists the routes as supplementary.
-    let entries = [classified_with(
-        SeamGripClass::WeaklyGripped,
-        "src/pricing.rs",
-        88,
-        vec![missing()],
-        vec![related_test()],
-    )];
+    // Rust seams exist: terminal and Markdown disclose the unrouted files as
+    // scope evidence instead of presenting the Rust-only ranking as complete,
+    // and JSON lists the routes as supplementary.
+    let entries = [
+        classified_with(
+            SeamGripClass::WeaklyGripped,
+            "src/pricing.rs",
+            88,
+            vec![missing()],
+            vec![related_test()],
+        ),
+        classified_in_owner(SeamGripClass::WeaklyGripped, "src/tax.rs", "tax::rate", 42),
+    ];
     let supplementary =
-        PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], &files);
+        PilotLanguageRoutes::from_discovered(root, true, &[LanguageId::Rust], false, &files);
+    let no_change = PilotCurrentChange::NoChange {
+        base: None,
+        working_tree: false,
+    };
     let with_routes = PilotSummaryContext {
+        config: None,
         language_routes: Some(&supplementary),
+        current_change: Some(&no_change),
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
         ..pilot_context(&artifacts)
     };
-    assert_eq!(
-        render_pilot_terminal(&entries, with_routes),
+    let terminal = render_pilot_terminal(&entries, with_routes);
+    assert_ne!(
+        terminal,
         render_pilot_terminal(&entries, pilot_context(&artifacts))
     );
-    assert_eq!(
-        render_pilot_summary_md(&entries, with_routes),
+    assert!(
+        terminal.contains(
+            "gaps to fix in the Rust files; pilot did not scan 1 TypeScript file, 1 Perl file"
+        ),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("Not scanned by pilot (it scans Rust):\n  typescript: 1 file"),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("to fix in the whole repo"), "{terminal}");
+    assert!(
+        terminal.contains("scope: the repository's Rust files"),
+        "terminal scope must not claim the unrouted languages: {terminal}"
+    );
+    let md = render_pilot_summary_md(&entries, with_routes);
+    assert_ne!(
+        md,
         render_pilot_summary_md(&entries, pilot_context(&artifacts))
+    );
+    assert!(md.contains("- Actionable seams in the Rust files:"), "{md}");
+    assert!(
+        md.contains("- Scope: the repository's Rust files"),
+        "Markdown scope must not claim the unrouted languages: {md}"
+    );
+    assert!(
+        md.contains("## Languages Outside The Rust Seam Scan")
+            && md.contains("- `typescript`: 1 file")
+            && md.contains("- `perl`: 1 file"),
+        "{md}"
     );
     let json = render_pilot_summary_json(&entries, with_routes);
     assert!(json.contains("\"state\": \"supplementary\""), "{json}");
@@ -3590,8 +4627,10 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
     assert_eq!(parsed["language_routes"]["routes"][1]["language"], "perl");
 
     // No Rust seams: every surface names the routes and none reads as clean.
-    let required = PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Rust], &files);
+    let required =
+        PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Rust], false, &files);
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&required),
         seam_limit: None,
         repo_exposure_byte_bound: None,
@@ -3603,20 +4642,49 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
         !terminal.contains("none ranked by the default pilot policy"),
         "{terminal}"
     );
+    let no_rust_required = required.clone().with_unanalyzed(Vec::new(), false);
+    let no_rust_terminal = render_pilot_terminal(
+        &[],
+        PilotSummaryContext {
+            config: None,
+            language_routes: Some(&no_rust_required),
+            current_change: Some(&no_change),
+            ..context
+        },
+    );
+    assert!(
+        no_rust_terminal.contains("scope: no repository-wide ranking"),
+        "a no-Rust route must not claim a Rust inspection: {no_rust_terminal}"
+    );
+    // #17401: with a change, the change-first line must not say "gaps in
+    // Rust code ... rank first" for a repository that has no Rust code.
+    let change = changed("pricing.py", 2);
+    let no_rust_changed = PilotSummaryContext {
+        config: None,
+        language_routes: Some(&no_rust_required),
+        current_change: Some(&change),
+        ..context
+    };
+    let terminal_changed = render_pilot_terminal(&[], no_rust_changed);
+    let md_changed = render_pilot_summary_md(&[], no_rust_changed);
+    for text in [&terminal_changed, &md_changed] {
+        assert!(
+            text.contains("change-first (no Rust code here for pilot to rank;")
+                && !text.contains("in Rust code on lines changed")
+                && !text.contains("Rust seams on lines changed"),
+            "{text}"
+        );
+    }
     let md = render_pilot_summary_md(&[], context);
     assert!(
         md.contains("## Languages Outside The Rust Seam Scan"),
         "{md}"
     );
     if let Some(notice) = LanguageId::TypeScript.unavailable_adapter_notice() {
-        // #4252: a Rust-only build names the rebuild and invents no route.
-        assert!(
-            terminal.contains(&format!(
-                "typescript: 1 file (not available in this build)\n    {notice}\n"
-            )),
-            "{terminal}"
-        );
-        assert!(md.contains(&notice), "{md}");
+        // #4252: a Rust-only build discloses scope but invents no setup step
+        // after an explicit opt-out.
+        assert!(!terminal.contains(&notice), "{terminal}");
+        assert!(!md.contains(&notice), "{md}");
         if !LanguageId::Perl.is_available() {
             // Neither discovered language is analyzable: no command at all.
             assert!(!terminal.contains("route: ripr check"), "{terminal}");
@@ -3634,6 +4702,17 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
             terminal.contains(&format!("typescript: 1 file (preview; turn it on in ripr.toml [languages] to check it)\n    route: {}\n", route_command())),
             "{terminal}"
         );
+        let disabled_guidance = required
+            .routes
+            .iter()
+            .find(|route| route.language == LanguageId::TypeScript)
+            .and_then(|route| route.guidance.clone());
+        if let Some(guidance) = disabled_guidance {
+            assert!(
+                terminal.contains(&format!("    {guidance}\n")),
+                "{terminal}"
+            );
+        }
         assert!(
             terminal.contains(
                 "none: pilot found no gaps in the Rust code it checked; see the other languages below"
@@ -3667,9 +4746,11 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
             root,
             false,
             &[LanguageId::Rust, LanguageId::TypeScript],
+            false,
             &files,
         );
         let enabled_context = PilotSummaryContext {
+            config: None,
             language_routes: Some(&enabled_ts),
             seam_limit: None,
             repo_exposure_byte_bound: None,
@@ -3705,12 +4786,11 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
     assert!(json.contains("\"state\": \"required\""), "{json}");
     if let Some(notice) = LanguageId::Perl.unavailable_adapter_notice() {
         assert!(
-            terminal.contains(&format!(
-                "perl: 1 file (not available in this build)\n    {notice}\n"
-            )),
+            terminal.contains("perl: 1 file (not available in this build)\n"),
             "{terminal}"
         );
-        assert!(md.contains(&notice), "{md}");
+        assert!(!terminal.contains(&notice), "{terminal}");
+        assert!(!md.contains(&notice), "{md}");
     }
 
     // Only unavailable languages: no runnable command is invented.
@@ -3719,9 +4799,11 @@ fn pilot_renderers_show_language_routes_only_without_rust_seams() -> Result<(), 
             root,
             false,
             &[LanguageId::Rust],
+            false,
             &discovered_files(&[(LanguageId::Perl, "lib/App.pm")]),
         );
         let context = PilotSummaryContext {
+            config: None,
             language_routes: Some(&perl_only),
             seam_limit: None,
             repo_exposure_byte_bound: None,
@@ -3756,13 +4838,20 @@ fn pilot_omits_rust_gap_sentence_when_repo_has_no_rust() -> Result<(), String> {
     let artifacts = pilot_artifacts();
     let files = discovered_files(&[(LanguageId::Python, "src/pricing.py")]);
     let build = |rust_source_present: bool| {
-        PilotLanguageRoutes::from_discovered(Path::new("."), false, &[LanguageId::Python], &files)
-            .with_unanalyzed(Vec::new(), rust_source_present)
+        PilotLanguageRoutes::from_discovered(
+            Path::new("."),
+            false,
+            &[LanguageId::Python],
+            false,
+            &files,
+        )
+        .with_unanalyzed(Vec::new(), rust_source_present)
     };
     let render = |routes: &PilotLanguageRoutes| {
         render_pilot_terminal(
             &[],
             PilotSummaryContext {
+                config: None,
                 language_routes: Some(routes),
                 ..pilot_context(&artifacts)
             },
@@ -3783,6 +4872,7 @@ fn pilot_omits_rust_gap_sentence_when_repo_has_no_rust() -> Result<(), String> {
     let python_only_md = render_pilot_summary_md(
         &[],
         PilotSummaryContext {
+            config: None,
             language_routes: Some(&build(false)),
             ..pilot_context(&artifacts)
         },
@@ -3812,8 +4902,13 @@ fn pilot_headline_names_supported_language_check_route_when_no_rust_seams() -> R
 
     let artifacts = pilot_artifacts();
     let files = discovered_files(&[(LanguageId::Python, "src/pricing.py")]);
-    let routes =
-        PilotLanguageRoutes::from_discovered(Path::new("."), false, &[LanguageId::Python], &files);
+    let routes = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        false,
+        &[LanguageId::Python],
+        false,
+        &files,
+    );
     let python = PilotPythonFirstUse {
         status: super::types::PilotPythonFirstUseStatus::NoPythonFindings,
         findings_total: 0,
@@ -3824,6 +4919,7 @@ fn pilot_headline_names_supported_language_check_route_when_no_rust_seams() -> R
     };
     let command = route_command();
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         python_first_use: Some(&python),
         ..pilot_context(&artifacts)
@@ -3897,6 +4993,7 @@ fn pilot_headline_names_supported_language_check_route_when_no_rust_seams() -> R
     // A repair card still outranks the language-route headline.
     let carded = python_first_use();
     let carded_context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         ..pilot_context_with_python(&artifacts, &carded)
     };
@@ -3913,14 +5010,20 @@ fn pilot_headline_names_supported_language_check_route_when_no_rust_seams() -> R
     // Disabled TypeScript still lists the check route below, but must not
     // headline "analyze the TypeScript diff": check skips it until enabled.
     let ts_files = discovered_files(&[(LanguageId::TypeScript, "web/c.ts")]);
-    let disabled_ts =
-        PilotLanguageRoutes::from_discovered(Path::new("."), false, &[LanguageId::Rust], &ts_files);
+    let disabled_ts = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        false,
+        &[LanguageId::Rust],
+        false,
+        &ts_files,
+    );
     if LanguageId::TypeScript.is_available() {
         assert!(
             disabled_ts.supported_headline_route().is_none(),
             "{disabled_ts:?}"
         );
         let disabled_context = PilotSummaryContext {
+            config: None,
             language_routes: Some(&disabled_ts),
             seam_limit: None,
             repo_exposure_byte_bound: None,
@@ -3950,6 +5053,7 @@ fn pilot_headline_names_supported_language_check_route_when_no_rust_seams() -> R
         Path::new("."),
         false,
         &[LanguageId::Python],
+        false,
         &mixed_files,
     );
     let Some((headline_route, _)) = mixed.supported_headline_route() else {
@@ -3959,6 +5063,7 @@ fn pilot_headline_names_supported_language_check_route_when_no_rust_seams() -> R
     };
     assert_eq!(headline_route.language, LanguageId::Python);
     let mixed_context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&mixed),
         python_first_use: Some(&python),
         ..pilot_context(&artifacts)
@@ -3980,13 +5085,19 @@ fn pilot_headline_names_supported_language_check_route_when_no_rust_seams() -> R
 #[test]
 #[cfg(feature = "lang-python")]
 fn pilot_markdown_python_preview_matches_terminal_unscanned_gate() -> Result<(), String> {
+    use super::language_routes::PilotLanguageRoutesState;
     use super::types::PilotPythonFirstUseStatus;
     use crate::domain::LanguageId;
 
     let artifacts = pilot_artifacts();
     let files = discovered_files(&[(LanguageId::Python, "src/pricing.py")]);
-    let routes =
-        PilotLanguageRoutes::from_discovered(Path::new("."), false, &[LanguageId::Python], &files);
+    let routes = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        false,
+        &[LanguageId::Python],
+        false,
+        &files,
+    );
     let unscanned = PilotPythonFirstUse {
         status: PilotPythonFirstUseStatus::NoPythonFindings,
         findings_total: 0,
@@ -3996,6 +5107,7 @@ fn pilot_markdown_python_preview_matches_terminal_unscanned_gate() -> Result<(),
         top_repair_card: None,
     };
     let unscanned_context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         python_first_use: Some(&unscanned),
         ..pilot_context(&artifacts)
@@ -4020,12 +5132,45 @@ fn pilot_markdown_python_preview_matches_terminal_unscanned_gate() -> Result<(),
         analysis_error: None,
         top_repair_card: None,
     };
+    let rust_entries = [classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        vec![missing()],
+        vec![related_test()],
+    )];
+    assert!(!top_actionable_seams(&rust_entries, 5, None, None).is_empty());
+    let supplementary = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        !rust_entries.is_empty(),
+        &[LanguageId::Rust, LanguageId::Python],
+        false,
+        &files,
+    )
+    .with_unanalyzed(Vec::new(), true);
+    assert_eq!(supplementary.state, PilotLanguageRoutesState::Supplementary);
+    assert!(supplementary.required().is_none());
     let analyzed_context = PilotSummaryContext {
-        language_routes: Some(&routes),
+        config: None,
+        language_routes: Some(&supplementary),
         python_first_use: Some(&analyzed),
         ..pilot_context(&artifacts)
     };
-    let analyzed_md = render_pilot_summary_md(&[], analyzed_context);
+    let analyzed_terminal = render_pilot_terminal(&rust_entries, analyzed_context);
+    assert!(
+        analyzed_terminal.contains("gap to fix in the Rust files")
+            && !analyzed_terminal.contains("to fix in the whole repo"),
+        "a diff-first Python preview must not widen the Rust count to the whole repo:\n{analyzed_terminal}"
+    );
+    assert!(
+        !analyzed_terminal.contains("Not scanned by pilot"),
+        "positive analyzed Python must not be listed as unscanned:\n{analyzed_terminal}"
+    );
+    let analyzed_md = render_pilot_summary_md(&rust_entries, analyzed_context);
+    assert!(
+        analyzed_md.contains("- Actionable seams in the Rust files:"),
+        "the Markdown count must remain scoped to the Rust seams:\n{analyzed_md}"
+    );
     assert!(
         analyzed_md.contains("## Python Preview First Use")
             && analyzed_md.contains("- Result: Python findings exist, but none is ready to repair"),
@@ -4048,14 +5193,20 @@ fn pilot_terminal_next_follows_the_python_repair_card_route() -> Result<(), Stri
     let artifacts = pilot_artifacts();
     let python = python_first_use();
     let files = discovered_files(&[(LanguageId::Python, "pricing/__init__.py")]);
-    let routes =
-        PilotLanguageRoutes::from_discovered(Path::new("."), false, &[LanguageId::Python], &files);
+    let routes = PilotLanguageRoutes::from_discovered(
+        Path::new("."),
+        false,
+        &[LanguageId::Python],
+        false,
+        &files,
+    );
     let first_pr = format!(
         "ripr first-pr --root {}",
         crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root("."))
     );
     for language_routes in [None, Some(&routes)] {
         let context = PilotSummaryContext {
+            config: None,
             language_routes,
             ..pilot_context_with_python(&artifacts, &python)
         };
@@ -4115,6 +5266,7 @@ fn pilot_scope_line_names_the_language_actually_ranked() {
 
     // Empty Rust ranking + a leading Python repair card: Python ranked.
     let context = PilotSummaryContext {
+        config: None,
         current_change: Some(&change),
         ..pilot_context_with_python(&artifacts, &python)
     };
@@ -4143,6 +5295,7 @@ fn pilot_scope_line_names_the_language_actually_ranked() {
         vec![related_test()],
     )];
     let context = PilotSummaryContext {
+        config: None,
         current_change: Some(&change),
         ..pilot_context_with_python(&artifacts, &python)
     };
@@ -4172,6 +5325,7 @@ fn pilot_scope_line_names_the_language_actually_ranked() {
         top_repair_card: None,
     };
     let context = PilotSummaryContext {
+        config: None,
         current_change: Some(&change),
         ..pilot_context_with_python(&artifacts, &no_python)
     };
@@ -4197,10 +5351,30 @@ fn changed(file: &str, line: usize) -> PilotCurrentChange {
 }
 
 fn changed_lines(lines: &[(&str, usize)]) -> PilotCurrentChange {
-    let diff = lines
-        .iter()
-        .map(|(file, line)| one_line_diff(file, *line))
-        .collect::<String>();
+    // One section per file, as git writes it: a path repeated across sections
+    // is a patch series whose coordinates the parser refuses (#15268).
+    let mut diff = String::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for (file, _) in lines {
+        if seen.contains(file) {
+            continue;
+        }
+        seen.push(file);
+        let mut hunks = lines
+            .iter()
+            .filter(|(other, _)| other == file)
+            .map(|(_, line)| *line)
+            .collect::<Vec<_>>();
+        hunks.sort_unstable();
+        hunks.dedup();
+        let mut section = one_line_diff(file, hunks[0]);
+        for line in &hunks[1..] {
+            let full = one_line_diff(file, *line);
+            let hunk_start = full.find("@@").unwrap_or(0);
+            section.push_str(&full[hunk_start..]);
+        }
+        diff.push_str(&section);
+    }
     PilotCurrentChange::from_diff_text(Path::new("."), Some("origin/main".to_string()), &diff)
 }
 
@@ -4872,7 +6046,7 @@ fn pilot_ranking_puts_seams_in_the_current_change_first() {
     let change =
         PilotCurrentChange::from_diff_text(Path::new("."), Some("origin/main".to_string()), &diff);
     assert_eq!(
-        order(top_actionable_seams(&entries, 5, Some(&change))),
+        order(top_actionable_seams(&entries, 5, Some(&change), None)),
         ["src/b.rs:20", "src/b.rs:21", "src/a.rs:10"]
     );
 
@@ -4893,7 +6067,7 @@ fn pilot_ranking_puts_seams_in_the_current_change_first() {
         None,
     ] {
         assert_eq!(
-            order(top_actionable_seams(&entries, 5, change.as_ref())),
+            order(top_actionable_seams(&entries, 5, change.as_ref(), None)),
             repo_wide,
             "{change:?}"
         );
@@ -5097,6 +6271,7 @@ fn pilot_says_why_no_seam_on_the_change_ranks() -> Result<(), String> {
      -> Result<(String, String, serde_json::Value), String> {
         let change = changed("src/other.rs", 3).with_seams_counted(inventory, limit);
         let context = PilotSummaryContext {
+            config: None,
             current_change: Some(&change),
             ..pilot_context(&artifacts)
         };
@@ -5217,6 +6392,7 @@ fn pilot_explains_the_change_when_nothing_ranks() {
     );
     let change = changed("src/other.rs", 3).with_seams_counted(&[opaque], None);
     let context = PilotSummaryContext {
+        config: None,
         current_change: Some(&change),
         ..pilot_context(&artifacts)
     };
@@ -5236,6 +6412,7 @@ fn pilot_explains_the_change_when_nothing_ranks() {
     // A change with no analyzed seam and no limit adds nothing.
     let bare = changed("src/other.rs", 3).with_seams_counted(&[], None);
     let context = PilotSummaryContext {
+        config: None,
         current_change: Some(&bare),
         ..pilot_context(&artifacts)
     };
@@ -5258,6 +6435,7 @@ fn pilot_names_changed_files_its_ranking_leaves_out() {
     };
     let render = |change: &PilotCurrentChange| {
         let context = PilotSummaryContext {
+            config: None,
             current_change: Some(change),
             ..pilot_context(&artifacts)
         };
@@ -5306,13 +6484,13 @@ fn pilot_names_changed_files_its_ranking_leaves_out() {
     let several = PilotCurrentChange::from_diff_text(
         Path::new("."),
         Some("origin/main".to_string()),
-        &diff(&["build.rs", "lib/odd.rs", "src/lib.rs"]),
+        &diff(&["build.rs", "xtask/src/main.rs", "src/lib.rs"]),
     )
     .with_diff_only_files(vec![
         (PathBuf::from("build.rs"), DiffOnlySource::BuildScript),
         (
-            PathBuf::from("lib/odd.rs"),
-            DiffOnlySource::DeclaredOutsideSrc,
+            PathBuf::from("xtask/src/main.rs"),
+            DiffOnlySource::RepoAutomation,
         ),
     ])
     .with_seams_counted(&[], None);
@@ -5325,13 +6503,13 @@ fn pilot_names_changed_files_its_ranking_leaves_out() {
     let only_several = PilotCurrentChange::from_diff_text(
         Path::new("."),
         Some("origin/main".to_string()),
-        &diff(&["build.rs", "lib/odd.rs"]),
+        &diff(&["build.rs", "xtask/src/main.rs"]),
     )
     .with_diff_only_files(vec![
         (PathBuf::from("build.rs"), DiffOnlySource::BuildScript),
         (
-            PathBuf::from("lib/odd.rs"),
-            DiffOnlySource::DeclaredOutsideSrc,
+            PathBuf::from("xtask/src/main.rs"),
+            DiffOnlySource::RepoAutomation,
         ),
     ])
     .with_seams_counted(&[], None);
@@ -5410,6 +6588,7 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
     )];
     let render = |change: Option<&PilotCurrentChange>| -> Result<_, String> {
         let context = PilotSummaryContext {
+            config: None,
             current_change: change,
             ..pilot_context(&artifacts)
         };
@@ -5501,6 +6680,28 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
             "For the change itself, run `ripr check --root {bound} --worktree`."
         )),
         "{worktree_md}"
+    );
+
+    // #17423: with `pilot --base`, the follow-up check reads the same range,
+    // not the default branch check would pick on its own.
+    let based_context = PilotSummaryContext {
+        current_change: Some(&uncommitted),
+        requested_base: Some("origin/release-1"),
+        ..pilot_context(&artifacts)
+    };
+    let based_terminal = render_pilot_terminal(&entries, based_context);
+    assert!(
+        based_terminal.contains(&format!(
+            "For the change itself, run: ripr check --root {bound} --base origin/release-1 --worktree\n"
+        )),
+        "{based_terminal}"
+    );
+    let based_md = render_pilot_summary_md(&entries, based_context);
+    assert!(
+        based_md.contains(&format!(
+            "For the change itself, run `ripr check --root {bound} --base origin/release-1 --worktree`."
+        )),
+        "{based_md}"
     );
 
     // The Inspected block names the change-first scope when there is a change.
@@ -5596,8 +6797,10 @@ fn pilot_not_scanned_block_omits_python_pilot_analyzed() {
     let root = Path::new(".");
     let py = python_first_use();
     let files = discovered_files(&[(LanguageId::Python, "app/a.py")]);
-    let routes = PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Python], &files);
+    let routes =
+        PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Python], false, &files);
     let analyzed = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         ..pilot_context_with_python(&artifacts, &py)
     };
@@ -5608,6 +6811,7 @@ fn pilot_not_scanned_block_omits_python_pilot_analyzed() {
     // Python analysis unavailable: pilot did not analyze it, so it stays listed.
     let unavailable = PilotPythonFirstUse::analysis_unavailable("boom".to_string());
     let not_analyzed = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         ..pilot_context_with_python(&artifacts, &unavailable)
     };
@@ -5620,8 +6824,10 @@ fn pilot_not_scanned_block_omits_python_pilot_analyzed() {
         (LanguageId::Python, "app/a.py"),
         (LanguageId::Perl, "lib/App.pm"),
     ]);
-    let routes = PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Python], &mixed);
+    let routes =
+        PilotLanguageRoutes::from_discovered(root, false, &[LanguageId::Python], false, &mixed);
     let context = PilotSummaryContext {
+        config: None,
         language_routes: Some(&routes),
         ..pilot_context_with_python(&artifacts, &py)
     };
@@ -5629,4 +6835,728 @@ fn pilot_not_scanned_block_omits_python_pilot_analyzed() {
     assert!(terminal.contains("Not scanned by pilot"), "{terminal}");
     assert!(terminal.contains("perl:"), "{terminal}");
     assert!(!terminal.contains("  python:"), "{terminal}");
+}
+
+/// #15297: every blocker withholds the check command, so no rendered route
+/// sends the reader into a `ripr check` that refuses at this root, and each
+/// names the route that does work there. The fixture is a Python route, so
+/// the test needs the Python adapter (#16322): a Rust-only build reports that
+/// language as not available in this build, so the `needs_git_work_tree`
+/// route asserted here does not exist there.
+#[cfg(feature = "lang-python")]
+#[test]
+fn check_blockers_withhold_the_refused_check_and_name_a_working_route() {
+    use crate::domain::LanguageId;
+    let artifacts = pilot_artifacts();
+    let files = discovered_files(&[(LanguageId::Python, "src/pricing.py")]);
+    for (blocker, expected) in [
+        (
+            CheckBlocker::NotWorkTree,
+            ["git -C", "commit the files there", "--diff PATH"],
+        ),
+        // #15297 review: the bare-repository route names the repository's own
+        // path, so it runs from any directory.
+        (
+            CheckBlocker::BareRepository,
+            ["--git-dir=", "worktree add", "--root <path>"],
+        ),
+        (
+            CheckBlocker::GitMissing,
+            ["install Git", "saved patch", "--diff PATH"],
+        ),
+    ] {
+        let routes = PilotLanguageRoutes::from_discovered(
+            Path::new("."),
+            false,
+            &[LanguageId::Python],
+            false,
+            &files,
+        )
+        .with_check_blocker(Path::new("."), blocker);
+        assert!(
+            PilotLanguageRoutes::commands(&routes.routes).is_empty(),
+            "{blocker:?}"
+        );
+        let python = routes
+            .routes
+            .iter()
+            .find(|route| route.language == LanguageId::Python);
+        assert!(
+            python.is_some_and(|route| route.route() == "needs_git_work_tree"),
+            "{blocker:?}"
+        );
+        let context = PilotSummaryContext {
+            config: None,
+            language_routes: Some(&routes),
+            ..pilot_context(&artifacts)
+        };
+        let terminal = render_pilot_terminal(&[], context);
+        for needle in expected {
+            assert!(
+                terminal.contains(needle),
+                "{blocker:?} lacks {needle}: {terminal}"
+            );
+        }
+        assert!(
+            !terminal.contains("run the command below to check the diff"),
+            "{blocker:?}: {terminal}"
+        );
+    }
+}
+
+/// #15302: a nested Python project's project-relative verify command is shown
+/// with its directory on every pilot surface, so it runs from the root.
+#[cfg(not(windows))]
+#[test]
+fn pilot_surfaces_run_a_nested_python_verify_command_from_its_project() {
+    let artifacts = pilot_artifacts();
+    let mut python = python_first_use();
+    if let Some(card) = python.top_repair_card.as_mut() {
+        card.verify_command = "python -m pytest tests/test_price.py::test_discount".to_string();
+        card.verify_cwd = Some("py".to_string());
+    }
+    let context = pilot_context_with_python(&artifacts, &python);
+    let json = render_pilot_summary_json(&[], context);
+    let md = render_pilot_summary_md(&[], context);
+    let terminal = render_pilot_terminal(&[], context);
+    let rooted = "(cd -- py && python -m pytest tests/test_price.py::test_discount)";
+    assert!(json.contains(r#""verify_cwd": "py""#), "{json}");
+    assert!(
+        json.contains(r#""verify_command": "python -m pytest tests/test_price.py::test_discount""#),
+        "{json}"
+    );
+    assert!(md.contains(&format!("Verify: `{rooted}`")), "{md}");
+    assert!(
+        terminal.contains(&format!("verify: {rooted}")),
+        "{terminal}"
+    );
+    let root_level = python_first_use();
+    let root_context = pilot_context_with_python(&artifacts, &root_level);
+    for text in [
+        render_pilot_summary_json(&[], root_context),
+        render_pilot_summary_md(&[], root_context),
+        render_pilot_terminal(&[], root_context),
+    ] {
+        assert!(
+            !text.contains("verify_cwd") && !text.contains("cd -- "),
+            "{text}"
+        );
+    }
+    for (surface, text) in [("markdown", &md), ("terminal", &terminal)] {
+        for line in text
+            .lines()
+            .filter(|line| line.contains("pytest tests/test_price.py"))
+        {
+            assert!(
+                line.contains("cd -- py &&"),
+                "{surface} line without the project directory: {line}"
+            );
+        }
+    }
+}
+
+fn raw_terminal_controls(text: &str) -> Vec<char> {
+    text.chars()
+        .filter(|ch| {
+            (ch.is_control() && *ch != '\n' && *ch != '\t')
+                || matches!(
+                    *ch,
+                    '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .collect()
+}
+
+/// #14285: the gap row and the "Next, by hand" line carry the repository
+/// path verbatim, so the finished terminal summary escapes control and bidi
+/// characters with the `ripr check` spelling; the Markdown file is a written
+/// artifact and keeps the raw path.
+#[test]
+fn pilot_terminal_escapes_terminal_controls_from_a_hostile_file_name() {
+    let hostile = "src/e\u{1b}]0;PWNED\u{07}\u{1b}[31mx\u{1b}[2J\u{202e}.rs";
+    let entry = classified_in_owner(SeamGripClass::Ungripped, hostile, "f", 1);
+    let artifacts = pilot_artifacts();
+    let context = pilot_context(&artifacts);
+    assert_eq!(
+        entry.seam.file().to_string_lossy(),
+        hostile,
+        "precondition: the ranked seam carries the raw hostile path"
+    );
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), context);
+    let raw = raw_terminal_controls(&terminal);
+    assert!(
+        raw.is_empty(),
+        "raw control/bidi chars {raw:?} in: {terminal}"
+    );
+    let spelled = r"src/e\u{1b}]0;PWNED\u{07}\u{1b}[31mx\u{1b}[2J\u{202e}.rs";
+    assert!(
+        terminal
+            .lines()
+            .any(|line| line.starts_with("  gap ") && line.contains(spelled)),
+        "gap row must carry the escaped path: {terminal}"
+    );
+    assert!(
+        terminal
+            .lines()
+            .any(|line| line.starts_with("Next, by hand:") && line.contains(spelled)),
+        "next-by-hand line must carry the escaped path: {terminal}"
+    );
+}
+
+#[test]
+fn pilot_terminal_for_a_plain_file_name_is_unchanged_by_the_escape() {
+    let entry = classified_in_owner(SeamGripClass::Ungripped, "src/pricing.rs", "f", 1);
+    let artifacts = pilot_artifacts();
+    let context = pilot_context(&artifacts);
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), context);
+    // No `\u{..}` spelling appears for plain text, and the path is literal on
+    // both the gap row and the "Next, by hand" line.
+    assert!(!terminal.contains(r"\u{"), "{terminal}");
+    assert!(
+        terminal
+            .lines()
+            .any(|line| line.starts_with("  gap ") && line.contains("src/pricing.rs:1")),
+        "{terminal}"
+    );
+    assert!(
+        terminal
+            .lines()
+            .any(|line| line.starts_with("Next, by hand:") && line.contains("src/pricing.rs")),
+        "{terminal}"
+    );
+}
+
+/// #15278 item 4: a gap no test reaches says which function a test must
+/// call, instead of describing oracles that never run it or blaming a
+/// missing test file.
+#[test]
+fn pilot_terminal_names_the_function_a_test_must_call_for_an_unreached_gap() {
+    let entry = classified_in_owner(
+        SeamGripClass::Ungripped,
+        "src/lib.rs",
+        "impl Counter::bump",
+        11,
+    );
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(
+            "  why it matters: no test is seen calling `bump`, so no assertion can notice a change here\n"
+        ),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("  test to add: one that calls `bump` and asserts the exact value"),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("has no test file to use"), "{terminal}");
+}
+
+/// The control: a gap tests do reach keeps its own reason, and its test line
+/// names the evidence its route still needs (#17340) rather than the
+/// unreached-owner call or a generic test-placement example.
+#[test]
+fn pilot_terminal_keeps_the_reached_gap_wording() {
+    let entry = classified_in_owner(
+        SeamGripClass::ReachableUnrevealed,
+        "src/lib.rs",
+        "impl Counter::bump",
+        11,
+    );
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(!terminal.contains("no test is seen calling"), "{terminal}");
+    assert!(
+        terminal.contains("  test to add: none that ripr can shape yet: it still needs "),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("has no test file to use"), "{terminal}");
+}
+
+/// #15278 review: an unreached effect-only gap (a call that may or may not
+/// run) leaves no value to assert, so the test to add observes the effect.
+#[test]
+fn pilot_terminal_asks_an_unreached_effect_gap_to_observe_the_effect() {
+    let mut entry = classified_in_owner(SeamGripClass::Ungripped, "src/lib.rs", "run", 11);
+    entry.seam = RepoSeam::new(
+        "src/lib.rs",
+        "run",
+        SeamKind::CallPresence,
+        110,
+        11,
+        "notify()",
+        RequiredDiscriminator::CallSite {
+            target: "notify()".to_string(),
+        },
+        ExpectedSink::SideEffect,
+    );
+    entry.evidence.seam_id = entry.seam.id().clone();
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(
+            "  test to add: one that calls `run` and observes the effect this line changes"
+        ),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("asserts the exact value"), "{terminal}");
+}
+
+/// #16230: the top pick is on the change, while `ripr check` reads another
+/// changed spot that pilot counts as gripped as a gap. Check's Start here can
+/// then name that other gap, so the current-change line says so and binds the
+/// check command; it stays silent when check's reading agrees (`Some(0)`) and
+/// never reads a check that could not run as agreement (`None`).
+#[test]
+fn pilot_change_label_names_check_reading_of_another_changed_spot() {
+    let entries = [
+        classified_with(
+            SeamGripClass::WeaklyGripped,
+            "src/lib.rs",
+            10,
+            vec![missing()],
+            vec![related_test()],
+        ),
+        classified_with(
+            SeamGripClass::StronglyGripped,
+            "src/lib.rs",
+            3,
+            vec![],
+            vec![],
+        ),
+    ];
+    let artifacts = pilot_artifacts();
+    let cases = [
+        (
+            Some(1),
+            Some(
+                ". `ripr check` reads 1 other changed spot as a gap or cannot tell, though pilot's whole-spot reading sees a test notice it (check reads only your changed lines), so check's Start here can name a different gap: run ",
+            ),
+        ),
+        (
+            None,
+            Some(
+                ". ripr could not confirm what `ripr check` reads on the other changed spots pilot's whole-spot reading sees a test notice (check reads only your changed lines), so check's Start here can name a different gap: run ",
+            ),
+        ),
+        (Some(0), None),
+    ];
+    for (reading, expected) in cases {
+        let change = changed_lines(&[("src/lib.rs", 3), ("src/lib.rs", 10)])
+            .with_seams_counted(&entries, None)
+            .with_check_reads_open(reading);
+        let mut context = pilot_context(&artifacts);
+        context.current_change = Some(&change);
+        let terminal = render_pilot_terminal(&entries, context);
+        let md = render_pilot_summary_md(&entries, context);
+        let label = "current change: part of it (this gap is on a line changed since origin/main)";
+        assert!(terminal.contains(label), "{reading:?}:\n{terminal}");
+        match expected {
+            Some(clause) => {
+                assert!(
+                    terminal.contains(&format!("{label}{clause}ripr check --root ")),
+                    "{reading:?}:\n{terminal}"
+                );
+                assert!(
+                    md.contains(&format!(
+                        "- Current change: part of it (this gap is on a line changed since `origin/main`){clause}`ripr check --root "
+                    )),
+                    "{reading:?}:\n{md}"
+                );
+            }
+            None => {
+                assert!(
+                    terminal.contains(&format!("{label}\n")),
+                    "{reading:?}:\n{terminal}"
+                );
+                assert!(!md.contains("Start here can name"), "{reading:?}:\n{md}");
+            }
+        }
+    }
+}
+
+/// #15278 review: with nothing ranked, pilot's closing line follows what
+/// `ripr check` read on a gripped changed spot, binds the printed command to
+/// pilot's root, and never reads a check that could not run as agreement.
+#[test]
+fn pilot_empty_ranking_follows_the_check_reading_of_a_gripped_change() {
+    let entries = [classified_with(
+        SeamGripClass::StronglyGripped,
+        "src/lib.rs",
+        10,
+        vec![],
+        vec![],
+    )];
+    let artifacts = pilot_artifacts();
+    let cases = [
+        (
+            Some(1),
+            "Pilot ranked no gap, but `ripr check` reads your changed code as a gap or cannot tell: run `ripr check --root ",
+        ),
+        (
+            None,
+            "Pilot ranked no gap, but ripr could not confirm what `ripr check` reads for your changed code: run `ripr check --root ",
+        ),
+        (Some(0), "No gap was found, so there is no test to add;"),
+    ];
+    for (reading, expected) in cases {
+        let change = changed("src/lib.rs", 10)
+            .with_seams_counted(&entries, None)
+            .with_check_reads_open(reading);
+        let mut context = pilot_context(&artifacts);
+        context.current_change = Some(&change);
+        let terminal = render_pilot_terminal(&entries, context);
+        assert!(terminal.contains(expected), "{reading:?}:\n{terminal}");
+        assert_eq!(
+            terminal.contains("so there is no test to add"),
+            reading == Some(0),
+            "{reading:?}:\n{terminal}"
+        );
+    }
+}
+
+fn weakly_gripped_off_config() -> Result<crate::config::RiprConfig, String> {
+    crate::config::tests_only_parse("[severity.seams]\nweakly_gripped = \"off\"\n")
+}
+
+/// #18941: the repair start refuses a gap whose class configuration turns off
+/// for agent results, so pilot's one route predicate reads the same policy.
+/// With the setting off the row reads ineligible with `configured_off` and the
+/// summary offers no start; with no config, and with a default config, the
+/// same entries keep the offered command.
+#[test]
+fn pilot_json_row_reads_configured_off_beside_a_null_command() -> Result<(), String> {
+    use super::commands::has_repair_route;
+
+    let entries = [route_ready_entry_at(
+        &["tests/pricing.rs"],
+        "src/zeta.rs",
+        5,
+    )];
+    let off = weakly_gripped_off_config()?;
+    let default = crate::config::tests_only_parse("")?;
+    if entries[0].class != SeamGripClass::WeaklyGripped
+        || !has_repair_route(&entries[0], None)
+        || !has_repair_route(&entries[0], Some(&default))
+        || has_repair_route(&entries[0], Some(&off))
+    {
+        return Err("fixture: a routable weakly_gripped seam that only the setting parks".into());
+    }
+    let artifacts = pilot_artifacts();
+    let summary =
+        |config: Option<&crate::config::RiprConfig>| -> Result<serde_json::Value, String> {
+            let mut context = pilot_context(&artifacts);
+            context.config = config;
+            serde_json::from_str(&render_pilot_summary_json(&entries, context))
+                .map_err(|err| err.to_string())
+        };
+
+    let parked = summary(Some(&off))?;
+    let row = &parked["top_actionable_seams"][0];
+    assert_eq!(row["repair_eligible"], false, "{parked}");
+    assert_eq!(
+        row["repair_ineligibility"],
+        serde_json::json!({"reason": "configured_off", "missing_evidence": []}),
+        "{parked}"
+    );
+    assert!(parked["next"]["repair_command"].is_null(), "{parked}");
+    assert!(
+        parked["next"]["repair_start_premise"].is_null(),
+        "no premise may describe a start that is not offered: {parked}"
+    );
+
+    for config in [None, Some(&default)] {
+        let offered = summary(config)?;
+        let row = &offered["top_actionable_seams"][0];
+        assert_eq!(row["repair_eligible"], true, "{offered}");
+        assert!(row["repair_ineligibility"].is_null(), "{offered}");
+        assert!(offered["next"]["repair_command"].is_string(), "{offered}");
+    }
+    Ok(())
+}
+
+/// #18941: a configured-off seam does not out-rank a routable seam of a class
+/// that is still on, although its class ranks first; the route preference and
+/// the "no route" total read the same policy.
+#[test]
+fn pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off() -> Result<(), String> {
+    use super::commands::has_repair_route;
+    use super::ranking::routable_total;
+
+    let off_class = route_ready_entry_at(&["tests/pricing.rs"], "src/a.rs", 5);
+    let mut on_class = route_ready_entry_at(&["tests/pricing.rs"], "src/b.rs", 6);
+    on_class.class = SeamGripClass::Ungripped;
+    let off = weakly_gripped_off_config()?;
+    if off_class.class != SeamGripClass::WeaklyGripped
+        || !has_repair_route(&off_class, None)
+        || !has_repair_route(&on_class, Some(&off))
+        || has_repair_route(&off_class, Some(&off))
+    {
+        return Err("fixture: two routable seams, only the weakly_gripped one parked".into());
+    }
+    let entries = [off_class, on_class];
+    assert_eq!(
+        ranked_places(&top_actionable_seams(&entries, 2, None, None)),
+        ranked_places(&[&entries[0], &entries[1]]),
+        "without the setting the weakly_gripped seam leads"
+    );
+    assert_eq!(
+        ranked_places(&top_actionable_seams(&entries, 2, None, Some(&off))),
+        ranked_places(&[&entries[1], &entries[0]]),
+    );
+    assert_eq!(routable_total(&entries, None), 2);
+    assert_eq!(routable_total(&entries, Some(&off)), 1);
+    Ok(())
+}
+
+/// #18941: the rendered surfaces rank with the context's configuration, not
+/// only the ranking function called directly. Two routable gaps: with the
+/// weakly_gripped class turned off, the terminal's top recommendation and the
+/// JSON's first row and command move to the gap whose class is still on.
+#[test]
+fn pilot_surfaces_rank_with_the_context_configuration() -> Result<(), String> {
+    use super::commands::has_repair_route;
+
+    let off_class = route_ready_entry_at(&["tests/pricing.rs"], "src/a.rs", 5);
+    let mut on_class = route_ready_entry_at(&["tests/pricing.rs"], "src/b.rs", 6);
+    on_class.class = SeamGripClass::Ungripped;
+    let off = weakly_gripped_off_config()?;
+    if !has_repair_route(&off_class, None)
+        || !has_repair_route(&on_class, Some(&off))
+        || has_repair_route(&off_class, Some(&off))
+    {
+        return Err("fixture: two routable seams, only the weakly_gripped one parked".into());
+    }
+    let on_id = on_class.seam.id().as_str().to_string();
+    let off_id = off_class.seam.id().as_str().to_string();
+    let entries = [off_class, on_class];
+    let artifacts = pilot_artifacts();
+    let mut context = pilot_context(&artifacts);
+
+    let first_row_and_command =
+        |context: PilotSummaryContext<'_>| -> Result<(String, String), String> {
+            let json = render_pilot_summary_json(&entries, context);
+            let document: serde_json::Value =
+                serde_json::from_str(&json).map_err(|err| err.to_string())?;
+            let file = document["top_actionable_seams"][0]["file"]
+                .as_str()
+                .ok_or("no first row")?
+                .to_string();
+            let command = document["next"]["repair_command"]
+                .as_str()
+                .ok_or_else(|| format!("no repair command\n{json}"))?
+                .to_string();
+            Ok((file, command))
+        };
+
+    let (file, command) = first_row_and_command(context)?;
+    assert_eq!(file, "src/a.rs");
+    assert!(command.contains(&off_id), "{command}");
+
+    context.config = Some(&off);
+    let (file, command) = first_row_and_command(context)?;
+    assert_eq!(file, "src/b.rs");
+    assert!(command.contains(&on_id), "{command}");
+    let terminal = render_pilot_terminal(&entries, context);
+    assert!(terminal.contains("src/b.rs:6"), "{terminal}");
+    assert!(terminal.contains(&on_id), "{terminal}");
+    assert!(!terminal.contains(&off_id), "{terminal}");
+    assert!(
+        !terminal.contains("turns this kind of gap off"),
+        "{terminal}"
+    );
+    Ok(())
+}
+
+/// #18941: the terminal and Markdown name the setting for a top gap that
+/// configuration parked, print no repair command, and do not claim that no gap
+/// has a route.
+#[test]
+fn pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap() -> Result<(), String> {
+    let entries = [route_ready_entry_at(
+        &["tests/pricing.rs"],
+        "src/zeta.rs",
+        5,
+    )];
+    let off = weakly_gripped_off_config()?;
+    let artifacts = pilot_artifacts();
+    let mut context = pilot_context(&artifacts);
+    let offered = render_pilot_terminal(&entries, context);
+    if !offered.contains("ripr agent repair --root")
+        || offered.contains("turns this kind of gap off")
+    {
+        return Err(format!(
+            "fixture: the control must offer a start\n{offered}"
+        ));
+    }
+
+    context.config = Some(&off);
+    let terminal = render_pilot_terminal(&entries, context);
+    assert!(
+        terminal.contains(
+            "`ripr.toml` turns this kind of gap off for agent results: `weakly_gripped` under `[severity.seams]`, or an override for this file or crate"
+        ),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("change that setting and rerun `ripr pilot`"),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("ripr agent repair --root"), "{terminal}");
+    assert!(
+        !terminal.contains("repair route: none of the gaps"),
+        "{terminal}"
+    );
+    assert!(
+        !terminal.contains("did not start a repair here"),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("no test file to use"), "{terminal}");
+
+    let markdown = render_pilot_summary_md(&entries, context);
+    assert!(
+        markdown.contains("- Repair start: not available (`ripr.toml` turns this kind of gap off"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("ripr agent repair --root"), "{markdown}");
+    assert!(
+        !markdown.contains("no test target that `ripr agent repair` can use"),
+        "{markdown}"
+    );
+    Ok(())
+}
+
+/// #17340 review: pilot names only route evidence the shared humanizer puts in
+/// plain words, notes a missing test location beside it, and otherwise keeps
+/// the generic placement text instead of printing an internal code.
+#[test]
+fn pilot_route_needs_names_only_plain_evidence() {
+    let needs = |items: &[&str]| {
+        super::render::plain_route_needs(
+            &items
+                .iter()
+                .map(|item| (*item).to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        needs(&["producer-owned missing discriminator fact: field_value"]).as_deref(),
+        Some("a test assertion that checks the field value")
+    );
+    assert_eq!(
+        needs(&[
+            "producer-owned missing discriminator fact: field_value",
+            "safe test target",
+            "new test proposal blocked: no_test_module",
+        ])
+        .as_deref(),
+        Some("a test assertion that checks the field value, and a test location it can use")
+    );
+    // Only the first plain item is named.
+    assert_eq!(
+        needs(&[
+            "incomplete evidence stage: activation",
+            "producer-owned missing discriminator fact: field_value",
+        ])
+        .as_deref(),
+        Some("a test input that reaches the code")
+    );
+    // Phrases that do not read as "it still needs ..." are skipped, so a
+    // later plain item is named instead.
+    assert_eq!(
+        needs(&[
+            "incomplete evidence stage: opaque",
+            "producer-owned missing discriminator fact: return_value",
+        ])
+        .as_deref(),
+        Some("a test assertion that checks the return value")
+    );
+    // Internal codes alone, or only phrases that do not fit, keep the
+    // generic placement text.
+    for raw in [
+        &["safe test target"][..],
+        &["producer-owned test symbol"][..],
+        &["new test proposal blocked: no_test_module"][..],
+        &["incomplete evidence stage: opaque"][..],
+        &[crate::analysis::repair_route::COLLECTION_CONTENTS_CHECK_EVIDENCE][..],
+        &[][..],
+    ] {
+        assert_eq!(needs(raw), None, "{raw:?}");
+    }
+}
+
+/// A reached effect seam whose route lacks only a test location (internal
+/// codes `producer-owned test symbol` and `direct owner relationship`): both
+/// the terminal and the Markdown summary keep the generic placement text and
+/// never print the raw codes (#17340 review).
+fn reached_effect_seam_missing_only_a_test_location() -> ClassifiedSeam {
+    let mut entry = classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/lib.rs",
+        11,
+        Vec::new(),
+        Vec::new(),
+    );
+    entry.seam = RepoSeam::new(
+        "src/lib.rs",
+        "impl Counter::bump",
+        SeamKind::SideEffect,
+        110,
+        11,
+        "self.log.record(value)",
+        RequiredDiscriminator::Effect {
+            sink: "self.log.record".to_string(),
+        },
+        ExpectedSink::SideEffect,
+    );
+    entry.evidence.seam_id = entry.seam.id().clone();
+    let missing = crate::analysis::repair_route::repair_packet_eligibility(&entry)
+        .readiness
+        .missing_evidence;
+    assert_eq!(
+        missing,
+        ["producer-owned test symbol", "direct owner relationship"],
+        "fixture must lack only a test location"
+    );
+    entry
+}
+
+#[test]
+fn pilot_terminal_keeps_placement_text_when_route_lacks_only_a_test_location() {
+    let entry = reached_effect_seam_missing_only_a_test_location();
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(
+            "  test to add: none: `ripr agent repair` has no test file to use for this gap (for example, the only tests are inline `#[cfg(test)]` in a file outside the test paths, or live in another crate), so it will not start a repair here\n"
+        ),
+        "{terminal}"
+    );
+    for raw in [
+        "producer-owned test symbol",
+        "direct owner relationship",
+        "it still needs",
+    ] {
+        assert!(!terminal.contains(raw), "{raw}: {terminal}");
+    }
+}
+
+#[test]
+fn pilot_summary_md_keeps_placement_text_when_route_lacks_only_a_test_location() {
+    let entry = reached_effect_seam_missing_only_a_test_location();
+    let artifacts = pilot_artifacts();
+    let md = render_pilot_summary_md(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        md.contains(
+            "- Focused test: none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here\n"
+        ),
+        "{md}"
+    );
+    for raw in [
+        "producer-owned test symbol",
+        "direct owner relationship",
+        "it still needs",
+    ] {
+        assert!(!md.contains(raw), "{raw}: {md}");
+    }
 }

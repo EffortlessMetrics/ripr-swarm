@@ -32,7 +32,34 @@ pub(in crate::cli) fn assistant_loop(args: &[String]) -> Result<(), String> {
 }
 
 fn assistant_loop_proof(args: &[String]) -> Result<(), String> {
-    let options = parse_assistant_loop_proof_options(args)?;
+    let mut options = parse_assistant_loop_proof_options(args)?;
+    // #18181: `--root` anchors the default and relative proof paths; every
+    // artifact input is read as typed from the current directory.
+    let mut resolved_root = PathBuf::from(&options.root);
+    super::resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    super::refuse_output_naming_input(
+        "assistant-loop proof",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            ("--agent-packet", options.agent_packet.as_deref()),
+            ("--before", options.before.as_deref()),
+            ("--after", options.after.as_deref()),
+            ("--receipt", options.receipt.as_deref()),
+            ("--ledger", options.ledger.as_deref()),
+            ("--coverage-frontier", options.coverage_frontier.as_deref()),
+            ("--gate-decision", options.gate_decision.as_deref()),
+        ],
+    )?;
+    // A mistyped root must not be created as a new directory tree by the
+    // anchored writes below.
+    crate::cli::commands_context::ensure_command_root(
+        std::path::Path::new(&options.root),
+        "assistant-loop proof",
+    )?;
     let pr_guidance_path = options
         .pr_guidance
         .as_ref()
@@ -65,6 +92,7 @@ fn assistant_loop_proof(args: &[String]) -> Result<(), String> {
         .gate_decision
         .as_ref()
         .map(|path| output::test_oracle_assistant_proof::display_path(path));
+    let mut reads = super::SuppliedInputReads::default();
     let input = output::test_oracle_assistant_proof::TestOracleAssistantProofInput {
         root: options.root,
         pr_guidance_path,
@@ -78,15 +106,15 @@ fn assistant_loop_proof(args: &[String]) -> Result<(), String> {
         pr_guidance_json: options
             .pr_guidance
             .as_ref()
-            .map(|path| read_optional_text_for_report("PR guidance", path)),
+            .map(|path| reads.read("--pr-guidance", "PR guidance", path)),
         agent_packet_json: options
             .agent_packet
             .as_ref()
-            .map(|path| read_optional_text_for_report("agent packet", path)),
+            .map(|path| reads.read("--agent-packet", "agent packet", path)),
         before_json: options
             .before
             .as_ref()
-            .map(|path| read_optional_text_for_report("before evidence", path)),
+            .map(|path| reads.read("--before", "before evidence", path)),
         after_json: options
             .after
             .as_ref()
@@ -118,7 +146,7 @@ fn assistant_loop_proof(args: &[String]) -> Result<(), String> {
     write_text_file(&options.out_md, &rendered_md)?;
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
-    Ok(())
+    reads.finish("assistant-loop proof")
 }
 
 fn assistant_loop_health(args: &[String]) -> Result<(), String> {
@@ -162,7 +190,7 @@ fn assistant_loop_health(args: &[String]) -> Result<(), String> {
 /// common case (a mistyped path), so it uses the shared `not found` wording
 /// (#9851) and names the producer; other failures keep the OS detail (#14371).
 fn read_health_proof(path: &std::path::Path) -> Result<String, String> {
-    crate::bounded_input::read_to_string(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         let detail = crate::bounded_input::read_failure_detail(&err);
         if err.kind() == std::io::ErrorKind::NotFound {
             format!(
@@ -306,22 +334,9 @@ fn parse_assistant_loop_proof_options(
         );
     }
 
-    super::refuse_output_naming_input(
-        "assistant-loop proof",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--pr-guidance", pr_guidance.as_deref()),
-            ("--agent-packet", agent_packet.as_deref()),
-            ("--before", before.as_deref()),
-            ("--after", after.as_deref()),
-            ("--receipt", receipt.as_deref()),
-            ("--ledger", ledger.as_deref()),
-            ("--coverage-frontier", coverage_frontier.as_deref()),
-            ("--gate-decision", gate_decision.as_deref()),
-        ],
-    )?;
     Ok(AssistantLoopProofOptions {
         root,
+        root_explicit,
         pr_guidance,
         agent_packet,
         before,
@@ -408,13 +423,5 @@ fn assistant_loop_health_generated_at() -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::args;
-    use super::assistant_loop;
-
-    #[test]
-    fn assistant_loop_dispatch_wiring_help_exits_cleanly() {
-        assert_eq!(assistant_loop(&args(&["--help"])), Ok(()));
-        assert_eq!(assistant_loop(&args(&[])), Ok(()));
-    }
-}
+#[path = "assistant_loop_tests.rs"]
+mod tests;

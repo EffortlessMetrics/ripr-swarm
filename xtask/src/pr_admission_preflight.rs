@@ -3,6 +3,8 @@
 //! Advisory preflight only: the hosted action in `.github/actions/pr-candidate-admission/`
 //! remains the authority. This refuses early, with remediation, on the failures that
 //! otherwise burn a `Routed Rust Small` / `merge_group` run.
+mod preview;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -278,13 +280,15 @@ pub(crate) fn evaluate(pr: &Value, unresolved_threads: Option<u64>) -> Vec<Findi
     }
 
     let head = pr["headRefOid"].as_str().unwrap_or("");
-    let attested = match review_status(&pr["reviews"], head) {
-        ReviewStatus::Blocked => false,
-        ReviewStatus::Attested => true,
-        ReviewStatus::None => body_attests_head(&lines, head),
-    };
-    if !attested {
-        findings.push(Finding {
+    match review_status(&pr["reviews"], head) {
+        ReviewStatus::Blocked => findings.push(Finding {
+            gate: "review_disposition",
+            problem: "local preflight found a CHANGES_REQUESTED review without a later approval from that reviewer".into(),
+            remediation: format!(
+                "inspect the reviews with `gh pr view {number} --json reviews`, address the requested changes and ask each blocking reviewer to re-review and approve"
+            ),
+        }),
+        ReviewStatus::None if !body_attests_head(&lines, head) => findings.push(Finding {
             gate: "review_disposition",
             problem: format!(
                 "no exact-head attestation for {head}; the head needs `Source review: REVIEW_READY <head>` in the body (exactly one line) or a trusted approving/SOURCE_REVIEW_READY review"
@@ -292,7 +296,8 @@ pub(crate) fn evaluate(pr: &Value, unresolved_threads: Option<u64>) -> Vec<Findi
             remediation: format!(
                 "after review-pr on this exact head, post a native COMMENT review starting with `SOURCE_REVIEW_READY` (last, after any thread replies) or add `Source review: REVIEW_READY {head}` to the PR body"
             ),
-        });
+        }),
+        ReviewStatus::Attested | ReviewStatus::None => {}
     }
 
     match unresolved_threads {
@@ -389,13 +394,14 @@ pub(crate) fn unresolved_threads(response: &Value) -> Option<u64> {
 
 /// Run the preflight for a PR. `Err` carries the remediation list.
 pub(crate) fn run(number: u64) -> Result<(), String> {
+    let first_preview = preview::read(number);
     let number_text = number.to_string();
     let view = gh(&[
         "pr",
         "view",
         &number_text,
         "--json",
-        "number,body,headRefOid,changedFiles,additions,deletions,reviews",
+        "number,body,baseRefName,headRefOid,changedFiles,additions,deletions,reviews",
     ])?;
     let pr: Value =
         serde_json::from_str(&view).map_err(|err| format!("invalid gh pr view JSON: {err}"))?;
@@ -417,7 +423,13 @@ pub(crate) fn run(number: u64) -> Result<(), String> {
     .ok()
     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
     .and_then(|value| unresolved_threads(&value));
-    let findings = evaluate(&pr, threads);
+    let mut findings = evaluate(&pr, threads);
+    findings.extend(preview::finding(
+        number,
+        first_preview,
+        preview::read(number),
+        &pr,
+    ));
     if findings.is_empty() {
         Ok(())
     } else {
@@ -633,10 +645,24 @@ mod pr_ready_tests {
             "commit": {"oid": HEAD},
             "body": "fix"
         }]);
-        assert_eq!(
-            gates(&evaluate(&with_changes_requested, Some(0))),
-            ["review_disposition"]
+        let found = evaluate(&with_changes_requested, Some(0));
+        assert_eq!(gates(&found), ["review_disposition"]);
+        assert!(found[0].problem.contains("CHANGES_REQUESTED"));
+        assert!(
+            found[0]
+                .problem
+                .contains("without a later approval from that reviewer")
         );
+        assert!(found[0].remediation.contains("gh pr view 7 --json reviews"));
+        assert!(found[0].remediation.contains("blocking reviewer"));
+        assert!(!found[0].remediation.contains("Source review:"));
+
+        let mut approval = with_approved["reviews"][0].clone();
+        approval["author"]["login"] = json!("another-reviewer");
+        with_changes_requested["reviews"] = json!([with_changes_requested["reviews"][0], approval]);
+        assert_eq!(evaluate(&with_changes_requested, Some(0)), found);
+        with_changes_requested["reviews"][1]["author"]["login"] = json!("maintainer");
+        assert!(evaluate(&with_changes_requested, Some(0)).is_empty());
     }
 
     #[test]

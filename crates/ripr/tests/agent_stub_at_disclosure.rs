@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "common/mod.rs"]
+mod common;
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -18,6 +21,13 @@ impl Scratch {
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+        // #10683: CI sets TMPDIR inside the checkout, so a scratch root below
+        // the enclosing work tree would trip the #15488 subdirectory-root
+        // guard before the refusal under test. Its own repository makes the
+        // scratch the exact Git top-level, so the guard stays quiet and the
+        // product rule is unchanged.
+        common::fixture_git::fixture_git_ok(&root, &["init", "-q"])
+            .map_err(|error| format!("fixture git init: {error}"))?;
         std::fs::write(
             root.join("Cargo.toml"),
             format!("[package]\nname = \"{label}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
@@ -364,12 +374,36 @@ fn rust_paths_keep_ready_missing_and_malformed_results() -> Result<(), String> {
     Ok(())
 }
 
+/// #17996 (#6689 item 7): the parse-failure diagnostic reads the path the seam
+/// lookup scoped to. A raw `--at` spelling with a backslash separator names
+/// `src/broken.rs` after scoping but no file under the root as written.
+#[test]
+fn parse_failure_diagnostic_reads_the_scoped_path() -> Result<(), String> {
+    let scratch = Scratch::create(
+        "scoped_parse_diagnostic",
+        "pub fn value(n: u32) -> bool {\n    n > 3\n}\n",
+    )?;
+    let root = &scratch.0;
+    std::fs::write(root.join("src/broken.rs"), "pub fn broken(\n")
+        .map_err(|error| error.to_string())?;
+    for at in ["src/broken.rs:1", "src\\broken.rs:1", "./src/broken.rs:1"] {
+        let output = stub(root, at, None, false)?;
+        assert_eq!(output.status.code(), Some(3), "{at}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("did not parse cleanly as current-edition Rust"),
+            "{at}: the diagnostic must read the scoped file: {stderr}"
+        );
+    }
+    Ok(())
+}
+
 /// Same gripped-predicate fixture as the use-case test in `app/test_stub.rs`.
 /// Line 2 is the comparison; line 3 is the closing brace.
-const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+const GRIPPED_PREDICATE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
 
 const ASYNC_PREDICATE: &str =
-    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    "pub async fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
 
 /// Dropping `disclosure.warnings.insert(0, note)` would put the grip-class
 /// omission first (or leave the note out). The #8364 test never sees this
@@ -489,7 +523,7 @@ fn off_line_at_that_refuses_keeps_the_note_first_in_json_warnings() -> Result<()
 #[test]
 fn second_write_reports_already_written_instead_of_a_duplicate() -> Result<(), String> {
     const OPEN_GAP: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let scratch = Scratch::create("rewrite-clarity", OPEN_GAP)?;
     let root = &scratch.0;
 
@@ -537,9 +571,7 @@ fn second_write_reports_already_written_instead_of_a_duplicate() -> Result<(), S
     }
     let written = std::fs::read_to_string(root.join("src/lib.rs"))
         .map_err(|error| format!("read back the written file: {error}"))?;
-    let occurrences = written
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count();
+    let occurrences = written.matches("fn clamp_to_boundary_test(").count();
     if occurrences != 1 || written.contains("_2(") {
         return Err(format!(
             "the file must hold exactly one base-named stub, no `_2` duplicate:\n{written}"

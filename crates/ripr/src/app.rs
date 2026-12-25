@@ -18,6 +18,7 @@ pub(crate) mod gap_bound_repair;
 pub(crate) mod impacted_evidence;
 pub(crate) mod kani_import;
 mod navigation;
+pub(crate) mod pr_causal_delta;
 pub mod pr_evidence;
 mod progress;
 pub(crate) mod verbose_trace;
@@ -26,6 +27,11 @@ pub(crate) mod feedback;
 /// Shared PR-evidence summary projection used by the `ripr` binary and the
 /// compatibility `xtask` route.
 pub mod pr_summary;
+pub(crate) mod provider_receipt_projection;
+pub use provider_receipt_projection::{
+    ProductionProviderBindings, ProductionRiprAnalysisDisposition, ProductionRiprAnalysisResult,
+    project_production_ripr_analysis_receipt,
+};
 pub(crate) mod python_repair_binding;
 pub(crate) mod python_repair_verification;
 pub(crate) mod receipt;
@@ -125,16 +131,18 @@ pub(crate) use explain::{
 pub use explain::{explain_finding, explain_finding_with_input};
 pub(crate) use navigation::{
     CheckDiffProvenance, CheckRepairRoute, FindingDrillIn, FindingNavigation, GapRepairRoute,
-    RepairRoute, RepairRouteRefusal, finding_navigation, finding_navigation_with_worktree,
+    PathCommitUnsafe, RepairRoute, RepairRouteRefusal, SeamStartPremise,
+    commit_prerequisite_command, commit_step_subject, finding_navigation,
+    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise,
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,
-    repo_inventory_with_progress,
+    ProgressRun, repo_inventory_with_progress,
 };
 
 use crate::analysis::{AnalysisMode, PreviewLanguageAdvisory};
 use crate::config::RiprConfig;
-use crate::domain::{Finding, Summary};
+use crate::domain::{self, Finding, Summary};
 use crate::output;
 use std::path::PathBuf;
 
@@ -268,7 +276,7 @@ pub(crate) fn git_timeout_from_env_value(
         Ok(value) => parse_git_timeout_seconds("RIPR_GIT_TIMEOUT", &value).map(Some),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(std::env::VarError::NotUnicode(_)) => {
-            Err("RIPR_GIT_TIMEOUT must be valid UTF-8".to_string())
+            Err("RIPR_GIT_TIMEOUT must be valid UTF-8; set it to a whole number of seconds (0 disables the deadline), or unset it to use the default".to_string())
         }
     }
 }
@@ -400,6 +408,10 @@ pub struct CheckOutput {
     /// does not link Python tests to Rust changes. Never serialized; no
     /// verdict, class or gate reads it.
     pub(crate) unlinked_python_tests: Option<crate::analysis::UnlinkedPythonTests>,
+    /// Repository changes outside an empty nested analysis root (#16956),
+    /// computed once by the check use case. Human-output and stderr context
+    /// only: never serialized; no verdict, class or gate reads it.
+    pub(crate) outside_root_changes: Option<crate::git::OutsideRootChanges>,
     /// Findings withheld because their changed owner opted out (#13819):
     /// `#[mutants::skip]` on the owner function, directly or through
     /// `cfg_attr`. Like suppressed findings, they stay in `findings` (marked

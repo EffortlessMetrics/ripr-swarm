@@ -3,7 +3,7 @@ run-name: ${{ github.event_name == 'merge_group' && format('Merge queue {0}', gi
 
 on:
   pull_request:
-    # The protected PR qualification is requested only by an explicit
+    # The protected PR Result is requested only by an explicit
     # `merge-ready` label (#4986, #8082). Ready, push, synchronize and other
     # labels start no implementation work. Every other label event still runs
     # this workflow but the result job is then named `Merge-ready Nonrequest`,
@@ -11,12 +11,12 @@ on:
     # so the required context must be earned by a merge-ready run or absent.
     types: [labeled]
   merge_group:
-    # The merge queue requests the same qualification once per queue entry, on
-    # the exact queued merge commit. Both requests coexist while the repository
-    # cuts over to the queue; the label request is then retired.
+    # The merge queue requests full qualification on the exact queued merge
+    # commit. The label remains the H admission request until its own retirement.
     types: [checks_requested]
   # Ordinary landed commits consume their native G qualification; no replay.
-  # Existing H qualification and actual G remain required during App bootstrap.
+  # A pre-cutover trusted base retains full H; the known generation admits H
+  # cheaply while actual G still qualifies. Manual main qualification stays full.
   workflow_dispatch:
 
 permissions:
@@ -35,133 +35,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  route:
-    name: Route Ripr Rust Small
-    if: github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    outputs:
-      router_target: ${{ steps.route.outputs.router_target }}
-      router_reason: ${{ steps.route.outputs.router_reason }}
-      repo: ${{ steps.route.outputs.repo }}
-      workflow: ${{ steps.route.outputs.workflow }}
-      run_id: ${{ steps.route.outputs.run_id }}
-      runner_query: ${{ steps.route.outputs.runner_query }}
-      runner_query_exit_code: ${{ steps.route.outputs.runner_query_exit_code }}
-      runner_query_attempts: ${{ steps.route.outputs.runner_query_attempts }}
-      runner_query_http: ${{ steps.route.outputs.runner_query_http }}
-      runner_total: ${{ steps.route.outputs.runner_total }}
-      cx43_online: ${{ steps.route.outputs.cx43_online }}
-      cx43_idle_ready: ${{ steps.route.outputs.cx43_idle_ready }}
-      cpx42_online: ${{ steps.route.outputs.cpx42_online }}
-      cpx42_idle_ready: ${{ steps.route.outputs.cpx42_idle_ready }}
-      cx53_online: ${{ steps.route.outputs.cx53_online }}
-      cx53_idle_ready: ${{ steps.route.outputs.cx53_idle_ready }}
-    steps:
-      - name: Select runner
-        id: route
-        env:
-          GH_TOKEN: ${{ secrets.EM_RUNNER_READ_TOKEN || github.token }}
-          PR_READ_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || '' }}
-          GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
-          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          target=github reason=runner_api_failed runner_query=not_attempted runner_query_exit_code=not_attempted runner_total=not_available
-          cx43_online=not_available cx43_idle_ready=not_available cpx42_online=not_available cpx42_idle_ready=not_available cx53_online=not_available cx53_idle_ready=not_available
-          count() { printf '%s' "$runners" | jq -s "$1"; }
-          # #8858: the inventory call is a single shared-API read that fails transiently
-          # under load. Retry transient failures, but a rejected credential (401)
-          # cannot recover with the same request and must fall back without delay.
-          # Only a digit-only HTTP status is kept from stderr, never the raw text.
-          runner_query_attempts=0 runner_query_http=none
-          query_runners() {
-            local attempt=1 delay="${RUNNER_QUERY_RETRY_DELAY:-5}" rc status
-            # A malformed delay must not make `sleep` fail and change retry behavior.
-            [[ "$delay" =~ ^[0-9]{1,2}$ ]] || delay=1
-            while :; do
-              runner_query_attempts=$attempt
-              runners="$(gh api --paginate 'orgs/EffortlessMetrics/actions/runners?per_page=100' 2>/tmp/runners.err)" && return 0
-              rc=$?
-              status="$(grep -Eo 'HTTP [0-9]{3}' /tmp/runners.err 2>/dev/null | tail -n 1 | cut -d' ' -f2 || true)"
-              runner_query_http="${status:-none}"
-              [ "$runner_query_http" != 401 ] || return "$rc"
-              [ "$attempt" -lt 3 ] || return "$rc"
-              sleep "$delay"
-              attempt=$((attempt + 1)) delay=$((delay * 2))
-            done
-          }
-          idle() { printf '%s' "$runners" | jq -s -e --arg model "$1" --arg cap "$2" '[.[].runners[]? | select(.status == "online" and (.busy | not) and ([.labels[].name | ascii_downcase] | index("em-ci") and index($model) and index($cap)))] | length > 0' >/dev/null; }
-          if [ "$EVENT_NAME" = "merge_group" ]; then
-            # A queued PR is built from the base repository's queue branch, so a
-            # fork-authored PR is only visible through the PR itself. In a batched
-            # merge group (#8082), every constituent PR in base..head must belong
-            # to the base repository before self-hosted runners can be selected.
-            [[ "$GROUP_HEAD_REF" =~ /pr-([0-9]+)-[0-9a-f]{40}$ ]] && ref_pr="${BASH_REMATCH[1]}"
-            if [[ "$GROUP_HEAD_REF" =~ /pr-([0-9]+)-[0-9a-f]{40}$ ]] && [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-              compare="$(GH_TOKEN="$PR_READ_TOKEN" gh api "repos/${REPOSITORY}/compare/${GROUP_BASE_SHA}...${GROUP_HEAD_SHA}" 2>/dev/null || true)"
-              constituent_prs="$(jq -r --arg base "$GROUP_BASE_SHA" --arg head "$GROUP_HEAD_SHA" --arg ref_pr "$ref_pr" '
-                select(.status == "ahead" and .merge_base_commit.sha == $base and (.commits | type == "array") and .total_commits == (.commits | length) and .total_commits >= 1)
-                | .commits as $c
-                | select(all($c[]; (.parents | length) == 1))
-                | select($c[0].parents[0].sha == $base and $c[-1].sha == $head)
-                | select(all(range(1; $c | length); $c[.].parents[0].sha == $c[. - 1].sha))
-                | [$c[] | (.commit.message | split("\n")[0] | capture("\\(#(?<pr>[1-9][0-9]*)\\)$").pr)] as $prs
-                | select(($prs | unique | length) == ($prs | length) and $prs[-1] == $ref_pr)
-                | $prs[]
-              ' <<<"$compare" 2>/dev/null || true)"
-              if [ -n "$constituent_prs" ]; then
-                HEAD_REPO="$REPOSITORY"
-                while IFS= read -r c_pr; do
-                  c_repo="$(GH_TOKEN="$PR_READ_TOKEN" gh api "repos/${REPOSITORY}/pulls/${c_pr}" --jq '.head.repo.full_name // "unresolved"' 2>/dev/null || echo unresolved)"
-                  if [ "$c_repo" != "$REPOSITORY" ]; then
-                    HEAD_REPO="$c_repo"
-                    break
-                  fi
-                done <<<"$constituent_prs"
-              else
-                HEAD_REPO="unresolved"
-              fi
-            else
-              HEAD_REPO="unresolved"
-            fi
-          fi
-          if { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; } && [ "$HEAD_REPO" != "$REPOSITORY" ]; then
-            reason=fork_or_untrusted_pr runner_query=skipped_untrusted_pr
-          elif query_runners; then
-            runner_query_exit_code=0 runner_query=ok
-            runner_total="$(count '[.[].runners[]?] | length')"
-            cx43_online="$(count '[.[].runners[]? | select(.status == "online" and ([.labels[].name | ascii_downcase] | index("em-ci") and index("cx43")))] | length')"
-            cx43_idle_ready="$(count '[.[].runners[]? | select(.status == "online" and (.busy | not) and ([.labels[].name | ascii_downcase] | index("em-ci") and index("cx43") and index("rust-medium")))] | length')"
-            cpx42_online="$(count '[.[].runners[]? | select(.status == "online" and ([.labels[].name | ascii_downcase] | index("em-ci") and index("cpx42")))] | length')"
-            cpx42_idle_ready="$(count '[.[].runners[]? | select(.status == "online" and (.busy | not) and ([.labels[].name | ascii_downcase] | index("em-ci") and index("cpx42") and index("rust-16gb")))] | length')"
-            cx53_online="$(count '[.[].runners[]? | select(.status == "online" and ([.labels[].name | ascii_downcase] | index("em-ci") and index("cx53")))] | length')"
-            cx53_idle_ready="$(count '[.[].runners[]? | select(.status == "online" and (.busy | not) and ([.labels[].name | ascii_downcase] | index("em-ci") and index("cx53") and index("rust-large")))] | length')"
-            if idle cx43 rust-medium; then target=cx43 reason=cx43_idle
-            elif idle cpx42 rust-16gb; then target=cpx42 reason=cpx42_idle
-            elif idle cx53 rust-large; then target=cx53 reason=cx53_idle
-            elif [ "$cx43_online$cx43_idle_ready$cpx42_online$cpx42_idle_ready$cx53_online$cx53_idle_ready" != "000000" ]; then reason=runner_capacity_unavailable
-            else reason=no_idle_runner
-            fi
-          else
-            runner_query_exit_code=$?
-            runner_query=failed reason=runner_api_failed
-          fi
-          { echo "router_target=$target"; echo "router_reason=$reason"; repo=$REPOSITORY workflow=routed-rust run_id=$RUN_ID; for name in repo workflow run_id runner_query runner_query_exit_code runner_query_attempts runner_query_http runner_total cx43_online cx43_idle_ready cpx42_online cpx42_idle_ready cx53_online cx53_idle_ready; do echo "$name=${!name}"; done; } >> "$GITHUB_OUTPUT"
-          { echo "### Ripr Rust Small Router"; echo ""; echo "- repo: \`$REPOSITORY\`"; echo "- workflow: \`routed-rust\`"; echo "- run: \`$RUN_ID\`"; echo "- target: \`$target\`"; echo "- reason: \`$reason\`"; for row in "runner query:$runner_query" "runner command exit code:$runner_query_exit_code" "visible runners:$runner_total" "cx43 online:$cx43_online" "cx43 idle ready:$cx43_idle_ready" "cpx42 online:$cpx42_online" "cpx42 idle ready:$cpx42_idle_ready" "cx53 online:$cx53_online" "cx53 idle ready:$cx53_idle_ready"; do echo "- ${row%%:*}: \`${row#*:}\`"; done; } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$runner_query" = "failed" ]; then
-            { echo '- inventory operation: `gh api --paginate orgs/EffortlessMetrics/actions/runners?per_page=100`'; echo "- attempts: \`$runner_query_attempts\` of 3"; echo "- last HTTP status reported by gh: \`$runner_query_http\` (\`none\` means gh printed none); command exit code is not an HTTP status, the underlying cause is not claimed and raw stderr is withheld."; } >> "$GITHUB_STEP_SUMMARY"
-            case "$runner_query_http" in 401|403) echo "::warning title=Runner inventory request refused::The runner inventory query was refused with HTTP $runner_query_http (an expired or under-scoped EM_RUNNER_READ_TOKEN, or API rate limiting; the cause is not established); routing fell back to the GitHub-hosted leg. The PR is not red for this: check the token expiry and organization self-hosted-runners read scope (#8858)." ;; esac
-          fi
-
   detect-docs-only:
     if: github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'
     name: Detect Docs-Only Surface
@@ -169,14 +42,57 @@ jobs:
     timeout-minutes: 10
     outputs:
       docs_only: ${{ steps.check.outputs.docs_only }}
+      pr_base_at_start: ${{ steps.pr_base.outputs.sha }}
     steps:
+      - name: Pin destination at PR admission start
+        id: pr_base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git check-ref-format "refs/heads/$BASE_REF"
+          ref_path="$(jq -rn --arg ref "$BASE_REF" '$ref | split("/") | map(@uri) | join("/")')"
+          sha="$(gh api "repos/$REPOSITORY/git/ref/heads/$ref_path" --jq '.object.sha // empty')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Fetch exact docs comparison history without blobs
+        id: docs_history
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          # This public, read-only fast path needs no checkout, credentials,
+          # unrelated refs or blob data. Keep the original checkout on a miss.
+          [ "$SERVER_URL" = https://github.com ] && [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] || exit 0
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          history="$(mktemp -d "$RUNNER_TEMP/ripr-docs-history.XXXXXX")" || exit 0
+          if git init --bare --quiet "$history" &&
+             timeout --kill-after=5s 120s git -C "$history" -c protocol.version=2 fetch --quiet --no-tags --filter=blob:none "$SERVER_URL/$REPOSITORY.git" "$BASE_SHA" "$HEAD_SHA" &&
+             [ "$(git -C "$history" rev-parse --is-shallow-repository)" = false ] &&
+             [ "$(git -C "$history" cat-file -t "$BASE_SHA" 2>/dev/null)" = commit ] &&
+             [ "$(git -C "$history" cat-file -t "$HEAD_SHA" 2>/dev/null)" = commit ] &&
+             git -C "$history" diff --no-renames --name-only -z "$BASE_SHA"..."$HEAD_SHA" >/dev/null; then
+            printf 'git_dir=%s\n' "$history" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Exact docs history unavailable; using the full checkout"
+          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !steps.docs_history.outputs.git_dir
         with:
           fetch-depth: 0
       - name: Check whether every changed file is docs/spec/markdown
         id: check
         env:
           EVENT_NAME: ${{ github.event_name }}
+          DOCS_GIT_DIR: ${{ steps.docs_history.outputs.git_dir }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
@@ -187,9 +103,10 @@ jobs:
             [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] || return 0
             reason=invalid_identity
             [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || return 0
-            # Checkout stays on the integration commit. Full history is requested
-            # above; recover missing event objects with their ancestry, not depth 1.
+            # The fast path supplies the exact same commits and trees; the
+            # fallback checkout stays on the integration commit with full history.
             reason=unavailable_history
+            if [ -n "$DOCS_GIT_DIR" ]; then cd "$DOCS_GIT_DIR" || return 0; fi
             if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
               git fetch --no-tags origin "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || return 0
             fi
@@ -211,7 +128,10 @@ jobs:
             reason=non_docs
             while IFS= read -r -d '' path; do
               case "$path" in
-                CHANGELOG.md|Cargo.toml|Cargo.lock|crates/ripr/Cargo.toml|docs/OUTPUT_SCHEMA.md) reason=release_surface; return 0 ;;
+                CHANGELOG.md|Cargo.toml|Cargo.lock|crates/ripr/Cargo.toml|docs/OUTPUT_SCHEMA.md|docs/ci/PRODUCT_GATE_PLAN.md) reason=release_surface; return 0 ;;
+                # Rust tests assert the exact prose of the agent-contract markdown
+                # (#14986); classifying it docs-only skips the lanes that read it.
+                .agents/skills/*|.claude/skills/*|docs/agent-context/*) reason=agent_contract_markdown; return 0 ;;
                 docs/specs/*|docs/handoffs/*|docs/spec-index.d/*|policy/doc-artifacts.d/*|.ripr/traceability.d/*|changelog.d/*|fixtures/*-verdict-corpus/spec-scopes/*|*.md) ;;
                 *) return 0 ;;
               esac
@@ -235,6 +155,9 @@ jobs:
       pull-requests: read
     outputs:
       status: ${{ steps.candidate.outputs.status }}
+      proof_phase: ${{ steps.phase.outputs.proof_phase }}
+      formatting_receipt: ${{ steps.formatting.outputs.receipt }}
+      native_admission_generation: ${{ steps.candidate.outputs.native_admission_generation }}
       reason: ${{ steps.candidate.outputs.reason }}
       detail: ${{ steps.candidate.outputs.detail }}
       cut_status: ${{ steps.candidate.outputs.cut_status }}
@@ -261,13 +184,19 @@ jobs:
       request: ${{ steps.entry.outputs.request }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - name: Select trusted admission source
         id: trusted
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_BASE: ${{ needs.detect-docs-only.outputs.pr_base_at_start }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           EVENT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           case "$EVENT_NAME" in
@@ -279,6 +208,33 @@ jobs:
               parents="$(git rev-list --parents -n 1 "$EVENT_SHA")"
               read -r _self p1 p2 extra <<<"$parents"
               [ -n "${p1:-}" ] && [ -n "${p2:-}" ] && [ -z "${extra:-}" ] || { echo "::error::trusted admission source is not a two-parent merge commit: $EVENT_SHA"; exit 1; }
+              [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::requested head $EXPECTED_HEAD is not a commit sha"; exit 1; }
+              # The second parent is the pull request head the preview names.
+              # It must be the requested head.
+              if [ "$p2" != "$EXPECTED_HEAD" ]; then
+                echo "::error::PR preview names head $p2, not the requested head $EXPECTED_HEAD; push the branch again so GitHub mints a preview for the requested head, then request qualification again"
+                exit 1
+              fi
+              # The first parent is the base the preview was minted against.
+              # GitHub does not re-mint that preview when the base branch
+              # moves, so for every pull request whose head predates the
+              # newest landing it names a former tip of the base branch.
+              # The preview is therefore compared as a commit ON the base
+              # branch, not as the live base tip: a preview minted against a
+              # former tip is still the merge this pull request names.
+              [[ "$EXPECTED_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::base branch tip $EXPECTED_BASE is not a commit sha"; exit 1; }
+              base_status="$(gh api --method GET "repos/$REPOSITORY/compare/$p1...$EXPECTED_BASE" --jq '.status // empty' 2>/dev/null || true)"
+              if [ -z "$base_status" ]; then
+                echo "::error::PR preview base $p1 could not be compared with base branch tip $EXPECTED_BASE; the base comparison is unavailable, so this preview is not admitted; request qualification again"
+                exit 1
+              fi
+              case "$base_status" in
+                ahead|identical) ;;
+                *)
+                  echo "::error::PR preview base $p1 is not a commit on the base branch (compare status: $base_status); push the branch again so GitHub mints a preview against the current base branch, then request qualification again"
+                  exit 1
+                  ;;
+              esac
               sha="$p1"
               ;;
             merge_group) sha="$GROUP_BASE_SHA" ;;
@@ -308,8 +264,14 @@ jobs:
           trusted="$GITHUB_WORKSPACE/.admission-trusted"
           [[ "$TRUSTED_ADMISSION_SHA" =~ ^[0-9a-f]{40}$ ]] || refuse
           [ "$(git -C "$trusted" rev-parse HEAD)" = "$TRUSTED_ADMISSION_SHA" ] || refuse
-          for name in action.yml candidate_admission.py release_cut_admission.py review_disposition.py; do
+          for name in action.yml candidate_admission.py mechanical_relocation.py release_cut_admission.py review_disposition.py; do
             path=".github/actions/pr-candidate-admission/$name"
+            # #15217: a trusted source from before the relocation verifier has no
+            # such file, and its candidate_admission.py never imports it.
+            if [ "$name" = mechanical_relocation.py ]; then
+              listed="$(git -C "$trusted" ls-tree --name-only "$TRUSTED_ADMISSION_SHA" -- "$path")" || refuse
+              [ -n "$listed" ] || continue
+            fi
             [ -f "$trusted/$path" ] && [ ! -L "$trusted/$path" ] || refuse
             expected="$(git -C "$trusted" rev-parse "$TRUSTED_ADMISSION_SHA:$path")" || refuse
             actual="$(git hash-object --no-filters "$trusted/$path")" || refuse
@@ -344,7 +306,9 @@ jobs:
             while IFS= read -r path; do
               [ -n "$path" ] || continue
               case "$path" in
-                CHANGELOG.md|Cargo.toml|Cargo.lock|crates/ripr/Cargo.toml|docs/OUTPUT_SCHEMA.md) return 1 ;;
+                CHANGELOG.md|Cargo.toml|Cargo.lock|crates/ripr/Cargo.toml|docs/OUTPUT_SCHEMA.md|docs/ci/PRODUCT_GATE_PLAN.md) return 1 ;;
+                # Same non-docs set as the detect-docs-only job (#14986).
+                .agents/skills/*|.claude/skills/*|docs/agent-context/*) return 1 ;;
                 docs/specs/*|docs/handoffs/*|docs/spec-index.d/*|policy/doc-artifacts.d/*|.ripr/traceability.d/*|changelog.d/*|fixtures/*-verdict-corpus/spec-scopes/*|*.md) ;;
                 *) return 1 ;;
               esac
@@ -360,7 +324,7 @@ jobs:
             [[ "$GROUP_HEAD_REF" =~ /pr-([0-9]+)-([0-9a-f]{40})$ ]] || { echo "::error::merge group ref names no queued PR: $GROUP_HEAD_REF"; exit 1; }
             ref_pr="${BASH_REMATCH[1]}" ref_sha="${BASH_REMATCH[2]}"
             [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base or head sha is invalid"; exit 1; }
-            { [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --no-tags --unshallow origin; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
+            { [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --no-tags --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
             git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_BASE_SHA"
             git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_HEAD_SHA"
             git merge-base --is-ancestor "$GROUP_BASE_SHA" "$GROUP_HEAD_SHA" || { echo "::error::group base $GROUP_BASE_SHA is not an ancestor of group head $GROUP_HEAD_SHA"; exit 1; }
@@ -414,6 +378,10 @@ jobs:
           docs-only: ${{ steps.entry.outputs.tip_docs_only || needs.detect-docs-only.outputs.docs_only || 'false' }}
           max-changed-files: '160'
           max-changed-lines: '3700'
+          # #14932: the bundle is checked out at steps.trusted.outputs.sha on every
+          # arm, so the enforcement packet, the generated-path declaration and the
+          # base commit are read from that same commit. One identity per run.
+          trusted-sha: ${{ steps.trusted.outputs.sha }}
       - name: Admit additional merge-group constituents
         if: github.event_name == 'merge_group' && steps.candidate.outputs.status == 'admitted'
         shell: bash
@@ -421,11 +389,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           TIP_PR: ${{ steps.entry.outputs.pr }}
+          TIP_REASON: ${{ steps.candidate.outputs.reason }}
           CONSTITUENTS: ${{ steps.entry.outputs.constituents }}
+          # #14932: the group chain is built on this commit, so every constituent
+          # is judged against the packet and declaration it was built on.
+          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           count="$(jq -r 'length' <<<"$CONSTITUENTS")"
           [ "$count" -le 1 ] && exit 0
+          # #15217: a verified relocation skips diff-scoped PR evidence, which
+          # is sound only when the group composes nothing else.
+          [ "$TIP_REASON" != mechanical_relocation_admitted ] || { echo "::error::a verified mechanical relocation qualifies alone; merge group has $count constituents"; exit 1; }
+          [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base sha is missing or invalid"; exit 1; }
           action_root="$GITHUB_WORKSPACE/.admission-trusted/.github/actions/pr-candidate-admission"
           packet_path="policy/release-hard-cut-admission.json"
           tmp="$(mktemp -d)"
@@ -456,16 +432,19 @@ jobs:
             base_ref="$(jq -r '.base.ref // empty' "$current")"
             base_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/${base_ref}" --jq '.object.sha // empty')"
             [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::constituent PR #${c_pr} base sha unresolved"; exit 1; }
-            gh api "repos/${REPOSITORY}/git/commits/${base_sha}" > "$base_commit"
+            # #14932: pin the packet, declaration and base commit to the group
+            # base the chain was built on; base_sha above stays the live subject
+            # for --base-sha and the during-run movement check only.
+            gh api "repos/${REPOSITORY}/git/commits/${GROUP_BASE_SHA}" > "$base_commit"
             packet_err="$tmp/packet-err-${c_pr}"
-            if gh api "repos/${REPOSITORY}/contents/${packet_path}?ref=${base_sha}" > "$packet_meta" 2>"$packet_err"; then
+            if gh api "repos/${REPOSITORY}/contents/${packet_path}?ref=${GROUP_BASE_SHA}" > "$packet_meta" 2>"$packet_err"; then
               jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$packet"
               packet_from_base=1
             elif grep -q 'HTTP 404' "$packet_err"; then
               cp "${GITHUB_WORKSPACE}/${packet_path}" "$packet"
               packet_from_base=0
             else
-              echo "::error::constituent PR #${c_pr} hard-cut packet read from the live base failed for a reason other than absence"
+              echo "::error::constituent PR #${c_pr} hard-cut packet read from the group base failed for a reason other than absence"
               exit 1
             fi
             cut_args=()
@@ -478,10 +457,10 @@ jobs:
               jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$proposed_packet" && proposed_args=(--proposed-packet "$proposed_packet") || rm -f "$proposed_packet"
             fi
             attrs_args=()
-            if gh api -H "Accept: application/vnd.github.raw" "repos/${REPOSITORY}/contents/.gitattributes?ref=${base_sha}" > "$attrs" 2>"$packet_err"; then
+            if gh api -H "Accept: application/vnd.github.raw" "repos/${REPOSITORY}/contents/.gitattributes?ref=${GROUP_BASE_SHA}" > "$attrs" 2>"$packet_err"; then
               attrs_args=(--generated-attributes "$attrs")
             elif ! grep -q 'HTTP 404' "$packet_err"; then
-              echo "::error::constituent PR #${c_pr} generated-path declaration read from the live base failed for a reason other than absence"
+              echo "::error::constituent PR #${c_pr} generated-path declaration read from the group base failed for a reason other than absence"
               exit 1
             fi
             set +e
@@ -526,6 +505,7 @@ jobs:
             fi
             [ "$rc_candidate" -eq 0 ] || { echo "::error::constituent PR #${c_pr} candidate admission refused: $(jq -r '.reason + ": " + .detail' "$result")"; exit 1; }
             [ "$(jq -r '.status' "$result")" = "admitted" ] || { echo "::error::constituent PR #${c_pr} candidate admission refused: $(jq -r '.reason + ": " + .detail' "$result")"; exit 1; }
+            [ "$(jq -r '.reason' "$result")" != mechanical_relocation_admitted ] || { echo "::error::constituent PR #${c_pr} is a verified mechanical relocation, which qualifies alone; merge group has $count constituents"; exit 1; }
             [ "$rc_cut" -eq 0 ] || { echo "::error::constituent PR #${c_pr} hard-cut admission refused: $(jq -r '.reason + ": " + .detail' "$cut_result")"; exit 1; }
             [ "$(jq -r '.status' "$cut_result")" = "admitted" ] || { echo "::error::constituent PR #${c_pr} hard-cut admission refused: $(jq -r '.reason + ": " + .detail' "$cut_result")"; exit 1; }
           done < <(jq -r '.[] | "\(.pr)\t\(.head)\t\(.docs_only)"' <<<"$CONSTITUENTS")
@@ -548,6 +528,10 @@ jobs:
             DOCS_ONLY=false
           fi
           echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
+      # EXPECTED_BASE is the admitted base B0: the PR base this request carried,
+      # which the helper also requires to be the first parent of tested G. It is
+      # not the declared destination base B of the PR body. Live main must
+      # contain B0; it need not still be B0 (see MERGE_FLOW history-sync).
       - name: Capture history-sync authorization and composition
         id: sync-live
         if: steps.candidate.outputs.reason == 'history_sync_admitted'
@@ -641,102 +625,274 @@ jobs:
             check_pr_threads "$PR_NUMBER"
           fi
 
-  rust-cx43:
-    name: Ripr Rust Small on CX43
-    needs: [admission, route, detect-docs-only]
-    if: needs.route.outputs.router_target == 'cx43' && needs.admission.result == 'success' && needs.admission.outputs.docs_only != 'true'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"group":"em-ci-small","labels":["self-hosted","linux","x64","em-ci","cx43","rust-medium","trusted-pr"]}'
-      cargo-build-jobs: "12"
-      disk-guard-threshold: 35
-      use-scratch: true
-      pr-labels: ${{ needs.admission.outputs.labels }}
-      admission-reason: ${{ needs.admission.outputs.reason }}
-      admission-head: ${{ needs.admission.outputs.head }}
-      history-sync-source: ${{ needs.admission.outputs.history_sync_source }}
-      history-sync-base: ${{ needs.admission.outputs.history_sync_destination_base }}
-      artifact-name: ripr-rust-small-cx43
-      # 120min hard deadline: the rust-gates PR-evidence producer itself
-      # allows 3600s (#3731), so the job envelope must exceed it.
-      job-timeout-minutes: 120
-      run-advisory-reports: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
-      upload-success-artifacts: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
+      # #14500: the capability comes from the existing hash-verified protected
+      # base action, not the candidate caller. Missing on an older base means
+      # full qualification, so this change cannot cheap-admit its own rollout.
+      - name: Select native proof phase
+        id: phase
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LABEL_NAME: ${{ github.event.label.name }}
+          ADMISSION_STATUS: ${{ steps.candidate.outputs.status }}
+          ADMISSION_REASON: ${{ steps.candidate.outputs.reason }}
+          HISTORY_SYNC_STATUS: ${{ steps.candidate.outputs.history_sync_status }}
+          TRUSTED_ADMISSION_GENERATION: ${{ steps.candidate.outputs.native_admission_generation }}
+          REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          case "$TRUSTED_ADMISSION_GENERATION" in
+            ''|native-h-admission-v1) ;;
+            *) echo "::error::unknown trusted native admission generation"; exit 1 ;;
+          esac
+          proof_phase=qualification
+          case "$EVENT_NAME" in
+            pull_request)
+              [ "$LABEL_NAME:$ADMISSION_STATUS" = merge-ready:admitted ] || { echo "::error::native admission requires an admitted merge-ready request"; exit 1; }
+              if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$HISTORY_SYNC_STATUS" = validated ]; then
+                [ "$ADMISSION_REASON:$HISTORY_SYNC_STATUS" = history_sync_admitted:validated ] || { echo "::error::history-sync admission is contradictory"; exit 1; }
+              elif [ "$TRUSTED_ADMISSION_GENERATION" = native-h-admission-v1 ] && [ "$REQUEST_BASE_REF" = main ]; then
+                proof_phase=admission
+              fi
+              ;;
+            merge_group|workflow_dispatch|push) ;;
+            *) echo "::error::unknown native proof event: $EVENT_NAME"; exit 1 ;;
+          esac
+          echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
-  rust-cpx42:
-    name: Ripr Rust Small on CPX42
-    needs: [admission, route, detect-docs-only]
-    if: needs.route.outputs.router_target == 'cpx42' && needs.admission.result == 'success' && needs.admission.outputs.docs_only != 'true'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"group":"em-ci-small","labels":["self-hosted","linux","x64","em-ci","cpx42","rust-medium","rust-16gb","trusted-pr"]}'
-      cargo-build-jobs: "8"
-      disk-guard-threshold: 35
-      use-scratch: true
-      pr-labels: ${{ needs.admission.outputs.labels }}
-      admission-reason: ${{ needs.admission.outputs.reason }}
-      admission-head: ${{ needs.admission.outputs.head }}
-      history-sync-source: ${{ needs.admission.outputs.history_sync_source }}
-      history-sync-base: ${{ needs.admission.outputs.history_sync_destination_base }}
-      artifact-name: ripr-rust-small-cpx42
-      # 120min hard deadline: the rust-gates PR-evidence producer itself
-      # allows 3600s (#3731), so the job envelope must exceed it.
-      job-timeout-minutes: 120
-      run-advisory-reports: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
-      upload-success-artifacts: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
+      # #8198: reject formatting before any product job can be allocated.
+      # H admission and docs-only qualification install no formatting toolchain.
+      - name: Isolate formatting toolchain
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
 
-  rust-cx53:
-    name: Ripr Rust Small on CX53
-    needs: [admission, route, detect-docs-only]
-    if: needs.route.outputs.router_target == 'cx53' && needs.admission.result == 'success' && needs.admission.outputs.docs_only != 'true'
-    uses: ./.github/workflows/rust-gates.yml
-    with:
-      runner-config: '{"group":"em-ci-small","labels":["self-hosted","linux","x64","em-ci","cx53","rust-large","trusted-pr"]}'
-      cargo-build-jobs: "12"
-      disk-guard-threshold: 50
-      use-scratch: true
-      pr-labels: ${{ needs.admission.outputs.labels }}
-      admission-reason: ${{ needs.admission.outputs.reason }}
-      admission-head: ${{ needs.admission.outputs.head }}
-      history-sync-source: ${{ needs.admission.outputs.history_sync_source }}
-      history-sync-base: ${{ needs.admission.outputs.history_sync_destination_base }}
-      artifact-name: ripr-rust-small-cx53
-      # 120min hard deadline: the rust-gates PR-evidence producer itself
-      # allows 3600s (#3731), so the job envelope must exceed it.
-      job-timeout-minutes: 120
-      run-advisory-reports: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
-      upload-success-artifacts: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(format(',{0},', needs.admission.outputs.labels), ',full-ci,') }}
+      - name: Install formatting toolchain
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+        id: formatting_toolchain
+
+      - name: Verify formatting toolchain
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.formatting_toolchain.outputs.name }}
+
+      - name: Format admitted integration before allocation
+        if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
+        id: formatting
+        env:
+          EXPECTED_FORMATTING_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$EXPECTED_FORMATTING_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_FORMATTING_SHA" ]]
+          git diff --quiet HEAD --
+          cargo fmt --check
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_FORMATTING_SHA" ]]
+          git diff --quiet HEAD --
+          printf 'receipt=rustfmt-v1:%s:%s:%s:%s:1.100.0\n' "$GITHUB_REPOSITORY" "$EXPECTED_FORMATTING_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  # A refused merge-ready request must not keep the label: while it stays
+  # applied, every later label event or re-apply re-requests qualification and
+  # burns another admission slot on the same refusal (PR #19868 re-requested
+  # every few minutes, each refused for a mis-formatted review marker). This
+  # hygiene job runs only when Admit PR Candidate failed on a same-repository
+  # merge-ready request. It removes only that label and posts at most one
+  # comment per distinct refusal (same head, same first refusal line); it
+  # never adds a label, closes, drafts or enqueues anything, and it is not in
+  # the Result's needs, so it cannot change the required result.
+  admission-refusal-hygiene:
+    name: Remove merge-ready after an admission refusal
+    needs: [admission]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.label.name == 'merge-ready' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.admission.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      pull-requests: write
+    steps:
+      - name: Strip merge-ready and report the first refusal line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ADMISSION_STATUS: ${{ needs.admission.outputs.status }}
+          ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
+          ADMISSION_DETAIL: ${{ needs.admission.outputs.detail }}
+          CUT_STATUS: ${{ needs.admission.outputs.cut_status }}
+          CUT_REASON: ${{ needs.admission.outputs.cut_reason }}
+          CUT_DETAIL: ${{ needs.admission.outputs.cut_detail }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          refusal=""
+          if [ "$ADMISSION_STATUS" = refused ] && [ -n "$ADMISSION_REASON" ]; then
+            refusal="candidate admission refused ($ADMISSION_REASON): ${ADMISSION_DETAIL:-refresh the exact PR/head evidence and retry}"
+          elif [ "$CUT_STATUS" = refused ] && [ -n "$CUT_REASON" ]; then
+            refusal="hard-cut admission refused ($CUT_REASON): ${CUT_DETAIL:-the active cut is frozen; refresh the exact PR/head evidence and retry}"
+          fi
+          if [ -z "$refusal" ]; then
+            job_id="$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Admit PR Candidate")][0].id // empty' || true)"
+            if [ -n "$job_id" ]; then
+              refusal="$(gh api "repos/$REPOSITORY/check-runs/$job_id/annotations?per_page=100" --jq '[.[] | select(.annotation_level == "failure")][0].message // empty' || true)"
+            fi
+          fi
+          refusal="$(printf '%s' "$refusal" | head -n 1 | tr -d '\r' | cut -c1-600)"
+          refusal="$(printf '%s' "$refusal" | sed -e 's/^::error[^:]*:://' -e 's/`/'"'"'/g')"
+          [ -n "$refusal" ] || refusal="Admit PR Candidate failed without a recorded refusal line; see that job in $RUN_URL"
+          live="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER")"
+          jq -e --arg repo "$REPOSITORY" '.state == "open" and .head.repo.full_name == $repo' <<<"$live" >/dev/null
+          live_head="$(jq -r '.head.sha' <<<"$live")"
+          if [ "$live_head" != "$PR_HEAD" ]; then
+            echo "Live head $live_head moved past the refused request head $PR_HEAD; leaving its current merge-ready request untouched." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          has_label="$(jq -r '[.labels[].name] | any(. == "merge-ready")' <<<"$live")"
+          digest="$(printf '%s' "$refusal" | sha256sum | cut -c1-16)"
+          marker="<!-- admission-refusal:$PR_HEAD:$digest -->"
+          existing="$(gh api --paginate "repos/$REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" | jq -s --arg marker "$marker" '[add[] | select((.body // "") | contains($marker))] | length')"
+          if [ "$has_label" = true ]; then
+            gh api --method DELETE "repos/$REPOSITORY/issues/$PR_NUMBER/labels/merge-ready" >/dev/null
+            echo "Removed merge-ready from PR #$PR_NUMBER after the admission refusal." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$existing" = 0 ]; then
+            body="$(printf '%s\n\n`merge-ready` was removed because `Admit PR Candidate` refused this merge-ready request, so the refused request cannot keep re-requesting qualification.\n\nFirst refusal line: %s\n\nFix that refusal, then re-apply `merge-ready` to request qualification again; re-applying the label does not enqueue this PR. Run: %s\n' "$marker" "$refusal" "$RUN_URL")"
+            gh api "repos/$REPOSITORY/issues/$PR_NUMBER/comments" -f body="$body" >/dev/null
+            echo "Posted the admission refusal comment on PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # #17438: the H request also runs the gates' repository policy preflight on
+  # the admitted PR preview. Policy failures are PR-local and deterministic, yet
+  # they reached the queue: from 2026-12-07 22:00Z to 2026-12-08 22:00Z, 17 of 66
+  # failed or cancelled merge-group runs stopped in `Repository policy preflight`,
+  # 12 of them one PR's file-policy finding that every deeper composition
+  # repeated while GitHub held the failed entry behind a running front. Refusing
+  # it here costs one hosted job per request instead. This is the same
+  # `xtask ci-policy` command; the queue run still repeats it in full on G, so it
+  # proves nothing about G and grants no merge authority.
+  admission-policy:
+    name: Repository policy preflight for the admitted head
+    needs: [admission]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.label.name == 'merge-ready' &&
+      needs.admission.result == 'success' &&
+      needs.admission.outputs.status == 'admitted' &&
+      needs.admission.outputs.proof_phase == 'admission'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Bind the checkout to the PR preview whose second parent is the head
+      # admission just admitted; anything else is not this request's subject.
+      - name: Verify the admitted preview
+        env:
+          ADMITTED_HEAD: ${{ needs.admission.outputs.head }}
+        run: |
+          [[ "$ADMITTED_HEAD" =~ ^[0-9a-f]{40}$ ]] && [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] && [ "$(git rev-parse HEAD^2)" = "$ADMITTED_HEAD" ] \
+            || { echo "::error::checkout is not the admitted PR preview"; exit 1; }
+
+      - name: Isolate hosted Rust toolchain
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview
+        id: rust_toolchain
+
+      - name: Verify hosted Rust toolchain
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
+
+      # Read-only use of the gates' dependency cache; a miss builds cold.
+      - name: Restore hosted Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
+          save-if: false
+
+      - name: Prepare locked owner-return fixture dependencies
+        run: |
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
+
+      # Every path, declaration and architecture check runs. The test-valued
+      # covered_by build and listing (the nested ripr and xtask test builds,
+      # about 12 of a cold H job's 20 minutes on #17680) is deferred to G, which uses the existing
+      # rule: the Rust route's ci-policy enumerates in full, and the docs-only
+      # route's precommit skips only when no Rust source, manifest, workspace
+      # control file or policy/ path changed, so no listing can differ from the
+      # already-landed base. This run's report discloses it as not enumerated.
+      - name: Repository policy preflight
+        env:
+          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue
+        run: cargo run --locked -p xtask -- ci-policy
 
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
-    needs: [admission, route, detect-docs-only, rust-cx43, rust-cpx42, rust-cx53]
-    # Use the not-cancelled status check here, never the unconditional one:
-    # both still run after a skipped or tempfailed self-hosted job, but an
-    # unconditional job also survives cancellation, so a repeated merge-ready
-    # request left the obsolete head's full gate running and queued the
-    # new head's run behind it (#6729).
+    needs: [admission, detect-docs-only]
+    # Hosted execution is the qualification route. H admission allocates no
+    # product jobs; cancellation still revokes obsolete work (#6729, #14200).
     if: >-
       !cancelled() &&
       needs.admission.result == 'success' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
-      needs.admission.outputs.docs_only != 'true' &&
-      (needs.route.outputs.router_target == 'github' ||
-      (needs.route.outputs.router_target == 'cx43' && needs.rust-cx43.outputs.scratch_status == 'tempfail') ||
-      (needs.route.outputs.router_target == 'cpx42' && needs.rust-cpx42.outputs.scratch_status == 'tempfail') ||
-      (needs.route.outputs.router_target == 'cx53' && needs.rust-cx53.outputs.scratch_status == 'tempfail'))
+      needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-gates.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     with:
       runner-config: '"ubuntu-latest"'
-      cargo-build-jobs: "8"
+      # The reader and actual hosted builds share the shard producer's domain.
+      cargo-build-jobs: "3"
       disk-guard-threshold: 0
       use-scratch: false
       # The hosted gates leave the nextest step to rust-github-tests (#10507).
       test-shards: 2
+      native-formatting-receipt: ${{ needs.admission.outputs.formatting_receipt }}
       pr-labels: ${{ needs.admission.outputs.labels }}
       admission-reason: ${{ needs.admission.outputs.reason }}
       admission-head: ${{ needs.admission.outputs.head }}
       history-sync-source: ${{ needs.admission.outputs.history_sync_source }}
       history-sync-base: ${{ needs.admission.outputs.history_sync_destination_base }}
+      group-members: ${{ github.event_name == 'merge_group' && needs.admission.outputs.constituents || '' }}
       artifact-name: ripr-rust-small-github
       # 120min hard deadline: the rust-gates PR-evidence producer itself
       # allows 3600s (#3731), so the job envelope must exceed it.
@@ -750,34 +906,170 @@ jobs:
   # gates-then-shards (about 44 + 32 minutes) outlived it on every code entry
   # (#4838). The condition is the hosted gates job's own, so the shards run
   # exactly when that job does; `result` still fails the required context unless
-  # both pass. A gate failure now costs the shard minutes already spent (#10346
-  # traded for latency). The self-hosted routes keep the one-command step inside
-  # their own rust-gates job.
+  # both pass. A confirmed failure of either lane stops the merge group below
+  # (#14500). Neither hosted job depends on runner inventory.
   rust-github-tests:
     name: Ripr Rust Small tests on GitHub Hosted
-    needs: [admission, route, detect-docs-only, rust-cx43, rust-cpx42, rust-cx53]
+    needs: [admission, detect-docs-only]
     if: >-
       !cancelled() &&
       needs.admission.result == 'success' &&
+      needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
-      needs.admission.outputs.docs_only != 'true' &&
-      (needs.route.outputs.router_target == 'github' ||
-      (needs.route.outputs.router_target == 'cx43' && needs.rust-cx43.outputs.scratch_status == 'tempfail') ||
-      (needs.route.outputs.router_target == 'cpx42' && needs.rust-cpx42.outputs.scratch_status == 'tempfail') ||
-      (needs.route.outputs.router_target == 'cx53' && needs.rust-cx53.outputs.scratch_status == 'tempfail'))
+      needs.admission.outputs.docs_only != 'true'
     uses: ./.github/workflows/rust-test-shards.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     with:
       artifact-name: ripr-rust-small-github
+
+  # A merge group fails as a whole once either hosted lane has failed, but the
+  # required Result waits for every lane. Until it concludes, the queue keeps
+  # this group and every speculative group behind it, which already contains
+  # the failing entry, running toward the same failure (#14500). Stop the group
+  # only after a hosted lane has actually failed. These jobs run no candidate
+  # code. The required Result must stay non-green; a run cancellation can
+  # reach it before or after it starts. Check the Result disposition, queue
+  # removal and remaining runner time on the next native failure. PR admission
+  # and manual dispatch keep complete diagnostics.
+  stop-group-after-gate-failure:
+    name: Stop the merge group after a hosted gate failure
+    needs: [rust-github]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the remaining jobs of this merge group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: gh run cancel "$RUN_ID" --repo "$REPO"
+
+  stop-group-after-test-failure:
+    name: Stop the merge group after a hosted test failure
+    needs: [rust-github-tests]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the remaining jobs of this merge group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: gh run cancel "$RUN_ID" --repo "$REPO"
+
+  # #17438: a queue edit (an ejection, removal or reorder ahead) rebuilds every
+  # later composition under new native refs, but the old runs keep their Rust
+  # runners until their next exact-ref guard step (#17183): 3 to 20 minutes of
+  # three hosted jobs per superseded run. Each new queue run cancels the other
+  # in-progress queue runs of this workflow whose exact native ref is now
+  # absent or names a different commit; that is the guard's own `superseded`
+  # fact, read once from a ref collection that must also show this run's own
+  # live ref. Any unreadable, malformed or ambiguous answer cancels nothing. It never cancels its own run or one
+  # younger than two minutes, whose ref may still be propagating. It runs no
+  # candidate code and feeds no Result; a superseded run's Result is already
+  # moot because its composition is no longer queued. The workflow forbids
+  # `continue-on-error`, so the sweep body runs in a subshell whose failure is
+  # reported as a notice: an unexpected error cancels nothing and the job still
+  # succeeds.
+  cancel-superseded-queue-runs:
+    name: Cancel superseded merge-group runs
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Cancel runs whose native queue ref is gone
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          OWN_REF: ${{ github.event.merge_group.head_ref }}
+          OWN_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          (
+          set -u
+          # Every page of both run lists; a failed or unparseable page cancels nothing.
+          runs=""
+          for status in queued in_progress; do
+            page=1
+            while :; do
+              batch=$(gh api "repos/$REPO/actions/workflows/routed-rust.yml/runs?event=merge_group&status=$status&per_page=100&page=$page" \
+                --jq '(.workflow_runs | length), (.workflow_runs[] | [.id, .head_branch, .head_sha, .created_at] | @tsv)') ||
+                { echo "::notice::run list unavailable; cancelling nothing"; exit 0; }
+              count=$(printf '%s\n' "$batch" | head -n 1)
+              [[ "$count" =~ ^[0-9]+$ ]] || { echo "::notice::run list unreadable; cancelling nothing"; exit 0; }
+              runs+=$(printf '%s\n' "$batch" | tail -n +2)$'\n'
+              [ "$count" -eq 100 ] || break
+              page=$((page + 1))
+              [ "$page" -le 10 ] || { echo "::notice::run list too long; cancelling nothing"; exit 0; }
+            done
+          done
+          # One exact-ref read per judged run, from the framed response itself:
+          # the commit SHA only when the body names exactly that ref and a commit
+          # object, `absent` only when the response's own status is 404, and
+          # indeterminate (status 1) for anything else, including diagnostics,
+          # transport failures and several frames.
+          exact_ref() {
+            local out status body
+            out=$(gh api --include "repos/$REPO/git/ref/heads/$1" 2>/dev/null) || true
+            [ "$(printf '%s\n' "$out" | grep -c '^HTTP/')" -eq 1 ] || return 1
+            status=$(printf '%s\n' "$out" | head -n 1 | tr -d '\r')
+            [[ "$status" =~ ^HTTP/[0-9.]+\ ([0-9]{3})( |$) ]] || return 1
+            case "${BASH_REMATCH[1]}" in
+              404) printf 'absent\n' ;;
+              200)
+                body=$(printf '%s\n' "$out" | sed '1,/^\r\{0,1\}$/d')
+                printf '%s' "$body" | jq -er --arg ref "refs/heads/$1" '
+                  select(type == "object" and .ref == $ref and (.object | type) == "object"
+                    and .object.type == "commit" and (.object.sha | type) == "string"
+                    and (.object.sha | test("^[0-9a-f]{40}$"))) | .object.sha' ;;
+              *) return 1 ;;
+            esac
+          }
+          # This run's own live ref must read back exactly before any 404 is
+          # believed for another run.
+          own=$(exact_ref "${OWN_REF#refs/heads/}") && [ "$own" = "$OWN_SHA" ] ||
+            { echo "::notice::own queue ref not observed; cancelling nothing"; exit 0; }
+          cancelled=0
+          now=$(date -u +%s)
+          while IFS=$'\t' read -r id branch sha created; do
+            [ -n "$id" ] && [ "$id" != "$RUN_ID" ] || continue
+            # A just-created sibling's ref may not be readable yet; only a run
+            # at least two minutes old is judged. Later queue runs sweep the rest.
+            started=$(date -u -d "$created" +%s 2>/dev/null) || continue
+            [ $((now - started)) -ge 120 ] || continue
+            [[ "$branch" =~ ^gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]] || continue
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
+            state=$(exact_ref "$branch") || continue
+            [ "$state" != "$sha" ] || continue
+            if gh run cancel "$id" --repo "$REPO" >/dev/null 2>&1; then
+              cancelled=$((cancelled + 1))
+              echo "cancelled superseded queue run $id ($branch at $sha)"
+            fi
+          done <<< "$runs"
+          echo "superseded_queue_runs_cancelled=$cancelled"
+          ) || echo "::notice::superseded-run sweep stopped early; cancelling nothing further"
 
   # #12252: the extension e2e is a job of this run, so the Result reads it as a
   # `needs` result bound to this run id and request, with no cross-workflow
   # correlation. PR selection uses the admitted head; queue selection uses the
-  # complete event base-to-group diff, including earlier constituents. Admission
+  # destination's common ancestor with G, including unlanded prefixes. Admission
   # supplies the union of constituent labels. Anything unclassifiable selects.
   vscode-select:
     name: vscode surface
     needs: [admission]
-    if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -785,7 +1077,33 @@ jobs:
     outputs:
       selected: ${{ steps.surface.outputs.selected }}
     steps:
+      - name: Fetch exact extension comparison history without blobs
+        id: extension_history
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || needs.admission.outputs.head }}
+        run: |
+          set -euo pipefail
+          # Selection needs commits and trees, not a working copy. Preserve the
+          # original checkout on any miss and its current destination read below.
+          [ "$SERVER_URL" = https://github.com ] && [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] || exit 0
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          history="$(mktemp -d "$RUNNER_TEMP/ripr-extension-history.XXXXXX")" || exit 0
+          if git init --bare --quiet "$history" &&
+             git -C "$history" remote add origin "$SERVER_URL/$REPOSITORY.git" &&
+             timeout --kill-after=5s 120s git -C "$history" -c protocol.version=2 fetch --quiet --no-tags --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA" &&
+             [ "$(git -C "$history" rev-parse --is-shallow-repository)" = false ] &&
+             [ "$(git -C "$history" cat-file -t "$BASE_SHA" 2>/dev/null)" = commit ] &&
+             [ "$(git -C "$history" cat-file -t "$HEAD_SHA" 2>/dev/null)" = commit ] &&
+             git -C "$history" diff --no-renames --name-only -z "$BASE_SHA"..."$HEAD_SHA" >/dev/null; then
+            printf 'git_dir=%s\n' "$history" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Exact extension history unavailable; using the full checkout"
+          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: '!steps.extension_history.outputs.git_dir'
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -793,11 +1111,13 @@ jobs:
       - name: Detect extension surface change
         id: surface
         env:
+          EXTENSION_GIT_DIR: ${{ steps.extension_history.outputs.git_dir }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ needs.admission.outputs.head }}
           LABELS: ${{ needs.admission.outputs.labels }}
           EVENT_NAME: ${{ github.event_name }}
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           if [ "$EVENT_NAME" = merge_group ]; then
@@ -814,8 +1134,22 @@ jobs:
             reason=invalid_identity
             [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || return 0
             reason=unavailable_history
+            if [ -n "${EXTENSION_GIT_DIR:-}" ]; then cd "$EXTENSION_GIT_DIR" || return 0; fi
             if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
               git fetch --no-tags origin "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || return 0
+            fi
+            if [ "$EVENT_NAME" = merge_group ]; then
+              # The event base may be an unlanded prefix G. Freeze the actual
+              # destination tip; its unique merge base with G includes that
+              # prefix until it settles into the destination with the same SHA.
+              reason=invalid_destination_ref
+              [[ "$GROUP_BASE_REF" == refs/heads/* ]] && git check-ref-format "$GROUP_BASE_REF" >/dev/null 2>&1 || return 0
+              reason=unavailable_destination
+              git fetch --no-tags --filter=blob:none origin "$GROUP_BASE_REF" 2>/dev/null || return 0
+              destination_sha="$(git rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null)" || return 0
+              [[ "$destination_sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+              [ "$(git rev-parse --is-shallow-repository)" = false ] || return 0
+              BASE_SHA="$destination_sha"
             fi
             # A three-dot diff picks one merge base. With several (criss-cross
             # history) it can miss an extension change, so select instead.
@@ -856,34 +1190,136 @@ jobs:
   docs-gate:
     name: Ripr Docs Gate
     needs: [admission, detect-docs-only]
-    if: needs.admission.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
+    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
     runs-on: ubuntu-latest
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
     # old 20min cap. Runs 43635293436, 43635494995, 43636266395 and 43638224810
     # were all cancelled at ~20m17s with step 6 still running. Advances #14644.
-    timeout-minutes: 45
+    # 90min (#19791): 45 did not fit either. Merge-group run 50155218859 found no
+    # cache, spent 11 minutes on the Markdown contract tests and was cancelled
+    # at 45m with precommit still in its one-job Clippy step (the 16 GB runner
+    # makes precommit run cargo with CARGO_BUILD_JOBS=1), which ejected a
+    # docs-only entry with no source failure.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+      - name: Freeze docs qualification identities
+        id: docs-scope
+        timeout-minutes: 2
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          EXPECTED_G: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_G" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs qualification requires exact event identities"; exit 1; }
+          [ "$(git rev-parse --verify HEAD^{commit})" = "$EXPECTED_G" ] || { echo "::error::Docs checkout differs from the event integration"; exit 1; }
+          [ "$(git rev-parse --verify "$EXPECTED_G^1")" = "$BASE_SHA" ] || { echo "::error::Docs event base differs from the integration's first parent"; exit 1; }
+          # The event base may be provisional. Fetch the protected branch into
+          # FETCH_HEAD only; never rebind origin/main to that speculative base.
+          git fetch --no-tags --refmap= origin refs/heads/main
+          protected_main="$(git rev-parse --verify FETCH_HEAD^{commit})"
+          accepted="$(git merge-base --all "$protected_main" "$BASE_SHA")"
+          [[ "$protected_main" =~ ^[0-9a-f]{40}$ && "$accepted" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs protected ancestry is incomplete or ambiguous"; exit 1; }
+          printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$protected_main" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ripr-docs-gate
-      - name: Prepare locked owner-return fixture dependencies
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
+          # A queue ref's cache cannot warm the next merge group.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      - name: Prepare locked workspace and fixture dependencies
         run: |
+          cargo fetch --locked --manifest-path Cargo.toml
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
+      - name: Docs policy preflight
+        env:
+          RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
+        run: cargo policy preflight
+      - name: Capture authenticated docs qualification inventory
+        env:
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
+        run: cargo policy qualification-scope capture
+      # #14986: a docs-only PR edits markdown that Rust tests pin to exact
+      # prose, and this is the only lane such a PR runs. #14992 routes the
+      # agent-contract skills and docs/agent-context through the Rust lanes, so
+      # what remains here is the markdown the classifier still calls docs-only:
+      # AGENTS.md, CLAUDE.md, .factory/skills/**, docs/AGENT_WORKFLOWS.md,
+      # docs/PR_AUTOMATION.md, the public guides and READMEs, the spec template
+      # and the repo-policy executable-file fixtures. Run after policy preflight
+      # and before the full precommit table so a separate precommit failure does
+      # not hide the direct markdown-contract execution receipt. Both remain
+      # required; precommit can reuse the test binaries built here.
+      - name: Markdown contract tests (prose pinned by Rust tests)
+        run: |
+          cargo test -p xtask \
+            --test gh_pr_status_no_settings \
+            --test ripr_public_guide_contract \
+            --test spec_template_contract \
+            --test pr_readiness_workflow_contract \
+            --test executable_frontdoor
+      - name: Check native queue group before docs precommit
+        uses: ./.github/actions/queue-group-current
       - name: Doc/spec gates (full precommit table)
         env:
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: |
-          cargo policy preflight
           cargo xtask precommit
+      # #14998: the markdown above this step is pinned by xtask tests; these
+      # files are pinned by tests in `crates/ripr` and `tools/repo-policy`:
+      # docs/CLI_REFERENCE.md (cli_reference_doc, exact equality with the
+      # binary's help), docs/TROUBLESHOOTING.md (troubleshooting_guide),
+      # docs/how-to/first-rust-test.md (user_journeys), README.md plus
+      # docs/*.md, docs/interop/*.md and docs/status/*.md
+      # (documented_commands), docs/CI.md's `Run RIPR` step
+      # (generated_review_workflow) and docs/ci/coverage.md (future_clippy). They
+      # need a `ripr` build, so they run only when one of those paths changed;
+      # other docs-only PRs build nothing extra. Same runner, token and trust
+      # boundary as the precommit step above.
+      - name: Markdown contract tests (ripr and repo-policy asserted docs)
+        env:
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
+        run: |
+          changed="$(mktemp)"
+          trap 'rm -f "$changed"' EXIT
+          # The same per-entry inventory drives precommit and both selectors.
+          cargo policy qualification-scope paths > "$changed"
+          unset RIPR_DOCS_QUALIFICATION_SCOPE
+          selected=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              docs/interop/*.md|docs/status/*.md|docs/how-to/first-rust-test.md|docs/ci/coverage.md) selected=true; break ;;
+              docs/*/*) ;;
+              README.md|docs/*.md) selected=true; break ;;
+            esac
+          done < "$changed"
+          if [ "$selected" = true ]; then
+            cargo test -p ripr \
+              --test cli_reference_doc \
+              --test troubleshooting_guide \
+              --test user_journeys \
+              --test documented_commands \
+              --test generated_review_workflow
+            cargo test -p repo-policy --test future_clippy
+          else
+            echo "No README.md, docs/*.md, docs/interop, docs/status, first-rust-test.md or coverage.md change; ripr and repo-policy markdown contract tests not needed."
+          fi
       # #5531: a Markdown-only PR can hand-edit the generated registry block in
       # docs/status/SUPPORT_TIERS.md or docs/LANGUAGE_ADAPTER_PREVIEW.md, or rename a spec a registry cell cites. Both
       # checks need a `ripr` build, so they run only when such a file changed;
@@ -891,13 +1327,16 @@ jobs:
       # boundary as the precommit step above.
       - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: |
           changed="$(mktemp)"
           trap 'rm -f "$changed"' EXIT
-          # NUL records preserve paths Git C-quotes even with quotePath=false.
-          git -c core.quotePath=false diff --no-renames --name-only -z "$BASE_SHA"..."$HEAD_SHA" > "$changed"
+          # The same per-entry inventory drives precommit and both selectors.
+          cargo policy qualification-scope paths > "$changed"
+          unset RIPR_DOCS_QUALIFICATION_SCOPE
           selected=false
           while IFS= read -r -d '' path; do
             case "$path" in
@@ -929,7 +1368,7 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    needs: [admission, route, detect-docs-only, rust-cx43, rust-cpx42, rust-cx53, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
+    needs: [admission, admission-policy, detect-docs-only, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -943,6 +1382,7 @@ jobs:
           sparse-checkout: .github/actions/pr-candidate-admission
           persist-credentials: false
       - name: Recheck source review disposition for the admitted head
+        id: source-review
         if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
         shell: bash
         env:
@@ -1115,7 +1555,7 @@ jobs:
           done
       - name: Require the extension e2e result for the admitted head
         id: vscode
-        if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+        if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
         env:
           SELECT_RESULT: ${{ needs.vscode-select.result }}
           SELECTED: ${{ needs.vscode-select.outputs.selected }}
@@ -1131,6 +1571,9 @@ jobs:
             false:skipped) echo "The extension e2e was not selected for the admitted head." ;;
             *) echo "::error::extension e2e selected=$SELECTED result=$E2E_RESULT for the admitted head"; exit 1 ;;
           esac
+      # The same admitted base B0 as admission, which is also the trusted bundle's
+      # commit. Main landing other work during the run is not a refusal: the helper
+      # requires B0 to be an ancestor of live main and G's parents to still be [B0,H].
       - name: Recheck history-sync authorization and composition
         id: sync-live
         if: needs.admission.outputs.reason == 'history_sync_admitted'
@@ -1151,16 +1594,33 @@ jobs:
           trusted="$GITHUB_WORKSPACE/.admission-trusted"
           [[ "$EXPECTED_TRUSTED" =~ ^[0-9a-f]{40}$ ]] && [ "$EXPECTED_TRUSTED" = "$EXPECTED_BASE" ]
           [ "$(git -C "$trusted" rev-parse HEAD)" = "$EXPECTED_TRUSTED" ]
-          for name in history_sync_live.py candidate_admission.py release_cut_admission.py; do
+          for name in history_sync_live.py candidate_admission.py mechanical_relocation.py release_cut_admission.py; do
             path=".github/actions/pr-candidate-admission/$name"
+            # #15217: absent at a trusted base from before the relocation verifier.
+            if [ "$name" = mechanical_relocation.py ]; then listed="$(git -C "$trusted" ls-tree --name-only HEAD -- "$path")"; [ -n "$listed" ] || continue; fi
             [ -f "$trusted/$path" ] && [ ! -L "$trusted/$path" ]
             [ "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")" ]
           done
           python3 "$trusted/.github/actions/pr-candidate-admission/history_sync_live.py" --repository "$REPOSITORY" --pr "$PR_NUMBER" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --integration "$EXPECTED_G" --source "$SYNC_SOURCE" --destination-base "$SYNC_BASE" --expect-digest "$EXPECTED_DIGEST"
+      # The optional observer reads the resolved step name from this attempt's
+      # Result job. Missing telemetry must never change the protected decision.
+      - name: Hosted group receipt ${{ needs.rust-github.outputs.group_digest }}
+        if: >-
+          success() && github.event_name == 'merge_group' &&
+          needs.rust-github.result == 'success' && needs.rust-github.outputs.group_digest != ''
+        env:
+          DIGEST: ${{ needs.rust-github.outputs.group_digest }}
+        run: |
+          printf 'Hosted group checkout receipt: %s\n' "$DIGEST"
       - name: Summarize routed result
         if: always()
         env:
           ADMISSION_RESULT: ${{ needs.admission.result }}
+          PROOF_PHASE: ${{ needs.admission.outputs.proof_phase }}
+          FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}
+          EXPECTED_FORMATTING_RECEIPT: ${{ format('rustfmt-v1:{0}:{1}:{2}:{3}:1.100.0', github.repository, github.sha, github.run_id, github.run_attempt) }}
+          TRUSTED_ADMISSION_GENERATION: ${{ needs.admission.outputs.native_admission_generation }}
+          REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}
           ADMISSION_STATUS: ${{ needs.admission.outputs.status }}
           ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
           ADMISSION_DETAIL: ${{ needs.admission.outputs.detail }}
@@ -1179,35 +1639,10 @@ jobs:
           ADMISSION_HISTORY_SYNC_DETAIL: ${{ needs.admission.outputs.history_sync_detail }}
           ADMISSION_HISTORY_SYNC_SOURCE: ${{ needs.admission.outputs.history_sync_source }}
           ADMISSION_HISTORY_SYNC_BASE: ${{ needs.admission.outputs.history_sync_destination_base }}
-          CX43_PR_EVIDENCE: ${{ needs.rust-cx43.outputs.pr_evidence }}
-          CPX42_PR_EVIDENCE: ${{ needs.rust-cpx42.outputs.pr_evidence }}
-          CX53_PR_EVIDENCE: ${{ needs.rust-cx53.outputs.pr_evidence }}
           GITHUB_PR_EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}
-          TARGET: ${{ needs.route.outputs.router_target }}
-          REASON: ${{ needs.route.outputs.router_reason }}
-          ROUTE_RESULT: ${{ needs.route.result }}
-          CX43_RESULT: ${{ needs.rust-cx43.result }}
-          CPX42_RESULT: ${{ needs.rust-cpx42.result }}
-          CX53_RESULT: ${{ needs.rust-cx53.result }}
           GITHUB_RESULT: ${{ needs.rust-github.result }}
           GITHUB_TESTS_RESULT: ${{ needs.rust-github-tests.result }}
-          CX43_SCRATCH_STATUS: ${{ needs.rust-cx43.outputs.scratch_status }}
-          CPX42_SCRATCH_STATUS: ${{ needs.rust-cpx42.outputs.scratch_status }}
-          CX53_SCRATCH_STATUS: ${{ needs.rust-cx53.outputs.scratch_status }}
-          CX43_SCRATCH_MESSAGE: ${{ needs.rust-cx43.outputs.scratch_message }}
-          CPX42_SCRATCH_MESSAGE: ${{ needs.rust-cpx42.outputs.scratch_message }}
-          CX53_SCRATCH_MESSAGE: ${{ needs.rust-cx53.outputs.scratch_message }}
-          RUNNER_QUERY: ${{ needs.route.outputs.runner_query }}
-          RUNNER_QUERY_EXIT_CODE: ${{ needs.route.outputs.runner_query_exit_code }}
-          RUNNER_QUERY_ATTEMPTS: ${{ needs.route.outputs.runner_query_attempts }}
-          RUNNER_QUERY_HTTP: ${{ needs.route.outputs.runner_query_http }}
-          RUNNER_TOTAL: ${{ needs.route.outputs.runner_total }}
-          CX43_ONLINE: ${{ needs.route.outputs.cx43_online }}
-          CX43_IDLE_READY: ${{ needs.route.outputs.cx43_idle_ready }}
-          CPX42_ONLINE: ${{ needs.route.outputs.cpx42_online }}
-          CPX42_IDLE_READY: ${{ needs.route.outputs.cpx42_idle_ready }}
-          CX53_ONLINE: ${{ needs.route.outputs.cx53_online }}
-          CX53_IDLE_READY: ${{ needs.route.outputs.cx53_idle_ready }}
+          ADMISSION_POLICY_RESULT: ${{ needs.admission-policy.result }}
           EVENT_NAME: ${{ github.event_name }}
           LABEL_NAME: ${{ github.event.label.name }}
           DOCS_DETECT_RESULT: ${{ needs.detect-docs-only.result }}
@@ -1215,21 +1650,101 @@ jobs:
           DOCS_GATE_RESULT: ${{ needs.docs-gate.result }}
           WORKFLOW_REF: ${{ github.ref }}
           ELIGIBILITY_RESULT: ${{ steps.eligibility.outcome }}
+          SOURCE_REVIEW_RESULT: ${{ steps.source-review.outcome }}
+          VSCODE_SELECT_RESULT: ${{ needs.vscode-select.result }}
+          VSCODE_E2E_RESULT: ${{ needs.vscode-e2e.result }}
           VSCODE_CHECK_RESULT: ${{ steps.vscode.outcome }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "${LABEL_NAME,,}" != "merge-ready" ]; then result_nonrequest=true; else result_nonrequest=false; fi
+          queue_supersession=not_applicable
+          if [ "$EVENT_NAME" = merge_group ]; then
+            queue_supersession=unknown
+            queue_frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-run-jobs.XXXXXX" 2>/dev/null) || queue_frame=
+            if [ -n "$queue_frame" ]; then
+              if timeout --kill-after=1s 10s gh api --hostname github.com \
+                "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > "$queue_frame" 2>/dev/null; then
+                bytes=$(wc -c < "$queue_frame" 2>/dev/null) || bytes=999999999
+                [ "$bytes" -le 1048576 ] && observed=$(jq -r '
+                  def invalid_job:
+                    type != "object" or
+                    (.name | type) != "string" or
+                    (.steps | type) != "array" or
+                    any(.steps[]; type != "object" or (.name | type) != "string" or (has("conclusion") | not) or (.conclusion != null and (.conclusion | type) != "string"));
+                  def guard_rows:
+                    [.steps[] | select(.name | startswith("Check native queue group"))];
+                  def epoch:
+                    if type == "string" then (fromdateiso8601? // null) else null end;
+                  def guard_window:
+                    (guard_rows | map(select(.conclusion == "success") | (.completed_at | epoch)) | max) as $last_success |
+                    (guard_rows | map(select(.conclusion == "failure") | (.completed_at | epoch)) | min) as $first_failure |
+                    if $last_success != null and $first_failure != null and $first_failure >= $last_success
+                    then $first_failure - $last_success else null end;
+                  def proof_lane:
+                    .name == "Ripr Rust Small on GitHub Hosted / Rust gates" or
+                    (.name | test("Rust tests shard [12] of 2$"));
+                  if (.total_count | type) != "number" or
+                    (.jobs | type) != "array" or
+                    .total_count > (.jobs | length) or
+                    any(.jobs[]; invalid_job)
+                  then "unknown"
+                  else
+                    [.jobs[] | select(any(guard_rows[]; .conclusion == "failure")) | {window: guard_window}] as $stopped |
+                    if ($stopped | length) == 0 then "none"
+                    else
+                      "superseded:" + ($stopped | length | tostring) + ":" +
+                      (if all($stopped[]; .window != null) then ([$stopped[].window] | add | tostring) else "unknown" end) + ":" +
+                      (if any(.jobs[] | select(proof_lane); any(.steps[]; .conclusion == "failure" and (.name | startswith("Check native queue group") | not))) then "product_or_lane_failure" else "guard_only" end)
+                    end
+                  end
+                ' "$queue_frame" 2>/dev/null) || observed=
+                [ -z "$observed" ] || queue_supersession=$observed
+              fi
+              rm -f -- "$queue_frame" 2>/dev/null || true
+            fi
+          fi
+          superseded_detail= superseded_guard_only=false
+          if [[ "$queue_supersession" == superseded:* ]]; then
+            superseded_rest=${queue_supersession#superseded:}
+            superseded_lanes=${superseded_rest%%:*}
+            superseded_rest=${superseded_rest#*:}
+            superseded_window=${superseded_rest%%:*}
+            superseded_kind=${superseded_rest##*:}
+            [ "$superseded_kind" = guard_only ] && superseded_guard_only=true
+            [[ "$superseded_window" =~ ^[0-9]+$ ]] && superseded_window="$superseded_window runner-second(s)" || superseded_window=unknown
+            superseded_detail="merge-group composition superseded; $superseded_lanes lane(s) stopped at the native queue guard before completing hosted proof; last-current-to-withheld window: $superseded_window"
+          fi
           status=pass message="selected implementation job succeeded"
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "${LABEL_NAME,,}" != "merge-ready" ]; then message="not a merge-ready request; named Merge-ready Nonrequest, never the required context"
+          if [ "$result_nonrequest" = true ]; then message="not a merge-ready request; named Merge-ready Nonrequest, never the required context"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$WORKFLOW_REF" != "refs/heads/main" ] && [ "$WORKFLOW_REF" != "refs/heads/master" ]; then
             status=fail
             message="branch/tag dispatch is diagnostic-only; PR qualification requires the merge queue or the merge-ready label"
           elif [ "$ADMISSION_CUT_STATUS" = "refused" ] && [ "$ADMISSION_STATUS" != "refused" ] && { [ "$ADMISSION_STATUS" = "admitted" ] || [ "$ADMISSION_RESULT" = "success" ]; }; then status=fail; message="hard-cut admission refused: ${ADMISSION_CUT_REASON:-unknown} — ${ADMISSION_CUT_DETAIL:-the active cut is frozen; only a packet-only #5114/#2766 control update may qualify before #1609}"
           elif [ "$ADMISSION_RESULT" != "success" ]; then status=fail; message="candidate admission result was $ADMISSION_RESULT: ${ADMISSION_REASON:-unknown} — ${ADMISSION_DETAIL:-refresh the exact PR/head evidence and retry}"
           elif [ "$ADMISSION_STATUS" != "admitted" ] && [ "$ADMISSION_STATUS" != "not_applicable" ]; then status=fail; message="candidate admission status was ${ADMISSION_STATUS:-missing}: ${ADMISSION_REASON:-unknown} — ${ADMISSION_DETAIL:-refresh the exact PR/head evidence and retry}"
+          elif [ -n "$TRUSTED_ADMISSION_GENERATION" ] && [ "$TRUSTED_ADMISSION_GENERATION" != native-h-admission-v1 ]; then status=fail; message="unknown trusted native admission generation"
+          elif [ "$PROOF_PHASE" != admission ] && [ "$PROOF_PHASE" != qualification ]; then status=fail; message="unknown or missing native proof phase"
+          elif [ "$PROOF_PHASE" = admission ] && { [ "$REQUEST_BASE_REF" != main ] || [ "$EVENT_NAME:$LABEL_NAME:$ADMISSION_STATUS:$TRUSTED_ADMISSION_GENERATION" != pull_request:merge-ready:admitted:native-h-admission-v1 ] || [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]]; }; then status=fail; message="admission-only Result requires a main request, current ordinary H and the protected-base generation"
+          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$ADMISSION_STATUS" != admitted ]; then status=fail; message="PR and merge-group Results require an admitted candidate"
+          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$SOURCE_REVIEW_RESULT" != success ]; then status=fail; message="current source review disposition is not established for the admitted head"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$ELIGIBILITY_RESULT" != success ]; then status=fail; message="live eligibility no longer established for the initially admitted head/request"
-          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"
           elif [ "$DOCS_DETECT_RESULT" != "success" ]; then
             status=fail
             message="docs-surface detection result was $DOCS_DETECT_RESULT"
+          elif [ "$DOCS_ONLY" != true ] && [ "$DOCS_ONLY" != false ]; then status=fail; message="admitted docs scope is missing or unknown"
+          elif [ "$PROOF_PHASE:$DOCS_ONLY" = qualification:false ] && { [ "$FORMATTING_RECEIPT" != "$EXPECTED_FORMATTING_RECEIPT" ] || ! [[ "$FORMATTING_RECEIPT" =~ ^rustfmt-v1:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[0-9a-f]{40}:[1-9][0-9]*:[1-9][0-9]*:1\.100\.0$ ]]; }; then status=fail; message="current formatting receipt is missing or invalid"
+          elif [ "$PROOF_PHASE:$DOCS_ONLY" != qualification:false ] && [ -n "$FORMATTING_RECEIPT" ]; then status=fail; message="H admission and docs-only qualification cannot borrow a formatting receipt"
+          elif [ "$PROOF_PHASE" = admission ]; then
+            if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
+              status=fail; message="H admission must allocate no product jobs and carry no product evidence"
+            elif [ "$ADMISSION_POLICY_RESULT" != success ]; then
+              status=fail; message="repository policy preflight result was $ADMISSION_POLICY_RESULT for the admitted head; fix the policy finding before enqueue"
+            else
+              message="current H admitted and repository policy preflight passed; product qualification remains required on the native merge group"
+            fi
+          elif [ "$ADMISSION_POLICY_RESULT" != skipped ]; then status=fail; message="the H-only repository policy preflight ran outside an H admission request"
+          elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"
           elif [ "$DOCS_ONLY" = "true" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; }; then
             if [ "$DOCS_GATE_RESULT" = "success" ]; then
               message="docs-only surface; heavy lanes skipped; docs-gate passed"
@@ -1237,73 +1752,53 @@ jobs:
               status=fail
               message="docs-gate result was $DOCS_GATE_RESULT on a docs-only PR"
             fi
-          elif [ "$ROUTE_RESULT" != "success" ]; then
-            status=fail
-            message="route job result was $ROUTE_RESULT"
-          else
-            case "$TARGET" in
-              cx43)
-                if [ "$CX43_RESULT" = "success" ]; then
-                  message="CX43 job succeeded"
-                elif [ "$CX43_SCRATCH_STATUS" = "tempfail" ] && [ "$GITHUB_RESULT" = "success" ] && [ "$GITHUB_TESTS_RESULT" = "success" ]; then
-                  message="CX43 disk-guard tempfailed; GitHub-hosted fallback succeeded"
-                else
-                  status=fail
-                  message="CX43 job result was $CX43_RESULT (GitHub-hosted fallback $GITHUB_RESULT, sharded tests $GITHUB_TESTS_RESULT)"
-                fi
-                ;;
-              cpx42)
-                if [ "$CPX42_RESULT" = "success" ]; then
-                  message="CPX42 job succeeded"
-                elif [ "$CPX42_SCRATCH_STATUS" = "tempfail" ] && [ "$GITHUB_RESULT" = "success" ] && [ "$GITHUB_TESTS_RESULT" = "success" ]; then
-                  message="CPX42 disk-guard tempfailed; GitHub-hosted fallback succeeded"
-                else
-                  status=fail
-                  message="CPX42 job result was $CPX42_RESULT (GitHub-hosted fallback $GITHUB_RESULT, sharded tests $GITHUB_TESTS_RESULT)"
-                fi
-                ;;
-              cx53)
-                if [ "$CX53_RESULT" = "success" ]; then
-                  message="CX53 job succeeded"
-                elif [ "$CX53_SCRATCH_STATUS" = "tempfail" ] && [ "$GITHUB_RESULT" = "success" ] && [ "$GITHUB_TESTS_RESULT" = "success" ]; then
-                  message="CX53 disk-guard tempfailed; GitHub-hosted fallback succeeded"
-                else
-                  status=fail
-                  message="CX53 job result was $CX53_RESULT (GitHub-hosted fallback $GITHUB_RESULT, sharded tests $GITHUB_TESTS_RESULT)"
-                fi
-                ;;
-              github)
-                if [ "$GITHUB_RESULT" != "success" ]; then status=fail; message="GitHub-hosted job result was $GITHUB_RESULT"
-                elif [ "$GITHUB_TESTS_RESULT" != "success" ]; then status=fail; message="GitHub-hosted sharded tests result was $GITHUB_TESTS_RESULT"
-                fi ;;
-              *) status=fail; message="unknown routed target: $TARGET" ;;
-            esac
+          elif [ "$GITHUB_RESULT" != "success" ]; then status=fail; message="GitHub-hosted job result was $GITHUB_RESULT"
+          elif [ "$GITHUB_TESTS_RESULT" != "success" ]; then status=fail; message="GitHub-hosted sharded tests result was $GITHUB_TESTS_RESULT"
+          elif [ -n "$superseded_detail" ]; then status=fail; message="$superseded_detail"
           fi
+          if [ "$superseded_guard_only" = true ] && [ -n "$superseded_detail" ] &&
+            { [[ "$message" == "GitHub-hosted job result was "* ]] || [[ "$message" == "GitHub-hosted sharded tests result was "* ]]; }; then message="$superseded_detail"
+          elif [ -n "$superseded_detail" ] && [ "$message" != "$superseded_detail" ]; then message="$message; $superseded_detail"; fi
           # #12437: PR evidence may be recorded not_applicable only for a history-sync
           # admission of this exact pull_request head. Every succeeded implementation
           # job must then carry exactly that record, and no other run may carry any.
           sync_record=""
           if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ]; then
-            if [ "$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != pull_request:admitted:history_sync_admitted:validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
+            if [ "$PROOF_PHASE:$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != qualification:pull_request:admitted:history_sync_admitted:validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
               status=fail; message="history-sync requires consistent exact-head admission and full product scope"
             elif [ "$HISTORY_SYNC_LIVE_RESULT" != success ]; then
               status=fail; message="history-sync authorization or composition continuity is not established"
-            elif [ "$CX43_RESULT" != success ] && [ "$CPX42_RESULT" != success ] && [ "$CX53_RESULT" != success ] && [ "$GITHUB_RESULT" != success ]; then
+            elif [ "$GITHUB_RESULT" != success ]; then
               status=fail; message="history-sync requires a succeeded implementation lane; docs-only or missing execution is not qualification"
             else
               sync_record="not_applicable:history_sync:$ADMISSION_HEAD"
             fi
           fi
-          for lane in "cx43:$CX43_RESULT:$CX43_PR_EVIDENCE" "cpx42:$CPX42_RESULT:$CPX42_PR_EVIDENCE" "cx53:$CX53_RESULT:$CX53_PR_EVIDENCE" "github:$GITHUB_RESULT:$GITHUB_PR_EVIDENCE"; do
+          # #15217: a verified mechanical relocation of this exact head moves test
+          # bodies without changing a token, so diff-scoped PR evidence is recorded
+          # not_applicable for it, on its pull_request run or its singleton group.
+          if [ "$ADMISSION_REASON" = mechanical_relocation_admitted ]; then
+            if [ "$ADMISSION_STATUS" != admitted ] || [ -n "$sync_record" ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
+              status=fail; message="mechanical relocation requires consistent exact-head admission and full product scope"
+            elif [ "$PROOF_PHASE" = qualification ] && [ "$GITHUB_RESULT" != success ]; then
+              status=fail; message="mechanical relocation requires a succeeded implementation lane; docs-only or missing execution is not qualification"
+            elif [ "$PROOF_PHASE" = qualification ]; then
+              sync_record="not_applicable:mechanical_relocation:$ADMISSION_HEAD"
+            fi
+          fi
+          for lane in "github:$GITHUB_RESULT:$GITHUB_PR_EVIDENCE"; do
             IFS=: read -r name result evidence <<<"$lane"
             [ "$status" = pass ] && [ "$result" = success ] || continue
-            if [ -n "$sync_record" ] && [ "$evidence" != "$sync_record" ]; then status=fail; message="history-sync admission of $ADMISSION_HEAD requires $name to record PR evidence $sync_record, got ${evidence:-nothing}"
-            elif [ -z "$sync_record" ] && [[ "$evidence" == not_applicable:* ]]; then status=fail; message="$name recorded PR evidence $evidence without a history-sync admission of this pull_request head"
+            if [ -n "$sync_record" ] && [ "$evidence" != "$sync_record" ]; then status=fail; message="$ADMISSION_REASON of $ADMISSION_HEAD requires $name to record PR evidence $sync_record, got ${evidence:-nothing}"
+            elif [ -z "$sync_record" ] && [[ "$evidence" == not_applicable:* ]]; then status=fail; message="$name recorded PR evidence $evidence without a history-sync admission or a verified relocation of this head"
             fi
           done
           echo "### Ripr Rust Small Result" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "cx43 pr evidence:$CX43_PR_EVIDENCE" "cpx42 pr evidence:$CPX42_PR_EVIDENCE" "cx53 pr evidence:$CX53_PR_EVIDENCE" "github pr evidence:$GITHUB_PR_EVIDENCE" "target:$TARGET" "reason:$REASON" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "status:$status" "message:$message" "route:$ROUTE_RESULT" "cx43:$CX43_RESULT" "cpx42:$CPX42_RESULT" "cx53:$CX53_RESULT" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT" "cx43 scratch:$CX43_SCRATCH_STATUS" "cpx42 scratch:$CPX42_SCRATCH_STATUS" "cx53 scratch:$CX53_SCRATCH_STATUS" "cx43 scratch message:$CX43_SCRATCH_MESSAGE" "cpx42 scratch message:$CPX42_SCRATCH_MESSAGE" "cx53 scratch message:$CX53_SCRATCH_MESSAGE" "runner query:$RUNNER_QUERY" "runner command exit code:$RUNNER_QUERY_EXIT_CODE" "runner query attempts:$RUNNER_QUERY_ATTEMPTS" "runner query last HTTP status:$RUNNER_QUERY_HTTP" "visible runners:$RUNNER_TOTAL" "cx43 online:$CX43_ONLINE" "cx43 idle ready:$CX43_IDLE_READY" "cpx42 online:$CPX42_ONLINE" "cpx42 idle ready:$CPX42_IDLE_READY" "cx53 online:$CX53_ONLINE" "cx53 idle ready:$CX53_IDLE_READY"; do
+          echo "- proof phase: \`$PROOF_PHASE\`" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- formatting receipt: `%s`\n' "${FORMATTING_RECEIPT:-not_applicable}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- protected-base generation: \`$TRUSTED_ADMISSION_GENERATION\`" >> "$GITHUB_STEP_SUMMARY"
+          for row in "admission result:$ADMISSION_RESULT" "admission status:$ADMISSION_STATUS" "admission reason:$ADMISSION_REASON" "admission detail:$ADMISSION_DETAIL" "admission cut status:$ADMISSION_CUT_STATUS" "admission cut reason:$ADMISSION_CUT_REASON" "admission cut detail:$ADMISSION_CUT_DETAIL" "admission claim:$ADMISSION_CLAIM" "admission delta:$ADMISSION_ACCEPTANCE_DELTA" "competing PRs:$ADMISSION_COMPETING_PRS" "concurrent claims:$ADMISSION_CONCURRENT_CLAIMS" "changed files:$ADMISSION_CHANGED_FILES" "changed lines:$ADMISSION_CHANGED_LINES" "admission head:$ADMISSION_HEAD" "history-sync:$ADMISSION_HISTORY_SYNC" "history-sync detail:$ADMISSION_HISTORY_SYNC_DETAIL" "history-sync source:$ADMISSION_HISTORY_SYNC_SOURCE" "history-sync destination base:$ADMISSION_HISTORY_SYNC_BASE" "github pr evidence:$GITHUB_PR_EVIDENCE" "qualification route:github-hosted" "request base:$REQUEST_BASE_REF" "docs_detect:$DOCS_DETECT_RESULT" "docs_only:$DOCS_ONLY" "docs_gate:$DOCS_GATE_RESULT" "queue supersession:$queue_supersession" "status:$status" "message:$message" "github:$GITHUB_RESULT" "github tests:$GITHUB_TESTS_RESULT" "admission policy:$ADMISSION_POLICY_RESULT"; do
             echo "- ${row%%:*}: \`${row#*:}\`" >> "$GITHUB_STEP_SUMMARY"
           done
           [ "$status" = "pass" ]

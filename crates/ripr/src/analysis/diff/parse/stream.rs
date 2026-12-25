@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use crate::core_error::CoreError;
 
 use super::{
-    ChangedFile, DIFF_CHANGED_LINE_LIMIT_ENV, DIFF_FILE_LIMIT_ENV, MAX_DIFF_PATH_COMPONENTS,
-    ParsedDiff, is_new_path_marker, parse_old_path_marker, parser_state,
-    path_marker_exceeds_depth_bound,
+    ChangedFile, MAX_DIFF_PATH_COMPONENTS, ParsedDiff, is_new_path_marker, parse_old_path_marker,
+    parser_state, path_marker_exceeds_depth_bound,
 };
 
 #[cfg(test)]
 use super::DEFAULT_DIFF_CHANGED_LINE_LIMIT;
+#[cfg(test)]
+pub(crate) use super::DIFF_CHANGED_LINE_LIMIT_ENV;
 
 /// How many scoped-out paths the parse keeps by name for the disclosure; the
 /// total comes from the distinct-path set.
@@ -81,28 +82,21 @@ pub(super) fn parse_bounded_lines_scoped<'a>(
             if count <= limit {
                 return Ok(());
             }
-            Err(format!(
-                "diff_scope_oversized: at least {count} changed files exceed the \
-                 {DIFF_FILE_LIMIT_ENV} limit ({limit}); parsing stopped before the \
-                 remaining file bodies and analysis was not run. Repair route: reduce \
-                 the diff scope, split the extraction PR, run a narrower diff, or \
-                 raise the limit via {DIFF_FILE_LIMIT_ENV}=<number>."
-            )
-            .into())
+            Err(CoreError::from(
+                crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_files(
+                    limit, count,
+                ),
+            ))
         },
         |count| {
             if count <= line_limit {
                 return Ok(());
             }
-            Err(format!(
-                "diff_scope_oversized: at least {count} changed lines exceed the \
-                 {DIFF_CHANGED_LINE_LIMIT_ENV} limit ({line_limit}); parsing stopped \
-                 before the remaining diff lines and analysis was not run. Repair \
-                 route: reduce the diff scope, split the extraction PR, run a \
-                 narrower diff, or raise the limit via \
-                 {DIFF_CHANGED_LINE_LIMIT_ENV}=<number>."
-            )
-            .into())
+            Err(CoreError::from(
+                crate::diff_scope_guard::DiffScopeOversized::parser_at_least_changed_lines(
+                    line_limit, count,
+                ),
+            ))
         },
         |raw| {
             if !path_marker_exceeds_depth_bound(raw) {
@@ -168,6 +162,7 @@ fn parse_lines<'a, E>(
 
         if state.handle_binary_files_sentinel(raw) {
             state.record_binary_deletion(raw);
+            state.record_binary_section(raw);
             continue;
         }
 
@@ -212,10 +207,30 @@ fn parse_lines<'a, E>(
     // like one closed by a later boundary.
     state.close_hunk();
     state.close_file_section_accounting();
+    state.close_git_section_kind();
     state.forget_limitations_outside(&keep);
+    // #15268: a path edited in more than one section has no single
+    // coordinate space, so none of its lines are read; the parser's typed
+    // limitation names it instead.
+    let repeated = state.repeated_section_paths();
+    files.retain(|path, _| !repeated.contains(path));
+    let unrepeated = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
+        paths
+            .into_iter()
+            .filter(|path| !repeated.contains(path))
+            .collect()
+    };
     Ok(ParsedDiff {
         changed_files: files.into_values().collect(),
         deleted_file_count: state.deleted_file_count(),
+        deleted_paths: state.deleted_paths().to_vec(),
+        non_deletion_section_count: state.non_deletion_section_count(),
+        binary_paths: state
+            .binary_paths()
+            .iter()
+            .filter(|path| keep(path))
+            .cloned()
+            .collect(),
         submodule_file_count: state.submodule_file_count(),
         symlink_file_count: state
             .symlink_paths()
@@ -224,7 +239,8 @@ fn parse_lines<'a, E>(
             .count(),
         renamed_file_count: state.renamed_file_count(),
         pure_rename_file_count: state.pure_rename_file_count(),
-        pure_rename_paths: state.pure_rename_paths(),
+        pure_rename_paths: unrepeated(state.pure_rename_paths()),
+        copy_destination_paths: unrepeated(state.copy_destination_paths()),
         truncated_file_sections: state.truncated_file_sections(),
         raw_line1_bom_paths: state.raw_line1_bom_paths(),
         limitations: state.limitations(),
@@ -261,3 +277,6 @@ mod path_admission_tests;
 
 #[cfg(test)]
 mod scope_tests;
+
+#[cfg(test)]
+mod repeated_section_tests;

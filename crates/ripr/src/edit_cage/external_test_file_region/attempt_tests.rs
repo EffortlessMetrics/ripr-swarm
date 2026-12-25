@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "edit_cage"))]
 //! Repository-level controls for external Rust test-file pure insertion (#8710).
 
 use super::{ExternalTargetCopies, ExternalTestFileBaseline, observe_attempt_external_region};
@@ -62,6 +63,7 @@ fn external_policy() -> Result<EditCagePolicy, String> {
         untracked_build_lockfile: None,
         inline_test_module_target: false,
         external_test_file_target: true,
+        declared_cargo_test_target: false,
         new_test_proposal: None,
     })
 }

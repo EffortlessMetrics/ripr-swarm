@@ -20,19 +20,22 @@
 //! - a star re-export never carries a `_private` name, and when the source
 //!   module binds `__all__` at top level, the name must be listed in it (a
 //!   binding that is not a literal list/tuple of strings fails closed);
-//! - methods and module owners are never re-exported;
+//! - methods and module owners are never re-exported; a method of a
+//!   top-level class instead records the packages that re-export its class
+//!   (`class_reexport_modules`), which only identify the class in an import;
 //! - the chain stops after [`MAX_REEXPORT_HOPS`] packages.
 //!
 //! The result only widens *which module path* identifies the owner. The
 //! relation still requires the test to call the owner's name through that
 //! path, so an unrelated name imported from the same package stays unrelated.
 
-use super::related_tests::owner_module_paths;
+use super::related_tests::{ProjectNameIndex, owner_module_paths};
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonOwner};
 use crate::domain::OwnerKind;
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -47,6 +50,9 @@ struct PackageExporter<'a> {
     /// The initializer's parsed statements; `None` when its source is
     /// unreadable or unparsable, which fails every re-export closed.
     body: Option<Vec<Stmt>>,
+    /// The nested project holding the initializer, when project-relative
+    /// names are known (#13737).
+    project_root: Option<&'a Path>,
 }
 
 impl PackageExporter<'_> {
@@ -66,6 +72,7 @@ impl PackageExporter<'_> {
 fn package_exporters<'o, 's>(
     owners: &'o [PythonOwner],
     source_of: &impl Fn(&Path) -> Option<&'s str>,
+    project: Option<&'o ProjectNameIndex>,
 ) -> Vec<PackageExporter<'o>> {
     owners
         .iter()
@@ -74,6 +81,7 @@ fn package_exporters<'o, 's>(
             file: &owner.file,
             module_paths: owner_module_paths(&owner.file),
             imports: &owner.imports,
+            project_root: project.and_then(|project| project.project_root_of(&owner.file)),
             body: source_of(&owner.file).and_then(|source| {
                 match parse_module_result(&owner.file, source) {
                     Ok(Mod::Module(module)) => Some(module.body),
@@ -95,14 +103,24 @@ pub(super) fn apply_package_reexports<'s>(
     owners: &mut [PythonOwner],
     source_of: impl Fn(&Path) -> Option<&'s str>,
     star_facts_of: &(dyn Fn(&Path) -> Option<&'s PrimedStarFacts> + Sync),
+    project: Option<&ProjectNameIndex>,
+    known_files: &[PathBuf],
 ) {
     let init_owners: Vec<PythonOwner> = owners
         .iter()
         .filter(|owner| owner.is_module_owner() && is_package_init(&owner.file))
         .cloned()
         .collect();
-    let definitions = TopLevelDefinitions::from_owners(owners.iter());
-    apply_with(owners, &init_owners, &definitions, source_of, star_facts_of);
+    let definitions =
+        TopLevelDefinitions::from_owners(owners.iter(), project).with_files(known_files, project);
+    apply_with(
+        owners,
+        &init_owners,
+        &definitions,
+        source_of,
+        star_facts_of,
+        project,
+    );
 }
 
 /// Sets `reexport_modules` on `owners` from separately loaded package
@@ -115,10 +133,22 @@ pub(super) fn apply_package_reexports_from<'s>(
     init_owners: &[PythonOwner],
     definition_owners: &[PythonOwner],
     source_of: impl Fn(&Path) -> Option<&'s str>,
+    project: Option<&ProjectNameIndex>,
+    known_files: &[PathBuf],
 ) {
-    let definitions =
-        TopLevelDefinitions::from_owners(owners.iter().chain(init_owners).chain(definition_owners));
-    apply_with(owners, init_owners, &definitions, source_of, &|_| None);
+    let definitions = TopLevelDefinitions::from_owners(
+        owners.iter().chain(init_owners).chain(definition_owners),
+        project,
+    )
+    .with_files(known_files, project);
+    apply_with(
+        owners,
+        init_owners,
+        &definitions,
+        source_of,
+        &|_| None,
+        project,
+    );
 }
 
 fn apply_with<'s>(
@@ -127,8 +157,9 @@ fn apply_with<'s>(
     definitions: &TopLevelDefinitions,
     source_of: impl Fn(&Path) -> Option<&'s str>,
     star_facts_of: &(dyn Fn(&Path) -> Option<&'s PrimedStarFacts> + Sync),
+    project: Option<&ProjectNameIndex>,
 ) {
-    let exporters = package_exporters(init_owners, &source_of);
+    let exporters = package_exporters(init_owners, &source_of, project);
     let mut star_exports = StarExports {
         source_of,
         declared: HashMap::new(),
@@ -175,28 +206,160 @@ fn apply_with<'s>(
             .map(|index| &exporters[index])
             .collect();
         owner.reexport_modules =
-            package_reexport_modules(owner, &candidates, definitions, &mut star_exports);
+            package_reexport_modules(owner, &candidates, definitions, &mut star_exports, project);
     }
+    apply_class_reexports(owners, &star_exports.source_of);
+}
+
+/// Sets `class_reexport_modules` on each method of a top-level class to that
+/// class owner's `reexport_modules`: a method is reached through its class,
+/// so the package paths that re-export the class are the ones a `from M
+/// import Class` may name. Fails closed (stays empty) for a nested class, a
+/// class name the file defines more than once, and a method outside the one
+/// definition's lines, and a file that binds the class name again outside the
+/// definition (an import or assignment replaces the class the package
+/// exports) or whose source is not at hand.
+fn apply_class_reexports<'s>(
+    owners: &mut [PythonOwner],
+    source_of: &impl Fn(&Path) -> Option<&'s str>,
+) {
+    // (file, class name) -> (definitions seen, index of the first).
+    let mut classes: HashMap<(&Path, &str), (usize, usize)> = HashMap::new();
+    for (index, owner) in owners.iter().enumerate() {
+        if owner.owner_kind.is_none()
+            && !owner.is_module_owner()
+            && !owner.name.is_empty()
+            && owner.qualified_name == owner.name
+        {
+            classes
+                .entry((owner.file.as_path(), owner.name.as_str()))
+                .or_insert((0, index))
+                .0 += 1;
+        }
+    }
+    let assignments: Vec<(usize, Vec<String>)> = owners
+        .iter()
+        .enumerate()
+        .filter_map(|(index, owner)| {
+            if !matches!(
+                owner.owner_kind,
+                Some(OwnerKind::Method | OwnerKind::ClassMethod)
+            ) || owner.class_path.is_empty()
+                || owner.class_path.contains('.')
+            {
+                return None;
+            }
+            let &(count, class_index) =
+                classes.get(&(owner.file.as_path(), owner.class_path.as_str()))?;
+            let class = &owners[class_index];
+            (count == 1
+                && !class.reexport_modules.is_empty()
+                && class.start_line <= owner.start_line
+                && owner.end_line <= class.end_line
+                && !rebound_outside_definition(class, source_of(&class.file)))
+            .then(|| (index, class.reexport_modules.clone()))
+        })
+        .collect();
+    for (index, modules) in assignments {
+        owners[index].class_reexport_modules = modules;
+    }
+}
+
+/// Whether the file binds the class's name anywhere outside its one
+/// definition. A top-level `Name = wrap(Name)` keeps the class (attrs'
+/// `Converter = _add_hash(_add_eq(Converter))`), like a class decorator.
+/// Unknown source counts as rebound.
+fn rebound_outside_definition(class: &PythonOwner, source: Option<&str>) -> bool {
+    let Some(source) = source else {
+        return true;
+    };
+    // Top-level statements outside the definition: a line at column 0 opens
+    // one, indented and blank lines continue it.
+    let mut statements: Vec<String> = Vec::new();
+    for (index, line) in source.lines().enumerate() {
+        if index + 1 >= class.start_line && index < class.end_line {
+            continue;
+        }
+        let continues = line.is_empty() || line.starts_with([' ', '\t', ')', ']', '}']);
+        match statements.last_mut() {
+            Some(statement) if continues => {
+                statement.push('\n');
+                statement.push_str(line);
+            }
+            _ => statements.push(line.to_string()),
+        }
+    }
+    let rewrap = format!("{} = ", class.name);
+    statements.iter().any(|statement| {
+        super::related_tests::text_binds_name(statement, &class.name)
+            && !statement.strip_prefix(&rewrap).is_some_and(|value| {
+                super::module_constants::mentions_identifier(value, &class.name)
+            })
+    })
 }
 
 /// Module paths of every file defining a top-level function or class, by name.
 struct TopLevelDefinitions {
     by_name: HashMap<String, Vec<Vec<String>>>,
+    /// Every known workspace file by each dotted name it yields, to read a
+    /// star source's other bindings (imports, assignments).
+    files_by_module: HashMap<String, Vec<PathBuf>>,
 }
 
 impl TopLevelDefinitions {
-    fn from_owners<'a>(owners: impl Iterator<Item = &'a PythonOwner>) -> Self {
+    /// With `project`, a file is also named by its project-relative names
+    /// (`from pkg.other import *` in a nested project's initializer), so a
+    /// rival star source spelled that way still fails the re-export closed.
+    fn from_owners<'a>(
+        owners: impl Iterator<Item = &'a PythonOwner>,
+        project: Option<&ProjectNameIndex>,
+    ) -> Self {
         let mut by_name: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+        let mut files_by_module: HashMap<String, Vec<PathBuf>> = HashMap::new();
         for owner in owners {
+            let mut paths = owner_module_paths(&owner.file);
+            if let Some(project) = project {
+                paths.extend(project.project_names_of(&owner.file).iter().cloned());
+            }
+            for path in &paths {
+                let files = files_by_module.entry(path.clone()).or_default();
+                if !files.contains(&owner.file) {
+                    files.push(owner.file.clone());
+                }
+            }
             if owner.is_module_owner() || owner.qualified_name != owner.name {
                 continue;
             }
-            by_name
-                .entry(owner.name.clone())
-                .or_default()
-                .push(owner_module_paths(&owner.file));
+            by_name.entry(owner.name.clone()).or_default().push(paths);
         }
-        Self { by_name }
+        Self {
+            by_name,
+            files_by_module,
+        }
+    }
+
+    /// Also names `files`, workspace files that may have no owner (a source
+    /// that failed to read or parse), so a rival star import of one is read
+    /// for its bindings, and fails closed when it cannot be.
+    fn with_files(mut self, files: &[PathBuf], project: Option<&ProjectNameIndex>) -> Self {
+        for file in files {
+            let mut paths = owner_module_paths(file);
+            if let Some(project) = project {
+                paths.extend(project.project_names_of(file).iter().cloned());
+            }
+            for path in paths {
+                let known = self.files_by_module.entry(path).or_default();
+                if !known.contains(file) {
+                    known.push(file.clone());
+                }
+            }
+        }
+        self
+    }
+
+    /// The workspace files a dotted module name may stand for.
+    fn module_files(&self, module: &str) -> &[PathBuf] {
+        self.files_by_module.get(module).map_or(&[], Vec::as_slice)
     }
 
     /// Whether a module named by any of `module` defines `name` at top level.
@@ -213,6 +376,7 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
     exporters: &[&PackageExporter<'_>],
     definitions: &TopLevelDefinitions,
     star_exports: &mut StarExports<'s, F>,
+    project: Option<&ProjectNameIndex>,
 ) -> Vec<String> {
     if owner.is_module_owner()
         || matches!(
@@ -235,13 +399,16 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
             if visited.contains(&exporter.file) || exporter.file == owner.file.as_path() {
                 continue;
             }
-            let reexports = frontier.iter().any(|(paths, source_file)| {
+            let spelled = frontier_for(&frontier, exporter, project);
+            let reexports = spelled.iter().any(|(paths, source_file)| {
                 exporter.imports.iter().any(|import| {
                     paths.contains(&import.source_module)
                         && imports_name(import, name, source_file, star_exports)
                 })
             });
-            if reexports && !binds_name_elsewhere(exporter, name, &frontier, definitions) {
+            if reexports
+                && !binds_name_elsewhere(exporter, name, &spelled, definitions, star_exports)
+            {
                 visited.push(exporter.file);
                 for path in &exporter.module_paths {
                     if !out.contains(path) {
@@ -259,6 +426,37 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
     out
 }
 
+/// The frontier as `exporter` may spell it: each module's repository-relative
+/// paths plus, inside one nested project, the project-relative names
+/// [`ProjectNameIndex::absolute_import_names`] admits (`from pkg.core import
+/// limit` in `svc/b/pkg/__init__.py`, #13737). The package's own paths stay
+/// repository-relative; the project pass gives it its project-relative name
+/// under the same root gate. An initializer outside every nested project
+/// borrows the frontier unchanged.
+fn frontier_for<'f>(
+    frontier: &'f [(Vec<String>, PathBuf)],
+    exporter: &PackageExporter<'_>,
+    project: Option<&ProjectNameIndex>,
+) -> Cow<'f, [(Vec<String>, PathBuf)]> {
+    let (Some(project), Some(root)) = (project, exporter.project_root) else {
+        return Cow::Borrowed(frontier);
+    };
+    Cow::Owned(
+        frontier
+            .iter()
+            .map(|(paths, file)| {
+                let mut paths = paths.clone();
+                for name in project.absolute_import_names(file, root) {
+                    if !paths.contains(&name) {
+                        paths.push(name);
+                    }
+                }
+                (paths, file.clone())
+            })
+            .collect(),
+    )
+}
+
 /// Whether the initializer may bind `name` to something other than the
 /// frontier's definition: an import of another object under that name
 /// (`from .b import f` next to `from .a import f`, `from .b import g as f`,
@@ -266,11 +464,12 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
 /// own top-level definition, or any other binding such as `f = ...`. Python
 /// keeps only the last binding; this reader does not order bindings, so any
 /// second binding fails closed.
-fn binds_name_elsewhere(
+fn binds_name_elsewhere<'s, F: Fn(&Path) -> Option<&'s str>>(
     exporter: &PackageExporter<'_>,
     name: &str,
     frontier: &[(Vec<String>, PathBuf)],
     definitions: &TopLevelDefinitions,
+    star_exports: &mut StarExports<'s, F>,
 ) -> bool {
     let in_frontier = |module: &str| {
         frontier
@@ -279,8 +478,15 @@ fn binds_name_elsewhere(
     };
     let conflicting_import = exporter.imports.iter().any(|import| {
         if import.imported == "*" {
+            // A rival star source may bind `name` by a definition, or by an
+            // import or assignment of its own (`from .rival import limit`),
+            // which no owner records: read its body, failing closed.
             return !in_frontier(&import.source_module)
-                && definitions.defines(&import.source_module, name);
+                && (definitions.defines(&import.source_module, name)
+                    || definitions
+                        .module_files(&import.source_module)
+                        .iter()
+                        .any(|file| star_exports.may_bind(file, name)));
         }
         import.alias == name && (import.imported != name || !in_frontier(&import.source_module))
     });
@@ -428,6 +634,45 @@ impl<'s, F: Fn(&Path) -> Option<&'s str>> StarExports<'s, F> {
                         .filter(|stmt| stmt_binds(stmt, name, true))
                         .count()
                         == 1
+            })
+    }
+
+    /// Whether `from file import *` may bind `name` at all: false only when
+    /// a literal `__all__` leaves it out, no `__all__` exists and the name is
+    /// `_private`, or the readable module binds it
+    /// nowhere at top level and star-imports nothing. An unreadable,
+    /// unparsable or dynamically written module, or an `__all__` this reader
+    /// cannot evaluate, may bind anything.
+    fn may_bind(&mut self, file: &Path, name: &str) -> bool {
+        let source_of = &self.source_of;
+        let declaration =
+            self.declared
+                .entry(file.to_path_buf())
+                .or_insert_with(|| match source_of(file) {
+                    Some(source) => all_declaration(file, source),
+                    None => AllDeclaration::Unresolved,
+                });
+        if let AllDeclaration::Names(names) = declaration
+            && !names.iter().any(|listed| listed == name)
+        {
+            return false;
+        }
+        match declaration {
+            AllDeclaration::Unresolved => return true,
+            // Without `__all__`, a star import skips `_private` names.
+            AllDeclaration::Absent if name.starts_with('_') => return false,
+            _ => {}
+        }
+        let body = self.bodies.entry(file.to_path_buf()).or_insert_with(|| {
+            source_of(file).and_then(|source| match parse_module_result(file, source) {
+                Ok(Mod::Module(module)) => Some(module.body),
+                _ => None,
+            })
+        });
+        source_of(file).is_none_or(writes_namespace_dynamically)
+            || body.as_ref().is_none_or(|body| {
+                body.iter()
+                    .any(|stmt| is_star_import(stmt) || stmt_binds(stmt, name, true))
             })
     }
 
@@ -741,102 +986,4 @@ fn is_package_init(file: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod primed_tests {
-    use super::*;
-
-    /// The primed answers (one parallel parse per file) equal the lazy
-    /// reader's (two parses, a namespace scan per call) for every shape the
-    /// reader distinguishes (#10914).
-    #[test]
-    fn primed_star_answers_match_the_lazy_reader() {
-        let sources: HashMap<PathBuf, &str> = [
-            (
-                "once.py",
-                "def f():\n    pass\n\n\ndef g():\n    pass\n\n\ng = 1\n",
-            ),
-            (
-                "listed.py",
-                "__all__ = ['f']\n\n\ndef f():\n    pass\n\n\ndef g():\n    pass\n",
-            ),
-            (
-                "unresolved.py",
-                "__all__ = make()\n\n\ndef f():\n    pass\n",
-            ),
-            ("star.py", "from other import *\n\n\ndef f():\n    pass\n"),
-            ("dynamic.py", "def f():\n    pass\n\n\nglobals()['g'] = f\n"),
-            ("broken.py", "def (:\n"),
-            ("two.py", "def f():\n    pass\n\n\ndef h():\n    pass\n"),
-            (
-                "branches.py",
-                "if FLAG:\n    def f():\n        pass\nelse:\n    def f():\n        pass\n",
-            ),
-        ]
-        .into_iter()
-        .map(|(file, source)| (PathBuf::from(file), source))
-        .collect();
-        let source_of = |file: &Path| sources.get(file).copied();
-        let asked: Vec<(PathBuf, &str)> = sources
-            .keys()
-            .chain(std::iter::once(&PathBuf::from("missing.py")))
-            .flat_map(|file| ["f", "g"].map(|name| (file.clone(), name)))
-            .collect();
-        let fresh = || StarExports {
-            source_of,
-            declared: HashMap::new(),
-            bodies: HashMap::new(),
-            primed: HashMap::new(),
-        };
-        let mut lazy = fresh();
-        let mut primed = fresh();
-        primed.prime(
-            asked.iter().map(|(file, name)| (file.as_path(), *name)),
-            &|_| None,
-        );
-        assert_eq!(
-            primed.primed.len(),
-            sources.len(),
-            "every readable file is primed"
-        );
-        let mut answers = Vec::new();
-        for (file, name) in &asked {
-            // Same order as the caller: `binds_once` only after `exports`.
-            let lazy_exports = lazy.exports(file, name);
-            let expected = (lazy_exports, lazy_exports && lazy.binds_once(file, name));
-            let primed_exports = primed.exports(file, name);
-            let actual = (
-                primed_exports,
-                primed_exports && primed.binds_once(file, name),
-            );
-            assert_eq!(actual, expected, "{} {name}", file.display());
-            answers.push((file.display().to_string(), *name, actual));
-        }
-        // The shapes really differ, so equality is not vacuous.
-        answers.sort();
-        let distinct: HashSet<(bool, bool)> =
-            answers.iter().map(|(_, _, answer)| *answer).collect();
-        assert!(distinct.contains(&(true, true)), "{answers:?}");
-        assert!(distinct.contains(&(true, false)), "{answers:?}");
-        assert!(distinct.contains(&(false, false)), "{answers:?}");
-        // Every primed answer came from the primed map: the lazy reader only
-        // read the unreadable file's declaration, and parsed nothing.
-        let missing_file = PathBuf::from("missing.py");
-        let missing = vec![&missing_file];
-        assert!(primed.bodies.is_empty(), "{:?}", primed.bodies.keys());
-        assert_eq!(primed.declared.keys().collect::<Vec<_>>(), missing);
-        // A name `__all__` excludes is not scanned while priming.
-        let listed = primed.primed.get(Path::new("listed.py"));
-        assert_eq!(
-            listed.map(|facts| facts.binds_once.contains_key("g")),
-            Some(false)
-        );
-        assert_eq!(
-            listed.map(|facts| facts.binds_once.contains_key("f")),
-            Some(true)
-        );
-        // A primed file asked about a name it was not primed for falls back
-        // to the lazy reader instead of answering `false`.
-        let two = Path::new("two.py");
-        assert_eq!(primed.binds_once(two, "h"), lazy.binds_once(two, "h"));
-        assert!(primed.binds_once(two, "h"), "`h` binds once in two.py");
-    }
-}
+mod primed_tests;

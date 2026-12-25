@@ -1,0 +1,186 @@
+{
+  "schema_version": "0.5",
+  "artifact": {"analysis":{"base_revision":null,"command":"ripr check --format repo-exposure-json","format":"repo-exposure-json","input_identity":"input:v4:fnv1a64:b0075eafd516a734","mode":"draft","profile":"draft","worktree":"clean"},"canonicalization":"raw_json_placeholder_v1","content_sha256":"sha256:a0234af4e22aa934ce61195d2eeddc108e7301d2ae0acdd6636347b7951ddbfa","generated_at":"unix_ms:1796829039964","kind":"repo_exposure","producer":{"tool":"ripr","version":"0.11.0"},"repository":{"head":"2dd97c5ce72ba1a01780bfbc4274ea282256c501","root":"/workspace/repo"},"schema_version":"1","snapshot_identity":"snapshot:input:v4:fnv1a64:b0075eafd516a734;revision:2dd97c5ce72ba1a01780bfbc4274ea282256c501"},
+  "source_subject": {"corpus":{"analyzed_production_files":["src/lib.rs"],"cache_schema_version":"1.243","files_content_hash":"ed728566b027bc2e","scope":"rust_workspace"},"digest_algorithm":"sha256","files":[{"digest":"sha256:3e0e050eb85f53b5fb8cc7ebe71ad1187c327cbdabcb7dcf8aa77aef963a2fde","path":"src/lib.rs"},{"digest":"sha256:93297d3144ccabeae4c2f09f9624c4ac17455dcae9013fdc674d6add88805f6a","path":"tests/t.rs"}]},
+  "analysis_inputs": {"analyzer_version":"0.11.0+bf2e734a1804d19abfb5dc3e8cb18b1602a942d0+languages:rust=1,typescript=1,python=1,perl=0","cfg_features_hash":"cbf29ce484222325","config_hash":"881255e2f498d9f2","lockfile_hash":"0b74165b4cea4f09","suppressions_hash":"cbf29ce484222325","test_intent_hash":"cbf29ce484222325","toolchain_hash":"833996a486514c49","workspace_manifests_hash":"3fbb9e5ea7283040"},
+  "scope": "repo",
+  "run_status": "complete",
+  "owner_opt_outs": {"owners":["src/lib.rs::skipped"],"reason":"owner_mutants_skip","seam_ids":["b3f3e0d0d5b29344","c440b8c1635d6188"],"withheld":2},
+  "metrics": {
+    "seams_total": 6,
+    "headline_eligible": 6,
+    "strongly_gripped": 0,
+    "weakly_gripped": 4,
+    "ungripped": 2,
+    "reachable_unrevealed": 0,
+    "activation_unknown": 0,
+    "propagation_unknown": 0,
+    "observation_unknown": 0,
+    "discrimination_unknown": 0,
+    "opaque": 0,
+    "intentional": 0,
+    "suppressed": 0
+  },
+  "seams": [
+    {
+      "seam_id": "09cfcf57ad1fe1a6",
+      "kind": "predicate_boundary",
+      "file": "src/lib.rs",
+      "line": 1,
+      "column": 34,
+      "end_line": 1,
+      "end_column": 40,
+      "owner": "src/lib.rs::clamp",
+      "expression": "v > 10",
+      "grip_class": "weakly_gripped",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "yes",
+        "activate": "yes",
+        "propagate": "yes",
+        "observe": "yes",
+        "discriminate": "weak"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "c", "file": "tests/t.rs", "line": 1, "oracle_kind": "exact_value", "oracle_strength": "strong", "evidence_summary": "exact value assertion", "relation_reason": "direct_owner_call", "relation_confidence": "high"}
+      ],
+      "observed_values": ["11"],
+      "missing_discriminators": [
+        {"value": "10 (equality boundary)", "reason": "observed values do not include the equality-boundary case for this predicate"}
+      ],
+      "evidence_record": {"actionability":{"class":"actionable_related_test_extension","has_concrete_guidance":true,"reason":"add a focused test with the missing discriminator next to the nearest related test","signals":{"assertion_shape":true,"candidate_value":true,"missing_discriminator":true,"recommended_test_target":true,"related_test":true,"verification_command":true}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:ec1a954b6aac4fb7","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"extend_related_test","canonical_gap_id":"gap:ec1a954b6aac4fb7","canonical_item_kind":"gap","command_specs":{"receipt":{"args":["agent","receipt","--root",".","--verify-json","target/ripr/workflow/agent-verify.json","--seam-id","09cfcf57ad1fe1a6","--json","--out","target/ripr/reports/agent-receipt.json"],"authority_boundary":"receipt_route_only","cancellation":"allowed","command_id":"ripr:agent:receipt","cost_class":"unknown","env_passthrough":[],"env_set":[],"environment":"clean","execution_mode":"direct","expected_exit_codes":[0],"expected_result_parser":"declared_json","expected_writes":["target/ripr/reports/agent-receipt.json"],"human_display":"ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id 09cfcf57ad1fe1a6 --json --out target/ripr/reports/agent-receipt.json","network":"forbidden","platforms":["linux","macos","windows"],"program":"ripr","role":"receipt","schema_version":"1","stdin":"null","timeout_ms":120000,"working_directory":"."},"verify":{"args":["agent","verify","--root",".","--before","target/ripr/pilot/repo-exposure.json","--after","target/ripr/pilot/after.repo-exposure.json","--json"],"authority_boundary":"verification_route_only","cancellation":"allowed","command_id":"ripr:agent:verify","cost_class":"unknown","env_passthrough":[],"env_set":[],"environment":"clean","execution_mode":"direct","expected_exit_codes":[0],"expected_result_parser":"declared_json","expected_writes":[],"human_display":"ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json","network":"forbidden","platforms":["linux","macos","windows"],"program":"ripr","role":"verify","schema_version":"1","stdin":"null","timeout_ms":120000,"working_directory":"."}},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data"]},"evidence_class":"predicate_boundary","gap_state":"actionable","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"weakly_gripped","line":1,"reason":"canonical_group_primary_raw_finding","source_id":"09cfcf57ad1fe1a6"},"raw_group_size":1,"raw_spans":[{"end_line":1,"file":"src/lib.rs","kind":"weakly_gripped","source_id":"09cfcf57ad1fe1a6","start_line":1}],"receipt_command":"ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id 09cfcf57ad1fe1a6 --json --out target/ripr/reports/agent-receipt.json","recommended_repair":"Add or strengthen `assert_eq!(clamp(/* boundary input where v == 10 */), /* expected */)` for `10 (equality boundary)` in `tests/t.rs` as `clamp_boundary_discriminator`.","related_test":{"file":"tests/t.rs","line":1,"name":"c","reason":"direct_owner_call"},"repair_command":"ripr agent repair --root . --seam-id 09cfcf57ad1fe1a6 --phase before","repair_route":{"repair_kind":"add_boundary_assertion","suggested_assertion":"assert_eq!(clamp(/* boundary input where v == 10 */), /* expected */)","target_test_type":"boundary_discriminator"},"static_limitations":[],"verify_command":"ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json","why":"add a focused test with the missing discriminator next to the nearest related test"},"evidence_path":{"activate":{"confidence":"medium","state":"yes","summary":"Observed 1 concrete activation value(s) for seam `v > 10`"},"discriminate":{"confidence":"medium","state":"yes","summary":"Strongest oracle for seam kind `predicate_boundary` is `strong` (kind-match true)"},"observe":{"confidence":"medium","state":"yes","summary":"Observation evidence is `yes`"},"propagate":{"confidence":"low","state":"yes","summary":"Static propagation to `return_value` sink is yes"},"reach":{"confidence":"medium","state":"yes","summary":"Related tests appear to reach `src/lib.rs::clamp`: c"}},"grip_class":"weakly_gripped","headline_eligible":true,"location":{"file":"src/lib.rs","line":1},"missing_discriminators":[{"flow_sink":null,"reason":"observed values do not include the equality-boundary case for this predicate","value":"10 (equality boundary)"}],"observed_values":[{"context":"function_argument","line":1,"text":"fn c() { assert_eq!(demo::clamp(11), 10); }","value":"11"}],"owner":"src/lib.rs::clamp","presentation_text":null,"raw_findings":[{"evidence_record_ref":"09cfcf57ad1fe1a6","expression":"v > 10","file":"src/lib.rs","kind":"weakly_gripped","language":"rust","language_status":"stable","line":1,"probe_kind":"predicate_boundary","source_id":"09cfcf57ad1fe1a6"}],"recommendation":{"action":"write_targeted_test","assertion_shape":{"example":"assert_eq!(clamp(/* boundary input where v == 10 */), /* expected */)","kind":"exact_return_value"},"candidate_values":[{"reason":"observed values do not include the equality-boundary case for this predicate","value":"10 (equality boundary)"},{"reason":"observed function_argument value from existing tests","value":"11"}],"nearest_test_to_imitate":{"evidence_summary":"exact value assertion","file":"tests/t.rs","line":1,"name":"c","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"high","relation_reason":"direct_owner_call"},"reason":"add a focused test with the missing discriminator next to the nearest related test","recommended_test":{"file":"tests/t.rs","name":"clamp_boundary_discriminator","reason":"place the new targeted test next to the producer-owned related test"},"verify_command":"ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json"},"related_tests":[{"evidence_summary":"exact value assertion","file":"tests/t.rs","line":1,"name":"c","oracle_kind":"exact_value","oracle_semantics":{"missing":"no obvious value-shape discriminator gap under static scope","observes":"the exact value or value pattern asserted by the test","upgrade_suggestion":null},"oracle_strength":"strong","relation_confidence":"high","relation_reason":"direct_owner_call"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"09cfcf57ad1fe1a6","seam_kind":"predicate_boundary","static_limitations":[]}
+    },
+    {
+      "seam_id": "805fc53ca9a0534e",
+      "kind": "error_variant",
+      "file": "src/lib.rs",
+      "line": 2,
+      "column": 48,
+      "end_line": 2,
+      "end_column": 88,
+      "owner": "src/lib.rs::parse",
+      "expression": "s.parse().map_err(|_| \"bad\".to_string())",
+      "grip_class": "weakly_gripped",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "yes",
+        "activate": "yes",
+        "propagate": "unknown",
+        "observe": "weak",
+        "discriminate": "weak"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "p", "file": "tests/t.rs", "line": 2, "oracle_kind": "smoke_only", "oracle_strength": "smoke", "evidence_summary": "smoke-only assertion", "relation_reason": "direct_owner_call", "relation_confidence": "high"}
+      ],
+      "observed_values": ["\"1\""],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"static evidence is opaque or unknown for this seam","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:a63c22ff66d8ed75","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:a63c22ff66d8ed75","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: propagation_static_unknown"]},"evidence_class":"error_variant","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"weakly_gripped","line":2,"reason":"canonical_group_primary_raw_finding","source_id":"805fc53ca9a0534e"},"raw_group_size":1,"raw_spans":[{"end_line":2,"file":"src/lib.rs","kind":"weakly_gripped","source_id":"805fc53ca9a0534e","start_line":2}],"receipt_command":null,"recommended_repair":"Inspect static limitation `propagation_static_unknown` via `analysis/static-limitation-taxonomy`.","related_test":{"file":"tests/t.rs","line":2,"name":"p","reason":"direct_owner_call"},"repair_command":null,"repair_route":null,"static_limitations":[{"category":"propagation_static_unknown","reason":"Static propagation to `error_channel` sink is unknown","repair_route":"analysis/static-limitation-taxonomy","stage":"propagate","state":"unknown"}],"verify_command":null,"why":"static evidence is opaque or unknown for this seam"},"evidence_path":{"activate":{"confidence":"medium","state":"yes","summary":"Observed 1 concrete activation value(s) for seam `s.parse().map_err(|_| \"bad\".to_string())`"},"discriminate":{"confidence":"medium","state":"weak","summary":"Strongest oracle for seam kind `error_variant` is `smoke` (kind-match false)"},"observe":{"confidence":"medium","state":"weak","summary":"Observation evidence is `weak`"},"propagate":{"confidence":"low","state":"unknown","summary":"Static propagation to `error_channel` sink is unknown"},"reach":{"confidence":"medium","state":"yes","summary":"Related tests appear to reach `src/lib.rs::parse`: p"}},"grip_class":"weakly_gripped","headline_eligible":true,"location":{"file":"src/lib.rs","line":2},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":2,"text":"fn p() { assert!(demo::parse(\"1\").is_ok()); }","value":"\"1\""}],"owner":"src/lib.rs::parse","presentation_text":null,"raw_findings":[{"evidence_record_ref":"805fc53ca9a0534e","expression":"s.parse().map_err(|_| \"bad\".to_string())","file":"src/lib.rs","kind":"weakly_gripped","language":"rust","language_status":"stable","line":2,"probe_kind":"error_variant","source_id":"805fc53ca9a0534e"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"\"1\""}],"nearest_test_to_imitate":{"evidence_summary":"smoke-only assertion","file":"tests/t.rs","line":2,"name":"p","oracle_kind":"smoke_only","oracle_semantics":{"missing":"the output value, error variant, field, effect, or call discriminator","observes":"the call completed or returned a broad ok/some/none shape","upgrade_suggestion":"assert the exact error variant with matches! or assert_matches!"},"oracle_strength":"smoke","relation_confidence":"high","relation_reason":"direct_owner_call"},"reason":"static evidence is opaque or unknown for this seam","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"smoke-only assertion","file":"tests/t.rs","line":2,"name":"p","oracle_kind":"smoke_only","oracle_semantics":{"missing":"the output value, error variant, field, effect, or call discriminator","observes":"the call completed or returned a broad ok/some/none shape","upgrade_suggestion":"assert the exact error variant with matches! or assert_matches!"},"oracle_strength":"smoke","relation_confidence":"high","relation_reason":"direct_owner_call"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"805fc53ca9a0534e","seam_kind":"error_variant","static_limitations":[{"category":"propagation_static_unknown","reason":"Static propagation to `error_channel` sink is unknown","repair_route":"analysis/static-limitation-taxonomy","stage":"propagate","state":"unknown"}]}
+    },
+    {
+      "seam_id": "e9858121371dcf82",
+      "kind": "return_value",
+      "file": "src/lib.rs",
+      "line": 2,
+      "column": 48,
+      "end_line": 2,
+      "end_column": 88,
+      "owner": "src/lib.rs::parse",
+      "expression": "s.parse().map_err(|_| \"bad\".to_string())",
+      "grip_class": "weakly_gripped",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "yes",
+        "activate": "yes",
+        "propagate": "unknown",
+        "observe": "weak",
+        "discriminate": "weak"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "p", "file": "tests/t.rs", "line": 2, "oracle_kind": "smoke_only", "oracle_strength": "smoke", "evidence_summary": "smoke-only assertion", "relation_reason": "direct_owner_call", "relation_confidence": "high"}
+      ],
+      "observed_values": ["\"1\""],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"static evidence is opaque or unknown for this seam","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:08175731f4e5daad","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:08175731f4e5daad","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: propagation_static_unknown"]},"evidence_class":"return_value","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"weakly_gripped","line":2,"reason":"canonical_group_primary_raw_finding","source_id":"e9858121371dcf82"},"raw_group_size":1,"raw_spans":[{"end_line":2,"file":"src/lib.rs","kind":"weakly_gripped","source_id":"e9858121371dcf82","start_line":2}],"receipt_command":null,"recommended_repair":"Inspect static limitation `propagation_static_unknown` via `analysis/static-limitation-taxonomy`.","related_test":{"file":"tests/t.rs","line":2,"name":"p","reason":"direct_owner_call"},"repair_command":null,"repair_route":null,"static_limitations":[{"category":"propagation_static_unknown","reason":"Static propagation to `return_value` sink is unknown","repair_route":"analysis/static-limitation-taxonomy","stage":"propagate","state":"unknown"}],"verify_command":null,"why":"static evidence is opaque or unknown for this seam"},"evidence_path":{"activate":{"confidence":"medium","state":"yes","summary":"Observed 1 concrete activation value(s) for seam `s.parse().map_err(|_| \"bad\".to_string())`"},"discriminate":{"confidence":"medium","state":"weak","summary":"Strongest oracle for seam kind `return_value` is `smoke` (kind-match false)"},"observe":{"confidence":"medium","state":"weak","summary":"Observation evidence is `weak`"},"propagate":{"confidence":"low","state":"unknown","summary":"Static propagation to `return_value` sink is unknown"},"reach":{"confidence":"medium","state":"yes","summary":"Related tests appear to reach `src/lib.rs::parse`: p"}},"grip_class":"weakly_gripped","headline_eligible":true,"location":{"file":"src/lib.rs","line":2},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":2,"text":"fn p() { assert!(demo::parse(\"1\").is_ok()); }","value":"\"1\""}],"owner":"src/lib.rs::parse","presentation_text":null,"raw_findings":[{"evidence_record_ref":"e9858121371dcf82","expression":"s.parse().map_err(|_| \"bad\".to_string())","file":"src/lib.rs","kind":"weakly_gripped","language":"rust","language_status":"stable","line":2,"probe_kind":"return_value","source_id":"e9858121371dcf82"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"\"1\""}],"nearest_test_to_imitate":{"evidence_summary":"smoke-only assertion","file":"tests/t.rs","line":2,"name":"p","oracle_kind":"smoke_only","oracle_semantics":{"missing":"the output value, error variant, field, effect, or call discriminator","observes":"the call completed or returned a broad ok/some/none shape","upgrade_suggestion":"add an exact returned-value assertion for the changed output"},"oracle_strength":"smoke","relation_confidence":"high","relation_reason":"direct_owner_call"},"reason":"static evidence is opaque or unknown for this seam","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"smoke-only assertion","file":"tests/t.rs","line":2,"name":"p","oracle_kind":"smoke_only","oracle_semantics":{"missing":"the output value, error variant, field, effect, or call discriminator","observes":"the call completed or returned a broad ok/some/none shape","upgrade_suggestion":"add an exact returned-value assertion for the changed output"},"oracle_strength":"smoke","relation_confidence":"high","relation_reason":"direct_owner_call"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"e9858121371dcf82","seam_kind":"return_value","static_limitations":[{"category":"propagation_static_unknown","reason":"Static propagation to `return_value` sink is unknown","repair_route":"analysis/static-limitation-taxonomy","stage":"propagate","state":"unknown"}]}
+    },
+    {
+      "seam_id": "325190830a6c5cba",
+      "kind": "call_presence",
+      "file": "src/lib.rs",
+      "line": 2,
+      "column": 70,
+      "end_line": 2,
+      "end_column": 87,
+      "owner": "src/lib.rs::parse",
+      "expression": "\"bad\".to_string()",
+      "grip_class": "weakly_gripped",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "yes",
+        "activate": "yes",
+        "propagate": "unknown",
+        "observe": "weak",
+        "discriminate": "weak"
+      },
+      "related_tests_total": 1,
+      "related_tests": [
+        {"name": "p", "file": "tests/t.rs", "line": 2, "oracle_kind": "smoke_only", "oracle_strength": "smoke", "evidence_summary": "smoke-only assertion", "relation_reason": "direct_owner_call", "relation_confidence": "high"}
+      ],
+      "observed_values": ["\"1\""],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"static evidence is opaque or unknown for this seam","signals":{"assertion_shape":false,"candidate_value":true,"missing_discriminator":false,"recommended_test_target":true,"related_test":true,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:9f462bcf15031ce0","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:9f462bcf15031ce0","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: propagation_static_unknown"]},"evidence_class":"call_presence","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"weakly_gripped","line":2,"reason":"canonical_group_primary_raw_finding","source_id":"325190830a6c5cba"},"raw_group_size":1,"raw_spans":[{"end_line":2,"file":"src/lib.rs","kind":"weakly_gripped","source_id":"325190830a6c5cba","start_line":2}],"receipt_command":null,"recommended_repair":"Inspect static limitation `propagation_static_unknown` via `analysis/static-limitation-taxonomy`.","related_test":{"file":"tests/t.rs","line":2,"name":"p","reason":"direct_owner_call"},"repair_command":null,"repair_route":null,"static_limitations":[{"category":"propagation_static_unknown","reason":"Static propagation to `side_effect` sink is unknown","repair_route":"analysis/static-limitation-taxonomy","stage":"propagate","state":"unknown"}],"verify_command":null,"why":"static evidence is opaque or unknown for this seam"},"evidence_path":{"activate":{"confidence":"medium","state":"yes","summary":"Observed 1 concrete activation value(s) for seam `\"bad\".to_string()`"},"discriminate":{"confidence":"medium","state":"weak","summary":"Strongest oracle for seam kind `call_presence` is `smoke` (kind-match false)"},"observe":{"confidence":"medium","state":"weak","summary":"Observation evidence is `weak`"},"propagate":{"confidence":"low","state":"unknown","summary":"Static propagation to `side_effect` sink is unknown"},"reach":{"confidence":"medium","state":"yes","summary":"Related tests appear to reach `src/lib.rs::parse`: p"}},"grip_class":"weakly_gripped","headline_eligible":true,"location":{"file":"src/lib.rs","line":2},"missing_discriminators":[],"observed_values":[{"context":"function_argument","line":2,"text":"fn p() { assert!(demo::parse(\"1\").is_ok()); }","value":"\"1\""}],"owner":"src/lib.rs::parse","presentation_text":null,"raw_findings":[{"evidence_record_ref":"325190830a6c5cba","expression":"\"bad\".to_string()","file":"src/lib.rs","kind":"weakly_gripped","language":"rust","language_status":"stable","line":2,"probe_kind":"call_presence","source_id":"325190830a6c5cba"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[{"reason":"observed function_argument value from existing tests","value":"\"1\""}],"nearest_test_to_imitate":{"evidence_summary":"smoke-only assertion","file":"tests/t.rs","line":2,"name":"p","oracle_kind":"smoke_only","oracle_semantics":{"missing":"the output value, error variant, field, effect, or call discriminator","observes":"the call completed or returned a broad ok/some/none shape","upgrade_suggestion":"assert the expected call happened with the relevant arguments"},"oracle_strength":"smoke","relation_confidence":"high","relation_reason":"direct_owner_call"},"reason":"static evidence is opaque or unknown for this seam","recommended_test":null,"verify_command":null},"related_tests":[{"evidence_summary":"smoke-only assertion","file":"tests/t.rs","line":2,"name":"p","oracle_kind":"smoke_only","oracle_semantics":{"missing":"the output value, error variant, field, effect, or call discriminator","observes":"the call completed or returned a broad ok/some/none shape","upgrade_suggestion":"assert the expected call happened with the relevant arguments"},"oracle_strength":"smoke","relation_confidence":"high","relation_reason":"direct_owner_call"}],"related_tests_total":1,"schema_version":"0.1","seam_id":"325190830a6c5cba","seam_kind":"call_presence","static_limitations":[{"category":"propagation_static_unknown","reason":"Static propagation to `side_effect` sink is unknown","repair_route":"analysis/static-limitation-taxonomy","stage":"propagate","state":"unknown"}]}
+    },
+    {
+      "seam_id": "2eabdc632713ec94",
+      "kind": "return_value",
+      "file": "src/lib.rs",
+      "line": 4,
+      "column": 26,
+      "end_line": 4,
+      "end_column": 40,
+      "owner": "src/lib.rs::mk",
+      "expression": "P { x: x + 1 }",
+      "grip_class": "ungripped",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "no",
+        "activate": "no",
+        "propagate": "no",
+        "observe": "no",
+        "discriminate": "no"
+      },
+      "related_tests_total": 0,
+      "related_tests": [],
+      "observed_values": [],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"producer-owned missing discriminator fact: return_value","signals":{"assertion_shape":false,"candidate_value":false,"missing_discriminator":false,"recommended_test_target":true,"related_test":false,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:11c199672b8447ba","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:11c199672b8447ba","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: missing_discriminator_evidence"]},"evidence_class":"return_value","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"ungripped","line":4,"reason":"canonical_group_primary_raw_finding","source_id":"2eabdc632713ec94"},"raw_group_size":1,"raw_spans":[{"end_line":4,"file":"src/lib.rs","kind":"ungripped","source_id":"2eabdc632713ec94","start_line":4}],"receipt_command":null,"recommended_repair":"Inspect static limitation `missing_discriminator_evidence` via `analysis/producer-evidence-discriminator`.","related_test":null,"repair_command":null,"repair_route":null,"static_limitations":[{"category":"missing_discriminator_evidence","reason":"the repair route is missing evidence: producer-owned missing discriminator fact: return_value","repair_route":"analysis/producer-evidence-discriminator","stage":"discriminate","state":"unknown"}],"verify_command":null,"why":"producer-owned missing discriminator fact: return_value"},"evidence_path":{"activate":{"confidence":"low","state":"no","summary":"No direct owner call observed for value-insensitive seam `P { x: x + 1 }`"},"discriminate":{"confidence":"medium","state":"no","summary":"No related tests; oracle cannot discriminate"},"observe":{"confidence":"medium","state":"no","summary":"No related tests; nothing observes the seam"},"propagate":{"confidence":"medium","state":"no","summary":"No related tests; cannot infer propagation"},"reach":{"confidence":"medium","state":"no","summary":"No static test path found for seam owner `src/lib.rs::mk`"}},"grip_class":"ungripped","headline_eligible":true,"location":{"file":"src/lib.rs","line":4},"missing_discriminators":[],"observed_values":[],"owner":"src/lib.rs::mk","presentation_text":null,"raw_findings":[{"evidence_record_ref":"2eabdc632713ec94","expression":"P { x: x + 1 }","file":"src/lib.rs","kind":"ungripped","language":"rust","language_status":"stable","line":4,"probe_kind":"return_value","source_id":"2eabdc632713ec94"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[],"nearest_test_to_imitate":null,"reason":"producer-owned missing discriminator fact: return_value","recommended_test":null,"verify_command":null},"related_tests":[],"related_tests_total":0,"schema_version":"0.1","seam_id":"2eabdc632713ec94","seam_kind":"return_value","static_limitations":[{"category":"missing_discriminator_evidence","reason":"the repair route is missing evidence: producer-owned missing discriminator fact: return_value","repair_route":"analysis/producer-evidence-discriminator","stage":"discriminate","state":"unknown"}]}
+    },
+    {
+      "seam_id": "c166e41b39474158",
+      "kind": "field_construction",
+      "file": "src/lib.rs",
+      "line": 4,
+      "column": 30,
+      "end_line": 4,
+      "end_column": 38,
+      "owner": "src/lib.rs::mk",
+      "expression": "x: x + 1",
+      "grip_class": "ungripped",
+      "headline_eligible": true,
+      "evidence": {
+        "reach": "no",
+        "activate": "no",
+        "propagate": "no",
+        "observe": "no",
+        "discriminate": "no"
+      },
+      "related_tests_total": 0,
+      "related_tests": [],
+      "observed_values": [],
+      "missing_discriminators": [],
+      "evidence_record": {"actionability":{"class":"static_limitation","has_concrete_guidance":false,"reason":"producer-owned missing discriminator fact: field_value","signals":{"assertion_shape":false,"candidate_value":false,"missing_discriminator":false,"recommended_test_target":true,"related_test":false,"verification_command":false}},"calibration":{"agreement":"no_runtime_data","availability":"not_imported","confidence":"unknown"},"canonical_gap_group_size":1,"canonical_gap_id":"gap:434bc7e001b44a23","canonical_gap_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","canonical_item":{"actionability":"static_limitation","canonical_gap_id":"gap:434bc7e001b44a23","canonical_item_kind":"limitation","command_specs":{"receipt":null,"verify":null},"confidence":{"basis":"static_only","notes":["no imported runtime calibration data","static limitation: missing_discriminator_evidence"]},"evidence_class":"field_construction","gap_state":"static_limitation","group_reason":"same owner, seam kind, flow sink, missing discriminator, and assertion shape","primary_anchor":{"file":"src/lib.rs","kind":"ungripped","line":4,"reason":"canonical_group_primary_raw_finding","source_id":"c166e41b39474158"},"raw_group_size":1,"raw_spans":[{"end_line":4,"file":"src/lib.rs","kind":"ungripped","source_id":"c166e41b39474158","start_line":4}],"receipt_command":null,"recommended_repair":"Inspect static limitation `missing_discriminator_evidence` via `analysis/producer-evidence-discriminator`.","related_test":null,"repair_command":null,"repair_route":null,"static_limitations":[{"category":"missing_discriminator_evidence","reason":"the repair route is missing evidence: producer-owned missing discriminator fact: field_value","repair_route":"analysis/producer-evidence-discriminator","stage":"discriminate","state":"unknown"}],"verify_command":null,"why":"producer-owned missing discriminator fact: field_value"},"evidence_path":{"activate":{"confidence":"low","state":"no","summary":"No direct owner call observed for value-insensitive seam `x: x + 1`"},"discriminate":{"confidence":"medium","state":"no","summary":"No related tests; oracle cannot discriminate"},"observe":{"confidence":"medium","state":"no","summary":"No related tests; nothing observes the seam"},"propagate":{"confidence":"medium","state":"no","summary":"No related tests; cannot infer propagation"},"reach":{"confidence":"medium","state":"no","summary":"No static test path found for seam owner `src/lib.rs::mk`"}},"grip_class":"ungripped","headline_eligible":true,"location":{"file":"src/lib.rs","line":4},"missing_discriminators":[],"observed_values":[],"owner":"src/lib.rs::mk","presentation_text":null,"raw_findings":[{"evidence_record_ref":"c166e41b39474158","expression":"x: x + 1","file":"src/lib.rs","kind":"ungripped","language":"rust","language_status":"stable","line":4,"probe_kind":"field_construction","source_id":"c166e41b39474158"}],"recommendation":{"action":"inspect_static_limitation","assertion_shape":null,"candidate_values":[],"nearest_test_to_imitate":null,"reason":"producer-owned missing discriminator fact: field_value","recommended_test":null,"verify_command":null},"related_tests":[],"related_tests_total":0,"schema_version":"0.1","seam_id":"c166e41b39474158","seam_kind":"field_construction","static_limitations":[{"category":"missing_discriminator_evidence","reason":"the repair route is missing evidence: producer-owned missing discriminator fact: field_value","repair_route":"analysis/producer-evidence-discriminator","stage":"discriminate","state":"unknown"}]}
+    }
+  ]
+}

@@ -172,8 +172,9 @@ This section completes RIPR-SPEC-0230 for a seam with no related test.
   `rust_transitive_reach_unresolved`. A macro witness whose macro is
   invoked in the test body names
   `rust_macro_wrapped_test_call_unresolved`; a macro further along the path
-  names `rust_macro_reach_unresolved`. Trait dispatch reads
-  `(trait dispatch)`. Owner unresolved reads `(owner unresolved)`.
+  names `rust_macro_reach_unresolved`. Trait dispatch names
+  `rust_trait_dispatch_unresolved` (#5492). Owner unresolved reads
+  `(owner unresolved)`.
 - R4. Witness cache. The per-run cache key for the transitive and macro
   answers is the owner's stable function id (`owner:{id}`), not the name alone
   or file plus name. The witness search is path-aware when same-package rivals
@@ -420,7 +421,7 @@ discriminate and the missing count, as `classify_seam` input.
 
 ## Test Mapping
 
-- Existing: `crates/ripr/src/analysis/seam_classification.rs` tests
+- Existing: `crates/ripr/src/analysis/seam_classification/tests.rs` tests
   `given_all_ripr_stages_yes_and_strong_oracle_then_seam_is_strongly_gripped`,
   `given_related_tests_with_missing_boundary_discriminator_then_seam_is_weakly_gripped`,
   `given_no_related_tests_then_seam_is_ungripped`,
@@ -434,10 +435,10 @@ discriminate and the missing count, as `classify_seam` input.
   `headline_eligibility_matches_spec_table`.
 - Existing: `crates/ripr/src/analysis/test_grip_evidence/tests.rs` (the six
   RIPR-SPEC-0230 seam tests).
-- Existing: `crates/ripr/src/analysis/classify/transitive_reach.rs` tests
+- Existing: `crates/ripr/src/analysis/classify/transitive_reach/tests.rs` tests
   `transitive_reach_limit_kind_names_integration_test_path` and
   `macro_reach_limit_kind_names_direct_test_body_macro_path`.
-- Existing: `crates/ripr/src/lsp/diagnostics.rs` tests
+- Existing: `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs` tests
   `weakly_gripped_seam_emits_warning_with_stable_code`,
   `unknown_classes_emit_information`, `opaque_emits_information_severity`.
 - Existing: `crates/ripr/src/output/pilot/tests.rs` test

@@ -3,7 +3,6 @@ use crate::app::check::python_test_note_possible;
 use crate::app::{CheckInput, Mode, check_workspace};
 use crate::domain::{ExposureClass, Finding, StageEvidence, StageState};
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn finding(file: &str, class: ExposureClass, reach: StageState) -> Finding {
     let mut finding = sample_finding(file, 1);
@@ -54,10 +53,7 @@ fn python_test_note_gate_matches_the_renderer_eligibility() {
 }
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-py-note-{name}-{stamp}"));
     std::fs::create_dir_all(root.join("src")).map_err(|err| format!("create root: {err}"))?;
     std::fs::create_dir_all(root.join("tests")).map_err(|err| format!("create tests: {err}"))?;

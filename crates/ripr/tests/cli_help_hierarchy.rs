@@ -19,14 +19,97 @@ fn run_ripr_in(
     args: &[&str],
     root: Option<&std::path::Path>,
 ) -> Result<std::process::Output, String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    run_program_in(env!("CARGO_BIN_EXE_ripr"), args, root)
+}
+
+/// The single process spawn point for this target (process-policy bound).
+fn run_program_in(
+    program: &str,
+    args: &[&str],
+    root: Option<&std::path::Path>,
+) -> Result<std::process::Output, String> {
+    let mut command = Command::new(program);
     command.args(args);
     if let Some(root) = root {
-        command.current_dir(root);
+        // Fixtures inside Cargo's repository-local temp directory must not
+        // discover the source checkout when the fixture has no repository.
+        command
+            .current_dir(root)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
     }
     command
         .output()
-        .map_err(|error| format!("failed to run ripr {args:?}: {error}"))
+        .map_err(|error| format!("failed to run {program} {args:?}: {error}"))
+}
+
+/// Run `test` in a fresh Git repository root. Cargo runs this target from the
+/// package directory, which sits below the checkout's Git top level when built
+/// from the repository, and `init --ci` refuses a root below the top level
+/// (#15389); an adopter runs it at the repository root.
+fn in_git_root(
+    label: &str,
+    test: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("ripr-help-{label}-{}-{nonce}", std::process::id()));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let result = run_program_in("git", &["init", "-q"], Some(&root))
+        .and_then(|output| {
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(format!("git init failed: {output:?}"))
+            }
+        })
+        .and_then(|()| test(&root));
+    let cleanup = std::fs::remove_dir_all(&root).map_err(|error| error.to_string());
+    result.and(cleanup)
+}
+
+#[test]
+fn help_documentation_links_work_outside_the_source_checkout() -> Result<(), String> {
+    let docs = "https://github.com/EffortlessMetrics/ripr/blob/main/docs/";
+    let analysis_modes = "CONFIGURATION.md#analysis-modes";
+    let cases: &[(&[&str], &[&str])] = &[
+        (&["--help"], &["EXIT_CODES.md"]),
+        (
+            &["help", "check", "--all"],
+            &[analysis_modes, "BADGE_ADOPTION.md", "OUTPUT_SCHEMA.md"],
+        ),
+        (&["help", "context"], &[analysis_modes]),
+    ];
+
+    in_help_workspace(|root| {
+        for (args, pages) in cases {
+            let output = run_ripr_in(args, Some(root))?;
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            let help = String::from_utf8_lossy(&output.stdout);
+            for token in help.split_whitespace() {
+                let path = token.trim_matches(['(', ')', '.', ',', '`']);
+                // The overview's quickstart pointer is tracked separately in #16401.
+                assert!(
+                    !path.starts_with("docs/")
+                        || (args == &["--help"] && path == "docs/AGENT_QUICKSTART.md"),
+                    "{args:?} contains a checkout-relative documentation path: {path}"
+                );
+            }
+            for page in *pages {
+                let url = format!("{docs}{page}");
+                assert!(
+                    help.split_whitespace().any(|token| token == url),
+                    "{args:?} is missing {url}"
+                );
+            }
+        }
+        Ok(())
+    })
 }
 
 #[test]
@@ -40,6 +123,44 @@ fn pilot_help_describes_limit_summary_without_inventing_a_quote() -> Result<(), 
     );
     assert!(!help.contains("ranked N of M gaps"), "{help}");
     Ok(())
+}
+
+#[test]
+fn agent_setup_help_is_usable_without_repository_docs() -> Result<(), String> {
+    in_help_workspace(|root| {
+        assert!(!root.join("docs").exists(), "{root:?}");
+        let overview: &[&str] = &["ripr check", "ripr init --agents all"];
+        let init: &[&str] = &[
+            "--agents TARGET",
+            "CLAUDE.md",
+            "AGENTS.md",
+            ".cursor/rules/ripr.mdc",
+            "all -> all three",
+        ];
+        let mut stale = Vec::new();
+        for (args, expected) in [
+            (&["--help"][..], overview),
+            (&["help"][..], overview),
+            (&["init", "--help"][..], init),
+            (&["help", "init"][..], init),
+        ] {
+            let output = run_ripr_in(args, Some(root))?;
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+            assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
+            let help = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+            for expected in expected {
+                assert!(help.contains(expected), "{args:?}: missing {expected:?}");
+            }
+            if help.contains("docs/AGENT_QUICKSTART.md") {
+                stale.push(args);
+            }
+        }
+        assert!(
+            stale.is_empty(),
+            "checkout-relative agent guide in {stale:?}"
+        );
+        Ok(())
+    })
 }
 
 #[test]
@@ -61,11 +182,17 @@ fn init_ci_provider_errors_recover_near_misses() -> Result<(), String> {
             "provider {value:?}"
         );
     }
-    let gitlab = run_ripr(&["init", "--ci", "gitlab", "--dry-run", "--force"])?;
-    assert!(gitlab.status.success(), "{gitlab:?}");
-    let stdout = String::from_utf8_lossy(&gitlab.stdout);
-    assert!(stdout.contains(".gitlab-ci.yml"), "{stdout}");
-    assert!(stdout.contains("allow_failure: true"), "{stdout}");
+    in_git_root("init-gitlab", |root| {
+        let gitlab = run_ripr_in(
+            &["init", "--ci", "gitlab", "--dry-run", "--force"],
+            Some(root),
+        )?;
+        assert!(gitlab.status.success(), "{gitlab:?}");
+        let stdout = String::from_utf8_lossy(&gitlab.stdout);
+        assert!(stdout.contains(".gitlab-ci.yml"), "{stdout}");
+        assert!(stdout.contains("allow_failure: true"), "{stdout}");
+        Ok(())
+    })?;
     let missing = run_ripr(&["init", "--ci"])?;
     assert_eq!(missing.status.code(), Some(2));
     assert!(missing.stdout.is_empty());
@@ -78,16 +205,21 @@ fn init_ci_provider_errors_recover_near_misses() -> Result<(), String> {
 
 #[test]
 fn init_ci_provider_valid_preview_keeps_workflow_contract() -> Result<(), String> {
-    let output = run_ripr(&["init", "--ci", "github", "--dry-run", "--force"])?;
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains(".github/workflows/ripr.yml"), "{stdout}");
-    assert!(stdout.contains("continue-on-error: true"), "{stdout}");
-    assert!(
-        stdout.contains("Rerun without --dry-run to apply."),
-        "{stdout}"
-    );
-    Ok(())
+    in_git_root("init-github", |root| {
+        let output = run_ripr_in(
+            &["init", "--ci", "github", "--dry-run", "--force"],
+            Some(root),
+        )?;
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(".github/workflows/ripr.yml"), "{stdout}");
+        assert!(stdout.contains("continue-on-error: true"), "{stdout}");
+        assert!(
+            stdout.contains("Rerun without --dry-run to apply."),
+            "{stdout}"
+        );
+        Ok(())
+    })
 }
 
 #[test]
@@ -187,9 +319,19 @@ fn agent_repair_default_and_later_phase_selectors_match_help() -> Result<(), Str
     })
 }
 
+/// Keep Git metadata in the owned parent. The no-write check on the working
+/// directory continues to permit only the original invalid configuration.
+fn in_help_checkout(
+    test: impl FnOnce(&std::path::Path) -> Result<(), String>,
+) -> Result<(), String> {
+    in_git_root("repair", |repo| {
+        help_workspace::in_help_workspace_under(repo, test)
+    })
+}
+
 #[test]
 fn agent_repair_later_phases_require_existing_attempts_without_writes() -> Result<(), String> {
-    in_help_workspace(|root| {
+    in_help_checkout(|root| {
         let attempt = "repair-attempt-0123456789abcdef01234567";
         for phase in ["after", "verify"] {
             let mut args = vec![
@@ -308,6 +450,8 @@ const BARE_HELP_GROUPS: &[&str] = &[
     "config",
     "pr-ledger",
     "pr-review",
+    // #15985: joined the list when bare `pr-comments` stopped implying `plan`.
+    "pr-comments",
     "coverage-grip",
     "gate",
 ];
@@ -976,11 +1120,11 @@ fn help_route_typos_name_the_route_that_works() -> Result<(), String> {
             &["workflow"][..],
             "ripr: unknown command \"workflow\". Did you mean `ripr help workflow`? Run `ripr --help`.",
         ),
-        // Controls: a command typo and a top-level flag slip keep their own
-        // suggestions after `help`.
+        // A command typo after `help` is a help-topic refusal that keeps its
+        // suggestion (#16374); a top-level flag slip keeps its own.
         (
             &["help", "chekc"][..],
-            "ripr: unknown command \"chekc\". Did you mean `check`? Run `ripr --help`.",
+            "ripr: unknown help topic \"chekc\". Did you mean `ripr help check`? Run `ripr help` to list commands, or `ripr help workflow` to list workflows.",
         ),
         (
             &["help", "--hlep"][..],
@@ -1077,7 +1221,7 @@ fn default_help_discloses_exit_codes_and_global_verbose() -> Result<(), String> 
             "2 could not complete",
             "3 ripr declined",
             "130 interrupted",
-            "docs/EXIT_CODES.md",
+            "https://github.com/EffortlessMetrics/ripr/blob/main/docs/EXIT_CODES.md",
             "-v, --verbose",
             "Extra pipeline diagnostics on stderr",
         ] {
@@ -1124,7 +1268,7 @@ fn per_command_help_renders_the_catalog_example() -> Result<(), String> {
         ),
         (
             &["gate", "evaluate", "--help"][..],
-            "ripr gate evaluate --pr-guidance PATH",
+            "ripr gate evaluate --pr-guidance target/ripr/review/comments.json",
         ),
         (
             &["agent", "--help"][..],
@@ -1241,18 +1385,18 @@ fn exhaustive_help_marks_non_public_rows_visibly() -> Result<(), String> {
     let rendered = rendered_help(&["help", "--all"])?;
     let stdout = normalized(&rendered);
     for needle in [
-        "ripr agent repair --root . --seam-id ID --phase before [advanced]",
-        "ripr agent repair --root . (--attempt ID | --seam-id ID) --phase after [advanced]",
-        "ripr agent repair --root . --attempt ID --phase verify --verify-authorized --verify-authority ID [advanced]",
-        "ripr agent status --root . [--json] [advanced]",
-        "ripr agent start --root . --seam-id ID [--out target/ripr/workflow] [advanced]",
-        "ripr agent brief --root . (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [advanced]",
-        "ripr agent packet --root . (--seam-id ID | --gap-ledger PATH --gap-id ID) --json [advanced]",
-        "ripr agent card --root . --seam-id ID [--json] [advanced]",
-        "ripr agent verify --root . --before before.json --after after.json --json [advanced]",
-        "ripr agent verify-execute --root . --packet packet.json --result-json result.json --authorize --json [advanced]",
-        "ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json [advanced]",
-        "ripr agent review-summary --root . [--json] [advanced]",
+        "ripr agent repair --root PATH --seam-id ID --phase before [options] [advanced]",
+        "ripr agent repair --root PATH (--attempt ID | --seam-id ID) --phase after [options] [advanced]",
+        "ripr agent repair --root PATH --attempt ID --phase verify --verify-authorized --verify-authority ID [options] [advanced]",
+        "ripr agent status --root PATH [--json] [options] [advanced]",
+        "ripr agent start --root PATH --seam-id ID [--out PATH] [--json] [advanced]",
+        "ripr agent brief --root PATH (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [options] [advanced]",
+        "ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json [advanced]",
+        "ripr agent card --root PATH --seam-id ID [--json] [advanced]",
+        "ripr agent verify --root PATH --before PATH --after PATH [--gap-id ID] --json [advanced]",
+        "ripr agent verify-execute --root PATH --packet PATH --result-json PATH --authorize [--cancel-after-ms MS] --json [advanced]",
+        "ripr agent receipt --root PATH --verify-json PATH --seam-id ID --json [options] [advanced]",
+        "ripr agent review-summary --root PATH [--json] [advanced]",
         "ripr start-here [same options as first-pr] [compatibility]",
     ] {
         assert_contains("exhaustive help (`ripr help --all`)", &stdout, needle)?;
@@ -1321,22 +1465,34 @@ fn help_screens_state_the_surfaces_the_parsers_accept() -> Result<(), String> {
     for needle in [
         // The verify phase takes `--attempt`, never `--seam-id`, and refuses
         // without both authorization signals.
-        "ripr agent repair --root . --attempt ID --phase verify --verify-authorized --verify-authority ID",
-        "ripr agent repair --root . (--attempt ID | --seam-id ID) --phase after",
-        // Producer defaults, from typescript_limitations.rs and
-        // typescript_false_actionable.rs.
-        "target/ripr/reports/typescript-limitations.json",
-        "target/ripr/reports/typescript-false-actionable-audit.json",
+        "ripr agent repair --root PATH --attempt ID --phase verify --verify-authorized --verify-authority ID",
+        "ripr agent repair --root PATH (--attempt ID | --seam-id ID) --phase after",
         // `gate evaluate --help` lists four modes; this screen listed two.
         "--mode visible-only|acknowledgeable|baseline-check|calibrated-gate",
         // Selectors the parsers accept that this screen did not name.
         "ripr reports gap-ledger (--records PATH | --repo-exposure PATH | --check-output PATH)",
-        "ripr agent packet --root . (--seam-id ID | --gap-ledger PATH --gap-id ID) --json",
+        "ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json",
         "--gap CANONICAL_GAP_ID --gap-ledger PATH",
         // `ripr mcp --help` states `--stdio` is optional and the default.
         "ripr mcp [--stdio] [--root PATH]",
     ] {
         assert_contains("exhaustive help (`ripr help --all`)", &all, needle)?;
+    }
+
+    // Producer defaults moved out of the overview to the leaf help, from
+    // typescript_limitations.rs and typescript_false_actionable.rs.
+    for (command, default) in [
+        (
+            "ts-limitations",
+            "target/ripr/reports/typescript-limitations.json",
+        ),
+        (
+            "ts-false-actionable",
+            "target/ripr/reports/typescript-false-actionable-audit.json",
+        ),
+    ] {
+        let leaf = normalized(&rendered_help(&["reports", command, "--help"])?);
+        assert_contains(&format!("`ripr reports {command} --help`"), &leaf, default)?;
     }
 
     // Discriminators. The `Repair a Rust gap` role line is the task-first
@@ -1659,7 +1815,7 @@ fn mode_help_names_index_scope_and_points_at_the_mode_table() -> Result<(), Stri
         for needle in [
             "instant (changed files only, cheapest)",
             "deep and ready (whole workspace, slowest)",
-            "See docs/CONFIGURATION.md \"Analysis modes\"",
+            "https://github.com/EffortlessMetrics/ripr/blob/main/docs/CONFIGURATION.md#analysis-modes",
         ] {
             assert_contains(&format!("{command} --help --mode line"), &help, needle)?;
         }
@@ -1866,31 +2022,37 @@ fn check_help_is_one_screen_and_all_is_the_full_reference() -> Result<(), String
             "`ripr check --help` must fit one screen (<= 35 lines), got {lines}"
         ));
     }
+    // #17342: the one screen also fits an 80-column terminal.
+    if let Some(wide) = short.lines().find(|line| line.chars().count() > 80) {
+        return Err(format!(
+            "`ripr check --help` must fit 80 columns, got {} in {wide:?}",
+            wide.chars().count()
+        ));
+    }
     let short = normalized(&short);
     for needle in [
         "--base REV",
         "origin/HEAD ref, then origin/main",
         "--diff PATH",
         "--worktree",
-        "already the",
+        "tracked edits (default if any)",
         "--committed",
         "committed history only",
         "--format FORMAT",
         "--json",
         "--mode MODE",
-        "instant, draft (default), fast, deep, or ready",
+        "instant, draft (default), fast (same as draft), deep, or",
         "--root PATH",
         // #10515: discover the shipped analysis budget and recover before a
         // first run reaches it. Repo seam walks bypass that budget.
         "--timeout SECS",
-        "Analysis-worker budget (600s default; 0 off; repo formats skip)",
-        "Pre-worker git/post-run rendering outside",
-        "in-worker git diff",
+        "Seconds for analysis (default 600, 0 = none; repo-wide formats ignore it)",
+        "Loading the diff counts",
         "each git call has its own timeout",
-        "Raise/disable on analysis_timeout",
+        "If it times out, raise it or pass 0",
         "--quiet",
-        "Unknown totals show no percentage or ETA",
-        "progress makes no speed claim",
+        "Hide progress lines on stderr",
+        "percentage or ETA for an unknown total, nor a speed claim",
         // The completed-run and gate-blocked exit contract, sentence by sentence.
         "Exit status: 0 for a completed run, including findings that are `exposed` or weak.",
         "`unsupported_input` reports exit 2, as do usage errors.",
@@ -1923,6 +2085,14 @@ fn check_help_is_one_screen_and_all_is_the_full_reference() -> Result<(), String
         return Err("`--help --all` must be the exhaustive reference (> 150 lines)".to_string());
     }
     let full = normalized(&full_text);
+    for (name, help) in [("short check help", &short), ("full check help", &full)] {
+        assert_contains(
+            name,
+            help,
+            "Rust, with Python, TypeScript and JavaScript in preview",
+        )?;
+        assert_contains(name, help, "ripr capabilities")?;
+    }
     // Options and environment variables must be DEFINED (an entry at the start
     // of a line), not merely mentioned in another entry's prose.
     for name in CHECK_REFERENCE_OPTIONS

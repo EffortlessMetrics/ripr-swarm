@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::super::server::McpServer;
 use super::*;
 use rmcp::model::ErrorData;
@@ -132,6 +133,11 @@ async fn actual_sdk_held_stdout_preserves_serial_request_admission() -> Result<(
             admission: Arc::new(Admission::default()),
             pending_protocol_error: None,
             writer_needs_drain: false,
+            held: None,
+            held_next: None,
+            attempt_running: Arc::new(AtomicBool::new(false)),
+            attempt_cancel: Default::default(),
+            input_closed: Arc::new(AtomicBool::new(false)),
             idle_interrupt: None,
         },
         requests: requests.clone(),
@@ -222,6 +228,11 @@ fn direct_transport<W: AsyncWrite + Unpin>(writer: W) -> BoundedTransport<&'stat
         admission: Arc::new(Admission::default()),
         pending_protocol_error: None,
         writer_needs_drain: false,
+        held: None,
+        held_next: None,
+        attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
+        input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     }
 }
@@ -233,13 +244,16 @@ where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    match transport.receive().await {
-        Some(ClientJsonRpcMessage::Request(request))
+    // Bounded: a regression that keeps the request unadmitted must end this
+    // test, not stall the suite waiting for a reply only the test can send.
+    match tokio::time::timeout(Duration::from_secs(5), transport.receive()).await {
+        Ok(Some(ClientJsonRpcMessage::Request(request)))
             if request.id == rmcp::model::RequestId::Number(id) =>
         {
             Ok(())
         }
-        _ => Err(format!("actual transport did not admit request {id}")),
+        Ok(_) => Err(format!("actual transport did not admit request {id}")),
+        Err(_) => Err(format!("request {id} was not admitted within the deadline")),
     }
 }
 async fn require_pending<R, W>(transport: &mut BoundedTransport<R, W>) -> Result<(), String>
@@ -448,4 +462,542 @@ async fn fatal_send_wakes_receive_with_an_admitted_request() -> Result<(), Strin
         return Err("fatal output admitted another request".into());
     }
     Ok(())
+}
+
+fn refresh_lane_transport(input: &'static [u8]) -> BoundedTransport<&'static [u8], Vec<u8>> {
+    BoundedTransport {
+        reader: Arc::new(Mutex::new(FrameReader::new(input))),
+        // These tests model a refresh whose attempt is running.
+        attempt_running: Arc::new(AtomicBool::new(true)),
+        attempt_cancel: Default::default(),
+        ..direct_transport(Vec::<u8>::new())
+    }
+}
+async fn require_end_of_input<R, W>(transport: &mut BoundedTransport<R, W>) -> Result<(), String>
+where
+    R: AsyncRead + Unpin + Send,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    match tokio::time::timeout(Duration::from_secs(5), transport.receive()).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err("transport admitted a message after end of input".into()),
+        Err(_) => Err("transport did not end at idle end of input".into()),
+    }
+}
+
+/// #15983: while the only admitted request is a `ripr_refresh` call, input is
+/// still read. Status, liveness and a repeated refresh are admitted one at a
+/// time; a request that reads the snapshot is held until the refresh reply is
+/// flushed, and input is still read past it (#17790).
+#[tokio::test]
+async fn running_refresh_admits_observers_and_holds_snapshot_readers() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_workspace_status\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n\
+{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"resources/read\",\"params\":{\"uri\":\"ripr://workspace/status\"}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_list_gaps\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_workspace_status\",\"arguments\":{}}}\n",
+    );
+    require_request(&mut transport, 1).await?;
+    require_request(&mut transport, 2).await?;
+    // One observer at a time: nothing is read until its reply is flushed.
+    require_pending(&mut transport).await?;
+    transport
+        .send(reply(2))
+        .await
+        .map_err(|error| error.to_string())?;
+    // The repeated refresh is an ordinary request, not a second lane, and it
+    // carries the mark its handler refuses from.
+    match tokio::time::timeout(Duration::from_secs(5), transport.receive()).await {
+        Ok(Some(ClientJsonRpcMessage::Request(request)))
+            if request.id == rmcp::model::RequestId::Number(3)
+                && request
+                    .request
+                    .extensions()
+                    .get::<BesideRunningRefresh>()
+                    .is_some() => {}
+        _ => return Err("the repeated refresh was not admitted with its mark".into()),
+    }
+    require_pending(&mut transport).await?;
+    transport
+        .send(reply(3))
+        .await
+        .map_err(|error| error.to_string())?;
+    require_request(&mut transport, 4).await?;
+    transport
+        .send(reply(4))
+        .await
+        .map_err(|error| error.to_string())?;
+    require_request(&mut transport, 5).await?;
+    transport
+        .send(reply(5))
+        .await
+        .map_err(|error| error.to_string())?;
+    // The snapshot reader is held, but input is still read past it (#17790):
+    // the status call written behind it is admitted beside the refresh.
+    require_request(&mut transport, 7).await?;
+    require_pending(&mut transport).await?;
+    transport
+        .send(reply(7))
+        .await
+        .map_err(|error| error.to_string())?;
+    // EOF follows; the held read still waits for the refresh reply.
+    require_pending(&mut transport).await?;
+    transport
+        .send(reply(1))
+        .await
+        .map_err(|error| error.to_string())?;
+    require_request(&mut transport, 6).await?;
+    // With no refresh running, admission is serial again.
+    require_pending(&mut transport).await?;
+    transport
+        .send(reply(6))
+        .await
+        .map_err(|error| error.to_string())?;
+    match tokio::time::timeout(Duration::from_secs(5), transport.receive()).await {
+        Ok(None) => Ok(()),
+        _ => Err("input did not end once every admitted reply was flushed".into()),
+    }
+}
+
+/// Without a running refresh nothing opens the second slot: a snapshot read
+/// and a status call behind it are admitted strictly one at a time.
+#[tokio::test]
+async fn only_a_refresh_tool_call_opens_the_second_slot() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_list_gaps\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_workspace_status\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{}}\n",
+    );
+    require_request(&mut transport, 1).await?;
+    require_pending(&mut transport).await?;
+    transport
+        .send(reply(1))
+        .await
+        .map_err(|error| error.to_string())?;
+    require_request(&mut transport, 2).await?;
+    require_pending(&mut transport).await
+}
+
+/// End of input read while a refresh runs still owes that refresh its reply,
+/// as it did when input could not be read before the reply was flushed.
+#[tokio::test]
+async fn end_of_input_during_a_refresh_waits_for_its_reply() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n",
+    );
+    require_request(&mut transport, 1).await?;
+    require_pending(&mut transport).await?;
+    transport
+        .send(reply(99))
+        .await
+        .map_err(|error| error.to_string())?;
+    require_pending(&mut transport).await?;
+    transport
+        .send(reply(1))
+        .await
+        .map_err(|error| error.to_string())?;
+    require_end_of_input(&mut transport).await
+}
+
+/// The SDK drops the reply of a cancelled request, so the typed cancellation
+/// itself releases the slot; a cancellation naming another id releases nothing.
+#[tokio::test]
+async fn cancelling_the_running_refresh_releases_its_slot() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1,\"reason\":\"client timeout\"}}\n",
+    );
+    require_request(&mut transport, 1).await?;
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(5), transport.receive()).await,
+        Ok(Some(ClientJsonRpcMessage::Notification(_)))
+    ) {
+        return Err("unrelated cancellation was not delivered".into());
+    }
+    if transport
+        .admission
+        .is_idle()
+        .map_err(|error| error.to_string())?
+    {
+        return Err("a cancellation naming another request released the refresh".into());
+    }
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(5), transport.receive()).await,
+        Ok(Some(ClientJsonRpcMessage::Notification(_)))
+    ) {
+        return Err("typed cancellation was not delivered".into());
+    }
+    require_end_of_input(&mut transport).await
+}
+
+/// Only the SDK-typed cancellation names a request to release. A frame whose
+/// params do not type as a cancellation (the SDK does not act on it) names
+/// none, whether the SDK rejects it or carries it as a custom notification.
+#[test]
+fn untyped_cancellation_names_no_request() -> Result<(), String> {
+    let typed: ClientJsonRpcMessage = serde_json::from_str(
+        r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"client timeout"}}"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let ClientJsonRpcMessage::Notification(typed) = typed else {
+        return Err("typed cancellation did not decode as a notification".into());
+    };
+    if cancelled_request_id(&typed.notification) != Some(rmcp::model::RequestId::Number(1)) {
+        return Err("typed cancellation did not name request 1".into());
+    }
+    let untyped = serde_json::from_str::<ClientJsonRpcMessage>(
+        r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":42}}"#,
+    );
+    match untyped {
+        Ok(ClientJsonRpcMessage::Notification(untyped))
+            if cancelled_request_id(&untyped.notification).is_some() =>
+        {
+            Err("an untyped cancellation named a request to release".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The refresh slot stays occupied until the reply frame is flushed, and a
+/// client that has read that reply may already have written its next refresh.
+/// With the attempt over, that refresh is admitted without the refusal mark.
+#[tokio::test]
+async fn refresh_written_after_the_attempt_ended_is_not_marked() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n",
+    );
+    require_request(&mut transport, 1).await?;
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    match tokio::time::timeout(Duration::from_secs(5), transport.receive()).await {
+        Ok(Some(ClientJsonRpcMessage::Request(request)))
+            if request.id == rmcp::model::RequestId::Number(2)
+                && request
+                    .request
+                    .extensions()
+                    .get::<BesideRunningRefresh>()
+                    .is_none() =>
+        {
+            Ok(())
+        }
+        _ => Err("a refresh written after the attempt ended was marked or not admitted".into()),
+    }
+}
+
+/// A client can issue its next refresh after reading the first reply, while
+/// the transport still owns the first ID. A real successor opens admission
+/// for a ping after that flush. A marked repeat must keep the ping behind it.
+#[tokio::test]
+async fn predecessor_reply_preserves_the_successor_refresh_role() -> Result<(), String> {
+    for prior_attempt_running in [false, true] {
+        let mut transport = refresh_lane_transport(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n",
+        );
+        require_request(&mut transport, 1).await?;
+        transport
+            .attempt_running
+            .store(prior_attempt_running, Ordering::SeqCst);
+        let Ok(Some(ClientJsonRpcMessage::Request(second))) =
+            tokio::time::timeout(Duration::from_secs(5), transport.receive()).await
+        else {
+            return Err("successor refresh was not admitted".into());
+        };
+        assert_eq!(second.id, rmcp::model::RequestId::Number(2));
+        assert_eq!(
+            second
+                .request
+                .extensions()
+                .get::<BesideRunningRefresh>()
+                .is_some(),
+            prior_attempt_running,
+        );
+        require_pending(&mut transport).await?;
+        transport.send(reply(1)).await.map_err(|e| e.to_string())?;
+        if prior_attempt_running {
+            require_pending(&mut transport).await?;
+            transport.send(reply(2)).await.map_err(|e| e.to_string())?;
+            require_request(&mut transport, 3).await?;
+        } else {
+            require_request(&mut transport, 3).await?;
+            transport.send(reply(2)).await.map_err(|e| e.to_string())?;
+            require_pending(&mut transport).await?;
+        }
+        transport.send(reply(3)).await.map_err(|e| e.to_string())?;
+        require_end_of_input(&mut transport).await?;
+    }
+    Ok(())
+}
+
+// #18022: cancellation of the running refresh attempt. These drive the real
+// transport against a real cancellation token placed in the shared slot.
+const REFRESH_1: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n";
+
+fn request_id(id: i64) -> rmcp::model::RequestId {
+    rmcp::model::RequestId::Number(id)
+}
+/// Publishes a token as the handler of refresh `id` does.
+fn publish_token_for(
+    transport: &BoundedTransport<&'static [u8], Vec<u8>>,
+    id: i64,
+) -> crate::analysis::cancellation::AnalysisCancellationToken {
+    let token = crate::analysis::cancellation::AnalysisCancellationToken::new();
+    if let Ok(mut state) = transport.attempt_cancel.lock() {
+        state.publish(Some(request_id(id)), token.clone());
+    }
+    token
+}
+fn publish_token(
+    transport: &BoundedTransport<&'static [u8], Vec<u8>>,
+) -> crate::analysis::cancellation::AnalysisCancellationToken {
+    publish_token_for(transport, 1)
+}
+fn cancelled(token: &crate::analysis::cancellation::AnalysisCancellationToken) -> bool {
+    token.abort_kind() == Some(crate::analysis::cancellation::AnalysisAbortKind::Cancelled)
+}
+fn request_recorded(transport: &BoundedTransport<&'static [u8], Vec<u8>>) -> bool {
+    transport
+        .attempt_cancel
+        .lock()
+        .is_ok_and(|state| !state.requested.is_empty())
+}
+fn recorded_for(transport: &BoundedTransport<&'static [u8], Vec<u8>>, id: i64) -> bool {
+    transport
+        .attempt_cancel
+        .lock()
+        .is_ok_and(|state| state.requested.contains(&request_id(id)))
+}
+/// Reads until the transport blocks: input is exhausted and a reply is owed.
+async fn drain_until_blocked(
+    transport: &mut BoundedTransport<&'static [u8], Vec<u8>>,
+) -> Result<(), String> {
+    match tokio::time::timeout(Duration::from_millis(200), transport.receive()).await {
+        Err(_) => Ok(()),
+        Ok(_) => Err("transport returned while a reply was still owed".into()),
+    }
+}
+async fn require_notification(
+    transport: &mut BoundedTransport<&'static [u8], Vec<u8>>,
+) -> Result<(), String> {
+    match tokio::time::timeout(Duration::from_secs(5), transport.receive()).await {
+        Ok(Some(ClientJsonRpcMessage::Notification(_))) => Ok(()),
+        _ => Err("cancellation notification was not delivered".into()),
+    }
+}
+
+#[tokio::test]
+async fn cancel_naming_the_running_refresh_cancels_its_attempt() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
+    );
+    let token = publish_token(&transport);
+    require_request(&mut transport, 1).await?;
+    if cancelled(&token) {
+        return Err("attempt cancelled before any cancellation arrived".into());
+    }
+    require_notification(&mut transport).await?;
+    if !cancelled(&token) {
+        return Err("cancel naming the refresh did not cancel its attempt".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_naming_another_request_leaves_the_attempt_running() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7}}\n",
+    );
+    let token = publish_token(&transport);
+    require_request(&mut transport, 1).await?;
+    require_notification(&mut transport).await?;
+    if cancelled(&token) || request_recorded(&transport) {
+        return Err("a cancel naming another request touched the attempt".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn end_of_input_cancels_the_running_attempt() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(REFRESH_1);
+    let token = publish_token(&transport);
+    require_request(&mut transport, 1).await?;
+    drain_until_blocked(&mut transport).await?;
+    if !cancelled(&token) {
+        return Err("end of input did not cancel the running attempt".into());
+    }
+    // The reply is still owed and flushes before the session ends.
+    transport
+        .send(reply(1))
+        .await
+        .map_err(|error| error.to_string())?;
+    require_end_of_input(&mut transport).await
+}
+
+#[tokio::test]
+async fn end_of_input_with_no_refresh_leaves_a_token_untouched() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(b"");
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    let token = publish_token(&transport);
+    require_end_of_input(&mut transport).await?;
+    if cancelled(&token) || request_recorded(&transport) {
+        return Err("end of input with nothing admitted cancelled or recorded".into());
+    }
+    Ok(())
+}
+
+/// Input read before the handler started: the cancellation is recorded and
+/// applies when the handler publishes its token.
+#[tokio::test]
+async fn end_of_input_before_the_handler_starts_is_sticky() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(REFRESH_1);
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    require_request(&mut transport, 1).await?;
+    drain_until_blocked(&mut transport).await?;
+    if !request_recorded(&transport) {
+        return Err("early end of input was not recorded".into());
+    }
+    let token = publish_token(&transport);
+    if !cancelled(&token) {
+        return Err("the published token ignored the recorded cancellation".into());
+    }
+    if request_recorded(&transport) {
+        return Err("publication left the request recorded".into());
+    }
+    Ok(())
+}
+
+/// A cancel recorded for refresh 1 survives the admission of refresh 2 and
+/// applies only to refresh 1's handler (#18022 review: an unconditional reset
+/// at admission lost it, and an unkeyed flag would cancel refresh 2).
+#[tokio::test]
+async fn cancel_before_the_handler_starts_is_sticky_but_not_for_the_next_refresh()
+-> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n",
+    );
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    require_request(&mut transport, 1).await?;
+    require_notification(&mut transport).await?;
+    if !recorded_for(&transport, 1) {
+        return Err("early cancel was not recorded".into());
+    }
+    require_request(&mut transport, 2).await?;
+    if !recorded_for(&transport, 1) {
+        return Err("admitting refresh 2 dropped refresh 1's recorded cancel".into());
+    }
+    if recorded_for(&transport, 2) {
+        return Err("the recorded cancel leaked into the next refresh".into());
+    }
+    if cancelled(&publish_token_for(&transport, 2)) {
+        return Err("the next refresh's attempt was cancelled".into());
+    }
+    if !cancelled(&publish_token_for(&transport, 1)) {
+        return Err("refresh 1's handler ignored its recorded cancel".into());
+    }
+    if request_recorded(&transport) {
+        return Err("publication left a cancel recorded".into());
+    }
+    Ok(())
+}
+
+/// A cancel naming a refresh whose handler already exited (its reply not yet
+/// flushed) is recorded under that id only, so the next refresh's handler
+/// publishes an uncancelled token.
+#[test]
+fn a_late_cancel_for_a_finished_refresh_never_reaches_the_next_one() {
+    let mut state = AttemptCancelState::default();
+    let first = crate::analysis::cancellation::AnalysisCancellationToken::new();
+    state.publish(Some(request_id(1)), first.clone());
+    state.clear(Some(&request_id(1)));
+    assert!(state.token.is_none() && state.running.is_none());
+    state.request(&request_id(1));
+    assert!(
+        !cancelled(&first),
+        "a cleared attempt's token is not cancelled"
+    );
+    let second = crate::analysis::cancellation::AnalysisCancellationToken::new();
+    state.publish(Some(request_id(2)), second.clone());
+    assert!(
+        !cancelled(&second),
+        "refresh 2 inherited refresh 1's cancel"
+    );
+    state.request(&request_id(2));
+    assert!(
+        cancelled(&second),
+        "a cancel naming the running refresh stops it"
+    );
+}
+
+/// A cancel releases the refresh's admission slot at once, so its record must
+/// outlive the admission: end of input read after the cancel, before the
+/// handler publishes, must not drop it (#18022 review).
+#[tokio::test]
+async fn a_recorded_cancel_survives_end_of_input_until_its_handler_publishes() -> Result<(), String>
+{
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
+    );
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    require_request(&mut transport, 1).await?;
+    require_notification(&mut transport).await?;
+    // The cancel released the only slot, so end of input ends the session.
+    require_end_of_input(&mut transport).await?;
+    if !recorded_for(&transport, 1) {
+        return Err("end of input dropped the recorded cancel".into());
+    }
+    if !cancelled(&publish_token_for(&transport, 1)) {
+        return Err("the cancelled refresh's handler ran uncancelled".into());
+    }
+    Ok(())
+}
+
+/// Recorded cancels whose handler never ran stay bounded, a cancel naming a
+/// handler that already exited is not recorded, and a re-admitted id starts
+/// clean.
+#[test]
+fn recorded_cancels_are_bounded_and_forgotten_on_readmission() {
+    let attempt_cancel = AttemptCancel::default();
+    let recorded = |attempt_cancel: &AttemptCancel| {
+        attempt_cancel
+            .lock()
+            .map(|state| state.requested.clone())
+            .unwrap_or_default()
+    };
+    // A late cancel for a refresh whose handler exited records nothing.
+    if let Ok(mut state) = attempt_cancel.lock() {
+        state.publish(
+            Some(request_id(5)),
+            crate::analysis::cancellation::AnalysisCancellationToken::new(),
+        );
+        state.clear(Some(&request_id(5)));
+    }
+    cancel_refresh(&attempt_cancel, &request_id(5));
+    assert!(
+        recorded(&attempt_cancel).is_empty(),
+        "a cancel for an exited handler was recorded"
+    );
+    for id in 0..20 {
+        cancel_refresh(&attempt_cancel, &request_id(id));
+    }
+    assert_eq!(recorded(&attempt_cancel).len(), MAX_RECORDED_CANCELS);
+    assert!(recorded(&attempt_cancel).contains(&request_id(19)));
+    forget_recorded_cancel(&attempt_cancel, &request_id(19));
+    assert!(
+        !recorded(&attempt_cancel).contains(&request_id(19)),
+        "re-admission forgets its own id"
+    );
+    // A re-admitted id whose earlier handler exited is recordable again.
+    forget_recorded_cancel(&attempt_cancel, &request_id(5));
+    cancel_refresh(&attempt_cancel, &request_id(5));
+    assert!(recorded(&attempt_cancel).contains(&request_id(5)));
 }

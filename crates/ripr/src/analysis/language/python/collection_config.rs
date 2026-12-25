@@ -35,24 +35,29 @@
 //! static read cannot know the invocation `rootdir`, and a test is excluded
 //! when any of them excludes it.
 //!
+//! With no `python_files` option, a module must have a name a runner selects by
+//! default, or be named by another file that can run it (`NamedModules::loads`,
+//! #20122).
+//!
 //! Not modelled (credit is unchanged): the default `norecursedirs`, `-k` /
 //! `-m` / `--deselect` selection, `pytest_collection_modifyitems`, positional
 //! arguments given on the command line, and plugins. Those are named limits of
 //! this pass, not claims that the tests run.
 
+use super::source_facts::parse_module_result;
 use super::test_activation::{DeclarationSite, collection_control};
 use super::{PythonFramework, PythonTest};
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Largest configuration file this pass reads; a bigger one is unevaluated.
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
-const COLLECT_IGNORE: &str = "pytest.collection(collect_ignore)";
-const UNEVALUATED_CONFTEST: &str = "pytest.collection(unevaluated conftest)";
+pub(super) const COLLECT_IGNORE: &str = "pytest.collection(collect_ignore)";
+pub(super) const UNEVALUATED_CONFTEST: &str = "pytest.collection(unevaluated conftest)";
 const UNEVALUATED_CONFIG: &str = "pytest.collection(unevaluated config)";
 const PYTHON_FILES: &str = "pytest.collection(python_files)";
 const PYTHON_CLASSES: &str = "pytest.collection(python_classes)";
@@ -60,18 +65,29 @@ const PYTHON_FUNCTIONS: &str = "pytest.collection(python_functions)";
 const TESTPATHS: &str = "pytest.collection(testpaths)";
 const NORECURSEDIRS: &str = "pytest.collection(norecursedirs)";
 const IGNORE: &str = "pytest.collection(--ignore)";
+/// No runner selects the module by its name (#17852, #20122).
+const MODULE_NAME: &str = "pytest.collection(module name)";
 
 /// Withhold credit from every test pytest's collection rules do not select,
 /// or whose collection rules this pass cannot evaluate. `root` is the
-/// workspace root `tests` paths are relative to.
-pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
+/// workspace root `tests` paths are relative to; `sources` are the workspace's
+/// Python files.
+pub(super) fn apply_collection_config(
+    tests: &mut [PythonTest],
+    sources: &HashMap<PathBuf, String>,
+    root: &Path,
+) {
     let mut dirs: BTreeMap<PathBuf, Arc<DirRules>> = BTreeMap::new();
     let mut chains: BTreeMap<PathBuf, Vec<(PathBuf, Arc<DirRules>)>> = BTreeMap::new();
     let mut file_reasons: BTreeMap<PathBuf, Option<&'static str>> = BTreeMap::new();
+    let mut named = NamedModules::new(sources);
+    let mut plain = PlainClasses::default();
     for test in tests.iter_mut() {
-        let chain = chains.entry(test.file.clone()).or_insert_with(|| {
-            let mut found: Vec<(PathBuf, Arc<DirRules>)> = test
-                .file
+        // pytest applies `python_files` to the module that collects the
+        // test, which an inherited test does not share (#17852).
+        let collected = test.collected_file().to_path_buf();
+        let chain = chains.entry(collected.clone()).or_insert_with(|| {
+            let mut found: Vec<(PathBuf, Arc<DirRules>)> = collected
                 .ancestors()
                 .skip(1)
                 .map(|dir| {
@@ -85,18 +101,35 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
             found.retain(|(_, rules)| !rules.is_empty());
             found
         });
-        if chain.is_empty() {
-            continue;
+        // `--runxfail` runs a condition-free `xfail` row as an ordinary case,
+        // so the cases that leave it out are not the input set: keep the
+        // table unread (#17845 review).
+        if chain.iter().any(|(_, rules)| rules.may_run_xfail())
+            && test
+                .parametrize
+                .as_ref()
+                .is_some_and(|cases| cases.dropped_expected_failures)
+        {
+            test.parametrize = None;
         }
-        let file_reason = *file_reasons.entry(test.file.clone()).or_insert_with(|| {
+        let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain
                 .iter()
-                .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&test.file, dir)))
+                .find_map(|(dir, rules)| rules.file_exclusion(&relative_to(&collected, dir)))
         });
-        let reason = file_reason.or_else(|| {
+        let configured = file_reason.or_else(|| {
             chain
                 .iter()
                 .find_map(|(_, rules)| rules.test_exclusion(test))
+        });
+        // A configured exclusion says more than the module's name does.
+        let reason = configured.or_else(|| {
+            (!test.doctest_example
+                && !module_name_selected(&collected, chain, || {
+                    test.qualified_name.contains('.') && !plain.holds(sources, &collected, test)
+                })
+                && !named.loads(root, &collected, test))
+            .then_some(MODULE_NAME)
         });
         if let Some(reason) = reason
             && !test
@@ -107,6 +140,196 @@ pub(super) fn apply_collection_config(tests: &mut [PythonTest], root: &Path) {
             test.activation_controls
                 .push(collection_control(reason, DeclarationSite::Module));
         }
+    }
+}
+
+/// Whether a runner selects `file` by its name: pytest's `test_*.py` and
+/// `*_test.py`, for a `unittest_class` also unittest's `test*.py`
+/// (importable names only) and a package's `__init__.py`, or a `python_files`
+/// option that every pytest section above the file sets, whose patterns
+/// [`IniRules::file_exclusion`] then judges. A test in `tests/size_cases.py`
+/// never runs, however exact its assertions are (#17852, #20122).
+fn module_name_selected(
+    file: &Path,
+    chain: &[(PathBuf, Arc<DirRules>)],
+    unittest_class: impl FnOnce() -> bool,
+) -> bool {
+    let stem = file_stem(file);
+    let importable = stem.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    if stem.starts_with("test_") || stem.ends_with("_test") {
+        return true;
+    }
+    // unittest collects `TestCase` classes only.
+    if (stem == "__init__" || (stem.starts_with("test") && importable)) && unittest_class() {
+        return true;
+    }
+    let mut sections = chain
+        .iter()
+        .flat_map(|(_, rules)| &rules.configs)
+        .peekable();
+    sections.peek().is_some() && sections.all(|section| section.python_files.is_some())
+}
+
+fn file_stem(file: &Path) -> &str {
+    file.file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("")
+}
+
+/// Project files outside Python that may run a test module by naming it.
+const RUN_FILES: [&str; 5] = [
+    "Makefile",
+    "noxfile.py",
+    "pyproject.toml",
+    "setup.cfg",
+    "tox.ini",
+];
+
+/// Loader calls that run a module given only its name or the module itself.
+const LOADER_CALLS: [&str; 3] = [
+    "loadTestsFromModule",
+    "loadTestsFromName",
+    "loadTestsFromNames",
+];
+
+/// The words of one file, comments aside.
+struct FileWords {
+    all: BTreeSet<String>,
+    /// The words on its `from ... import *` lines.
+    star: BTreeSet<String>,
+}
+
+/// Files that may run a module no runner selects by name, read only when a
+/// test sits in such a module.
+struct NamedModules<'a> {
+    sources: &'a HashMap<PathBuf, String>,
+    python: BTreeMap<&'a Path, FileWords>,
+    /// Module name to the workspace files that spell it.
+    naming: BTreeMap<String, Vec<&'a Path>>,
+    run_files: BTreeMap<PathBuf, Vec<FileWords>>,
+}
+
+impl<'a> NamedModules<'a> {
+    fn new(sources: &'a HashMap<PathBuf, String>) -> Self {
+        Self {
+            sources,
+            python: BTreeMap::new(),
+            naming: BTreeMap::new(),
+            run_files: BTreeMap::new(),
+        }
+    }
+
+    /// Whether another file may run `test` by naming its module: a workspace
+    /// Python file that names the module together with the test's class or
+    /// function, a star import of it or a loader call (`from .size_cases
+    /// import SizeTest`), or a [`RUN_FILES`] entry above it that names the
+    /// module. A comment does not count. This keeps the prior reading; it
+    /// does not establish that the test runs.
+    fn loads(&mut self, root: &Path, file: &Path, test: &PythonTest) -> bool {
+        let dir = file.parent().unwrap_or(Path::new(""));
+        // A package's `__init__.py` is imported by the package's name.
+        let module = match file_stem(file) {
+            "__init__" => dir.file_name().and_then(|name| name.to_str()).unwrap_or(""),
+            stem => stem,
+        };
+        let member = test
+            .qualified_name
+            .split('.')
+            .next()
+            .unwrap_or(&test.qualified_name);
+        let sources = self.sources;
+        let naming = self.naming.entry(module.to_string()).or_insert_with(|| {
+            sources
+                .iter()
+                .filter(|(_, text)| text.contains(module))
+                .map(|(path, _)| path.as_path())
+                .collect()
+        });
+        for path in naming.iter().copied().filter(|path| *path != file) {
+            let words = self.python.entry(path).or_insert_with(|| {
+                words_of(sources.get(path).map(String::as_str).unwrap_or_default())
+            });
+            if words.star.contains(module)
+                || (words.all.contains(module)
+                    && (words.all.contains(member)
+                        || LOADER_CALLS.iter().any(|call| words.all.contains(*call))))
+            {
+                return true;
+            }
+        }
+        dir.ancestors().any(|above| {
+            self.run_files
+                .entry(above.to_path_buf())
+                .or_insert_with(|| {
+                    RUN_FILES
+                        .iter()
+                        .filter_map(|name| match read_source(root, &above.join(name)) {
+                            Source::Text(text) => Some(words_of(&text)),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .iter()
+                .any(|file| file.all.contains(module))
+        })
+    }
+}
+
+fn words_of(text: &str) -> FileWords {
+    let mut found = FileWords {
+        all: BTreeSet::new(),
+        star: BTreeSet::new(),
+    };
+    for line in text.lines() {
+        let code = line.split('#').next().unwrap_or(line);
+        let words = || {
+            code.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .filter(|word| !word.is_empty())
+                .map(str::to_string)
+        };
+        if code.contains("import *") {
+            found.star.extend(words());
+        }
+        found.all.extend(words());
+    }
+    found
+}
+
+/// The classes of a module that unittest certainly does not collect: every
+/// base, through every class it leads to, is `object` or a class of the
+/// module, and none is a unittest case.
+#[derive(Default)]
+struct PlainClasses {
+    by_file: BTreeMap<PathBuf, BTreeSet<String>>,
+}
+
+impl PlainClasses {
+    fn holds(
+        &mut self,
+        sources: &HashMap<PathBuf, String>,
+        file: &Path,
+        test: &PythonTest,
+    ) -> bool {
+        let Some((class, _)) = test.qualified_name.split_once('.') else {
+            return false;
+        };
+        if test.framework == PythonFramework::Unittest {
+            return false;
+        }
+        self.by_file
+            .entry(file.to_path_buf())
+            .or_insert_with(|| {
+                let parsed = sources
+                    .get(file)
+                    .and_then(|text| parse_module_result(file, text).ok());
+                match parsed {
+                    Some(Mod::Module(module)) => {
+                        super::owners_tests::plain_class_names(&module.body)
+                    }
+                    _ => BTreeSet::new(),
+                }
+            })
+            .contains(class)
     }
 }
 
@@ -170,6 +393,10 @@ impl DirRules {
         self.configs.is_empty() && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
     }
 
+    fn may_run_xfail(&self) -> bool {
+        self.configs.iter().any(IniRules::may_run_xfail)
+    }
+
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
         self.conftest
             .as_ref()
@@ -230,23 +457,38 @@ impl ConftestRules {
             return Self::unevaluated();
         };
         for stmt in &module.body {
-            if rules.evaluate(stmt) {
-                continue;
-            }
-            let range = stmt.range();
-            let text = source
-                .get(usize::from(range.start())..usize::from(range.end()))
-                .unwrap_or(source);
-            if COLLECTION_NAMES.iter().any(|name| text.contains(name)) {
-                rules.unevaluated = true;
-            }
+            rules.visit(stmt, source, false);
         }
         rules
     }
 
+    /// Evaluate one statement. A version- or environment-guarded `if` is
+    /// evaluated as the union of both branches (every branch is treated as
+    /// taken, and an assignment inside a branch only adds), so the files it
+    /// could ignore are withheld and nothing else is. A statement that names
+    /// a collection switch in a form not understood marks the conftest
+    /// unevaluated.
+    fn visit(&mut self, stmt: &Stmt, source: &str, branch: bool) {
+        if let Stmt::If(node) = stmt {
+            if mentions_collection_name(source, node.test.range()) {
+                self.unevaluated = true;
+            }
+            for inner in node.body.iter().chain(&node.orelse) {
+                self.visit(inner, source, true);
+            }
+            return;
+        }
+        if self.evaluate(stmt, branch) {
+            return;
+        }
+        if mentions_collection_name(source, range_with_decorators(stmt)) {
+            self.unevaluated = true;
+        }
+    }
+
     /// Evaluate a plain top-level `collect_ignore` statement. False when the
     /// statement is not one of the understood forms.
-    fn evaluate(&mut self, stmt: &Stmt) -> bool {
+    fn evaluate(&mut self, stmt: &Stmt, branch: bool) -> bool {
         match stmt {
             Stmt::Assign(assign) if assign.targets.len() == 1 => {
                 let (Some(list), Some(name)) =
@@ -254,7 +496,11 @@ impl ConftestRules {
                 else {
                     return false;
                 };
-                *self.slot(name) = list;
+                if branch {
+                    self.slot(name).extend(list);
+                } else {
+                    *self.slot(name) = list;
+                }
                 true
             }
             Stmt::AugAssign(assign) if matches!(assign.op, ast::Operator::Add) => {
@@ -324,6 +570,33 @@ impl ConftestRules {
         }
         excluded.then_some(COLLECT_IGNORE)
     }
+}
+
+/// A statement's range, widened to its decorators: a `def` or `class` range
+/// starts at the keyword, so `@pytest.hookimpl(specname="pytest_ignore_collect")`
+/// would otherwise fall outside the collection-name scan.
+fn range_with_decorators(stmt: &Stmt) -> rustpython_parser::text_size::TextRange {
+    let range = stmt.range();
+    let decorators = match stmt {
+        Stmt::FunctionDef(node) => &node.decorator_list,
+        Stmt::AsyncFunctionDef(node) => &node.decorator_list,
+        Stmt::ClassDef(node) => &node.decorator_list,
+        _ => return range,
+    };
+    let start = decorators
+        .iter()
+        .map(|decorator| decorator.range().start())
+        .chain(std::iter::once(range.start()))
+        .min()
+        .unwrap_or_else(|| range.start());
+    rustpython_parser::text_size::TextRange::new(start, range.end())
+}
+
+fn mentions_collection_name(source: &str, range: rustpython_parser::text_size::TextRange) -> bool {
+    let text = source
+        .get(usize::from(range.start())..usize::from(range.end()))
+        .unwrap_or(source);
+    COLLECTION_NAMES.iter().any(|name| text.contains(name))
 }
 
 fn switch_name(expr: &Expr) -> Option<&str> {
@@ -406,6 +679,14 @@ const CONFIG_FILES: [(&str, ConfigFormat); 7] = [
     ("tox.ini", ConfigFormat::Ini("pytest")),
     ("setup.cfg", ConfigFormat::Ini("tool:pytest")),
 ];
+
+/// The inifile names this pass reads, in precedence order. The editor
+/// server's watcher list (`config::PYTEST_CONFIG_FILE_NAMES`) must name the
+/// same files; a test binds the two.
+#[cfg(test)]
+pub(super) fn config_file_names() -> Vec<&'static str> {
+    CONFIG_FILES.iter().map(|(name, _)| *name).collect()
+}
 
 /// `pytest.toml` / `.pytest.toml` / `pytest.ini` / `.pytest.ini` match by
 /// presence, including when empty.
@@ -656,6 +937,9 @@ struct IniRules {
     /// `addopts` contains `-c` / `--rootdir` / `--config-file`, so pytest may
     /// not be using this file as the inifile.
     config_file_override: bool,
+    /// `addopts` contains `--runxfail`: an `xfail` mark is ignored and the
+    /// test reports like any other (#17845 review).
+    runxfail: bool,
 }
 
 impl IniRules {
@@ -668,6 +952,12 @@ impl IniRules {
 
     fn rewrites_config_file(&self) -> bool {
         self.config_file_override
+    }
+
+    /// Whether pytest may run with `--runxfail` under this section: it says
+    /// so, or the section is not read whole (`addopts` unread, `-o`).
+    fn may_run_xfail(&self) -> bool {
+        self.runxfail || self.unevaluated
     }
 
     fn from_options(options: BTreeMap<String, Option<Vec<String>>>) -> Self {
@@ -693,13 +983,16 @@ impl IniRules {
             // is not evaluated.
             // Conservative reading, not pytest semantics: read a single
             // trailing slash (`env/`) as the basename pattern `env`, which may
-            // withhold more than pytest does but never grants credit. Any other `/`
-            // (`a/b/`, `/`, `env//`) stays unevaluated.
+            // withhold more than pytest does but never grants credit. A plain
+            // interior-slash path (`tests/mypy_test_cases`) is evaluated by
+            // `norecursedir_path_matches`; any other `/` (`a/b/`, `/`, `env//`,
+            // or a slash entry holding a glob) stays unevaluated.
             let words = if key == "norecursedirs" {
                 words.map(|words| {
                     words
                         .into_iter()
                         .map(|word| match word.strip_suffix('/') {
+                            Some(name) if name.contains('/') => format!("{name}//"),
                             Some(name) => name.to_string(),
                             None => word,
                         })
@@ -713,7 +1006,9 @@ impl IniRules {
                     && words.iter().all(|word| {
                         !word.is_empty()
                             && !word.contains('[')
-                            && (key == "testpaths" || !word.contains('/'))
+                            && (key == "testpaths"
+                                || !word.contains('/')
+                                || (key == "norecursedirs" && plain_relative_path(word)))
                     })
             });
             match usable {
@@ -734,6 +1029,9 @@ impl IniRules {
                     Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
                     None => (word.clone(), None),
                 };
+                if name == "--runxfail" {
+                    self.runxfail = true;
+                }
                 if let Some(kind) = ignore_kind(&name) {
                     let separate = inline.is_none();
                     let value = inline.or_else(|| {
@@ -813,9 +1111,13 @@ impl IniRules {
             let directories = &all[..all.len() - 1];
             if directories.iter().any(|directory| {
                 let name = directory.rsplit('/').next().unwrap_or(directory);
-                patterns
-                    .iter()
-                    .any(|pattern| segment_glob_matches(pattern, name))
+                patterns.iter().any(|pattern| {
+                    if pattern.contains('/') {
+                        norecursedir_path_matches(pattern, directory)
+                    } else {
+                        segment_glob_matches(pattern, name)
+                    }
+                })
             }) {
                 return Some(NORECURSEDIRS);
             }
@@ -866,6 +1168,27 @@ impl IniRules {
         }
         None
     }
+}
+
+/// A `norecursedirs` entry with an interior `/` that holds no glob
+/// metacharacter, no empty or dot segment and is not absolute.
+fn plain_relative_path(word: &str) -> bool {
+    !word.contains(['*', '?', '[', '\\'])
+        && word
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
+/// pytest's `fnmatch_ex` turns a separator-bearing pattern `p` into `*/p`
+/// and matches it against the absolute directory path, so a plain path
+/// matches any directory whose path ends in `/p`. `directory` is relative to
+/// the config directory, so the ancestors that may supply the front of `p`
+/// are unseen: also treat a directory that is a tail of `p` as excluded.
+/// That only withholds credit, never grants it.
+fn norecursedir_path_matches(pattern: &str, directory: &str) -> bool {
+    directory == pattern
+        || directory.ends_with(&format!("/{pattern}"))
+        || pattern.ends_with(&format!("/{directory}"))
 }
 
 /// pytest's `python_classes` / `python_functions` rule: a prefix, or a glob

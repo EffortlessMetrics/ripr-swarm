@@ -352,11 +352,14 @@ fn parent_order_mismatch_fails_closed() -> TestResult {
 #[test]
 fn malformed_or_mismatched_subject_json_fails_closed() -> TestResult {
     let f = Fixture::new()?;
+    let subject_json = f.subject().to_string();
     for (label, json) in [
         ("empty", String::new()),
+        ("whitespace", " \t\n".to_string()),
         ("not json", "{not json".to_string()),
-        ("truncated", f.subject().to_string()[..40].to_string()),
+        ("truncated", subject_json[..40].to_string()),
         ("array", "[]".to_string()),
+        ("two documents", format!("{subject_json}{subject_json}")),
     ] {
         let mut env = f.env()?;
         env.insert("IDENTITY", canonical_identity(&json).unwrap_or_default());

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "owner_pin_execution/case_table_budget.rs"]
+mod case_table_budget;
 #[path = "owner_pin_execution/cfg_if_macro_use.rs"]
 mod cfg_if_macro_use;
 
@@ -24,6 +26,9 @@ mod literal_json_output;
 #[path = "owner_pin_execution/operand_callee_identity.rs"]
 mod operand_callee_identity;
 
+#[path = "owner_pin_execution/always_failing_statement.rs"]
+mod always_failing_statement;
+
 #[path = "owner_pin_execution/boundary_call_identity.rs"]
 mod boundary_call_identity;
 
@@ -33,13 +38,19 @@ mod effect_assertion_sweep;
 mod effect_assertions;
 #[path = "owner_pin_execution/function_pointer.rs"]
 mod function_pointer;
+#[path = "owner_pin_execution/non_empty_array_loop.rs"]
+mod non_empty_array_loop;
 #[path = "owner_pin_execution/path_value.rs"]
 mod path_value;
+#[path = "owner_pin_execution/propagated_helper_try.rs"]
+mod propagated_helper_try;
 
 #[path = "owner_pin_execution/matches_panic.rs"]
 mod matches_panic;
 #[path = "owner_pin_execution/polling_helper.rs"]
 mod polling_helper;
+#[path = "owner_pin_execution/shadowed_owner_macro.rs"]
+mod shadowed_owner_macro;
 
 struct Scratch(PathBuf);
 
@@ -456,7 +467,16 @@ fn owner_pin_matched_static_and_runtime_controls() -> Result<(), String> {
                         && test["oracle_strength"] == "none"),
                 "{case}"
             );
-            if case != "no_assertion" {
+            if case == "out_of_line_cfg" {
+                // rustc strips `#[cfg(any())] #[path = ".."] mod dormant;`
+                // before it loads the file, so the asserting `dormant` test is
+                // not related and `smoke` has no assertion to disclose.
+                assert_eq!(
+                    tests.iter().map(|test| &test["name"]).collect::<Vec<_>>(),
+                    ["smoke"],
+                    "{case}: the compiled-out `dormant` test must not be related"
+                );
+            } else if case != "no_assertion" {
                 assert!(
                     finding["ripr"]["observe"]["summary"]
                         .as_str()
@@ -596,7 +616,9 @@ fn owner_pin_shared_admission_keeps_credit_on_one_admitted_oracle() -> Result<()
         (
             "let input = 4;\nlet _later = || assert_eq!(weight(input), 12);\nassert_eq!(2 + 2, 4);",
             false,
-            "strong",
+            // #14968: a literal-only assertion reads no value, so it supplies
+            // no oracle strength either.
+            "none",
         ),
         (
             "let input = 4;\nlet _later = || assert_eq!(weight(input), 12);\nassert!(weight(input) > 0);",
@@ -1337,6 +1359,12 @@ fn equality_execution_uses_statement_prefix_and_closure_invocation() -> Result<(
                 findings[0]["classification"],
                 if exposed {
                     "exposed"
+                } else if family == "predicate"
+                    && matches!(case, "earlier_return" | "async_return_then_outer_return")
+                {
+                    // #19595: a root `return` ends the run before the only
+                    // owner call, so no input is fed and infection is unknown.
+                    "infection_unknown"
                 } else {
                     "reachable_unrevealed"
                 },
@@ -1613,15 +1641,71 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let manifest = std::fs::read_to_string(fixture.join("input/Cargo.toml"))
         .map_err(|error| error.to_string())?;
-    let source = format!(
+    let imported = format!(
         "{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    use pretty_assertions::assert_eq;\n    #[test]\n    fn checks() {{\n        assert_eq!(weight(4), 12);\n    }}\n}}\n"
     );
-    for (case, dependency, exposed) in [
-        ("registry", "pretty_assertions = \"1\"", true),
+    // #19683: the path-qualified spelling passes the same manifest authority.
+    // A glob import could bind the root from another file (#7641), so the
+    // owner is imported by name.
+    let qualified = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        pretty_assertions::assert_eq!(weight(4), 12);\n    }}\n}}\n"
+    );
+    let sibling = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        pretty_assertions::assert_eq!(1, 1);\n        assert_eq!(weight(4), 12);\n    }}\n}}\n"
+    );
+    // A macro body is tokens: no call list the manifest proof reads holds
+    // its qualified path, so neither a test it writes nor an assertion it
+    // expands to is admitted, whatever the manifest says.
+    let generated = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    macro_rules! case {{\n        ($name:ident) => {{\n            #[test]\n            fn $name() {{\n                pretty_assertions::assert_eq!(weight(4), 12);\n            }}\n        }};\n    }}\n    case!(checks);\n}}\n"
+    );
+    let wrapped = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    macro_rules! check {{\n        ($left:expr, $right:expr) => {{\n            pretty_assertions::assert_eq!($left, $right);\n        }};\n    }}\n    #[test]\n    fn checks() {{\n        check!(weight(4), 12);\n    }}\n}}\n"
+    );
+    // Another test's unverified qualified call cannot skip this test's
+    // standard assertion, so it keeps its credit.
+    let other_test = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        assert_eq!(weight(4), 12);\n    }}\n    #[test]\n    fn other() {{\n        pretty_assertions::assert_eq!(1, 1);\n    }}\n}}\n"
+    );
+    // A glob import could bring another item under the root's name, and an
+    // alias does bind it, so the registry manifest does not vouch for either.
+    let globbed = qualified.replace("use super::weight;", "use super::*;");
+    let aliased = qualified.replace(
+        "use super::weight;",
+        "use super::weight;\n    use std as pretty_assertions;",
+    );
+    // A check helper is not the test's own body: the std or imported spelling
+    // of this helper lends its pin to the test, the path spelling does not.
+    let helper_calling = |macro_path: &str| {
+        format!(
+            "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    fn check(input: i32, want: i32) {{\n        {macro_path}!(weight(input), want);\n    }}\n    #[test]\n    fn checks() {{\n        check(4, 12);\n    }}\n}}\n"
+        )
+    };
+    let helper = helper_calling("pretty_assertions::assert_eq");
+    let std_helper = helper_calling("assert_eq");
+    let registry = "pretty_assertions = \"1\"";
+    let renamed = "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }";
+    for (case, source, dependency, exposed) in [
+        ("registry", &imported, registry, true),
+        ("renamed_package", &imported, renamed, false),
+        ("qualified_registry", &qualified, registry, true),
+        ("qualified_renamed_package", &qualified, renamed, false),
+        // An unverified qualified call anywhere in the test may expand to an
+        // early return, so the later standard assertion earns no credit.
+        ("qualified_unverified_sibling", &sibling, renamed, false),
+        ("generated_renamed_package", &generated, renamed, false),
+        ("generated_registry", &generated, registry, false),
+        ("wrapped_renamed_package", &wrapped, renamed, false),
+        ("wrapped_registry", &wrapped, registry, false),
+        ("qualified_glob_import", &globbed, registry, false),
+        ("qualified_aliased_root", &aliased, registry, false),
+        ("std_check_helper", &std_helper, registry, true),
+        ("qualified_check_helper", &helper, registry, false),
         (
-            "renamed_package",
-            "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }",
-            false,
+            "unverified_call_in_another_test",
+            &other_test,
+            renamed,
+            true,
         ),
     ] {
         // The fake package sits outside the analyzed root, as a registry or
@@ -1640,7 +1724,7 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
             // `[workspace]` keeps an enclosing checkout from claiming it.
             &format!("{manifest}\n[workspace]\n\n[dev-dependencies]\n{dependency}\n"),
         )?;
-        write(root.join("src/lib.rs"), &source)?;
+        write(root.join("src/lib.rs"), source)?;
         write(
             fake.join("Cargo.toml"),
             "[package]\nname = \"fake-assertions\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -1668,9 +1752,10 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
             "{case}: {}",
             findings[0]["classification"]
         );
-        if exposed {
+        if exposed || dependency == registry || case == "qualified_unverified_sibling" {
             // Running the registry case needs the network; the shipped crate
-            // panics exactly when the standard macro does.
+            // panics exactly when the standard macro does. The sibling case
+            // is unproven, not wrong: this fake macro does not return early.
             continue;
         }
         // Offline: the renamed package resolves from its path.
@@ -2369,6 +2454,16 @@ fn bool_owner_assert_pin_matched_static_and_runtime_controls() -> Result<(), Str
             "let_bound_results",
             "let hit = gate(10);\n        let miss = gate(9);\n        assert!(hit);\n        assert!(!miss);",
             true,
+        ),
+        (
+            "let_bound_results_named_in_messages",
+            "let hit = gate(10);\n        let miss = gate(9);\n        assert!(hit, \"{}\", hit);\n        assert!(!miss, \"{}\", miss);",
+            true,
+        ),
+        (
+            "let_bound_far_results_named_in_messages",
+            "let hit = gate(50);\n        let miss = gate(3);\n        assert!(hit, \"{}\", hit);\n        assert!(!miss, \"{}\", miss);",
+            false,
         ),
         (
             "shadowed_owner",
@@ -3851,6 +3946,61 @@ fn fallible_literal_cli_preserves_unrelated_os_bytes_and_refuses_relevant_inputs
             "{name}"
         );
     }
+    Ok(())
+}
+
+/// #14230: a Windows `core.autocrlf` checkout holds CRLF Rust sources while
+/// `git diff` hands ripr LF lines. The receipt's source re-read compared raw
+/// bytes with the LF index reading, so a CRLF checkout was refused and the
+/// same change read `weakly_exposed` there and `exposed` on LF.
+#[test]
+fn fallible_literal_reads_the_same_on_a_crlf_checkout() -> Result<(), String> {
+    let diff = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/owner_return_pin_fallible_literal/diff.patch");
+    let mut classes = Vec::new();
+    for crlf in [false, true] {
+        let subject = fallible_fixture_subject("owner_return_pin_fallible_literal")?;
+        if crlf {
+            for file in ["src/lib.rs", "src/test_support.rs"] {
+                let path = subject.0.join(file);
+                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let converted = text.replace("\r\n", "\n").replace('\n', "\r\n");
+                assert!(converted.contains("\r\n"), "{file}: CRLF bytes written");
+                std::fs::write(&path, converted).map_err(|e| e.to_string())?;
+            }
+        }
+        let output = run(
+            Path::new(env!("CARGO_BIN_EXE_ripr")),
+            &[
+                "check".as_ref(),
+                "--root".as_ref(),
+                subject.0.as_os_str(),
+                "--diff".as_ref(),
+                diff.as_os_str(),
+                "--mode".as_ref(),
+                "ready".as_ref(),
+                "--format".as_ref(),
+                "json".as_ref(),
+            ],
+        )?;
+        assert!(
+            output.status.success(),
+            "crlf={crlf}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let findings = report["findings"].as_array().ok_or("findings")?;
+        assert_eq!(
+            findings.len(),
+            1,
+            "crlf={crlf}: exact nonempty owner subject"
+        );
+        assert_eq!(findings[0]["probe"]["expression"], "7");
+        classes.push(findings[0]["classification"].clone());
+    }
+    assert_eq!(classes[0], "exposed", "the LF checkout admits the receipt");
+    assert_eq!(classes[1], classes[0], "a CRLF checkout reads the same");
     Ok(())
 }
 

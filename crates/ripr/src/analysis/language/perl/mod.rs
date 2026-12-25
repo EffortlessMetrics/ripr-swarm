@@ -1,13 +1,17 @@
-//! Fixture-only Perl fact packet adapter.
+//! Perl fact-packet adapter (preview, behind the `lang-perl` feature).
 //!
-//! This module is test-scoped for the first Perl implementation slice. It
-//! consumes canned `ripr-perl-facts-v1` packets without launching a Perl facts
-//! exporter, a Perl runtime, or an LSP protocol session. Production routing
-//! lands only after the fact packet and strict actionability slices are
-//! fixture-backed.
-#![allow(
-    dead_code,
-    reason = "Perl strict-actionability scaffold is feature-gated and currently exercised by tests before public projection is enabled"
+//! ripr does not parse Perl. It consumes a `ripr-perl-facts` packet that an
+//! external producer (`perl-ripr-facts`, or `perllsp ripr-facts` as a managed
+//! producer) wrote, validates it at the ingestion boundary, and projects its
+//! facts into common findings (RIPR-SPEC-0064, RIPR-SPEC-0235). The strict
+//! actionability, repair-card and exporter-command scaffold below still has
+//! only test consumers (see the `dead_code` expectation).
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the Perl strict-actionability, repair-card and exporter-command scaffold has only test consumers until public projection is enabled; the test build lints it"
+    )
 )]
 
 use crate::analysis::AnalysisOptions;
@@ -32,12 +36,12 @@ mod row_miss;
 mod row_miss_tests;
 mod static_limit;
 mod v2_projection;
+use v2_projection::{
+    ObservedSources, change_lines_from_diff, packet_to_findings,
+    packet_to_findings_with_currentness, perl_change_currentness, unowned_change_findings,
+};
 #[cfg(test)]
 use v2_projection::{behavior_hint_to_probe_family, sink_text_eq};
-use v2_projection::{
-    change_lines_from_diff, packet_to_findings, packet_to_findings_with_currentness,
-    perl_change_currentness, unowned_change_findings,
-};
 
 /// The `ripr-perl-facts-v1` packet schema. Re-uses the canonical declaration
 /// from `app` (Campaign 31 item 5) so the schema version has one source of
@@ -245,7 +249,7 @@ impl LanguageAdapter for PerlAdapter {
             return Err(missing_fact_packet_reason());
         };
 
-        let packet_text = crate::bounded_input::read_to_string(facts_path).map_err(|err| {
+        let packet_text = crate::bounded_input::read_regular_input(facts_path).map_err(|err| {
             format!(
                 "failed to read Perl fact packet `{}`: {err}",
                 facts_path.display()
@@ -256,21 +260,18 @@ impl LanguageAdapter for PerlAdapter {
         // C2: convert the packet into Findings, each located on its changed
         // line when the diff settles which line that is.
         let change_lines = change_lines_from_diff(&packet, changed_files);
+        let sources = ObservedSources::new(&options.root);
         let mut findings =
             packet_to_findings_with_currentness(&packet, &change_lines, |file, change| {
                 perl_change_currentness(
-                    &options.root,
+                    &sources,
                     changed_files,
                     file,
                     change,
                     packet.coordinate_line_basis,
                 )
             });
-        findings.extend(unowned_change_findings(
-            &packet,
-            changed_files,
-            &options.root,
-        ));
+        findings.extend(unowned_change_findings(&packet, changed_files, &sources));
         // #8661: the count names files this diff changes. A packet change in
         // a file the diff adds no line to still yields its (unresolved)
         // finding, but it is base-side evidence, not a changed file.
@@ -337,7 +338,7 @@ impl LanguageAdapter for PerlAdapter {
             return Err(missing_fact_packet_reason());
         };
 
-        let packet_text = crate::bounded_input::read_to_string(facts_path).map_err(|err| {
+        let packet_text = crate::bounded_input::read_regular_input(facts_path).map_err(|err| {
             format!(
                 "failed to read Perl fact packet `{}`: {err}",
                 facts_path.display()
@@ -1351,16 +1352,15 @@ impl PerlFactPacket {
         let evidence = related
             .iter()
             // Campaign 31 PR 12 (#1405): gate by relation KIND, not just class.
-            // Only DirectOwnerCall / HelperCall are eligible for strict
-            // actionability. PackageReference / TestNameMatch / FileProximity
-            // are advisory-only (they provide context but not proof the test
-            // observes the changed owner). Unknown is a limitation.
+            // Only DirectOwnerCall is eligible for strict actionability, the
+            // same gate the projection uses for a suggested test location
+            // (RIPR-SPEC-0235 rule 7, #6606). HelperCall and MethodReceiver
+            // keep weak oracle credit but no repair target; PackageReference /
+            // TestNameMatch / FileProximity are advisory-only. Unknown is a
+            // limitation.
             .find(|evidence| {
                 evidence.class == ExposureClass::WeaklyExposed
-                    && matches!(
-                        evidence.relation_kind,
-                        RelationKind::DirectOwnerCall | RelationKind::HelperCall
-                    )
+                    && evidence.relation_kind.supports_positive_reachability()
             })
             .ok_or(PerlActionabilityBlocker::MissingStrongRelatedEvidence)?;
         if !evidence.confidence.is_strict_actionable() {
@@ -1375,6 +1375,9 @@ impl PerlFactPacket {
         }
         if static_limit::for_change(self, change, &related).blocks {
             return Err(PerlActionabilityBlocker::DynamicBoundary);
+        }
+        if concrete_change_discriminator(change).is_none() {
+            return Err(PerlActionabilityBlocker::MissingConcreteDiscriminator);
         }
         let gap = self
             .canonical_gap_identity_for_change_with_assertion_shape(
@@ -1637,69 +1640,6 @@ impl PerlFactPacket {
         Ok(refs)
     }
 
-    fn has_blocking_dynamic_boundary(
-        &self,
-        change: &ChangeFact,
-        evidence: Option<&PerlRelatedTestEvidence>,
-    ) -> bool {
-        let test_file_id = evidence.and_then(|evidence| {
-            self.test(&evidence.test_id)
-                .map(|test| test.file_id.as_str())
-        });
-        self.dynamic_boundaries.iter().any(|boundary| {
-            if let Some(owner_id) = boundary.owner_id.as_deref() {
-                owner_id == change.owner_id
-            } else {
-                boundary.file_id == change.file_id
-                    || test_file_id == Some(boundary.file_id.as_str())
-            }
-        })
-    }
-
-    fn has_blocking_limitation(
-        &self,
-        change: &ChangeFact,
-        evidence: &PerlRelatedTestEvidence,
-    ) -> bool {
-        let relevant_refs = self.actionability_evidence_ids(change, evidence);
-        self.limitations.iter().any(|limitation| {
-            limitation_kind_blocks_strict_actionability(&limitation.kind)
-                && (limitation.evidence_refs.is_empty()
-                    || limitation
-                        .evidence_refs
-                        .iter()
-                        .any(|evidence_ref| relevant_refs.contains(evidence_ref)))
-        })
-    }
-
-    fn has_blocking_dynamic_dispatch_limitation(
-        &self,
-        change: &ChangeFact,
-        evidence: &PerlRelatedTestEvidence,
-    ) -> bool {
-        let relevant_refs = self.actionability_evidence_ids(change, evidence);
-        self.limitations.iter().any(|limitation| {
-            limitation.kind == "dynamic_dispatch"
-                && (limitation.evidence_refs.is_empty()
-                    || limitation
-                        .evidence_refs
-                        .iter()
-                        .any(|evidence_ref| relevant_refs.contains(evidence_ref)))
-        })
-    }
-
-    fn has_blocking_dynamic_dispatch_limitation_for_change(&self, change: &ChangeFact) -> bool {
-        let relevant_refs = self.change_evidence_ids(change);
-        self.limitations.iter().any(|limitation| {
-            limitation.kind == "dynamic_dispatch"
-                && (limitation.evidence_refs.is_empty()
-                    || limitation
-                        .evidence_refs
-                        .iter()
-                        .any(|evidence_ref| relevant_refs.contains(evidence_ref)))
-        })
-    }
-
     fn change_evidence_ids(&self, change: &ChangeFact) -> BTreeSet<String> {
         let mut ids = BTreeSet::from([
             change.change_id.clone(),
@@ -1827,16 +1767,8 @@ impl PerlFactPacket {
 
         let owner = self.canonical_owner_identity(&change.owner_id)?;
         let behavior_kind = change.behavior_hint.as_str().to_string();
-        // Campaign 31 PR 12 (#1405): use a concrete missing discriminator,
-        // NOT the generic `default_missing_discriminator()` enum label.
-        // #6829: the concrete discriminator comes from the documented
-        // `missing_discriminator` change field, with the compatibility
-        // `discriminator:` prefix on `changed_text_digest` as the fallback
-        // channel (both via `concrete_change_discriminator`, the single
-        // authority shared with the H1 gate). If the change fact carries
-        // neither, fall back to the generic label + emit a note that the gap
-        // record is not strongly actionable (the relation gate + the generic
-        // discriminator together ensure conservative behavior).
+        // Advisory identities may use the generic behavior label. Strict actionability
+        // requires a producer-supplied discriminator before constructing this identity.
         let missing_discriminator = concrete_change_discriminator(change).unwrap_or_else(|| {
             change
                 .behavior_hint
@@ -2158,6 +2090,7 @@ enum PerlActionabilityBlocker {
     PacketNotComplete,
     MissingChange,
     MissingCanonicalGapId,
+    MissingConcreteDiscriminator,
     DynamicBoundary,
     UnsupportedBehavior,
     MissingStrongRelatedEvidence,

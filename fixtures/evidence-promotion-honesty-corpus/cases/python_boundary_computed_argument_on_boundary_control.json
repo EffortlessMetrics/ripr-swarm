@@ -1,0 +1,21 @@
+{
+  "id": "python_boundary_computed_argument_on_boundary_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_boundary_computed_argument_on_boundary_control",
+  "vector": "computed_integer_argument_on_the_changed_boundary_keeps_crediting_the_predicate",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

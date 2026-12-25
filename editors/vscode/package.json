@@ -1,11 +1,12 @@
 {
   "name": "ripr",
   "displayName": "ripr: Static Mutation Exposure",
-  "description": "Static check for Rust changes in your editor: see which changed behavior your tests would not notice, with a focused test brief and agent handoff commands.",
+  "description": "Static check for Rust changes (plus Python and TypeScript/JavaScript, in preview) in your editor: see which changed behavior your tests would not notice, with a focused test brief and agent handoff commands.",
   "version": "0.11.0",
   "publisher": "EffortlessMetrics",
   "preview": true,
   "license": "MIT OR Apache-2.0",
+  "packageManager": "npm@11.21.3",
   "icon": "icon.png",
   "repository": {
     "type": "git",
@@ -23,12 +24,20 @@
   ],
   "keywords": [
     "rust",
+    "python",
+    "typescript",
+    "javascript",
+    "pytest",
+    "vitest",
+    "jest",
     "testing",
     "mutation-testing",
     "ripr",
     "lsp"
   ],
   "engines": {
+    "node": ">=24",
+    "npm": ">=11",
     "vscode": "^1.91.0"
   },
   "extensionKind": [
@@ -44,8 +53,16 @@
     "workspaceContains:Cargo.toml",
     "workspaceContains:ripr.toml",
     "workspaceContains:pyproject.toml",
+    "workspaceContains:setup.py",
+    "workspaceContains:setup.cfg",
+    "workspaceContains:requirements.txt",
+    "workspaceContains:pytest.ini",
+    "workspaceContains:tox.ini",
+    "workspaceContains:noxfile.py",
     "workspaceContains:tsconfig.json",
     "workspaceContains:jsconfig.json",
+    "workspaceContains:deno.json",
+    "workspaceContains:deno.jsonc",
     "onCommand:ripr.restartServer",
     "onCommand:ripr.refreshDiagnostics",
     "onCommand:ripr.showStatus",
@@ -88,24 +105,28 @@
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
-    "@types/node": "^24.19.2",
-    "@types/vscode": "~1.90.0",
+    "@types/node": "^24.19.4",
+    "@types/vscode": "~1.91.0",
     "@vscode/test-electron": "^2.4.1",
-    "@vscode/vsce": "^3.9.2",
+    "@vscode/vsce": "^4.1.1",
     "mocha": "^10.8.2",
     "typescript": "^6.0.3"
   },
   "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.10"
+    },
     "glob": {
       "minimatch": {
         "brace-expansion": "^5.0.6"
       }
     },
     "mocha": {
+      "glob": "14.0.6",
       "serialize-javascript": "^7.0.5"
     },
     "vscode-languageclient": {
-      "minimatch": "^11.0.3"
+      "minimatch": "6.2.3"
     }
   },
   "capabilities": {
@@ -134,7 +155,7 @@
         "ripr.server.path": {
           "type": "string",
           "default": "",
-          "description": "Absolute path to a ripr executable. Overrides bundled, downloaded, and PATH server resolution.",
+          "description": "Absolute path to a ripr executable; a leading ~ means your home directory. Overrides cached, downloaded, and PATH server resolution. No bundled server ships yet: bundled resolution is planned for future platform-specific VSIXs and is not a live step today.",
           "scope": "resource"
         },
         "ripr.server.args": {
@@ -152,7 +173,7 @@
         "ripr.server.autoDownload": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically download the matching ripr server binary when no configured, bundled, cached, or (while ripr.server.version is empty) compatible PATH server is available. Downloads over HTTPS — by default from github.com/EffortlessMetrics/ripr releases, configurable via ripr.server.downloadBaseUrl — and archives are SHA-256 verified against the release manifest before extraction.",
+          "description": "Automatically download the matching ripr server binary when no configured or cached server is available. A compatible ripr on PATH is checked before the download only while this is enabled and ripr.server.version is empty; a pinned version tries the download first, and PATH remains the fallback when the download does not produce a server or this is disabled. No bundled server ships yet, so bundled resolution is not a live step. Downloads over HTTPS — by default from github.com/EffortlessMetrics/ripr releases, configurable via ripr.server.downloadBaseUrl — and archives are SHA-256 verified against the release manifest before extraction.",
           "scope": "resource"
         },
         "ripr.server.version": {
@@ -164,12 +185,13 @@
         "ripr.server.downloadBaseUrl": {
           "type": "string",
           "default": "",
-          "description": "Override the server manifest base URL for internal mirrors. Empty uses GitHub Releases.",
+          "description": "The https:// address of the folder that holds the ripr release files (the manifest and archives), for an internal mirror. Give the folder, not the manifest file. Empty uses GitHub Releases.",
           "scope": "resource"
         },
         "ripr.check.mode": {
           "type": "string",
           "enum": [
+            "inherit",
             "instant",
             "draft",
             "fast",
@@ -177,14 +199,15 @@
             "ready"
           ],
           "enumDescriptions": [
+            "Use ripr.toml: the analysis mode in ripr.toml, or draft when it sets none",
             "Instant: fastest, scopes to changed file only",
             "Draft: default developer mode, scopes to changed package",
             "Fast: currently equivalent to draft",
             "Deep: scopes to the entire workspace",
             "Ready: review-ready mode, deep scope with stricter evidence"
           ],
-          "default": "draft",
-          "description": "Preferred ripr check mode for editor-triggered analysis."
+          "default": "inherit",
+          "description": "Preferred ripr check mode for editor-triggered analysis. 'inherit' uses ripr.toml, or draft when ripr.toml sets none."
         },
         "ripr.baseRef": {
           "type": "string",
@@ -192,42 +215,80 @@
           "description": "Git base ref used by ripr editor diagnostics and context commands. Empty uses the repository's default branch, resolved like `ripr check`: origin/HEAD, then origin/main, origin/master, main, master. If none resolves, set this to the branch to compare against."
         },
         "ripr.includeUnchangedTests": {
-          "type": "boolean",
-          "default": true,
-          "description": "Also look at tests you have not changed when checking whether your changes are covered.",
+          "type": [
+            "string",
+            "boolean"
+          ],
+          "enum": [
+            "inherit",
+            true,
+            false
+          ],
+          "enumItemLabels": [
+            "inherit",
+            "on",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Use ripr.toml: include_unchanged_tests in ripr.toml, or on when it sets none",
+            "On: also look at tests you have not changed",
+            "Off: look only at tests you changed"
+          ],
+          "default": "inherit",
+          "description": "Also look at tests you have not changed when checking whether your changes are covered. 'inherit' uses ripr.toml, or on when ripr.toml sets none.",
           "scope": "resource"
         },
         "ripr.seamDiagnostics": {
-          "type": "boolean",
-          "default": true,
-          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed.",
+          "type": [
+            "string",
+            "boolean"
+          ],
+          "enum": [
+            "inherit",
+            true,
+            false
+          ],
+          "enumItemLabels": [
+            "inherit",
+            "on",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Use ripr.toml: seam_diagnostics in ripr.toml, or on when it sets none",
+            "On: also report gaps found elsewhere in the saved workspace",
+            "Off: report only gaps in the code you changed"
+          ],
+          "default": "inherit",
+          "description": "Also report gaps found elsewhere in the saved workspace, not only in the code you changed. 'inherit' uses ripr.toml, or on when ripr.toml sets none. Takes effect only when ripr.diagnosticProfile is set to full, and runs on \"ripr: Refresh Full Analysis\" rather than on open or save.",
           "scope": "resource"
         },
         "ripr.diagnosticProfile": {
           "type": "string",
           "enum": [
+            "inherit",
             "actionable",
             "full"
           ],
           "enumDescriptions": [
+            "Use ripr.toml: diagnostic_profile in ripr.toml, or actionable when it sets none",
             "Actionable: show only findings that come with a specific suggested next step",
             "Full: show every finding, including extra detail for troubleshooting"
           ],
-          "default": "actionable",
-          "description": "How much ripr shows in the Problems panel. 'actionable' shows only findings with a specific suggested next step; 'full' shows everything, including extra detail for troubleshooting.",
+          "default": "inherit",
+          "description": "How much ripr shows in the Problems panel. 'actionable' shows only findings with a specific suggested next step; 'full' shows everything, including extra detail for troubleshooting. 'inherit' uses ripr.toml, or actionable when ripr.toml sets none.",
           "scope": "resource"
         },
         "ripr.gitTimeoutMs": {
           "type": "integer",
           "minimum": 1000,
           "default": 30000,
-          "description": "Longest time, in milliseconds, ripr waits for each git command while refreshing. A slower git command is stopped and ripr shows a limited result that says git timed out; run ripr: Refresh Diagnostics to try again."
+          "description": "Longest time, in milliseconds, ripr waits for each git command while refreshing. A slower git command is stopped and ripr shows a limited result that says git timed out; run ripr: Refresh Full Analysis to try again."
         },
         "ripr.refreshDeadlineMs": {
           "type": "integer",
           "minimum": 1000,
           "default": 600000,
-          "description": "Longest time, in milliseconds, one analysis refresh may run before ripr stops it. A stopped refresh shows no new results and reports 'analysis deadline exceeded'; save a file or run ripr: Refresh Diagnostics to start a fresh attempt."
+          "description": "Longest time, in milliseconds, one analysis refresh may run before ripr stops it. A stopped refresh shows no new results and reports 'analysis deadline exceeded'; save a file or run ripr: Refresh Full Analysis to start a fresh attempt."
         },
         "ripr.trace.server": {
           "type": "string",
@@ -409,51 +470,26 @@
     "menus": {
       "editor/context": [
         {
+          "submenu": "ripr.editorContext",
+          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
+          "group": "ripr@1"
+        }
+      ],
+      "ripr.editorContext": [
+        {
           "command": "ripr.copyRepairPacketAtCursor",
           "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
           "group": "ripr@1"
         },
         {
-          "submenu": "ripr.editorContext",
+          "command": "ripr.showStatus",
           "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
           "group": "ripr@2"
-        }
-      ],
-      "ripr.editorContext": [
-        {
-          "command": "ripr.copyTopRepairPacket",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@1"
-        },
-        {
-          "command": "ripr.copyTopVerifyCommand",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@2"
-        },
-        {
-          "command": "ripr.copyTopReceiptCommand",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@3"
         },
         {
           "command": "ripr.showTopLimitation",
           "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@4"
-        },
-        {
-          "command": "ripr.showStatus",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@5"
-        },
-        {
-          "command": "ripr.showReceiptStatus",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@6"
-        },
-        {
-          "command": "ripr.showRouteQuality",
-          "when": "editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/",
-          "group": "ripr@7"
+          "group": "ripr@3"
         }
       ],
       "commandPalette": [
@@ -492,6 +528,82 @@
         {
           "command": "ripr.copyAgentReceiptCommand",
           "when": "false"
+        },
+        {
+          "command": "ripr.startCurrentRepair",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyCurrentRepairPacket",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyRepoGapMap",
+          "when": "false"
+        },
+        {
+          "command": "ripr.openFirstPrPacket",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrSummary",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrRepairPacket",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrVerifyCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrReceiptCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyFirstPrRegenerationGuidance",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyContext",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyTopRepairPacket",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyTopVerifyCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyTopReceiptCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.openReport",
+          "when": "false"
+        },
+        {
+          "command": "ripr.showReceiptStatus",
+          "when": "false"
+        },
+        {
+          "command": "ripr.showAttemptStatus",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyReceiptCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.openAttemptLedger",
+          "when": "false"
+        },
+        {
+          "command": "ripr.showRouteQuality",
+          "when": "false"
         }
       ]
     },
@@ -519,7 +631,7 @@
       {
         "id": "ripr.getStarted",
         "title": "ripr: Get Started",
-        "description": "First-run guide for ripr's static mutation-exposure diagnostics: trust, open, diagnose, act.",
+        "description": "First-run guide for ripr's static mutation-exposure diagnostics: trust, open, check setup, read, act.",
         "steps": [
           {
             "id": "ripr.trustWorkspace",
@@ -534,13 +646,29 @@
           },
           {
             "id": "ripr.openRustFile",
-            "title": "Open a Rust file",
+            "title": "Open a supported source file",
             "description": "ripr analyzes the saved workspace in the background.\n[What happens on open](walkthrough/open-file.md)",
             "media": {
               "markdown": "walkthrough/open-file.md"
             },
             "completionEvents": [
-              "onContext:resourceLangId == rust"
+              "onContext:resourceLangId == rust",
+              "onContext:resourceLangId == python",
+              "onContext:resourceLangId == typescript",
+              "onContext:resourceLangId == typescriptreact",
+              "onContext:resourceLangId == javascript",
+              "onContext:resourceLangId == javascriptreact"
+            ]
+          },
+          {
+            "id": "ripr.checkSetup",
+            "title": "Check that the server started",
+            "description": "See which ripr server is running, or why none was found.\n[Diagnose Setup](command:ripr.diagnoseSetup)",
+            "media": {
+              "markdown": "walkthrough/setup.md"
+            },
+            "completionEvents": [
+              "onCommand:ripr.diagnoseSetup"
             ]
           },
           {

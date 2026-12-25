@@ -848,26 +848,49 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
 /// has no literal `let` binding, is declared `mut`, or is declared by more
 /// than one `let` in the body (a shadow may rebind it to a computed value).
 pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> {
-    let cleaned = strip_comments_and_strings(body);
-    let mut declarations = find_all(&cleaned, "let ").into_iter().filter_map(|start| {
-        let after_let = &cleaned[start + 4..];
+    if !test_has_one_immutable_let_before(body, ident, body.len()) {
+        return None;
+    }
+    extract_let_bindings(body).remove(ident)
+}
+
+/// Start offsets of a `let` keyword followed by whitespace in masked source.
+pub(crate) fn let_keyword_offsets(source: &str) -> impl Iterator<Item = usize> + '_ {
+    source.match_indices("let").filter_map(|(at, keyword)| {
+        let before = source[..at].chars().next_back();
+        let rest = &source[at + keyword.len()..];
+        (!before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            && rest.starts_with(char::is_whitespace))
+        .then_some(at)
+    })
+}
+
+/// Whether the only possible binding at `at` is a plain immutable `let`.
+pub(crate) fn test_has_one_immutable_let_before(body: &str, ident: &str, at: usize) -> bool {
+    let Some(prefix) = body.get(..at) else {
+        return false;
+    };
+    let cleaned = strip_comments_and_strings(prefix);
+    let mut declarations = let_keyword_offsets(&cleaned).filter_map(|start| {
+        let after_let = &cleaned[start + "let".len()..];
         let stmt = &after_let[..top_level_semicolon(after_let).unwrap_or(after_let.len())];
         let lhs = &stmt[..first_single_eq(stmt).unwrap_or(stmt.len())];
         let_binding_ident(lhs).filter(|(name, _)| *name == ident)
     });
-    let (_, is_mut) = declarations.next()?;
-    if is_mut || declarations.next().is_some() {
-        return None;
+    if !matches!(declarations.next(), Some((_, false))) || declarations.next().is_some() {
+        return false;
     }
     // A tuple or struct `let` pattern, a `for`, `if let`, closure or match
     // binding of the same name is a second binding the simple-`let` scan above
     // cannot see: `let n = 10; let (n, _) = (9, 1); owner(n)` calls with 9.
     // The parser counts every pattern; the lexical scan covers macro bodies.
-    let source = if body.trim_start().starts_with("fn ") || body.trim_start().starts_with("#[") {
-        body.to_string()
-    } else {
-        format!("fn __test() {{\n{body}\n}}")
-    };
+    let (source, at) =
+        if body.trim_start().starts_with("fn ") || body.trim_start().starts_with("#[") {
+            (body.to_string(), at)
+        } else {
+            let wrapper = "fn __test() {\n";
+            (format!("{wrapper}{body}\n}}"), wrapper.len() + at)
+        };
     // `has_match_arm_binding` is not used: it reads a one-line `match n { .. }`
     // scrutinee as an arm pattern, and the parser already counts real arms.
     let lexical_rebind = cleaned.lines().any(|line| {
@@ -876,13 +899,9 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
             || has_let_pattern_binding(line, "while let ", ident)
             || has_closure_param_binding(line, ident)
     });
-    if crate::analysis::syntax::fn_name_binding_count(&source, ident) != Some(1)
-        || !non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
-        || lexical_rebind
-    {
-        return None;
-    }
-    extract_let_bindings(body).remove(ident)
+    crate::analysis::syntax::fn_name_binding_count_before(&source, ident, at) == Some(1)
+        && non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
+        && !lexical_rebind
 }
 
 /// What one source file says about a named constant, for consumers that
@@ -1696,7 +1715,7 @@ fn extract_rstest_case_params(test: &TestSummary) -> (Vec<Vec<String>>, Vec<FnPa
             }
             continue;
         }
-        if let Some(args) = attr_call_args(attr, "case") {
+        if let Some(args) = rstest_case_attr_args(attr) {
             // `#[case]` without args - no scalar values to capture.
             if args.is_empty() {
                 continue;
@@ -1739,8 +1758,8 @@ fn extract_rstest_case_params(test: &TestSummary) -> (Vec<Vec<String>>, Vec<FnPa
     // rstest binds case values positionally to the `#[case]` parameters
     // only; the others are fixtures. Without any `#[case]` marker every
     // parameter counts, as before #4601. (Rows written inside the legacy
-    // `#[rstest(a, case(..))]` attribute and named `#[case::name(..)]`
-    // rows are not parsed, so they bind nothing.)
+    // `#[rstest(a, case(..))]` attribute are not parsed, so they bind
+    // nothing; named `#[case::name(..)]` rows bind like plain ones.)
     let params = extract_fn_params(&test.body);
     let params = if params.iter().any(|param| param.is_case) {
         params.into_iter().filter(|param| param.is_case).collect()
@@ -1777,7 +1796,7 @@ fn test_case_bound_context(test: &TestSummary, ident: &str) -> Option<(Vec<Vec<S
     Some((cases, position))
 }
 
-/// Number of rstest `#[case(..)]` rows on `test`.
+/// Number of rstest `#[case(..)]` / `#[case::name(..)]` rows on `test`.
 pub(crate) fn rstest_case_row_count(test: &TestSummary) -> usize {
     let (cases, _) = extract_rstest_case_params(test);
     cases.len()
@@ -1939,6 +1958,31 @@ fn attr_call_args<'a>(attr: &'a str, name: &str) -> Option<&'a str> {
     Some(args)
 }
 
+/// Arguments of an rstest case row: `#[case(..)]` or its named form
+/// `#[case::description(..)]`, which rstest documents for readable test
+/// names and which carries the same positional row.
+fn rstest_case_attr_args(attr: &str) -> Option<&str> {
+    if let Some(args) = attr_call_args(attr, "case") {
+        return Some(args);
+    }
+    let inner = attr_inner(attr)?;
+    let open = inner.find('(')?;
+    // A path may be spaced (`case :: equal`), as the syntax reader accepts.
+    let path = inner[..open]
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>();
+    let description = path.strip_prefix("case::")?;
+    let identifier = description.strip_prefix("r#").unwrap_or(description);
+    let mut chars = identifier.chars();
+    let starts = chars.next().is_some_and(|c| c == '_' || c.is_alphabetic());
+    if !starts || !chars.all(|c| c == '_' || c.is_alphanumeric()) {
+        return None;
+    }
+    let args = inner[open..].strip_prefix('(')?.strip_suffix(')')?.trim();
+    Some(args)
+}
+
 fn attr_inner(attr: &str) -> Option<&str> {
     let inner = attr.trim().strip_prefix("#[")?.strip_suffix(']')?.trim();
     Some(inner)
@@ -1962,6 +2006,9 @@ struct FnParam {
     name: String,
     is_case: bool,
     is_mut: bool,
+    /// rstest injects this parameter from a `#[fixture]`: it carries no
+    /// attribute, or only `#[from(..)]` / `#[with(..)]`.
+    is_fixture: bool,
 }
 
 /// Parameters of the `fn` header in `body`. Parameter attributes
@@ -1994,12 +2041,18 @@ fn extract_fn_params(body: &str) -> Vec<FnParam> {
     for part in split_top_level(raw) {
         let mut part = part.trim();
         let mut is_case = false;
+        let mut is_fixture = true;
         while let Some(rest) = part.strip_prefix("#[") {
             let Some(end) = balanced_attribute_end(rest) else {
                 break;
             };
             let attribute = rest[..end].trim();
             is_case |= attribute == "case" || attribute == "rstest::case";
+            is_fixture &= ["from", "with"].iter().any(|fixture| {
+                attribute
+                    .strip_prefix(fixture)
+                    .is_some_and(|rest| rest.trim_start().starts_with('('))
+            });
             part = rest[end + 1..].trim_start();
         }
         if part.is_empty() || part == "self" || part.starts_with("&self") {
@@ -2018,9 +2071,38 @@ fn extract_fn_params(body: &str) -> Vec<FnParam> {
             },
             is_case,
             is_mut,
+            is_fixture,
         });
     }
     out
+}
+
+/// Names of the fixture-injected parameters of an `#[rstest]` test: rstest
+/// fills each from the `#[fixture]` of that name (or the one `#[from(..)]`
+/// names), whose value ripr does not read at the call site (#15343).
+pub(crate) fn rstest_fixture_parameters(test: &TestSummary) -> Vec<String> {
+    // Only a bare `#[rstest]`: the legacy `#[rstest(a, case(..))]` form
+    // binds its named parameters from its own rows.
+    if !test.attrs.iter().any(|attr| {
+        attr_inner(attr) == Some("rstest") || attr_inner(attr) == Some("rstest::rstest")
+    }) {
+        return Vec::new();
+    }
+    let params = extract_fn_params(&test.body);
+    // Without a `#[case]` marker, case rows bind every parameter
+    // positionally (see `extract_rstest_case_params`), so none is a fixture.
+    let has_rows = test.attrs.iter().any(|attr| {
+        attr_call_args(attr, "case").is_some()
+            || attr_inner(attr).is_some_and(|inner| inner.starts_with("case::"))
+    });
+    if has_rows && !params.iter().any(|param| param.is_case) {
+        return Vec::new();
+    }
+    params
+        .into_iter()
+        .filter(|param| param.is_fixture && !param.name.is_empty())
+        .map(|param| param.name)
+        .collect()
 }
 
 /// Offset of the `]` closing an attribute whose `#[` was already

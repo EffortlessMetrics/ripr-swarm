@@ -120,6 +120,11 @@ pub(crate) const RUST: LanguageProfile = LanguageProfile {
 pub(crate) struct SyntheticMutant {
     pub(crate) id: String,
     pub(crate) mutator: String,
+    /// The producer-reported mutation genre, kept apart from `mutator`:
+    /// `mutator` is the identity label and may name only a site (mutmut
+    /// names a function, not an operator). Empty when the producer named
+    /// no genre; renderers normalize that to `unknown_genre`.
+    pub(crate) genre: String,
     pub(crate) replacement: String,
     pub(crate) start_line: u64,
     pub(crate) start_col: u64,
@@ -518,6 +523,7 @@ fn record(
         ),
         operator_token: "not_applicable",
         verdict_token: token.to_string(),
+        genre: mutant.genre.clone(),
     }
 }
 
@@ -684,6 +690,46 @@ pub(crate) fn checkout_relative(path: &str) -> Option<PathBuf> {
         .then(|| candidate.to_path_buf())
 }
 
+/// Remove from the scratch tree each `mutation_tool.excluded_tests` entry
+/// that names a file or directory inside it (a pytest `--ignore=<path>`),
+/// and return the entries removed, sorted. A `--deselect` node id
+/// (`tests/x.py::test_y`) and an `--ignore-glob` pattern name no path, so
+/// they stay: the receipt's reduced-suite note still covers them. An entry is
+/// not checked to be a test file: pytest collects nothing from an ignored
+/// path, so whatever it names took no part in the run.
+pub(crate) fn remove_ignored_test_paths(tree: &Path, tool: &Value) -> Result<Vec<String>, String> {
+    let mut removed = Vec::new();
+    let excluded = tool
+        .get("excluded_tests")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for entry in excluded.iter().filter_map(Value::as_str) {
+        let trimmed = entry.trim_end_matches('/');
+        // An empty entry (`--ignore=` or `--ignore=/`) would name the tree
+        // root itself.
+        let Some(relative) =
+            checkout_relative(trimmed).filter(|path| path.components().next().is_some())
+        else {
+            continue;
+        };
+        let target = tree.join(relative);
+        let Ok(metadata) = fs::symlink_metadata(&target) else {
+            continue;
+        };
+        let outcome = if metadata.is_dir() {
+            fs::remove_dir_all(&target)
+        } else {
+            fs::remove_file(&target)
+        };
+        outcome.map_err(|err| format!("remove ignored test path {}: {err}", target.display()))?;
+        removed.push(trimmed.to_string());
+    }
+    removed.sort();
+    removed.dedup();
+    Ok(removed)
+}
+
 fn copy_tree(from: &Path, to: &Path, skip_dirs: &[&str]) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|err| format!("create {}: {err}", to.display()))?;
     let entries = fs::read_dir(from).map_err(|err| format!("read {}: {err}", from.display()))?;
@@ -774,6 +820,15 @@ pub(crate) fn spot_check_synthetic_repo(repo: &SyntheticRepo<'_>) -> Result<Repo
     if !keep_checkout_config {
         fs::write(tree.join("ripr.toml"), scratch_ripr_toml(profile))
             .map_err(|err| format!("write scratch ripr.toml: {err}"))?;
+    }
+    // The mutation run's `--ignore=<path>` files never ran, so ripr must not
+    // read them either: a mutant missed only because its tests were
+    // left out would otherwise be compared with a verdict that counts them
+    // (#18926).
+    let mut tool = tool.clone();
+    let removed = remove_ignored_test_paths(&tree, &tool)?;
+    if let Some(fields) = tool.as_object_mut() {
+        fields.insert("scratch_removed_tests".into(), json!(removed));
     }
     let diff_path = scratch.join(format!("{name}.synthetic.diff"));
 
@@ -879,6 +934,7 @@ mod tests {
         SyntheticMutant {
             id: id.to_string(),
             mutator: "EqualityOperator".to_string(),
+            genre: "EqualityOperator".to_string(),
             replacement: replacement.to_string(),
             start_line: start.0,
             start_col: start.1,
@@ -891,6 +947,39 @@ mod tests {
     }
 
     const SOURCE: &str = "export function discount(total: number, qty: number): number {\n  if (qty >= 10) {\n    return total * 0.9;\n  }\n  return total;\n}\n";
+
+    #[test]
+    fn record_retains_the_mutator_as_genre() {
+        let mut mutant = mutant("7", (2, 6), (2, 15), "qty > 10", "missed");
+        mutant.mutator = "ConditionalExpression".to_string();
+        mutant.genre = "ConditionalExpression".to_string();
+        let scored = record(
+            "src/price.ts",
+            &mutant,
+            CANONICAL_PRECISE,
+            Some(("exposed", "typescript:src/price.ts::discount", None)),
+        );
+        assert_eq!(scored.genre, "ConditionalExpression");
+        let excluded = record("src/price.ts", &mutant, "no_finding_on_mutated_lines", None);
+        assert_eq!(excluded.genre, "ConditionalExpression");
+    }
+
+    #[test]
+    fn record_does_not_report_an_identity_label_as_genre() {
+        // A producer that names only a site (mutmut) keeps that label for
+        // identity but reports no genre, so renderers use `unknown_genre`.
+        let mut mutant = mutant("pkg.x_f__mutmut_1", (2, 6), (2, 15), "qty > 10", "missed");
+        mutant.mutator = "pkg.x_f".to_string();
+        mutant.genre = String::new();
+        let scored = record(
+            "src/price.ts",
+            &mutant,
+            CANONICAL_PRECISE,
+            Some(("exposed", "typescript:src/price.ts::discount", None)),
+        );
+        assert_eq!(scored.genre, "");
+        assert!(scored.mutant.contains("pkg.x_f"));
+    }
 
     #[test]
     fn single_line_edit_builds_a_one_hunk_diff_and_the_mutated_file() -> Result<(), String> {
@@ -1649,6 +1738,48 @@ mod tests {
                 .is_some_and(|err| err.contains("restore failed"))
         );
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn ignored_test_paths_leave_the_scratch_tree_and_other_exclusions_stay() -> Result<(), String> {
+        let tree = scratch_dir("ignored-tests")?;
+        let write = |relative: &str| -> Result<(), String> {
+            let path = tree.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+            }
+            fs::write(path, "x = 1\n").map_err(|err| err.to_string())
+        };
+        for file in [
+            "tests/test_release.py",
+            "tests/test_core.py",
+            "tests/slow/test_a.py",
+            "src/pkg/core.py",
+        ] {
+            write(file)?;
+        }
+        let tool = json!({"excluded_tests": [
+            "tests/test_release.py",
+            "tests/slow/",
+            "tests/test_core.py::test_deselected",
+            "tests/*_glob.py",
+            "../outside.py",
+            "tests/missing.py",
+            "",
+            "/",
+        ]});
+        let removed = remove_ignored_test_paths(&tree, &tool)?;
+        assert_eq!(removed, ["tests/slow", "tests/test_release.py"]);
+        assert!(!tree.join("tests/test_release.py").exists());
+        assert!(!tree.join("tests/slow").exists());
+        assert!(tree.is_dir());
+        assert!(tree.join("tests/test_core.py").is_file());
+        assert!(tree.join("src/pkg/core.py").is_file());
+        assert_eq!(
+            remove_ignored_test_paths(&tree, &json!({}))?,
+            Vec::<String>::new()
+        );
+        fs::remove_dir_all(&tree).map_err(|err| err.to_string())
     }
 
     #[test]

@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -34,7 +34,7 @@ pub struct Cart {
+ impl Cart {
+     pub fn add<u32: CapAdd>(&mut self, n: u32) -> Result<(), CartError> {
+         if self.items.len() >= 3 {
+-            return Err(CartError::Full(n + 1));
++            return Err(CartError::Full(n + 2));
+         }
+         Ok(())
+     }

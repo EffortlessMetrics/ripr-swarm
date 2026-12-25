@@ -214,16 +214,37 @@ fn an_immutable_local_on_the_boundary_holds_the_boundary() -> Result<(), String>
 
 #[test]
 fn an_immutable_local_off_the_boundary_does_not_hold_it() -> Result<(), String> {
+    // #18044: one guard-holding call away from the equality boundary still
+    // lacks a boundary witness, so grip stays weak with a missing discriminator.
     let seam = TempRepo::create(
         SOURCE,
         "let cents = 7000;\n    assert_eq!(shipping_cost(100, cents, false), 0);",
     )?
     .comparison_seam()?;
+    assert_eq!(field(&seam, "/evidence/activate"), Some("yes"), "{seam}");
+    assert_eq!(
+        field(&seam, "/grip_class"),
+        Some("weakly_gripped"),
+        "{seam}"
+    );
+    Ok(())
+}
+
+/// #18044: two owner calls on one line share the line's text, so which
+/// arguments each passes is not read. Either may sit on the boundary, so a
+/// readable guard-holding call away from it does not settle the seam.
+#[test]
+fn owner_calls_that_share_a_line_keep_the_boundary_unresolved() -> Result<(), String> {
+    let away = "assert_eq!(shipping_cost(100, 4999, false), 100);";
+    let shared = "assert_eq!(shipping_cost(100, 5000, true), 200); assert_eq!(shipping_cost(100, 7000, true), 200);";
+    let seam = TempRepo::create(SOURCE, &format!("{shared}\n    {away}"))?.comparison_seam()?;
     assert_eq!(
         field(&seam, "/evidence/activate"),
         Some("unknown"),
         "{seam}"
     );
+    let seam = TempRepo::create(SOURCE, away)?.comparison_seam()?;
+    assert_eq!(field(&seam, "/evidence/activate"), Some("yes"), "{seam}");
     Ok(())
 }
 
@@ -254,17 +275,13 @@ fn reversed_seam(test_body: &str) -> Result<Value, String> {
 
 #[test]
 fn a_constant_on_the_left_is_held_by_a_guard_holding_boundary_call() -> Result<(), String> {
-    // The guard gate orients a left-hand constant as `check` does, so a
-    // guard-holding boundary call never reads as missing the guard. (The
-    // seam view does not yet resolve a left-hand constant at all, an
-    // existing fail-closed limitation tracked separately.)
     let seam = reversed_seam(
         "assert_eq!(shipping_cost(100, 5000, false), 0);\n    assert_eq!(shipping_cost(100, 4999, false), 100);",
     )?;
-    let summary = field(&seam, "/evidence_record/evidence_path/activate/summary").unwrap_or("");
-    assert!(
-        !summary.contains("`express = false`"),
-        "the guard is held: {summary}"
+    assert_eq!(
+        field(&seam, "/grip_class"),
+        Some("strongly_gripped"),
+        "{seam}"
     );
     Ok(())
 }
@@ -626,27 +643,71 @@ fn a_call_to_a_same_named_function_in_another_module_is_not_the_owner() -> Resul
 
 #[test]
 fn a_rebound_compared_parameter_or_an_earlier_decision_is_not_reached() -> Result<(), String> {
-    for source in [
-        SOURCE.replace(
-            "    if order_cents >= FREE_OVER_CENTS && !express {",
-            "    let order_cents = order_cents + 1;\n    if order_cents >= FREE_OVER_CENTS && !express {",
+    // Each row's expected value is what the source really returns, so no
+    // contradicted assertion can be what refuses the credit.
+    for (source, below) in [
+        (
+            // `order_cents + 1` puts 4999 on the boundary too: both rows return 0.
+            SOURCE.replace(
+                "    if order_cents >= FREE_OVER_CENTS && !express {",
+                "    let order_cents = order_cents + 1;\n    if order_cents >= FREE_OVER_CENTS && !express {",
+            ),
+            0,
         ),
-        SOURCE.replace(
-            "    if order_cents >= FREE_OVER_CENTS && !express {",
-            "    if order_cents == FREE_OVER_CENTS {\n        return 0;\n    }\n    if order_cents >= FREE_OVER_CENTS && !express {",
+        (
+            SOURCE.replace(
+                "    if order_cents >= FREE_OVER_CENTS && !express {",
+                "    if order_cents == FREE_OVER_CENTS {\n        return 0;\n    }\n    if order_cents >= FREE_OVER_CENTS && !express {",
+            ),
+            100,
         ),
     ] {
         let seam = TempRepo::create(
             &source,
-            "assert_eq!(shipping_cost(100, 5000, false), 0);\n    assert_eq!(shipping_cost(100, 4999, false), 100);",
+            &format!(
+                "assert_eq!(shipping_cost(100, 5000, false), 0);\n    assert_eq!(shipping_cost(100, 4999, false), {below});"
+            ),
         )?
         .comparison_seam()?;
-        assert_ne!(
+        assert_eq!(
             field(&seam, "/evidence/activate"),
-            Some("yes"),
+            Some("unknown"),
             "{source}: {seam}"
         );
+        assert!(missing_values(&seam).is_empty(), "never actionable: {seam}");
+        let summary = field(&seam, "/evidence_record/evidence_path/activate/summary").unwrap_or("");
+        assert!(
+            summary.contains("`express = false`"),
+            "the guarded reading refuses the rows and names the guard: {summary}"
+        );
     }
+    Ok(())
+}
+
+#[test]
+fn a_while_head_reads_its_guard() -> Result<(), String> {
+    let source = SOURCE.replace(
+        "    if order_cents >= FREE_OVER_CENTS && !express {",
+        "    while order_cents >= FREE_OVER_CENTS && !express {",
+    );
+    let missing = TempRepo::create(
+        &source,
+        "assert_eq!(shipping_cost(100, 5000, true), 200);\n    assert_eq!(shipping_cost(100, 4999, true), 200);",
+    )?
+    .comparison_seam()?;
+    assert_eq!(
+        field(&missing, "/evidence/activate"),
+        Some("unknown"),
+        "{missing}"
+    );
+    let summary = field(&missing, "/evidence_record/evidence_path/activate/summary").unwrap_or("");
+    assert!(summary.contains("`express = false`"), "{summary}");
+    let held = TempRepo::create(
+        &source,
+        "assert_eq!(shipping_cost(100, 5000, false), 0);\n    assert_eq!(shipping_cost(100, 4999, false), 100);",
+    )?
+    .comparison_seam()?;
+    assert_eq!(field(&held, "/evidence/activate"), Some("yes"), "{held}");
     Ok(())
 }
 
@@ -667,5 +728,115 @@ fn a_head_comment_does_not_swallow_the_wrapped_guard() -> Result<(), String> {
         Some("unknown"),
         "{seam}"
     );
+    Ok(())
+}
+
+#[test]
+fn statement_predicates_require_a_boundary_row_that_holds_every_guard() -> Result<(), String> {
+    use ripr::{CheckInput, Mode, OutputFormat, ProbeFamily, check_workspace};
+
+    for (predicate, supported) in [
+        (
+            "let free = order_cents >= FREE_OVER_CENTS && !express;\n    free",
+            true,
+        ),
+        (
+            "let free =\n        order_cents >= FREE_OVER_CENTS\n        && !express;\n    free",
+            true,
+        ),
+        (
+            "return\n        order_cents >= FREE_OVER_CENTS\n        && !express;",
+            true,
+        ),
+        (
+            "let free = order_cents >= FREE_OVER_CENTS && !express; // threshold\n    free",
+            true,
+        ),
+        (
+            "return order_cents >= FREE_OVER_CENTS && !express; /* threshold */",
+            true,
+        ),
+        ("return order_cents >= FREE_OVER_CENTS && !express;", true),
+        (
+            "let free = order_cents >= FREE_OVER_CENTS\n        && !express;\n    free",
+            true,
+        ),
+        (
+            "return order_cents >= FREE_OVER_CENTS\n        && !express;",
+            true,
+        ),
+        (
+            "if order_cents >= FREE_OVER_CENTS && !express && ready() { true } else { false }",
+            false,
+        ),
+        (
+            "if order_cents >= FREE_OVER_CENTS && !express\n        && ready()\n    { true } else { false }",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "pub const FREE_OVER_CENTS: u32 = 5000;\nfn ready() -> bool {{ true }}\npub fn shipping_cost(order_cents: u32, express: bool) -> bool {{\n    {predicate}\n}}\n"
+        );
+        let (offset, head) = predicate
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(">="))
+            .ok_or("fixture has no comparison")?;
+        let line = 4 + offset;
+        let indent = if offset == 0 { "    " } else { "" };
+        let old = head.replace(">=", ">");
+        let patch = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line} +{line} @@\n-{indent}{old}\n+{indent}{head}\n"
+        );
+        for express in [true, false] {
+            let observed = !express;
+            let repo = TempRepo::create(
+                &source,
+                &format!(
+                    "assert_eq!(shipping_cost(5000, {express}), {observed});\n    assert_eq!(shipping_cost(4999, {express}), false);"
+                ),
+            )?;
+            let seam = repo.comparison_seam()?;
+            let reached = supported && observed;
+            let expected = if reached {
+                "strongly_gripped"
+            } else {
+                "activation_unknown"
+            };
+            assert_eq!(
+                field(&seam, "/grip_class"),
+                Some(expected),
+                "{predicate}, express={express}: {seam}"
+            );
+            let diff = repo.root.join("diff.patch");
+            std::fs::write(&diff, &patch).map_err(|error| error.to_string())?;
+            let report = check_workspace(CheckInput {
+                root: repo.root.clone(),
+                diff_file: Some(diff),
+                mode: Mode::Ready,
+                format: OutputFormat::Json,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            })?;
+            let findings: Vec<_> = report
+                .findings
+                .iter()
+                .filter(|finding| {
+                    finding.probe.family == ProbeFamily::Predicate
+                        && finding.probe.location.line == line
+                })
+                .collect();
+            let [finding] = findings.as_slice() else {
+                return Err(format!(
+                    "expected one changed predicate for {predicate}: {findings:?}"
+                ));
+            };
+            assert_eq!(
+                finding.ripr.infect.state.as_str(),
+                if reached { "yes" } else { "unknown" },
+                "{predicate}, express={express}: {finding:?}"
+            );
+        }
+    }
     Ok(())
 }

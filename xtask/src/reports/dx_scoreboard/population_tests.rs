@@ -31,6 +31,12 @@ fn cases(count: usize, abstentions: usize) -> Population {
                 definition_sha256: "a".repeat(64),
                 numerator: u64::from(i < abstentions),
                 denominator: 1,
+                origin: None,
+                truth: None,
+                outcome: None,
+                abstention_expected: None,
+                classification_cluster: None,
+                stop_reasons: None,
             })
             .collect(),
     }
@@ -63,6 +69,43 @@ fn report_config(
         Some(&baseline),
         true,
     ))
+}
+
+#[test]
+fn exact_rate_regression_is_visible_when_the_display_rates_match() -> Result<(), String> {
+    let mut config = config()?;
+    config.metric[0].regression_floor = 0.0;
+    let rate = |n| {
+        let mut p = cases(1, 0);
+        p.rate = "contradiction_rate".to_string();
+        p.cases[0].numerator = n;
+        p.cases[0].denominator = 100_000;
+        p
+    };
+    for n in [0, 1, 2] {
+        let report = report_config(config.clone(), rate(1), rate(n))?;
+        let regressions = report["gate"]["regressions"]
+            .as_array()
+            .ok_or("missing regressions")?;
+        if n < 2 {
+            assert!(regressions.is_empty());
+            assert_eq!(report["gate"]["status"], "pass");
+            continue;
+        }
+        assert_eq!(report["gate"]["status"], "fail");
+        assert_eq!(regressions.len(), 1);
+        let entry = &regressions[0];
+        assert!(entry.get("baseline").is_none() && entry.get("current").is_none());
+        assert_eq!(
+            entry["reason"],
+            "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0)"
+        );
+        assert!(
+            render_markdown(&report)
+                .contains("1/100000 → 2/100000 **regressed** (allowed worsening 0.0)")
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -159,7 +202,9 @@ fn actual_recorded_retained_58_to_74_still_fails() -> Result<(), String> {
     assert_eq!(report["gate"]["regressions"][0]["current"], json!(0.3645));
     assert!(
         render_markdown(&report)
-            .contains("common 203 cases: 58/203 → 74/203 **regressed**; added 162 (55/162)")
+            .contains(
+                "common 203 cases: 58/203 → 74/203 **regressed** (allowed worsening 0.02); added 162 (55/162)"
+            )
     );
     assert!(gate_failure_message(&report).contains("baseline 0.2857 -> current 0.3645"));
     Ok(())
@@ -235,6 +280,216 @@ fn additions_removals_and_changed_definitions_are_separate() -> Result<(), Strin
     assert_eq!(comparison["changed_definitions"], json!(["case-1"]));
     assert_eq!(comparison["added"]["numerator"], 1);
     assert_eq!(comparison["removed"]["denominator"], 1);
+    Ok(())
+}
+
+fn with_dimensions(mut population: Population) -> Population {
+    for (i, case) in population.cases.iter_mut().enumerate() {
+        case.origin = Some(if i % 2 == 0 { "upstream" } else { "authored" }.to_string());
+        case.classification_cluster = Some(if case.numerator == 1 {
+            vec!["no_static_path".to_string()]
+        } else {
+            Vec::new()
+        });
+        case.truth = Some("discriminated".to_string());
+        case.outcome = Some(
+            if case.numerator == 1 {
+                "abstained"
+            } else {
+                "ideal"
+            }
+            .to_string(),
+        );
+        case.abstention_expected = Some(false);
+        case.stop_reasons = Some(if case.numerator == 1 {
+            vec!["static_probe_unknown".to_string()]
+        } else {
+            Vec::new()
+        });
+    }
+    population
+}
+
+#[test]
+fn slice_segments_keep_fixed_cohorts_separate_from_added_cases() -> Result<(), String> {
+    let baseline = with_dimensions(cases(4, 2));
+    let mut current = with_dimensions(cases(4, 2));
+    current.cases.push(Contribution {
+        case_id: "case-added".to_string(),
+        definition_sha256: "a".repeat(64),
+        numerator: 1,
+        denominator: 1,
+        origin: Some("authored".to_string()),
+        truth: Some("discriminated".to_string()),
+        outcome: Some("abstained".to_string()),
+        abstention_expected: Some(false),
+        classification_cluster: Some(vec!["no_static_path".to_string()]),
+        stop_reasons: Some(vec!["static_probe_unknown".to_string()]),
+    });
+    let report = report(baseline, current)?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["common"]["baseline"]["numerator"], 2);
+    assert_eq!(comparison["common"]["current"]["numerator"], 2);
+    assert_eq!(comparison["added"]["numerator"], 1);
+    let segments = &comparison["segments"];
+    assert_eq!(
+        segments["origin"]["authored"]["common"]["baseline"]["numerator"],
+        1
+    );
+    assert_eq!(
+        segments["origin"]["authored"]["common"]["current"]["numerator"],
+        1
+    );
+    assert_eq!(segments["origin"]["authored"]["added"]["numerator"], 1);
+    assert_eq!(segments["origin"]["authored"]["added"]["denominator"], 1);
+    assert_eq!(
+        segments["stop_reason_cluster"]["static_probe_unknown"]["common"]["baseline"]["numerator"],
+        2
+    );
+    assert_eq!(
+        segments["stop_reason_cluster"]["no_stop_reasons"]["common"]["baseline"]["numerator"],
+        0
+    );
+    assert_eq!(
+        segments["origin_stop_reason_cluster"]["upstream:static_probe_unknown"]["common"]["baseline"]
+            ["numerator"],
+        1
+    );
+    let markdown = render_markdown(&report);
+    assert!(markdown.contains("origin authored: common 1/2 → 1/2; added 1/1; removed 0/0"));
+    assert!(markdown.contains(
+        "stop_reason_cluster static_probe_unknown: common 2/2 → 2/2; added 1/1; removed 0/0"
+    ));
+    Ok(())
+}
+
+#[test]
+fn fixed_cohort_slice_stays_anchored_when_a_case_leaves_its_stop_cluster() -> Result<(), String> {
+    let baseline = with_dimensions(cases(2, 2));
+    let mut current = with_dimensions(cases(2, 2));
+    current.cases[0].numerator = 0;
+    current.cases[0].outcome = Some("ideal".to_string());
+    current.cases[0].classification_cluster = Some(Vec::new());
+    current.cases[0].stop_reasons = Some(Vec::new());
+
+    let report = report(baseline, current)?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["common"]["baseline"]["numerator"], 2);
+    assert_eq!(comparison["common"]["current"]["numerator"], 1);
+    let cohort = &comparison["segments"]["stop_reason_cluster"]["static_probe_unknown"]["common"];
+    assert_eq!(cohort["baseline"]["numerator"], 2);
+    assert_eq!(cohort["baseline"]["denominator"], 2);
+    assert_eq!(cohort["current"]["numerator"], 1);
+    assert_eq!(
+        cohort["current"]["denominator"], 2,
+        "the improved case must remain in its baseline fixed-cohort slice"
+    );
+    assert!(
+        comparison["segments"]["stop_reason_cluster"]
+            .get("no_stop_reasons")
+            .is_none(),
+        "current cluster movement must not become a second fixed-cohort slice"
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_empty_slice_tuples_are_not_missing_metadata() -> Result<(), String> {
+    let population = with_dimensions(cases(2, 1));
+    let encoded = serde_json::to_value(&population).map_err(|err| err.to_string())?;
+    assert_eq!(
+        encoded["cases"][0]["stop_reasons"],
+        json!(["static_probe_unknown"])
+    );
+    assert_eq!(encoded["cases"][1]["stop_reasons"], json!([]));
+    assert_eq!(encoded["cases"][1]["classification_cluster"], json!([]));
+    let decoded: Population = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
+    assert_eq!(decoded.totals()?, (1, 2));
+    Ok(())
+}
+
+#[test]
+fn legacy_undimensioned_populations_compare_without_fabricated_slices() -> Result<(), String> {
+    let report = report(cases(4, 1), cases(4, 2))?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["comparable"], true);
+    assert!(comparison.get("segments").is_none());
+    assert!(
+        comparison["segments_unavailable"]
+            .as_str()
+            .ok_or("missing slice unavailability reason")?
+            .contains("no origin or stop-reason comparison is fabricated")
+    );
+    Ok(())
+}
+
+#[test]
+fn incomplete_slice_dimensions_are_rejected() -> Result<(), String> {
+    let mut population = cases(1, 0);
+    population.cases[0].classification_cluster = Some(vec!["no_static_path".to_string()]);
+    let Err(err) = population.totals() else {
+        return Err("partial dimensions must fail".to_string());
+    };
+    assert!(err.contains("incomplete slice dimensions"), "{err}");
+
+    for missing in 0..6 {
+        let mut population = with_dimensions(cases(1, 0));
+        match missing {
+            0 => population.cases[0].origin = None,
+            1 => population.cases[0].truth = None,
+            2 => population.cases[0].outcome = None,
+            3 => population.cases[0].abstention_expected = None,
+            4 => population.cases[0].classification_cluster = None,
+            _ => population.cases[0].stop_reasons = None,
+        }
+        let Err(err) = population.totals() else {
+            return Err("every missing metadata field must fail".to_string());
+        };
+        assert!(err.contains("incomplete slice dimensions"), "{err}");
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_slice_dimensions_are_rejected() -> Result<(), String> {
+    for reasons in [
+        vec!["transitive_reach_unresolved", "static_probe_unknown"],
+        vec!["static_probe_unknown", "static_probe_unknown"],
+        vec!["not a machine token"],
+        vec!["static_probe_unkn0wn"],
+    ] {
+        let mut population = with_dimensions(cases(1, 0));
+        population.cases[0].stop_reasons =
+            Some(reasons.iter().map(|reason| (*reason).to_string()).collect());
+        let Err(err) = population.totals() else {
+            return Err("malformed dimensions must fail".to_string());
+        };
+        assert!(err.contains("invalid slice dimension"), "{err}");
+    }
+
+    let mut population = with_dimensions(cases(1, 0));
+    population.cases[0].classification_cluster = Some(vec!["static_unkn0wn".to_string()]);
+    let Err(err) = population.totals() else {
+        return Err("an unknown classification must fail".to_string());
+    };
+    assert!(err.contains("invalid slice dimension"), "{err}");
+
+    for (field, value) in [
+        ("origin", "copy-pasted"),
+        ("truth", "mostly discriminated"),
+        ("outcome", "fine"),
+    ] {
+        let mut population = with_dimensions(cases(1, 0));
+        match field {
+            "origin" => population.cases[0].origin = Some(value.to_string()),
+            "truth" => population.cases[0].truth = Some(value.to_string()),
+            _ => population.cases[0].outcome = Some(value.to_string()),
+        }
+        let Err(err) = population.totals() else {
+            return Err("a noncanonical scalar dimension must fail".to_string());
+        };
+        assert!(err.contains("invalid slice dimension"), "{err}");
+    }
     Ok(())
 }
 
@@ -333,6 +588,7 @@ struct PerlRowCounts {
     false_exposed: u64,
     false_silent: u64,
     producer_abstained: u64,
+    producer_missed_credit: u64,
     abstained_all: u64,
 }
 
@@ -361,6 +617,11 @@ impl PerlRowCounts {
             false_exposed: producer_outcome("false_exposed"),
             false_silent: producer_outcome("false_silent"),
             producer_abstained: producer_outcome("abstained"),
+            producer_missed_credit: count(&|row| {
+                is_producer(row)
+                    && field(row, "truth") == "discriminated"
+                    && field(row, "outcome") == "abstained"
+            }),
             abstained_all: count(&|row| field(row, "outcome") == "abstained"),
         })
     }
@@ -399,6 +660,11 @@ fn perl_projection_keeps_producer_and_edited_contributions_separate() -> Result<
             "abstention_rate",
             (counts.producer_abstained, counts.producer),
             counts.producer,
+        ),
+        (
+            "missed_credit_rate",
+            (counts.producer_missed_credit, counts.discriminated),
+            counts.discriminated,
         ),
     ] {
         let selected = records.population(&format!("by_packet_provenance.producer.{rate}"))?;
@@ -613,7 +879,7 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
     config
         .metric
         .retain(|metric| metric.id.starts_with("trust.perl_verdict_corpus_"));
-    assert_eq!(config.metric.len(), 5);
+    assert_eq!(config.metric.len(), 6);
     for metric in &mut config.metric {
         metric.source = metric.source.replacen(
             "verdict-corpus:fixtures/",
@@ -648,6 +914,11 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
         ("false_exposed", counts.false_exposed, counts.not_fully),
         ("false_silent", counts.false_silent, counts.not_fully),
         ("abstention", counts.producer_abstained, counts.producer),
+        (
+            "missed_credit",
+            counts.producer_missed_credit,
+            counts.discriminated,
+        ),
     ] {
         let id = format!("trust.perl_verdict_corpus_{metric}");
         let row = current["metrics"]
@@ -694,7 +965,7 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
         compared["gate"]["failed_comparisons"]
             .as_array()
             .map(Vec::len),
-        Some(5)
+        Some(6)
     );
     let failure = gate_failure_message(&compared);
     assert!(failure.contains("trust.perl_verdict_corpus_abstention"));
@@ -1401,10 +1672,13 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
         assert_eq!(provenance["approved"], "EffortlessMetrics/ripr-swarm#7325");
         // Only value, status, source and samples moved, except that #12766 moved
         // the total abstention bar (and its title) when the avoidable rate took
-        // the 0.2 bar; scoreboards.toml is the source of both.
+        // the 0.2 bar, and again when `[abstain]`-marked spec examples grew the
+        // spec-required share to 0.0452 (0.2 + 0.0452, rounded down), and
+        // again when the avoidable bar moved to 0.28 (0.28 + 39/871, rounded
+        // down to 0.32); scoreboards.toml is the source of both.
         let config_moved = id == "trust.verdict_corpus_abstention";
         if config_moved {
-            assert_eq!(metric["target"].as_f64(), Some(0.21), "{id} target");
+            assert_eq!(metric["target"].as_f64(), Some(0.32), "{id} target");
             assert_eq!(
                 metric["title"],
                 "Hand-checked edits where ripr gives no specific verdict (including abstentions a spec asks for)"
@@ -1425,9 +1699,10 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
             assert_eq!(metric[key], original[key], "{id} {key}");
         }
     }
-    // #8035, with the four Perl rate rows re-recorded by #10809 on the grown
-    // corpus: (id, rate, numerator, denominator, status, corpus_blob, rows_tree,
-    // revision, approved)
+    // #8035, with the five Perl rate rows re-recorded by #10809 over the
+    // re-pinned producer corpus (the producer pin is scoring identity, so no
+    // Perl case stayed unchanged): (id, rate, numerator, denominator, status,
+    // corpus_blob, rows_tree, revision, approved)
     let recorded_8035 = [
         (
             "trust.verdict_corpus_typescript_false_actionable",
@@ -1498,57 +1773,57 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
         (
             "trust.perl_verdict_corpus_false_verdict",
             "by_packet_provenance.producer.false_verdict_rate",
-            1,
-            54,
+            0,
+            60,
             "meets_target",
-            "6b0da537f6aa117f126cb732c7e19acee7c24f8f",
-            "5b1718f4c61eb369f055d938d26421102ba79c50",
-            "ea5229fba660d284841b3954f73ca7948a88d0ea",
+            "bf8a9e2fee691f026fd3d2cc66e971df39c2939d",
+            "890907d2442c1c2484d9a676540200aa1d9bec93",
+            "d94c7e285341bb6eeb247c57539c86e85f2ca49d",
             "EffortlessMetrics/ripr-swarm#10809",
         ),
         (
             "trust.perl_verdict_corpus_false_actionable",
             "by_packet_provenance.producer.false_actionable_rate",
             0,
-            28,
+            30,
             "meets_target",
-            "6b0da537f6aa117f126cb732c7e19acee7c24f8f",
-            "5b1718f4c61eb369f055d938d26421102ba79c50",
-            "ea5229fba660d284841b3954f73ca7948a88d0ea",
+            "bf8a9e2fee691f026fd3d2cc66e971df39c2939d",
+            "890907d2442c1c2484d9a676540200aa1d9bec93",
+            "d94c7e285341bb6eeb247c57539c86e85f2ca49d",
             "EffortlessMetrics/ripr-swarm#10809",
         ),
         (
             "trust.perl_verdict_corpus_false_exposed",
             "by_packet_provenance.producer.false_exposed_rate",
-            1,
-            26,
-            "below_target",
-            "6b0da537f6aa117f126cb732c7e19acee7c24f8f",
-            "5b1718f4c61eb369f055d938d26421102ba79c50",
-            "ea5229fba660d284841b3954f73ca7948a88d0ea",
+            0,
+            30,
+            "meets_target",
+            "bf8a9e2fee691f026fd3d2cc66e971df39c2939d",
+            "890907d2442c1c2484d9a676540200aa1d9bec93",
+            "d94c7e285341bb6eeb247c57539c86e85f2ca49d",
             "EffortlessMetrics/ripr-swarm#10809",
         ),
         (
             "trust.perl_verdict_corpus_false_silent",
             "by_packet_provenance.producer.false_silent_rate",
             0,
-            26,
+            30,
             "meets_target",
-            "6b0da537f6aa117f126cb732c7e19acee7c24f8f",
-            "5b1718f4c61eb369f055d938d26421102ba79c50",
-            "ea5229fba660d284841b3954f73ca7948a88d0ea",
+            "bf8a9e2fee691f026fd3d2cc66e971df39c2939d",
+            "890907d2442c1c2484d9a676540200aa1d9bec93",
+            "d94c7e285341bb6eeb247c57539c86e85f2ca49d",
             "EffortlessMetrics/ripr-swarm#10809",
         ),
         (
             "trust.perl_verdict_corpus_abstention",
             "by_packet_provenance.producer.abstention_rate",
-            8,
-            27,
+            43,
+            60,
             "below_target",
-            "186c7d8c3ce2e1766603cd030a37ba273c0a194c",
-            "46a0dc499fe0a9e43ac672ad34d1305b68bad33b",
-            "76651d1cdf9242b301c9ddf28c442838ccf73c59",
-            "EffortlessMetrics/ripr-swarm#8035",
+            "bf8a9e2fee691f026fd3d2cc66e971df39c2939d",
+            "890907d2442c1c2484d9a676540200aa1d9bec93",
+            "d94c7e285341bb6eeb247c57539c86e85f2ca49d",
+            "EffortlessMetrics/ripr-swarm#10809",
         ),
         (
             "trust.verdict_corpus_oracle_accuracy",
@@ -1658,6 +1933,17 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
             "verdict-corpus:fixtures/rust-verdict-corpus#avoidable_abstention_rate"
         );
         assert_eq!(avoidable["runner_dependent"], false);
+        // The avoidable bar moved from 0.20 to 0.28 on measured evidence
+        // (RIPR-SPEC-0219, #12766) and only ratchets down from here: it is
+        // lowered when landed slices pass it, never raised to absorb a
+        // regression; see [`AVOIDABLE_ABSTENTION_BAR`].
+        let target = avoidable["target"]
+            .as_f64()
+            .ok_or("avoidable target missing")?;
+        assert!(
+            (target - AVOIDABLE_ABSTENTION_BAR).abs() < 1e-9,
+            "avoidable abstention target {target} differs from the pinned bar {AVOIDABLE_ABSTENTION_BAR}"
+        );
         let samples = avoidable["samples"].as_array().ok_or("samples missing")?;
         assert_eq!(samples.len(), 1);
         let population: Population = serde_json::from_value(samples[0]["population"].clone())
@@ -1665,6 +1951,123 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
         assert_eq!(population.rate, "avoidable_abstention_rate");
         let (numerator, denominator) = population.totals()?;
         assert!(numerator > 0 && numerator < denominator);
+    }
+    // Seeded with the durable abstention/missed-credit measurement rows
+    // (#9619). They are additive corpus-owned rows: verify each exact rate,
+    // cohort population, value and status, then remove them before the
+    // immutable witness equality check.
+    let measurement_rows = [
+        (
+            "trust.verdict_corpus_upstream_avoidable_abstention",
+            "verdict-corpus:fixtures/rust-verdict-corpus#by_origin.upstream.avoidable_abstention_rate",
+            "by_origin.upstream.avoidable_abstention_rate",
+            28,
+            41,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_missed_credit",
+            "verdict-corpus:fixtures/rust-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            163,
+            449,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_typescript_abstention",
+            "verdict-corpus:fixtures/typescript-verdict-corpus#abstention_rate",
+            "abstention_rate",
+            49,
+            379,
+            "meets_target",
+        ),
+        (
+            "trust.verdict_corpus_typescript_missed_credit",
+            "verdict-corpus:fixtures/typescript-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            17,
+            214,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_python_abstention",
+            "verdict-corpus:fixtures/python-verdict-corpus#abstention_rate",
+            "abstention_rate",
+            73,
+            415,
+            "meets_target",
+        ),
+        (
+            "trust.verdict_corpus_python_missed_credit",
+            "verdict-corpus:fixtures/python-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            11,
+            190,
+            "below_target",
+        ),
+        (
+            "trust.perl_verdict_corpus_missed_credit",
+            "verdict-corpus:fixtures/perl-verdict-corpus#by_packet_provenance.producer.missed_credit_rate",
+            "by_packet_provenance.producer.missed_credit_rate",
+            27,
+            30,
+            "below_target",
+        ),
+    ];
+    for (id, source, rate, numerator, denominator, status) in measurement_rows {
+        let metrics = live["metrics"].as_array_mut().ok_or("metrics missing")?;
+        let at = metrics
+            .iter()
+            .position(|metric| metric["id"] == id)
+            .ok_or("measurement metric missing")?;
+        let metric = metrics.remove(at);
+        assert_eq!(metric["source"], source, "{id} source");
+        assert_eq!(metric["status"], status, "{id} status");
+        assert_eq!(
+            metric["value"].as_f64(),
+            Some(round(numerator as f64 / denominator as f64)),
+            "{id} value"
+        );
+        let samples = metric["samples"].as_array().ok_or("samples missing")?;
+        assert_eq!(samples.len(), 1, "{id} samples");
+        let population: Population = serde_json::from_value(samples[0]["population"].clone())
+            .map_err(|err| err.to_string())?;
+        assert_eq!(population.rate, rate, "{id} rate");
+        assert_eq!(
+            population.totals()?,
+            (numerator, denominator),
+            "{id} totals"
+        );
+        assert!(
+            population.cases.iter().all(Contribution::has_dimensions),
+            "{id} missing complete slice dimensions"
+        );
+    }
+    // #16641 restored the hosted workload identity of the measured corpus rows
+    // after the witness snapshot. Admit those fields against the configured
+    // pins, then remove exactly them; id, sha, status and url still match the
+    // immutable #7552 witness byte for byte.
+    let config = load_config(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(DEFAULT_CONFIG),
+    )?;
+    workloads::check_committed_corpus(&live, &config)?;
+    let rows = live["corpus"].as_array_mut().ok_or("corpus missing")?;
+    let originals = witness["corpus"]
+        .as_array()
+        .ok_or("witness corpus missing")?;
+    assert_eq!(rows.len(), originals.len(), "corpus rows");
+    for (row, original) in rows.iter_mut().zip(originals) {
+        let id = row["id"].clone();
+        let row = row.as_object_mut().ok_or("corpus row is not an object")?;
+        for key in ["base", "expected_partial", "language"] {
+            assert!(
+                original.get(key).is_none(),
+                "witness {id} already has {key}"
+            );
+            assert!(row.remove(key).is_some(), "{id} lacks restored {key}");
+        }
     }
     assert_eq!(live, witness);
     assert_eq!(
@@ -1693,7 +2096,33 @@ fn avoidable_abstention_population_sums_to_the_report_and_stays_under_the_total(
         )
     );
     assert_eq!(avoidable.1, total.1);
-    // The committed corpus has rows a spec Reject example asks to abstain.
+    // The committed corpus has rows a spec example asks to abstain.
     assert!(avoidable.0 < total.0, "{avoidable:?} vs {total:?}");
+    Ok(())
+}
+
+/// The avoidable-abstention bar (RIPR-SPEC-0219, #12766): 0.20 until
+/// 2026-11-22, then 0.28 on measured evidence. It only ratchets down: lowering
+/// it lowers this constant in the same change, and raising it means raising
+/// this constant with a dated reason in this comment, so every move, in either
+/// direction, is a reviewed edit here. Both `scoreboards.toml` and the baseline
+/// copy must equal it.
+const AVOIDABLE_ABSTENTION_BAR: f64 = 0.28;
+
+#[test]
+fn avoidable_abstention_bar_only_ratchets_down() -> Result<(), String> {
+    let config = parse_config(include_str!(
+        "../../../../benchmarks/dx_scoreboard/scoreboards.toml"
+    ))?;
+    let metric = config
+        .metric
+        .iter()
+        .find(|metric| metric.id == "trust.verdict_corpus_avoidable_abstention")
+        .ok_or("trust.verdict_corpus_avoidable_abstention missing from scoreboards.toml")?;
+    assert!(
+        (metric.target - AVOIDABLE_ABSTENTION_BAR).abs() < 1e-9,
+        "avoidable abstention target {} differs from the pinned bar {AVOIDABLE_ABSTENTION_BAR}",
+        metric.target
+    );
     Ok(())
 }

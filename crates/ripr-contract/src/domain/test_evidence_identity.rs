@@ -197,59 +197,7 @@ fn raw_string_closes(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formatting_whitespace_is_canonicalized_and_deduplicated() {
-        let canonical = canonicalize_missing_discriminators(&[
-            " amount   == threshold ".to_string(),
-            "amount == threshold".to_string(),
-            "   ".to_string(),
-        ]);
-
-        assert_eq!(canonical, vec!["amount == threshold".to_string()]);
-    }
-
-    #[test]
-    fn normal_string_literal_whitespace_remains_significant() {
-        let canonical = canonicalize_missing_discriminators(&[
-            r#"actual == "a b""#.to_string(),
-            r#"actual == "a  b""#.to_string(),
-        ]);
-
-        assert_eq!(canonical.len(), 2);
-        assert_ne!(canonical[0], canonical[1]);
-    }
-
-    #[test]
-    fn raw_and_character_literal_whitespace_remains_significant() {
-        assert_ne!(
-            normalize_discriminator_text(r##"actual == r#"a b"#"##),
-            normalize_discriminator_text(r##"actual == r#"a  b"#"##)
-        );
-        assert_eq!(
-            normalize_discriminator_text("actual   ==   ' '"),
-            "actual == ' '"
-        );
-    }
-
-    #[test]
-    fn lifetime_quote_does_not_capture_following_formatting_whitespace() {
-        assert_eq!(
-            normalize_discriminator_text("value::< 'a   >()"),
-            "value::< 'a >()"
-        );
-    }
-
-    #[test]
-    fn length_prefix_encoding_distinguishes_delimiter_partitions() {
-        let left = encode_missing_discriminators(&["a;b".to_string(), "c".to_string()]);
-        let right = encode_missing_discriminators(&["a".to_string(), "b;c".to_string()]);
-
-        assert_ne!(left, right);
-    }
-}
+mod tests;
 
 #[cfg(kani)]
 mod kani_proofs;

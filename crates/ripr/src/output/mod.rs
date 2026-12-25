@@ -26,7 +26,9 @@ pub(crate) mod evidence_record;
 pub(crate) mod executed_control;
 pub(crate) mod feedback;
 pub(crate) mod file_write;
+pub(crate) mod finding_severity;
 pub(crate) mod first_pr;
+pub(crate) mod first_run_ledger;
 pub(crate) mod first_useful_action;
 pub(crate) mod flow_sink_line;
 pub(crate) mod format;
@@ -47,6 +49,7 @@ pub(crate) mod limited_check;
 pub(crate) mod markdown;
 pub(crate) mod missed_txt;
 pub(crate) mod mutation_calibration;
+pub(crate) mod nested_python_preview;
 pub(crate) mod oracle_phrase;
 #[cfg(test)]
 mod related_test_role_tests;
@@ -56,6 +59,7 @@ pub use mutation_calibration::{
     CargoMutantsLocationJoin, CargoMutantsOutcomeRecord, CargoMutantsRuntimeSpan,
     CargoMutantsSeamLocation, join_cargo_mutants_location, parse_cargo_mutants_outcomes_json,
 };
+pub(crate) mod bun_cross_language_registered_edge;
 pub(crate) mod check_findings;
 pub(crate) mod next_action;
 pub(crate) mod next_step;
@@ -65,7 +69,6 @@ pub(crate) mod path;
 #[cfg(all(test, feature = "lang-perl"))]
 mod perl_composition_tests;
 pub(crate) mod perl_gap_record_projection;
-pub(crate) mod perl_preview_card;
 pub(crate) mod pilot;
 pub(crate) mod placeholder_assertion;
 pub(crate) mod policy_history;
@@ -79,6 +82,7 @@ pub(crate) mod pr_inline_comment_publish_plan;
 pub(crate) mod pr_review_front_panel;
 pub(crate) mod pr_summary_comment;
 pub(crate) mod preview_actionability;
+pub(crate) mod preview_card_projection;
 pub(crate) mod python_repair_card;
 pub mod receipt_lifecycle;
 pub(crate) mod receipt_write;
@@ -97,8 +101,12 @@ pub(crate) mod sarif;
 pub(crate) mod schemas;
 pub(crate) mod stage_rows;
 pub mod start_here_state;
+pub(crate) mod style;
 pub(crate) mod suppression_health;
+#[path = "suppressions_confined.rs"]
 pub(crate) mod suppressions;
+#[path = "suppressions.rs"]
+pub(crate) mod suppressions_core;
 pub(crate) mod swarm_ingest;
 pub(crate) mod test_oracle_assistant_proof;
 pub(crate) mod typescript_false_actionable;
@@ -149,20 +157,5 @@ const _: fn(
 const _: &str = crate::domain::RIPR_INTERVENTION_STUDY_SCHEMA_VERSION;
 
 #[cfg(test)]
-pub(crate) mod test_support {
-    use std::path::{Path, PathBuf};
-
-    pub(crate) fn repo_root() -> Result<PathBuf, String> {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest_dir
-            .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .ok_or_else(|| "failed to resolve repo root".to_string())
-    }
-
-    pub(crate) fn read_file(path: &Path) -> Result<String, String> {
-        std::fs::read_to_string(path)
-            .map_err(|err| format!("read {} failed: {err}", path.display()))
-    }
-}
+#[path = "test_support_tests.rs"]
+pub(crate) mod test_support;

@@ -12,11 +12,11 @@ use super::classify::{
     ChangeSite, OldGuardView, classify_change_for_owner_with_value_origins,
     is_python_declaration_line,
 };
+use super::no_behavior::is_python_no_behavior_line_at;
 use super::related_tests::RelatedCandidateMemo;
 use super::{
     ChangedFile, Finding, PythonNoBehaviorContext, PythonOwner, PythonTest, is_python_import_line,
-    is_python_no_behavior_line, is_python_structural_line, line_is_in_ranges,
-    normalize_python_expression, normalized_path,
+    is_python_structural_line, line_is_in_ranges, normalize_python_expression, normalized_path,
 };
 use crate::analysis::diff::ChangedLine;
 use crate::analysis::probes::{collision_ordinals, collision_rank_key};
@@ -52,6 +52,11 @@ pub(super) struct OldSideRanges<'a> {
     /// Bodies of `if TYPE_CHECKING:` in the old file: they never ran, so a
     /// line deleted from one deleted no behavior (#14156).
     pub(super) type_checking_only: &'a [RangeInclusive<usize>],
+    /// Old-side lines that start inside an open bracket, where a bare string
+    /// is an argument rather than a docstring (#13875). `None` when the old
+    /// file could not be lexed: every line then counts as inside brackets,
+    /// so its string lines stay analyzed.
+    pub(super) brackets: Option<&'a [RangeInclusive<usize>]>,
     /// The old file, rebuilt from the diff; `None` when the diff and the
     /// candidate file disagree.
     pub(super) source: Option<&'a str>,
@@ -74,12 +79,20 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
     old_side: &OldSideRanges<'_>,
     new_source: NewSource<'_>,
     owners: &[PythonOwner],
+    compound_loop_owners: &super::range_activation::CompoundLoopOwners,
     tests: &'a [PythonTest],
     findings: &[Finding],
     value_origins: &mut crate::value_origins::ValueOrigins,
     related: &mut RelatedCandidateMemo<'a>,
 ) -> Vec<Finding> {
     let paired: BTreeSet<usize> = counterparts.values().map(|removed| removed.line).collect();
+    let whole_match_arms = super::match_alternatives::whole_arm_edits(
+        &changed.path,
+        old_side.source,
+        &changed.removed_lines,
+        changed.added_lines.len(),
+        |line| paired.contains(&line),
+    );
     // Removed headers an added header replaced: the owner they open lives on.
     let re_headed: BTreeSet<usize> = counterparts
         .iter()
@@ -100,7 +113,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
     // it does not use up the one record a run inside a kept statement gets.
     let statement_lines = continuation_lines(changed, old_side.source, |removed| {
         !paired.contains(&removed.line)
-            && is_removed_behavior_line(removed, old_side)
+            && is_removed_record_line(removed, old_side)
             && !opens_only_brackets(&removed.text)
     });
     let identity_context = old_side.source.and_then(super::PythonIdentityContext::new);
@@ -108,36 +121,70 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
     for removed in &changed.removed_lines {
         if paired.contains(&removed.line)
             || statement_lines.fragments.contains(&removed.line)
-            || !is_removed_behavior_line(removed, old_side)
+            || !is_removed_record_line(removed, old_side)
             || opens_only_brackets(&removed.text)
         {
             continue;
         }
-        let Some(owner) = deleted_line_owner(
-            changed,
-            removed,
-            &re_headed,
-            &statement_lines.statement_indent,
-            new_source,
-            owners,
-        ) else {
+        let removed_decorator = is_removed_decorator_line(removed, old_side);
+        let owner = if removed_decorator {
+            decorated_owner(
+                changed,
+                removed,
+                &re_headed,
+                &statement_lines.fragments,
+                owners,
+            )
+        } else {
+            deleted_line_owner(
+                changed,
+                removed,
+                &re_headed,
+                &statement_lines.statement_indent,
+                new_source,
+                owners,
+            )
+        };
+        let Some(owner) = owner else {
             continue;
         };
+        // The classification below gets no source, so an owner that runs
+        // again inside a call is marked here from the new file, before the
+        // old-side view copies it (#19548).
+        let run_again = super::owner_reentry::marked_if_run_again(owner, owners, new_source);
+        let owner = run_again.as_ref().unwrap_or(owner);
         // Evidence names the projected new-side coordinate, as the Rust
         // adapter records it; only the owner comes from a live neighbour.
-        let old_guard = old_guard_view(
-            changed,
-            removed,
-            owner,
-            new_source,
-            old_side.source,
-            &paired,
-        );
+        // A deleted decorator sits above the body, so no guard or membership
+        // reading of the body applies to it (#18097).
+        let old_guard = (!removed_decorator)
+            .then(|| {
+                old_guard_view(
+                    changed,
+                    removed,
+                    owner,
+                    new_source,
+                    old_side.source,
+                    &paired,
+                )
+            })
+            .flatten();
         let site = ChangeSite {
             file: &changed.path,
             line: removed.new_side_line,
             owner,
             old_guard,
+            deleted_membership: old_side
+                .source
+                .zip(new_source)
+                .filter(|_| !removed_decorator)
+                .map(
+                    |(old_source, new_source)| super::classify::DeletedMembershipView {
+                        old_source,
+                        old_line: removed.line,
+                        new_source,
+                    },
+                ),
         };
         let mut finding_origins = crate::value_origins::ValueOrigins::default();
         let Some(mut finding) = classify_change_for_owner_with_value_origins(
@@ -146,7 +193,14 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
             None,
             owners,
             tests,
-            PythonNoBehaviorContext::default(),
+            PythonNoBehaviorContext {
+                whole_match_arm: whole_match_arms.get(&removed.line).copied(),
+                sole_unpaired_line: changed.added_lines.is_empty()
+                    && changed.removed_lines.len() == 1,
+                compound_loop_edit: compound_loop_owners.contains(&owner.symbol_id()),
+                removed_decorator,
+                ..Default::default()
+            },
             // A deleted line is base-side evidence: the new-side guarded-arm
             // gate (#7392) stays off here; its old-side reading rides in
             // `site.old_guard` (#11889).
@@ -174,6 +228,8 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
         } else {
             SourceCurrentness::BaseDeleted
         };
+        // #15335: the old-file line; the location keeps the current-file position.
+        finding.base_line = Some(removed.line);
         finding.probe.before = Some(removed.text.clone());
         finding.probe.after = None;
         let key = collision_rank_key(&finding.probe.id.0, &owner.symbol_id().0, &normalized);
@@ -440,9 +496,99 @@ fn is_removed_behavior_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>)
         && !line_is_in_ranges(removed.line, old_side.imports)
         && !line_is_in_ranges(removed.line, old_side.type_checking_only)
         && !is_python_import_line(&removed.text)
-        && !is_python_no_behavior_line(&removed.text)
+        && !is_python_no_behavior_line_at(
+            &removed.text,
+            old_side
+                .brackets
+                .is_none_or(|ranges| line_is_in_ranges(removed.line, ranges)),
+        )
         && !is_python_structural_line(&removed.text)
         && !is_python_declaration_line(&removed.text)
+}
+
+/// A removed record line: a behavior line, or a decorator of a definition
+/// that lives on (#18097).
+fn is_removed_record_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>) -> bool {
+    is_removed_behavior_line(removed, old_side) || is_removed_decorator_line(removed, old_side)
+}
+
+/// A removed `@name` decorator line outside the old file's docstrings,
+/// `if TYPE_CHECKING:` bodies and open brackets (where a leading `@` would
+/// continue a matrix product). Removing a decorator changes how every call
+/// reaches the definition below it, so the deletion is a record of its own
+/// rather than an owner reshape (#18097); `decorated_owner` keeps only one
+/// whose function lives on.
+fn is_removed_decorator_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>) -> bool {
+    is_decorator_text(&removed.text)
+        && !line_is_in_ranges(removed.line, old_side.docstrings)
+        && !line_is_in_ranges(removed.line, old_side.type_checking_only)
+        && old_side
+            .brackets
+            .is_some_and(|ranges| !line_is_in_ranges(removed.line, ranges))
+}
+
+/// `@name...` with an identifier after the `@`.
+fn is_decorator_text(text: &str) -> bool {
+    text.trim_start()
+        .strip_prefix('@')
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
+}
+
+/// The live function or method owner a deleted decorator line decorated
+/// (#18097). The removed lines below it in old-file order are passed over
+/// while they are other decorators, fragments of a multi-line decorator, or
+/// blank and comment lines; the first line after them is the decorated
+/// header. When that header was itself deleted (and no added header replaced
+/// it), the function went with its decorator and the deletion has no live
+/// owner; any other removed line there is a shape this reading does not
+/// claim, and resolves to none. The diff parser records the removed line at
+/// the new-side line that follows it: that is the owner's `def` line, or a
+/// line of its remaining decorator list. Class decorators are left out.
+fn decorated_owner<'a>(
+    changed: &ChangedFile,
+    removed: &ChangedLine,
+    re_headed: &BTreeSet<usize>,
+    fragments: &BTreeSet<usize>,
+    owners: &'a [PythonOwner],
+) -> Option<&'a PythonOwner> {
+    let by_old_line: BTreeMap<usize, &ChangedLine> = changed
+        .removed_lines
+        .iter()
+        .map(|line| (line.line, line))
+        .collect();
+    let mut old_line = removed.line;
+    loop {
+        old_line += 1;
+        let Some(next) = by_old_line.get(&old_line) else {
+            break;
+        };
+        let trimmed = next.text.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || is_decorator_text(&next.text)
+            || fragments.contains(&next.line)
+        {
+            continue;
+        }
+        if is_python_declaration_line(&next.text) && re_headed.contains(&next.line) {
+            break;
+        }
+        return None;
+    }
+    let at = removed.new_side_line;
+    let file = normalized_path(&changed.path);
+    owners
+        .iter()
+        .filter(|owner| owner.owner_kind.is_some())
+        .filter(|owner| normalized_path(&owner.file) == file)
+        .filter(|owner| {
+            owner.start_line == at
+                || owner
+                    .decorator_lines
+                    .is_some_and(|(first, _)| first <= at && at < owner.start_line)
+        })
+        .min_by_key(|owner| (owner.span_width(), owner.specificity_rank()))
 }
 
 /// The live owner that held the deleted line. The diff parser

@@ -4,16 +4,30 @@ use super::local_test_alias::{FileAliasCredit, LocalTestAliases};
 use super::{FunctionFact, FunctionSourceRole, RustIndex, TestFact};
 use crate::analysis::cancellation;
 use crate::analysis::extract::extract_assertions;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Identity of one function or test in the index. The maps keyed by it are
+/// only looked up, never iterated, so they are hash maps: ordering the key
+/// compared two paths component by component for every function (#19064).
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FunctionKey<'a> {
     file: &'a Path,
     start_line: usize,
     end_line: usize,
     name: &'a str,
     body: &'a str,
+}
+
+/// Hashes the file, start line and name only. Equal keys agree on those, so
+/// the hash is consistent with `Eq`, and the body (compared on a collision)
+/// is not read for every lookup.
+impl std::hash::Hash for FunctionKey<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.file.hash(state);
+        self.start_line.hash(state);
+        self.name.hash(state);
+    }
 }
 
 impl<'a> FunctionKey<'a> {
@@ -63,8 +77,8 @@ pub(super) fn normalize_index_test_styles(index: &mut RustIndex) -> Result<(), S
         )?;
     }
     index.test_order.clear();
-    let mut role_by_function = BTreeMap::new();
-    let mut test_by_function = BTreeMap::new();
+    let mut role_by_function = HashMap::new();
+    let mut test_by_function = HashMap::new();
     for facts in index.files.values() {
         cancellation::checkpoint()?;
         for &id in &facts.functions {
@@ -95,6 +109,9 @@ pub(super) fn normalize_index_test_styles(index: &mut RustIndex) -> Result<(), S
     drop(role_by_function);
     index.apply_function_roles(updates, std::iter::empty());
     cancellation::checkpoint()?;
+    // #14558: after the test roles settle, a call through a renaming import
+    // reads as the path-qualified call it stands for.
+    super::renamed_import_calls::normalize_renamed_import_calls(index)?;
     Ok(())
 }
 
@@ -220,6 +237,67 @@ pub(crate) fn attributes_define_test<'attribute>(
             // `#[cfg_attr(all(), test)]` is a `#[test]` in a test build.
             || cfg_predicates::attribute_introduces_only_test(attribute)
     })
+}
+
+/// Attributes that cannot rewrite a function body: they gate, document,
+/// lint, or carry harness arguments. An attribute outside this set and the
+/// built-in test harnesses may be an attribute macro, which can add a `use`
+/// or replace the body (#12857).
+const BODY_PRESERVING_ATTRIBUTE_PATHS: &[&str] = &[
+    "ignore",
+    "should_panic",
+    "cfg",
+    "allow",
+    "warn",
+    "deny",
+    "forbid",
+    "expect",
+    "doc",
+    "inline",
+    "track_caller",
+    "must_use",
+    "deprecated",
+    "rustfmt::skip",
+    "case",
+    "serial",
+    "serial_test::serial",
+];
+
+/// Whether every attribute is a known test harness or a body-preserving
+/// built-in. `false` means an unrecognised attribute macro could rewrite the
+/// body, so a macro-generated test must not borrow invocation-site scopes.
+pub(crate) fn attributes_preserve_body<'attribute>(
+    attributes: impl IntoIterator<Item = &'attribute str>,
+) -> bool {
+    attributes.into_iter().all(|attribute| {
+        attribute_path_before_arguments(attribute).is_some_and(|path| {
+            is_test_attribute_path(&path)
+                || BODY_PRESERVING_ATTRIBUTE_PATHS.contains(&path.as_str())
+        }) || cfg_predicates::attribute_introduces_only_test(attribute)
+    })
+}
+
+/// The attribute's path, read up to its first `(`, `=` or `]`. Only the path
+/// decides whether an attribute can rewrite a body, so the arguments are not
+/// scanned: a `#[doc = "an opening ( token"]` string must not hide a
+/// body-preserving `doc` (#12857). `normalized_test_attribute_path` stays
+/// strict because `attributes_define_test` must keep rejecting
+/// `#[test = "x"]` and unbalanced arguments. Anything that is not
+/// `#[` + path + one of those delimiters reads as unknown, which withholds.
+fn attribute_path_before_arguments(attribute: &str) -> Option<String> {
+    let body = attribute.trim().strip_prefix("#[")?;
+    let delimiter = body.find(['(', '=', ']'])?;
+    let path = body
+        .get(..delimiter)?
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
+    let path = path.trim_start_matches("::");
+    let is_path = !path.is_empty()
+        && path
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | ':'));
+    is_path.then(|| path.to_string())
 }
 
 /// Whether any attribute is `#[crate::test]` / `#[self::test]` and the file's

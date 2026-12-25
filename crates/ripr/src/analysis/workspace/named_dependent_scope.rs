@@ -48,6 +48,13 @@ pub(crate) fn composes_modules(bytes: &[u8]) -> bool {
             return false;
         }
         next = skip_attribute_head_comments(bytes, after_space(next + 1));
+        // The parser accepts a leading path separator and raw identifiers.
+        if bytes.get(next..next + 2) == Some(b"::") {
+            next = skip_attribute_head_comments(bytes, next + 2);
+        }
+        if bytes.get(next..next + 2) == Some(b"r#") {
+            next += 2;
+        }
         word_at(next, b"path") || word_at(next, b"cfg_attr")
     })
 }
@@ -125,46 +132,4 @@ fn is_identifier_byte(byte: u8) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn composes_modules_reads_spaced_include_and_bracket_attributes() {
-        assert!(composes_modules(b"include !(\"x.rs\");"));
-        assert!(composes_modules(b"#[path = \"a.rs\"] mod a;"));
-        assert!(composes_modules(
-            b"#[cfg_attr(unix, path = \"u.rs\")] mod check;"
-        ));
-        assert!(composes_modules(b"# [ path = \"a.rs\" ] mod a;"));
-        assert!(!composes_modules(b"#[derive(Debug)] struct S;"));
-    }
-
-    #[test]
-    fn composes_modules_skips_comments_and_unicode_gap_whitespace() {
-        assert!(composes_modules(
-            b"#[/*c*/ cfg_attr(unix, path = \"u.rs\")] mod platform;"
-        ));
-        assert!(composes_modules(b"# /*c*/ [path = \"a.rs\"] mod a;"));
-        assert!(composes_modules(
-            "#[\u{00a0}path = \"a.rs\"] mod a;".as_bytes()
-        ));
-        assert!(composes_modules(b"#[\x0Bpath = \"a.rs\"] mod a;"));
-    }
-
-    #[test]
-    fn withheld_unparsable_source_disables_crate_root_routing() {
-        let path = Path::new("e/src/broken.rs");
-        assert!(withheld_source_disables_crate_root_routing(
-            path,
-            b"fn oops( {"
-        ));
-        assert!(!withheld_source_disables_crate_root_routing(
-            path,
-            b"fn ok() {}"
-        ));
-        assert!(withheld_source_disables_crate_root_routing(
-            path,
-            b"\xff not utf8"
-        ));
-    }
-}
+mod tests;

@@ -465,6 +465,28 @@ to an unrelated regression all remain representable, and a passing execution
 alone can never mark an attempt accepted or closed because the schema admits
 no lifecycle state at all.
 
+## Cohort reporting
+
+`cargo xtask python-repair-trust report [--manifest <path>] [--attempts <file-or-dir>] [--receipts <file-or-dir>]`
+reads the same validated evidence as `check` and `check-verification`. It emits
+`target/ripr/reports/python-repair-trust/report.json` and `report.md` from
+one set of rows. Every selected attempt appears, including an attempt with
+no lifecycle envelope or verification receipt. An absent default manifest
+yields an unestablished denominator and `not_run`. A provided selection
+manifest can establish its denominator before a single attempt starts.
+
+Counts cover the recorded lifecycle stages, final states, repository and
+family diversity, target states, relation, oracle, and strata. Executed
+verification, static movement, currentness of an execution, and rollback
+are separate observations. One verification receipt per selected identity
+may enter a report. Its repository head must match the accepted selection head.
+Shared patch, analyzer, config, execution, or movement
+identities must agree with the lifecycle envelope where both record them.
+The output retains the selection, envelope, and receipt digests. Reports
+disclose independently adjudicated target correctness, command scope
+validity, and severe false-actionable cases as unmeasured by these inputs.
+The report performs no selection, edits, verification execution, or acceptance.
+
 ## Acceptance Examples
 
 - A corpus with six selections across four strata and six attempt rows —
@@ -503,11 +525,11 @@ cache filter (tracked in #10801).
 
 ## Test Mapping
 
-- `xtask/src/reports/python_repair_trust.rs::python_repair_trust` — the
+- Test module `xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics` — the
   validator test module (data-driven acceptance, every fail-closed rule,
   verdict precedence, deterministic report rendering). Listed in
   `.ripr/traceability.toml` under this spec.
-- `xtask/src/reports/python_repair_driver.rs::python_repair_driver_binding` —
+- `xtask/src/reports/python_repair_driver/tests.rs` —
   the driver binding validator test module (digest anchors, target identity
   agreement, denied surfaces, authorization, non-claims, apply-phase shapes,
   end-to-end file and directory inputs). Listed in
@@ -526,12 +548,12 @@ cache filter (tracked in #10801).
   tree, stale command packet, receipt immutability, rollback proof with head
   pin and worktree preservation, the latest-apply verification boundary).
   Listed in `.ripr/traceability.toml` under this spec.
-- `crates/ripr/src/app/python_repair_binding.rs::tests::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
+- `crates/ripr/src/app/python_repair_binding/tests.rs::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
   and
-  `crates/ripr/src/app/python_repair_verification.rs::python_repair_verification_semantics::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
+  `crates/ripr/src/app/python_repair_verification/python_repair_verification_semantics_tests.rs::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
   — a dangling `ripr.toml` is the subject config profile, not built-in
   defaults.
-- `xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics`
+- `xtask/src/reports/python_repair_verification/tests.rs`
   — the verification-receipt validator test module (the issue's example
   execution/movement pairs, every execution state, disposition agreement,
   output commitments, degradation reasons, unrelated visibility, rollback

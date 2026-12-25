@@ -11,6 +11,13 @@
 //! an argument a helper may ignore, and a lazy arm or closure that may never
 //! run.
 //!
+//! A one-argument helper is read as forwarding its argument, except a helper
+//! the test's own file declares once whose body never reads its parameter
+//! (#17066: `fn ignore(v: bool) -> bool { let _ = v; true }`). A helper the
+//! file does not declare, or one that reads its parameter and still answers
+//! a constant (`fn f(v: bool) -> bool { v || true }`), keeps the forwarding
+//! reading: a static limit, not a claim that the helper forwards.
+//!
 //! This module answers one question about one assertion: does the owner
 //! call's value reach a compared operand? It reads the compared operands only
 //! (never the message arguments) and follows a `let` the operand names when
@@ -24,11 +31,17 @@
 //! `Reaches` reading says the syntax carries the value, not that the test
 //! would fail.
 
-use super::super::rust_index::TestSummary;
+use super::super::rust_index::{OracleFact, RustIndex, TestSummary};
 use super::reveal::contains_as_whole_word;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::{AstNode, ast, ast::HasArgList, ast::HasGenericArgs, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasName,
+};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// How the owner call's value relates to an assertion's compared operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,13 +154,247 @@ enum Sink {
     Payload,
 }
 
+/// The column just past a confirmed read when more text follows the
+/// assertion on its line (a later write, usually). The diff reading pairs
+/// boundaries with it too, so a same-line write no longer hides the read there.
+/// Boundary pairing already accepts a byte-column cutoff for helper calls.
+/// Reuse the owner-value proof before narrowing its ordinary assertion scan.
+pub(super) fn initial_boolean_read_column(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    owner: &str,
+) -> Option<usize> {
+    let line = test
+        .body
+        .lines()
+        .nth(assertion.line.checked_sub(test.start_line)?)?;
+    let (_, tail) = line.split_once(';')?;
+    if tail.trim().is_empty() || !line.contains("assert_eq") {
+        return None;
+    }
+    // Byte columns are meaningful only in the original, unwrapped source.
+    let tree = parse_clean_source_file_memoized(&test.body)?.tree();
+    let call = super::builder_override::assertion_macro_at_line(
+        &tree,
+        &crate::analysis::syntax::ra::LineIndex::new(&test.body),
+        test,
+        assertion,
+    )?;
+    let end = usize::from(call.syntax().text_range().end());
+    let start = usize::from(call.path()?.syntax().text_range().start());
+    if test.body.get(start..end)?.contains('\n') {
+        return None;
+    }
+    let column = test.body.get(..end)?.rsplit('\n').next()?.len();
+    // A later statement is separated from this macro by its semicolon.
+    if line
+        .get(column..)?
+        .trim_start()
+        .strip_prefix(';')?
+        .trim()
+        .is_empty()
+    {
+        return None;
+    }
+    let args = macro_arguments(&call)?;
+    let [left, right] = args.as_slice() else {
+        return None;
+    };
+    let name = if matches!(right.as_str(), "true" | "false") {
+        left
+    } else {
+        right
+    };
+    let mut bindings = tree.syntax().descendants().filter_map(ast::LetStmt::cast).filter(|binding| {
+        matches!(binding.pat(), Some(ast::Pat::IdentPat(p)) if p.mut_token().is_some() && p.ref_token().is_none() && p.pat().is_none() && p.name().is_some_and(|n| n.text() == name.as_str()))
+    });
+    let (Some(binding), None) = (bindings.next(), bindings.next()) else {
+        return None;
+    };
+    initial_boolean_at_call(test, owner, &call, &binding, name)?.then_some(column)
+}
+
+/// Decide whether the compared mutable local still holds this owner's direct result.
+fn initial_boolean_at_call(
+    test: &TestSummary,
+    owner: &str,
+    call: &ast::MacroCall,
+    binding: &ast::LetStmt,
+    name: &str,
+) -> Option<bool> {
+    let ast::Expr::CallExpr(initializer) = binding.initializer()? else {
+        return None;
+    };
+    if initializer.expr()?.syntax().text() != owner
+        || !initializer
+            .arg_list()?
+            .args()
+            .all(|arg| matches!(arg, ast::Expr::Literal(_)))
+        || binding.attrs().next().is_some()
+        || test.generated.is_some()
+        || super::reveal::test_is_should_panic(test)
+    {
+        return None;
+    }
+    let spelling = call.path()?.syntax().text().to_string();
+    if !matches!(
+        spelling.as_str(),
+        "assert_eq"
+            | "std::assert_eq"
+            | "core::assert_eq"
+            | "::std::assert_eq"
+            | "::core::assert_eq"
+    ) {
+        return None;
+    }
+    let args = macro_arguments(call)?;
+    let [left, right] = args.as_slice() else {
+        return None;
+    };
+    if !((left == name && matches!(right.as_str(), "true" | "false"))
+        || (right == name && matches!(left.as_str(), "true" | "false")))
+    {
+        return None;
+    }
+
+    let function = binding.syntax().ancestors().find_map(ast::Fn::cast)?;
+    // A nested function or a method of a local impl may never be called.
+    if function
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .any(|node| ast::Fn::can_cast(node.kind()))
+    {
+        return Some(false);
+    }
+    let block = function.body()?.stmt_list()?;
+    if binding.syntax().parent().as_ref() != Some(block.syntax())
+        || call.syntax().text_range().start() < binding.syntax().text_range().end()
+    {
+        return None;
+    }
+    // A block item, including a use after the assertion, can shadow
+    // the apparent callee throughout the block.
+    if block
+        .syntax()
+        .children()
+        .filter_map(ast::Item::cast)
+        .any(|item| item.syntax() != call.syntax())
+    {
+        return Some(false);
+    }
+    // A statement macro anywhere in the block may expand to such an item
+    // (`make!(over);`), so one that spells the owner's name refuses.
+    if block
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|other| other.syntax() != call.syntax())
+        .any(|other| {
+            other.token_tree().is_some_and(|tree| {
+                tree.syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .any(|token| token.text().trim_start_matches("r#") == owner)
+            })
+        })
+    {
+        return Some(false);
+    }
+    // A nested expression, loop or closure can execute its read later.
+    // Require a statement directly in this test function.
+    let mut node = call.syntax().clone();
+    loop {
+        // Attributes can remove an entire assertion. The parser attaches
+        // them to the invocation or to the surrounding expression.
+        if node
+            .children()
+            .any(|child| ast::Attr::can_cast(child.kind()))
+        {
+            return Some(false);
+        }
+        if node.parent().as_ref() == Some(block.syntax()) {
+            break;
+        }
+        node = node.parent()?;
+        if !ast::MacroExpr::can_cast(node.kind()) && !ast::ExprStmt::can_cast(node.kind()) {
+            return None;
+        }
+    }
+    for statement in block.statements() {
+        if statement.syntax().text_range().start() >= node.text_range().start() {
+            break;
+        }
+        if statement.syntax() == binding.syntax() {
+            continue;
+        }
+        // A call or macro, even before the binding, can leave the test.
+        // Only other literal locals can precede this read in our proof.
+        let ast::Stmt::LetStmt(other) = statement else {
+            return Some(false);
+        };
+        let Some(ast::Pat::IdentPat(pattern)) = other.pat() else {
+            return Some(false);
+        };
+        if other.attrs().next().is_some()
+            || other.let_else().is_some()
+            || pattern.name()?.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+            || !matches!(other.initializer(), Some(ast::Expr::Literal(_)))
+        {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+fn boolean_literal(mut expr: ast::Expr) -> Option<bool> {
+    while let ast::Expr::ParenExpr(paren) = &expr {
+        expr = paren.expr()?;
+    }
+    match expr {
+        ast::Expr::Literal(literal) => match literal.kind() {
+            ast::LiteralKind::Bool(value) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `expr` is a built-in integer literal whose parsed value is zero,
+/// ignoring surrounding parentheses. Radix prefixes, underscore separators
+/// and integer suffixes are accepted; float literals (`0.0`), casts, negated
+/// zeros and computed zeros are not.
+///
+/// Multiplication by such a literal is read as masking the other operand
+/// (#17872). This is a conservative syntactic gate: the owner call still
+/// executes, and panic or side-effect differences, overloaded `Mul` /
+/// `PartialEq`, and an unsuffixed `0` inferred as a float (NaN / infinity
+/// times zero) are not distinguished. Fail-open spellings (`let z = 0`,
+/// `const Z: u32 = 0`, `0u32 as u32`, `-0i32`, `1u32 - 1`, `0.0`) keep their
+/// existing reading.
+fn zero_integer_literal(mut expr: ast::Expr) -> bool {
+    while let ast::Expr::ParenExpr(paren) = &expr {
+        let Some(inner) = paren.expr() else {
+            return false;
+        };
+        expr = inner;
+    }
+    match expr {
+        ast::Expr::Literal(literal) => match literal.kind() {
+            ast::LiteralKind::IntNumber(number) => number.value().is_ok_and(|value| value == 0),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 impl Sink {
     fn reaches(self) -> bool {
         matches!(self, Self::Value | Self::Record | Self::Payload)
     }
 }
 
-/// The owner-value reading of `assertion_text` in `test`, for a call of the
+/// The owner-value reading of `assertion` in `test`, for a call of the
 /// function named `owner`.
 ///
 /// #14562: `kept_field` names the one field of the record the owner returns
@@ -160,14 +407,16 @@ impl Sink {
 /// the rest of the operand is read as with no kept field.
 pub(in crate::analysis) fn owner_field_value_flow(
     test: &TestSummary,
-    assertion_text: &str,
+    assertion: &OracleFact,
     owner: &str,
     kept_field: Option<&str>,
+    test_index: Option<&RustIndex>,
+    helper_ignores_argument: &dyn Fn(&str) -> bool,
 ) -> OwnerValueFlow {
     if owner.is_empty() {
         return OwnerValueFlow::Absent;
     }
-    let Some(operands) = assertion_oracle_text(assertion_text) else {
+    let Some(operands) = assertion_oracle_text(&assertion.text) else {
         return OwnerValueFlow::Absent;
     };
     // The operand text is the assertion macro with its message arguments
@@ -185,7 +434,13 @@ pub(in crate::analysis) fn owner_field_value_flow(
         test,
         owner,
         kept_field,
+        kept_tuple_index: None,
         credit: false,
+        strict: false,
+        test_index,
+        assertion: Some(assertion),
+        helper_ignores_argument,
+        owner_aliases: OnceCell::new(),
     };
     let mut flow = OwnerValueFlow::Absent;
     for operand in &operands {
@@ -196,6 +451,111 @@ pub(in crate::analysis) fn owner_field_value_flow(
         }
     }
     flow
+}
+
+/// #16006: whether `assertion_text` reads the owner's returned tuple through
+/// any component other than `kept_index`, as [`owner_record_read_masked_anywhere`]
+/// does for record fields (#14726).
+pub(in crate::analysis) fn owner_tuple_component_read_masked_anywhere(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+    kept_index: usize,
+    helper_masks_kept_tuple_component: &dyn Fn(&str) -> bool,
+) -> bool {
+    if owner.is_empty() {
+        return false;
+    }
+    let Some(operands) = assertion_oracle_text(assertion_text) else {
+        return true;
+    };
+    let Some(ast::Expr::MacroExpr(invocation)) = parse_expression(&operands) else {
+        return true;
+    };
+    let Some(operands) = invocation
+        .macro_call()
+        .and_then(|call| macro_arguments(&call))
+    else {
+        return true;
+    };
+    let reader = Reader {
+        test,
+        owner,
+        kept_field: None,
+        kept_tuple_index: Some(kept_index),
+        credit: false,
+        strict: true,
+        test_index: None,
+        assertion: None,
+        helper_ignores_argument: helper_masks_kept_tuple_component,
+        owner_aliases: OnceCell::new(),
+    };
+    operands
+        .iter()
+        .any(|operand| match parse_expression(operand) {
+            Some(parsed) => parsed
+                .syntax()
+                .descendants()
+                .filter_map(ast::Expr::cast)
+                .any(|expr| reader.sink(&expr, 0) == Sink::Masked),
+            None => reader.mentions(operand),
+        })
+}
+
+/// #14726: whether any part of `assertion_text`'s compared operands reads
+/// the owner's returned record other than through `kept_field`, read as
+/// [`owner_field_value_flow`] reads it but with a masked part masking the
+/// whole operand and an unfollowed `let` local counting as masked. Same-test
+/// boundary pairing for a predicate on that field refuses such an
+/// assertion. Fail-closed: text the reader cannot parse masks when it names
+/// the owner.
+pub(in crate::analysis) fn owner_record_read_masked_anywhere(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+    kept_field: &str,
+) -> bool {
+    if owner.is_empty() {
+        return false;
+    }
+    let Some(operands) = assertion_oracle_text(assertion_text) else {
+        return true;
+    };
+    let Some(ast::Expr::MacroExpr(invocation)) = parse_expression(&operands) else {
+        return true;
+    };
+    let Some(operands) = invocation
+        .macro_call()
+        .and_then(|call| macro_arguments(&call))
+    else {
+        return true;
+    };
+    let reader = Reader {
+        test,
+        owner,
+        kept_field: Some(kept_field),
+        kept_tuple_index: None,
+        credit: false,
+        strict: true,
+        test_index: None,
+        assertion: None,
+        helper_ignores_argument: &|_| false,
+        owner_aliases: OnceCell::new(),
+    };
+    // A sub-expression the operand's own reading never visits (a closure
+    // argument, an `if` branch, a method argument of the owner's value:
+    // `over(9).big.then(|| b.retries)`) can still read another field, so
+    // every expression inside the operand is read too.
+    operands
+        .iter()
+        .any(|operand| match parse_expression(operand) {
+            Some(parsed) => parsed
+                .syntax()
+                .descendants()
+                .filter_map(ast::Expr::cast)
+                .any(|expr| reader.sink(&expr, 0) == Sink::Masked),
+            None => reader.mentions(operand),
+        })
 }
 
 /// #14701: whether `assertion_text` is a plain `assert!(owner(..).field)` or
@@ -270,7 +630,13 @@ pub(in crate::analysis) fn bool_field_assertion(
         test,
         owner,
         kept_field: Some(field),
+        kept_tuple_index: None,
         credit: true,
+        strict: false,
+        test_index: None,
+        assertion: None,
+        helper_ignores_argument: &|_| false,
+        owner_aliases: OnceCell::new(),
     };
     reader.inner(read.expr(), 0) == Sink::Record
 }
@@ -475,6 +841,37 @@ fn borrows_mutably(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
         })
 }
 
+/// A `ref mut` binding also creates a write-capable alias. The borrowed
+/// place is the initializer or scrutinee, not a RefExpr inside the pattern.
+fn binds_mutable_reference(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    let reads_local = |expr: Option<ast::Expr>| {
+        expr.is_some_and(|expr| has_identifier(&expr.syntax().text().to_string(), name))
+    };
+    let binds = |pattern: Option<ast::Pat>| {
+        pattern.is_some_and(|pattern| {
+            pattern
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .any(|binding| binding.ref_token().is_some() && binding.mut_token().is_some())
+        })
+    };
+    root.descendants().any(|node| {
+        if let Some(statement) = ast::LetStmt::cast(node.clone()) {
+            return binds(statement.pat()) && reads_local(statement.initializer());
+        }
+        if let Some(condition) = ast::LetExpr::cast(node.clone()) {
+            return binds(condition.pat()) && reads_local(condition.expr());
+        }
+        ast::MatchExpr::cast(node).is_some_and(|matched| {
+            reads_local(matched.expr())
+                && matched
+                    .match_arm_list()
+                    .is_some_and(|arms| arms.arms().any(|arm| binds(arm.pat())))
+        })
+    })
+}
+
 fn has_identifier(text: &str, name: &str) -> bool {
     mask_comments_and_strings(text)
         .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
@@ -485,7 +882,7 @@ fn has_identifier(text: &str, name: &str) -> bool {
 /// from text with string, char and comment contents erased, so a comma or
 /// bracket inside a literal cannot split an argument; the arguments
 /// themselves keep their source text.
-fn macro_arguments(call: &ast::MacroCall) -> Option<Vec<String>> {
+pub(super) fn macro_arguments(call: &ast::MacroCall) -> Option<Vec<String>> {
     let tokens = call.token_tree()?.syntax().text().to_string();
     let masked = mask_comments_and_strings(&tokens);
     // Masking preserves length, and the token tree keeps its one-byte
@@ -526,20 +923,187 @@ fn macro_arguments(call: &ast::MacroCall) -> Option<Vec<String>> {
     Some(arguments)
 }
 
+// Relative paths can pick up a module via an imported glob. Only a plain
+// super glob in an inline module can be checked from this complete file.
+fn std_path_is_unshadowed(source: &str, absolute: bool) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let file = file.syntax();
+    let named_std = |name: ast::Name| name.text().trim_start_matches("r#") == "std";
+    let rebinds_std = |node: &ra_ap_syntax::SyntaxNode| {
+        crate::analysis::syntax::use_rebinds_crate_name(node, "std")
+    };
+    let uncertain_glob = |tree: ast::UseTree| {
+        tree.star_token().is_some()
+            && !(tree
+                .path()
+                .is_some_and(|path| path.syntax().text() == "super")
+                && tree.syntax().parent().is_some_and(|item| {
+                    ast::Use::can_cast(item.kind())
+                        && item
+                            .parent()
+                            .and_then(|list| list.parent())
+                            .is_some_and(|module| ast::Module::can_cast(module.kind()))
+                }))
+    };
+    // Keep even edition-2015 crate-root shadows outside the absolute-path
+    // rule. Module-local imports cannot change the absolute root.
+    if absolute {
+        return file.children().all(|item| {
+            if let Some(module) = ast::Module::cast(item.clone()) {
+                return !module.name().is_some_and(named_std);
+            }
+            if let Some(extern_crate) = ast::ExternCrate::cast(item.clone()) {
+                return !extern_crate
+                    .rename()
+                    .and_then(|rename| rename.name())
+                    .is_some_and(named_std);
+            }
+            if ast::Use::can_cast(item.kind()) {
+                return !rebinds_std(&item)
+                    && !item
+                        .descendants()
+                        .filter_map(ast::UseTree::cast)
+                        .any(uncertain_glob);
+            }
+            !ast::MacroCall::can_cast(item.kind())
+        });
+    }
+    !rebinds_std(file)
+        && !file
+            .descendants()
+            .filter_map(ast::Name::cast)
+            .any(named_std)
+        && !file
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .any(uncertain_glob)
+        && !relative_std_can_be_shadowed_by_macro(file)
+}
+
+// Statement expansions can add a binding even when the AST contains no
+// declaration for it. Permit only the comparison macros used by the reader
+// when this file has no evidence of rebinding those prelude names.
+fn relative_std_can_be_shadowed_by_macro(file: &ra_ap_syntax::SyntaxNode) -> bool {
+    const ASSERTIONS: &[&str] = &["assert", "assert_eq", "assert_ne"];
+    let can_rebind_assertion = file.descendants().any(|node| {
+        if let Some(name) = ast::Name::cast(node.clone()) {
+            return ASSERTIONS.contains(&name.text().trim_start_matches("r#"));
+        }
+        ast::Attr::cast(node).is_some_and(|attr| {
+            contains_as_whole_word(&attr.syntax().text().to_string(), "macro_use")
+        })
+    }) || ASSERTIONS
+        .iter()
+        .any(|name| crate::analysis::syntax::use_rebinds_crate_name(file, name));
+    file.descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| {
+            crate::analysis::syntax::macro_call_is_statement(&call)
+                && (can_rebind_assertion
+                    || !call.path().is_some_and(|path| {
+                        ASSERTIONS.contains(&path.syntax().text().to_string().as_str())
+                    }))
+        })
+}
+
+fn is_replace_temporary(mut value: ast::Expr) -> bool {
+    while let ast::Expr::ParenExpr(paren) = &value {
+        let Some(inner) = paren.expr() else {
+            return false;
+        };
+        value = inner;
+    }
+    matches!(value, ast::Expr::CallExpr(_) | ast::Expr::Literal(_))
+}
+
 struct Reader<'a> {
     test: &'a TestSummary,
     owner: &'a str,
     /// #14562: the one field of the owner's returned record the change sets.
     kept_field: Option<&'a str>,
+    /// #16006: the tuple component the changed predicate occupies.
+    kept_tuple_index: Option<usize>,
     /// #14701: the reading grants credit, not only a masking downgrade, so
     /// the owner call must be the unqualified free call `owner(..)` (not
     /// `rival::owner(..)` or `x.owner(..)`, which may name another
     /// function) and a followed binding must be immutable (a `mut` local
     /// may be overwritten, `o.big = true`, before the read).
     credit: bool,
+    /// #14726: a masked reading anywhere masks the whole operand, so one
+    /// reaching part cannot hide a sibling-field read beside it
+    /// (`(boundary.retries, opts("-v").verbose)`), and a local this module
+    /// cannot follow to one `let` is not read as unrelated.
+    strict: bool,
+    test_index: Option<&'a RustIndex>,
+    assertion: Option<&'a OracleFact>,
+    /// #17066: whether a bare one-argument call of this name runs a helper
+    /// that never reads its argument ([`helper_ignores_its_argument`]).
+    helper_ignores_argument: &'a dyn Fn(&str) -> bool,
+    owner_aliases: OnceCell<BTreeSet<String>>,
 }
 
 impl Reader<'_> {
+    /// Edition 2015 can resolve an absolute path through the crate root.
+    /// Relative paths also need their indexed module ancestry checked.
+    fn repo_sources_clear(&self, absolute: bool, check: impl Fn(&str) -> bool) -> bool {
+        let Some(index) = self.test_index else {
+            return false;
+        };
+        let Some(context) = index.execution_context(&self.test.file) else {
+            return false;
+        };
+        let files = index.files();
+        let clear = |path: &std::path::Path| {
+            files
+                .get(path)
+                .is_some_and(|facts| check(facts.data().source.as_ref()))
+        };
+        !context.roots.is_empty()
+            && context.roots.iter().all(|path| clear(path))
+            && (absolute
+                || (clear(&self.test.file) && context.edges.iter().all(|edge| clear(&edge.parent))))
+    }
+
+    /// #17276: whether the test body may bind `name` to a local where the
+    /// helper call is read, or does not parse. #17711: a binding scoped to a
+    /// closure, `match` arm, `if let` / `while let` or `for` binds `name` only
+    /// inside that scope, so it counts only when the scope calls `name`
+    /// (the assertion may sit there). A `let`, deferred or not, and any other
+    /// binding count everywhere. Inside a macro's tokens, where no pattern is
+    /// parsed, any spelling of `name` that is not a call counts.
+    fn body_may_bind(&self, name: &str) -> bool {
+        body_may_bind(&self.test.body, name)
+    }
+
+    fn replace_path_is_unshadowed(&self, absolute: bool) -> bool {
+        self.repo_sources_clear(absolute, |source| std_path_is_unshadowed(source, absolute))
+    }
+
+    // The prelude variants carry a payload without introducing a mutable
+    // place. Reuse the conservative import/macro checks and also refuse a
+    // visible binding of the variant name in any approved enclosing source.
+    fn passive_prelude_variant(&self, name: &str) -> bool {
+        matches!(name, "Some" | "Ok" | "Err")
+            && self.repo_sources_clear(false, |source| {
+                if !std_path_is_unshadowed(source, false) {
+                    return false;
+                }
+                let Some(parse) = parse_clean_source_file_memoized(source) else {
+                    return false;
+                };
+                let tree = parse.tree();
+                let root = tree.syntax();
+                !crate::analysis::syntax::use_rebinds_crate_name(root, name)
+                    && !root
+                        .descendants()
+                        .filter_map(ast::Name::cast)
+                        .any(|bound| bound.text().trim_start_matches("r#") == name)
+            })
+    }
+
     /// Whether `text` holds a call of the owner outside strings and
     /// comments: the name as a whole word, then `(` or a turbofish. A bare
     /// mention (a variable or field of the same name, the function passed
@@ -573,10 +1137,32 @@ impl Reader<'_> {
         }
     }
 
-    /// `Masked` when `node` names the owner anywhere, else `Absent`: the
-    /// reading for a shape that carries no value this module can follow.
+    /// Refusal for a shape we cannot follow, including a discarded local
+    /// that may hold the owner's value. A successful operand read still
+    /// decides whether the value reaches the comparison.
     fn unfollowed(&self, node: &ra_ap_syntax::SyntaxNode) -> Sink {
-        if self.mentions(&node.text().to_string()) {
+        let names_owner = self.mentions(&node.text().to_string());
+        let names_alias = self.test_index.is_some()
+            && node.descendants().any(|child| {
+                if let Some(path) = ast::PathExpr::cast(child.clone()) {
+                    return path
+                        .path()
+                        .filter(|path| path.qualifier().is_none())
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| {
+                            self.owner_connected_locals()
+                                .contains(name.text().trim_start_matches("r#"))
+                        });
+                }
+                // Opaque macro inputs have tokens rather than parsed paths.
+                ast::TokenTree::cast(child).is_some_and(|tree| {
+                    let text = mask_comments_and_strings(&tree.syntax().text().to_string());
+                    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .any(|word| self.owner_connected_locals().contains(word))
+                })
+            });
+        if names_owner || names_alias {
             Sink::Masked
         } else {
             Sink::Absent
@@ -586,6 +1172,10 @@ impl Reader<'_> {
     /// The strongest reading among `parts` when any one of them decides the
     /// result (operands of a comparison or arithmetic operator).
     fn any_value(&self, parts: impl IntoIterator<Item = Sink>) -> Sink {
+        let parts = parts.into_iter().collect::<Vec<_>>();
+        if self.strict && parts.contains(&Sink::Masked) {
+            return Sink::Masked;
+        }
         let mut result = Sink::Absent;
         for part in parts {
             if part.reaches() {
@@ -606,11 +1196,27 @@ impl Reader<'_> {
         }
     }
 
+    // Only the repo reader follows indexed binding initializers. An
+    // initializer may expose a write capability even for an immutable name.
+    fn follows_repo_initializer(&self, depth: usize) -> bool {
+        depth > 0 && self.test_index.is_some()
+    }
+
     fn sink(&self, expr: &ast::Expr, depth: usize) -> Sink {
         match expr {
             ast::Expr::ParenExpr(inner) => self.inner(inner.expr(), depth),
             ast::Expr::PrefixExpr(inner) => self.inner(inner.expr(), depth),
-            ast::Expr::RefExpr(inner) => self.inner(inner.expr(), depth),
+            ast::Expr::RefExpr(borrow) => {
+                let value = self.inner(borrow.expr(), depth);
+                if self.follows_repo_initializer(depth)
+                    && borrow.mut_token().is_some()
+                    && value.reaches()
+                {
+                    Sink::Masked
+                } else {
+                    value
+                }
+            }
             ast::Expr::CastExpr(inner) => self.inner(inner.expr(), depth),
             ast::Expr::TryExpr(inner) => self.inner(inner.expr(), depth),
             ast::Expr::AwaitExpr(inner) => self.inner(inner.expr(), depth),
@@ -638,9 +1244,14 @@ impl Reader<'_> {
             ast::Expr::MethodCallExpr(call) => self.method_call(call, expr, depth),
             ast::Expr::FieldExpr(field) => self.field(field, expr, depth),
             ast::Expr::IndexExpr(index) => {
+                if let Some(sink) = self.literal_array_element(index, depth) {
+                    return sink;
+                }
                 let base = self.inner(index.base(), depth);
                 let position = self.inner(index.index(), depth);
-                if base == Sink::Value || position.reaches() {
+                if self.strict && (base == Sink::Masked || position == Sink::Masked) {
+                    Sink::Masked
+                } else if base == Sink::Value || position.reaches() {
                     Sink::Value
                 } else {
                     // An element of a test-built array is not followed.
@@ -662,7 +1273,15 @@ impl Reader<'_> {
                 if scrutinee == Sink::Record {
                     Sink::Masked
                 } else if scrutinee.reaches() {
-                    Sink::Value
+                    if let Some(kept) = self.kept_tuple_index {
+                        if match_expr_observes_tuple_component(matched, kept) {
+                            Sink::Value
+                        } else {
+                            Sink::Masked
+                        }
+                    } else {
+                        Sink::Value
+                    }
                 } else {
                     self.unfollowed(expr.syntax())
                 }
@@ -677,7 +1296,14 @@ impl Reader<'_> {
                     _ => self.unfollowed(expr.syntax()),
                 }
             }
-            ast::Expr::MacroExpr(invocation) => self.macro_call(invocation, expr, depth),
+            ast::Expr::MacroExpr(invocation) => {
+                let sink = self.macro_call(invocation, expr, depth);
+                if self.follows_repo_initializer(depth) && sink != Sink::Absent {
+                    Sink::Masked
+                } else {
+                    sink
+                }
+            }
             ast::Expr::PathExpr(path) => self.binding(path, depth),
             _ => self.unfollowed(expr.syntax()),
         }
@@ -698,17 +1324,73 @@ impl Reader<'_> {
     }
 
     fn binary(&self, binary: &ast::BinExpr, expr: &ast::Expr, depth: usize) -> Sink {
-        use ast::BinaryOp;
-        match binary.op_kind() {
-            // `a || b` holds whenever one side does, so neither side's value
-            // is established as deciding it.
-            Some(BinaryOp::LogicOp(ast::LogicOp::Or))
-            | Some(BinaryOp::Assignment { .. })
-            | None => self.unfollowed(expr.syntax()),
-            Some(_) => self.any_value([
-                self.inner(binary.lhs(), depth),
-                self.inner(binary.rhs(), depth),
-            ]),
+        use ast::{BinaryOp, LogicOp};
+        let lhs = binary.lhs();
+        let rhs = binary.rhs();
+        let op = binary.op_kind();
+        if let Some(BinaryOp::LogicOp(logic)) = op {
+            let lhs_literal = lhs.clone().and_then(boolean_literal);
+            let rhs_literal = rhs.clone().and_then(boolean_literal);
+            let identity = logic == LogicOp::And;
+            let forcing = Some(!identity);
+            if lhs_literal == forcing || rhs_literal == forcing {
+                return match (self.inner(lhs, depth), self.inner(rhs, depth)) {
+                    (Sink::Absent, Sink::Absent) => self.unfollowed(expr.syntax()),
+                    _ => Sink::Masked,
+                };
+            }
+            if lhs_literal == Some(identity) {
+                return self.inner(rhs, depth);
+            }
+            if rhs_literal == Some(identity) {
+                return self.inner(lhs, depth);
+            }
+            // Without a literal identity, either side of OR may decide it.
+            if logic == LogicOp::Or {
+                return self.unfollowed(expr.syntax());
+            }
+        }
+        match op {
+            Some(BinaryOp::Assignment { .. }) | None => self.unfollowed(expr.syntax()),
+            Some(BinaryOp::ArithOp(ast::ArithOp::Sub)) => {
+                let lhs_sink = self.inner(lhs.clone(), depth);
+                let rhs_sink = self.inner(rhs.clone(), depth);
+                // #19988: a value subtracted from itself (`a - a`, or two
+                // names bound to the same owner call) is zero on both
+                // versions, so the owner's value never reaches the result.
+                let agreed = lhs_sink.reaches()
+                    && rhs_sink.reaches()
+                    && match (lhs.as_ref(), rhs.as_ref()) {
+                        (Some(lhs), Some(rhs)) => self
+                            .same_value_key(lhs, depth)
+                            .zip(self.same_value_key(rhs, depth))
+                            .is_some_and(|(lhs, rhs)| lhs == rhs),
+                        _ => false,
+                    };
+                if agreed {
+                    Sink::Masked
+                } else {
+                    self.any_value([lhs_sink, rhs_sink])
+                }
+            }
+            Some(BinaryOp::ArithOp(ast::ArithOp::Mul)) => {
+                let lhs_sink = self.inner(lhs.clone(), depth);
+                let rhs_sink = self.inner(rhs.clone(), depth);
+                let collapsed = (lhs
+                    .as_ref()
+                    .is_some_and(|expr| zero_integer_literal(expr.clone()))
+                    && rhs_sink.reaches())
+                    || (rhs
+                        .as_ref()
+                        .is_some_and(|expr| zero_integer_literal(expr.clone()))
+                        && lhs_sink.reaches());
+                if collapsed {
+                    Sink::Masked
+                } else {
+                    self.any_value([lhs_sink, rhs_sink])
+                }
+            }
+            Some(_) => self.any_value([self.inner(lhs, depth), self.inner(rhs, depth)]),
         }
     }
 
@@ -741,10 +1423,47 @@ impl Reader<'_> {
             .arg_list()
             .map(|list| list.args().collect::<Vec<_>>())
             .unwrap_or_default();
+        // Only the old value of a directly borrowed temporary is tracked.
+        // The replacement may carry the owner call, but it is stored rather
+        // than returned. An arbitrary helper named replace proves nothing.
+        if name == "replace"
+            && let Some(absolute) = match callee.syntax().text().to_string().as_str() {
+                "std::mem::replace" => Some(false),
+                "::std::mem::replace" => Some(true),
+                _ => None,
+            }
+            && let [ast::Expr::RefExpr(destination), replacement] = arguments.as_slice()
+            && destination.mut_token().is_some()
+            && destination.expr().is_some_and(is_replace_temporary)
+            && self.replace_path_is_unshadowed(absolute)
+        {
+            // The borrow is consumed by replace, so the returned old value
+            // does not inherit the destination's write capability.
+            let old = self.inner(destination.expr(), depth);
+            return match (old, self.sink(replacement, depth)) {
+                (Sink::Absent, Sink::Absent) => Sink::Absent,
+                (Sink::Absent, _) => Sink::Masked,
+                (old, _) => old,
+            };
+        }
         let parts = arguments
             .iter()
             .map(|argument| self.sink(argument, depth))
             .collect::<Vec<_>>();
+        if self.follows_repo_initializer(depth) {
+            if !parts.iter().any(|part| *part != Sink::Absent) {
+                return self.unfollowed(expr.syntax());
+            }
+            if callee.qualifier().is_none()
+                && arguments.len() == 1
+                && self.passive_prelude_variant(&name)
+            {
+                return self.container(parts);
+            }
+            // Without a return-type/effect proof, a helper or constructor
+            // may return a mutable handle or ignore the owner argument.
+            return Sink::Masked;
+        }
         // `Some(x)`, `Ok(x)`, `Wrapper(x)`: a variant or tuple-struct payload.
         if name.starts_with(|first: char| first.is_ascii_uppercase()) {
             return self.container(parts);
@@ -760,6 +1479,38 @@ impl Reader<'_> {
                 .is_some_and(|qualifier| WRAPPING_NEW_TYPES.contains(&qualifier))
         {
             return self.container(parts);
+        }
+        // #17066: a helper with only the owner's value to answer from can
+        // still ignore it (`fn ignore(v: bool) -> bool { let _ = v; true }`).
+        // Only a bare call the test cannot have rebound to a local reads
+        // the file's helper; the owner value it receives is masked. #17276:
+        // `r#ignore` names `ignore`, and any binding in the body (a deferred
+        // `let ignore;`, a closure or `match` parameter) is such a local.
+        let bare = name.trim_start_matches("r#");
+        if let [part] = parts.as_slice()
+            && *part != Sink::Absent
+            && callee.qualifier().is_none()
+            && !self
+                .test
+                .let_bindings
+                .iter()
+                .any(|binding| binding.name.trim_start_matches("r#") == bare)
+            && !self.body_may_bind(bare)
+            && (self.helper_ignores_argument)(bare)
+        {
+            return Sink::Masked;
+        }
+        // #16006: a helper or closure that receives the whole owner tuple may
+        // answer from any field (`snd`, `|p| p.1`), so the kept component is
+        // not observed at the comparison.
+        if self.kept_tuple_index.is_some()
+            && name != self.owner
+            && arguments.len() == 1
+            && parts
+                .first()
+                .is_some_and(|part| part.reaches() || *part == Sink::Record)
+        {
+            return Sink::Masked;
         }
         // A function may ignore an argument when it has another input to
         // answer from (`first(true, over(10))`). A one-argument call is read
@@ -781,10 +1532,43 @@ impl Reader<'_> {
             return self.owner_value();
         }
         let receiver = self.inner(call.receiver(), depth);
+        if self.follows_repo_initializer(depth) {
+            let argument_names_owner = call.arg_list().is_some_and(|list| {
+                list.args()
+                    .any(|arg| self.sink(&arg, depth) != Sink::Absent)
+            });
+            return if receiver != Sink::Absent || argument_names_owner {
+                Sink::Masked
+            } else {
+                self.unfollowed(expr.syntax())
+            };
+        }
+        // #19988: `a.wrapping_sub(a)` / `a.saturating_sub(a)` are zero on
+        // both versions, like `a - a`.
+        let single_argument = call.arg_list().and_then(|list| {
+            let mut args = list.args();
+            match (args.next(), args.next()) {
+                (Some(argument), None) => Some(argument),
+                _ => None,
+            }
+        });
+        if matches!(name.as_str(), "wrapping_sub" | "saturating_sub")
+            && receiver.reaches()
+            && let Some(receiver_expr) = call.receiver()
+            && let Some(argument) = single_argument
+            && self.sink(&argument, depth).reaches()
+            && self
+                .same_value_key(&receiver_expr, depth)
+                .zip(self.same_value_key(&argument, depth))
+                .is_some_and(|(lhs, rhs)| lhs == rhs)
+        {
+            return Sink::Masked;
+        }
         // `masked.eq(&over(10))`: a comparing method's result depends on its
         // argument whatever the receiver is.
         if ARGUMENT_COMPARING_METHODS.contains(&name.as_str())
             && receiver != Sink::Absent
+            && !(self.strict && receiver == Sink::Masked)
             && call.arg_list().is_some_and(|list| {
                 list.args()
                     .any(|argument| self.sink(&argument, depth).reaches())
@@ -803,7 +1587,16 @@ impl Reader<'_> {
             }
             Sink::Record => Sink::Masked,
             // Any method of the owner's own value reads that value.
-            Sink::Value => Sink::Value,
+            Sink::Value => {
+                if self.kept_tuple_index.is_some()
+                    && !(RECORD_KEEPING_METHODS.contains(&name.as_str())
+                        || matches!(name.as_str(), "eq" | "ne" | "cmp" | "partial_cmp"))
+                {
+                    Sink::Masked
+                } else {
+                    Sink::Value
+                }
+            }
             Sink::Payload if UNWRAPPING_METHODS.contains(&name.as_str()) => Sink::Value,
             // `Some(over(10)).eq(&Some(true))`, `vec![over(10)].contains(&true)`:
             // the comparison reads the payload.
@@ -828,6 +1621,98 @@ impl Reader<'_> {
                 }
             }
         }
+    }
+
+    /// #20189: `[over(10), 7][1]`, or `p[1]` for an immutable `let p = [..]`
+    /// bound once, selects one element by its literal position, like
+    /// `(over(10), 7).1` does. An element the owner call did not fill masks
+    /// the call; the selected element itself is read as usual. Any other
+    /// shape (`[x; 3]`, a computed index, a `mut` or rebound array, a
+    /// position past the end) is `None` and keeps the general index reading.
+    fn literal_array_element(&self, index: &ast::IndexExpr, depth: usize) -> Option<Sink> {
+        let position = match index.index()? {
+            ast::Expr::Literal(literal) => match literal.kind() {
+                ast::LiteralKind::IntNumber(number) => {
+                    usize::try_from(number.value().ok()?).ok()?
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let mut base = index.base()?;
+        while let ast::Expr::ParenExpr(inner) = &base {
+            base = inner.expr()?;
+        }
+        let (array, depth) = match base {
+            ast::Expr::ArrayExpr(array) => (array, depth),
+            ast::Expr::PathExpr(path) => {
+                if depth + 1 >= LET_DEPTH {
+                    return None;
+                }
+                let name = path
+                    .path()
+                    .filter(|path| path.qualifier().is_none())
+                    .and_then(|path| path.segment())
+                    .filter(|segment| segment.generic_arg_list().is_none())
+                    .and_then(|segment| segment.name_ref())?
+                    .text()
+                    .to_string();
+                if self.immutably_bound(&name) != Some(true) {
+                    return None;
+                }
+                match self.single_let_initializer(&name)? {
+                    ast::Expr::ArrayExpr(array) => (array, depth + 1),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        if array.semicolon_token().is_some() {
+            return None;
+        }
+        let elements = array.exprs().collect::<Vec<_>>();
+        let selected = elements.get(position)?;
+        let sink = self.sink(selected, depth);
+        if sink.reaches() || sink == Sink::Masked {
+            return Some(sink);
+        }
+        let others = elements
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != position)
+            .map(|(_, element)| self.sink(element, depth));
+        match self.any_value(others) {
+            Sink::Absent => Some(Sink::Absent),
+            _ => Some(Sink::Masked),
+        }
+    }
+
+    /// Whether the test body's one plain `let` of `name` binds it without
+    /// `mut` and the name is never assigned or borrowed mutably.
+    fn immutably_bound(&self, name: &str) -> Option<bool> {
+        let parse = parse_body(&self.test.body)?;
+        let root = parse.tree().syntax().clone();
+        let mut patterns = root
+            .descendants()
+            .filter_map(ast::LetStmt::cast)
+            .filter_map(|statement| match statement.pat() {
+                Some(ast::Pat::IdentPat(pattern))
+                    if pattern.name().is_some_and(|bound| bound.text() == name) =>
+                {
+                    Some(pattern)
+                }
+                _ => None,
+            });
+        let pattern = match (patterns.next(), patterns.next()) {
+            (Some(pattern), None) => pattern,
+            _ => return Some(false),
+        };
+        Some(
+            pattern.mut_token().is_none()
+                && pattern.ref_token().is_none()
+                && !assigns_through(&root, name)
+                && !borrows_mutably(&root, name),
+        )
     }
 
     fn field(&self, field: &ast::FieldExpr, expr: &ast::Expr, depth: usize) -> Sink {
@@ -856,6 +1741,18 @@ impl Reader<'_> {
                 Sink::Masked
             };
         }
+        if base == Sink::Value
+            && let Some(kept) = self.kept_tuple_index
+        {
+            let index = field
+                .name_ref()
+                .and_then(|name| name.text().to_string().parse::<usize>().ok());
+            return if index == Some(kept) {
+                Sink::Value
+            } else {
+                Sink::Masked
+            };
+        }
         match base {
             Sink::Value => Sink::Value,
             Sink::Absent => Sink::Absent,
@@ -865,9 +1762,6 @@ impl Reader<'_> {
 
     fn macro_call(&self, invocation: &ast::MacroExpr, expr: &ast::Expr, depth: usize) -> Sink {
         let unfollowed = self.unfollowed(expr.syntax());
-        if unfollowed == Sink::Absent {
-            return Sink::Absent;
-        }
         let Some(call) = invocation.macro_call() else {
             return unfollowed;
         };
@@ -876,55 +1770,282 @@ impl Reader<'_> {
             .and_then(|path| path.segment())
             .and_then(|segment| segment.name_ref())
             .map(|name| name.text().to_string());
+        // `matches!(local, pat)` often names only a binding, not the owner;
+        // still read the pattern when a kept tuple component is under test.
+        if unfollowed == Sink::Absent && name.as_deref() != Some("matches") {
+            return Sink::Absent;
+        }
         let Some(items) = macro_arguments(&call) else {
             return unfollowed;
         };
         let read = |item: &String| self.text_sink(item, depth);
-        let sink = match name.as_deref() {
-            // `matches!(scrutinee, pattern)`.
-            Some("matches") => match items.first().map(read) {
-                // #14562: a pattern over the record observes the changed
-                // field only when it names it.
-                Some(Sink::Record) => {
-                    let names_kept = self.kept_field.is_some_and(|kept| {
-                        items
-                            .iter()
-                            .skip(1)
-                            .any(|pattern| contains_as_whole_word(pattern, kept))
-                    });
-                    if names_kept {
-                        Sink::Value
-                    } else {
-                        Sink::Masked
+        let sink =
+            match name.as_deref() {
+                // `matches!(scrutinee, pattern)`.
+                Some("matches") => match items.first().map(read) {
+                    // #14562: a pattern over the record observes the changed
+                    // field only when it names it.
+                    Some(Sink::Record) => {
+                        let names_kept = self.kept_field.is_some_and(|kept| {
+                            items
+                                .iter()
+                                .skip(1)
+                                .any(|pattern| contains_as_whole_word(pattern, kept))
+                        });
+                        if names_kept {
+                            Sink::Value
+                        } else {
+                            Sink::Masked
+                        }
+                    }
+                    Some(sink) if sink.reaches() => {
+                        if let Some(kept) = self.kept_tuple_index {
+                            if items.iter().skip(1).all(|pattern| {
+                                tuple_match_pattern_observes_component(pattern, kept)
+                            }) {
+                                Sink::Value
+                            } else {
+                                Sink::Masked
+                            }
+                        } else {
+                            Sink::Value
+                        }
+                    }
+                    _ => Sink::Masked,
+                },
+                Some("vec") => self.container(items.iter().map(read)),
+                // `claims`-style extraction (`let v = assert_ok!(parse(5));`)
+                // asserts the variant and returns its payload, so the result is
+                // the owner's value again.
+                Some(name) if PAYLOAD_EXTRACTING_MACROS.contains(&name) => {
+                    match items.first().map(read) {
+                        // #14562: the extracted payload is still the record.
+                        Some(Sink::Record) => Sink::Record,
+                        Some(sink) if sink.reaches() => Sink::Value,
+                        _ => Sink::Masked,
                     }
                 }
-                Some(sink) if sink.reaches() => Sink::Value,
-                _ => Sink::Masked,
-            },
-            Some("vec") => self.container(items.iter().map(read)),
-            // `claims`-style extraction (`let v = assert_ok!(parse(5));`)
-            // asserts the variant and returns its payload, so the result is
-            // the owner's value again.
-            Some(name) if PAYLOAD_EXTRACTING_MACROS.contains(&name) => {
-                match items.first().map(read) {
-                    // #14562: the extracted payload is still the record.
-                    Some(Sink::Record) => Sink::Record,
-                    Some(sink) if sink.reaches() => Sink::Value,
+                // Every argument is formatted into the result.
+                Some("format") => self.any_value(items.iter().map(read)),
+                Some("dbg") => match items.as_slice() {
+                    [item] => read(item),
                     _ => Sink::Masked,
-                }
-            }
-            // Every argument is formatted into the result.
-            Some("format") => self.any_value(items.iter().map(read)),
-            Some("dbg") => match items.as_slice() {
-                [item] => read(item),
+                },
                 _ => Sink::Masked,
-            },
-            _ => Sink::Masked,
-        };
+            };
         if sink == Sink::Absent {
             unfollowed
         } else {
             sink
+        }
+    }
+
+    fn owner_connected_locals(&self) -> &BTreeSet<String> {
+        self.owner_aliases.get_or_init(|| {
+            parse_body(&self.test.body)
+                .map(|parse| self.collect_owner_connected_locals(parse.tree().syntax()))
+                .unwrap_or_default()
+        })
+    }
+
+    /// Refusal-only dependencies from possible initializer and assignment
+    /// sources. No scope or write order is inferred. The reverse walk visits
+    /// each owner-connected local once and is reused by every fallback.
+    fn collect_owner_connected_locals(&self, root: &ra_ap_syntax::SyntaxNode) -> BTreeSet<String> {
+        let mut initializers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for statement in root.descendants().filter_map(ast::LetStmt::cast) {
+            let Some(pattern) = statement.pat() else {
+                continue;
+            };
+            for pattern in pattern
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+            {
+                if let Some(bound) = pattern.name() {
+                    let sources = initializers
+                        .entry(bound.text().trim_start_matches("r#").to_string())
+                        .or_default();
+                    if let Some(initializer) = statement.initializer() {
+                        sources.push(initializer.syntax().text().to_string());
+                    }
+                }
+            }
+        }
+        // A late initialization or overwrite is a possible connection,
+        // never a proof that a later assertion still reads the assigned value.
+        for assignment in root.descendants().filter_map(ast::BinExpr::cast) {
+            if !matches!(assignment.op_kind(), Some(ast::BinaryOp::Assignment { .. })) {
+                continue;
+            }
+            let (Some(place), Some(value)) = (assignment.lhs(), assignment.rhs()) else {
+                continue;
+            };
+            let place = place.syntax().text().to_string();
+            let value = value.syntax().text().to_string();
+            for (local, sources) in &mut initializers {
+                if has_identifier(&place, local) {
+                    sources.push(value.clone());
+                }
+            }
+        }
+        let mut reverse: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut pending = Vec::new();
+        for (local, sources) in &initializers {
+            for source in sources {
+                if self.mentions(source) {
+                    pending.push(local.as_str());
+                }
+                let masked = mask_comments_and_strings(source);
+                for word in masked.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
+                    if let Some((key, _)) = initializers.get_key_value(word) {
+                        reverse.entry(key.as_str()).or_default().push(local);
+                    }
+                }
+            }
+        }
+        let mut connected = BTreeSet::new();
+        while let Some(local) = pending.pop() {
+            if connected.insert(local.to_string()) {
+                pending.extend(reverse.get(local).into_iter().flatten().copied());
+            }
+        }
+        connected
+    }
+
+    /// #19988: a key for the value `expr` holds, when it is a bare name the
+    /// test binds exactly once or a plain expression: two operands with the
+    /// same key hold the same value, so subtracting one from the other
+    /// always agrees. A float spelling (`as f64`, a float literal) has no
+    /// key, because `NaN - NaN` and `inf - inf` are not zero.
+    fn same_value_key(&self, expr: &ast::Expr, depth: usize) -> Option<String> {
+        let mut expr = expr.clone();
+        while let ast::Expr::ParenExpr(paren) = &expr {
+            expr = paren.expr()?;
+        }
+        if let ast::Expr::PathExpr(path) = &expr
+            && let Some(name) = path
+                .path()
+                .filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .map(|name| name.text().to_string())
+        {
+            if depth < LET_DEPTH
+                && let Some(initializer) = self.single_let_initializer(&name)
+            {
+                // A name the initializer reads may have changed since the
+                // binding (`let a = over(q); q = 9;`): then the bound value
+                // is not the value a fresh reading of the initializer text
+                // would give, so only the name itself is a stable key.
+                let unstable = self.unstable_names();
+                let reads_unstable = initializer
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .any(|word| unstable.contains(word));
+                if !reads_unstable {
+                    return self.same_value_key(&initializer, depth + 1);
+                }
+            }
+            return Some(format!("name:{name}"));
+        }
+        // Key from syntax tokens, skipping only whitespace and comments:
+        // literal tokens are kept verbatim (so `over("a  b")` never keys
+        // like `over("a b")`) and token boundaries survive, so
+        // `a as u32` never keys like `aasu32`.
+        let text = expr
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| {
+                !matches!(
+                    token.kind(),
+                    ra_ap_syntax::SyntaxKind::WHITESPACE | ra_ap_syntax::SyntaxKind::COMMENT
+                )
+            })
+            .map(|token| token.text().to_string())
+            .collect::<Vec<_>>()
+            .join("\u{1}");
+        (!text.contains("f32")
+            && !text.contains("f64")
+            && !text.contains("f16")
+            && !text.contains("f128"))
+        .then_some(text)
+    }
+
+    /// Names whose value at the assertion may differ from the value at an
+    /// earlier binding in the same body: bound with `mut`, bound more than
+    /// once, or assigned anywhere in the body.
+    fn unstable_names(&self) -> BTreeSet<String> {
+        let mut unstable = BTreeSet::new();
+        let Some(parse) = parse_body(&self.test.body) else {
+            return unstable;
+        };
+        let root = parse.tree().syntax().clone();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for pattern in root.descendants().filter_map(ast::IdentPat::cast) {
+            let Some(name) = pattern.name() else { continue };
+            let name = name.text().trim_start_matches("r#").to_string();
+            *counts.entry(name.clone()).or_default() += 1;
+            if pattern.mut_token().is_some() {
+                unstable.insert(name);
+            }
+        }
+        for (name, count) in counts {
+            if count > 1 {
+                unstable.insert(name);
+            }
+        }
+        for binary in root.descendants().filter_map(ast::BinExpr::cast) {
+            if !matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. })) {
+                continue;
+            }
+            if let Some(lhs) = binary.lhs()
+                && let Some(name) = lhs
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .find(|word| !word.is_empty())
+            {
+                unstable.insert(name.to_string());
+            }
+        }
+        unstable
+    }
+
+    /// The initializer of the one plain `let name = ..;` in the test body.
+    fn single_let_initializer(&self, name: &str) -> Option<ast::Expr> {
+        if self
+            .test
+            .let_bindings
+            .iter()
+            .filter(|binding| binding.name == name)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        let parse = parse_body(&self.test.body)?;
+        let mut initializers = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::LetStmt::cast)
+            .filter(|statement| {
+                matches!(
+                    statement.pat(),
+                    Some(ast::Pat::IdentPat(pattern))
+                        if pattern.pat().is_none()
+                            && pattern.name().is_some_and(|bound| bound.text() == name)
+                )
+            })
+            .filter_map(|statement| statement.initializer());
+        match (initializers.next(), initializers.next()) {
+            (Some(initializer), None) => Some(initializer),
+            _ => None,
         }
     }
 
@@ -940,20 +2061,40 @@ impl Reader<'_> {
         else {
             return Sink::Absent;
         };
-        if depth >= LET_DEPTH
-            || self
-                .test
-                .let_bindings
-                .iter()
-                .filter(|binding| binding.name == name)
-                .count()
-                != 1
-        {
-            return Sink::Absent;
+        let lets = self
+            .test
+            .let_bindings
+            .iter()
+            .filter(|binding| binding.name == name)
+            .count();
+        // #14726: under `strict`, a local bound by a `let` this module
+        // cannot follow may hold the owner's record, so it masks.
+        let default_unfollowed = if self.strict && lets > 0 {
+            Sink::Masked
+        } else {
+            Sink::Absent
+        };
+        if self.test_index.is_none() && (depth >= LET_DEPTH || lets != 1) {
+            return default_unfollowed;
         }
         let Some(parse) = parse_body(&self.test.body) else {
-            return Sink::Absent;
+            return default_unfollowed;
         };
+        let unfollowed_local = || {
+            if default_unfollowed == Sink::Masked
+                || (self.test_index.is_some()
+                    && self
+                        .owner_connected_locals()
+                        .contains(name.trim_start_matches("r#")))
+            {
+                Sink::Masked
+            } else {
+                Sink::Absent
+            }
+        };
+        if depth >= LET_DEPTH || lets != 1 {
+            return unfollowed_local();
+        }
         let mut initializers = parse
             .tree()
             .syntax()
@@ -968,21 +2109,23 @@ impl Reader<'_> {
                 )
             });
         let (Some(statement), None) = (initializers.next(), initializers.next()) else {
-            return Sink::Absent;
+            return unfollowed_local();
         };
-        if self.credit
-            && matches!(
-                statement.pat(),
-                Some(ast::Pat::IdentPat(pattern))
-                    if pattern.mut_token().is_some() || pattern.ref_token().is_some()
-            )
-        {
+        let mutable_binding = matches!(
+            statement.pat(),
+            Some(ast::Pat::IdentPat(pattern)) if pattern.mut_token().is_some()
+        );
+        let by_reference = matches!(
+            statement.pat(),
+            Some(ast::Pat::IdentPat(pattern)) if pattern.ref_token().is_some()
+        );
+        if self.credit && (mutable_binding || by_reference) {
             return Sink::Absent;
         }
         // A name some other pattern binds too (`if let Some(o) = ..`,
         // `for o in ..`, a closure parameter) may be a different value at
         // the read, which the one `let` cannot show.
-        if self.credit
+        if (self.credit || self.test_index.is_some())
             && parse
                 .tree()
                 .syntax()
@@ -996,12 +2139,18 @@ impl Reader<'_> {
                 .count()
                 != 1
         {
-            return Sink::Absent;
+            return unfollowed_local();
         }
         // A write-capable initializer (`&mut opts(10)`, `.as_mut()`) lets an
         // immutable binding change the record before the read, and any
         // assignment through the name (`o.big = true`, `*o = ..`) replaces
         // the value the owner returned.
+        let write_possible = || {
+            let root = parse.tree();
+            assigns_through(root.syntax(), &name)
+                || borrows_mutably(root.syntax(), &name)
+                || (self.test_index.is_some() && binds_mutable_reference(root.syntax(), &name))
+        };
         if self.credit
             && (statement.initializer().is_some_and(|initializer| {
                 let text: String =
@@ -1017,20 +2166,497 @@ impl Reader<'_> {
                         .descendants()
                         .filter_map(ast::RefExpr::cast)
                         .any(|borrow| borrow.mut_token().is_some())
-            }) || assigns_through(parse.tree().syntax(), &name)
-                || borrows_mutably(parse.tree().syntax(), &name))
+            }) || write_possible())
         {
             return Sink::Absent;
         }
         if statement.let_else().is_some() {
             return self.unfollowed(statement.syntax());
         }
-        self.inner(statement.initializer(), depth + 1)
+        let initial = self.inner(statement.initializer(), depth + 1);
+        // Repo grading already relates this test to the owner. Losing the
+        // initial value must therefore withhold credit, rather than return
+        // Absent and leave the original oracle grade in place.
+        // Only the repo reading masks a mutable local below, so only it
+        // needs this proof here; this block leaves the diff reading alone. Line
+        // numbers hold for the body's own parse, not the wrapped fallback.
+        if initial.reaches()
+            && mutable_binding
+            && depth == 0
+            && self.test_index.is_some()
+            && parse_clean_source_file_memoized(&self.test.body).is_some()
+            && let Some(assertion) = self.assertion
+            && let Some(call) = super::builder_override::assertion_macro_at_line(
+                &parse.tree(),
+                &crate::analysis::syntax::ra::LineIndex::new(&self.test.body),
+                self.test,
+                assertion,
+            )
+            && let Some(stable) =
+                initial_boolean_at_call(self.test, self.owner, &call, &statement, &name)
+        {
+            return if stable { initial } else { Sink::Masked };
+        }
+        // Other mutable locals may be changed by a receiver method such as
+        // clone_from without an assignment or an explicit borrow node.
+        if self.test_index.is_some() {
+            if initial.reaches() && (mutable_binding || write_possible()) {
+                return Sink::Masked;
+            }
+            if initial == Sink::Absent && write_possible() {
+                return unfollowed_local();
+            }
+        }
+        initial
     }
 }
 
+/// #17066: whether `source`, the test's file, declares exactly one free
+/// `fn name` with exactly one parameter, and that function's body never reads
+/// the parameter. The parameter is `_`, or every use of its name is a
+fn parse_embedded_match_pattern(pattern: &str) -> Option<ast::Pat> {
+    let source = format!("fn __ripr_probe() {{ match 0u8 {{ {pattern} => {{}} _ => {{}} }} }}");
+    let parse = parse_clean_source_file_memoized(&source)?;
+    parse.tree().syntax().descendants().find_map(|node| {
+        ast::MatchExpr::cast(node)
+            .and_then(|matched| matched.match_arm_list()?.arms().next()?.pat())
+    })
+}
+
+fn tuple_match_pattern_observes_component(pattern: &str, kept_index: usize) -> bool {
+    parse_embedded_match_pattern(pattern)
+        .is_some_and(|parsed| tuple_pat_component_observes_value(&parsed, kept_index))
+}
+
+/// #16006: every arm must observe the kept tuple component and agree on its
+/// discriminating literal when each arm names one.
+fn match_expr_observes_tuple_component(matched: &ast::MatchExpr, kept_index: usize) -> bool {
+    let arms: Vec<ast::Pat> = matched
+        .match_arm_list()
+        .into_iter()
+        .flat_map(|list| list.arms())
+        .filter_map(|arm| arm.pat())
+        .collect();
+    if arms.is_empty() {
+        return false;
+    }
+    arms.iter()
+        .all(|arm| tuple_pat_component_observes_value(arm, kept_index))
+        && tuple_or_pat_component_literals_agree(&arms, kept_index)
+}
+
+fn tuple_or_pat_component_literals_agree(arms: &[ast::Pat], kept_index: usize) -> bool {
+    let literals: Vec<String> = arms
+        .iter()
+        .filter_map(|arm| tuple_pat_component_literal(arm, kept_index))
+        .collect();
+    let Some(first) = literals.first() else {
+        return false;
+    };
+    literals.iter().all(|text| text == first)
+}
+
+/// When every arm names one literal at `kept_index`, those spellings must agree.
+fn tuple_pat_component_literal(pattern: &ast::Pat, kept_index: usize) -> Option<String> {
+    match pattern {
+        ast::Pat::LiteralPat(literal) => Some(literal.syntax().text().to_string()),
+        ast::Pat::PathPat(path) => Some(path.syntax().text().to_string()),
+        ast::Pat::ParenPat(parenthesized) => parenthesized
+            .pat()
+            .and_then(|inner| tuple_pat_component_literal(&inner, kept_index)),
+        ast::Pat::TuplePat(tuple) => tuple
+            .fields()
+            .nth(kept_index)
+            .and_then(|field| tuple_pat_component_literal(&field, kept_index)),
+        ast::Pat::OrPat(alternative) => {
+            let arms: Vec<_> = alternative.pats().collect();
+            tuple_or_pat_component_literals_agree(&arms, kept_index)
+                .then(|| tuple_pat_component_literal(arms.first()?, kept_index))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+fn tuple_pat_component_observes_value(pattern: &ast::Pat, kept_index: usize) -> bool {
+    match pattern {
+        ast::Pat::WildcardPat(_) | ast::Pat::RestPat(_) => false,
+        ast::Pat::IdentPat(ident) if ident.pat().is_none() && ident.ref_token().is_none() => false,
+        ast::Pat::LiteralPat(_) | ast::Pat::PathPat(_) => true,
+        ast::Pat::ParenPat(parenthesized) => parenthesized
+            .pat()
+            .is_some_and(|inner| tuple_pat_component_observes_value(&inner, kept_index)),
+        ast::Pat::TuplePat(tuple) => tuple
+            .fields()
+            .nth(kept_index)
+            .is_some_and(|field| tuple_pat_component_observes_value(&field, kept_index)),
+        ast::Pat::OrPat(alternative) => {
+            let arms: Vec<ast::Pat> = alternative.pats().collect();
+            arms.iter()
+                .all(|arm| tuple_pat_component_observes_value(arm, kept_index))
+                && tuple_or_pat_component_literals_agree(&arms, kept_index)
+        }
+        ast::Pat::RefPat(reference) => reference
+            .pat()
+            .is_some_and(|inner| tuple_pat_component_observes_value(&inner, kept_index)),
+        _ => false,
+    }
+}
+
+/// #16006: a test helper that only returns a non-`kept_index` tuple field
+/// (`fn snd(p: (bool, u32)) -> u32 { p.1 }`) masks the kept component.
+pub(in crate::analysis) fn helper_tuple_projection_masks_kept_component(
+    source: &str,
+    name: &str,
+    kept_index: usize,
+) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let mut helpers = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| {
+            item.name()
+                .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+        });
+    let (Some(helper), None) = (helpers.next(), helpers.next()) else {
+        return false;
+    };
+    let Some(body) = helper.body() else {
+        return false;
+    };
+    let Some(tail) = body.tail_expr() else {
+        return false;
+    };
+    match tail {
+        ast::Expr::FieldExpr(field) => field
+            .name_ref()
+            .and_then(|name| name.text().to_string().parse::<usize>().ok())
+            .is_some_and(|index| index != kept_index),
+        _ => false,
+    }
+}
+
+/// discarding statement (`let _ = v;`, `_ = v;`, `v;`). Such a helper returns
+/// the same value for any argument, so an owner call passed to it cannot
+/// reach the comparison.
+///
+/// Fail-closed toward today's forwarding reading: a file that does not
+/// parse cleanly, a second item of that name anywhere in the file (another
+/// module's helper, a nested `fn`), a `use` that binds the name, a glob
+/// `use` other than `use super::*;` in an inline module, a method, a
+/// destructuring or `ref`
+/// parameter, or any other mention of the name (a macro token, a field or
+/// path segment spelled the same) answers `false`. A helper that reads its
+/// parameter and still answers a constant is not recognised here.
+pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let mut helpers = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| {
+            item.name()
+                .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+        });
+    let (Some(helper), None) = (helpers.next(), helpers.next()) else {
+        return false;
+    };
+    // #17066 review: a `use` that binds the name (`use crate::fwd::ignore;`,
+    // `use x::y as ignore;`) may be what the test calls, with the declared
+    // helper sitting unused in another module.
+    if tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|leaf| {
+            leaf.use_tree_list().is_none()
+                && match leaf.rename() {
+                    Some(rename) => rename
+                        .name()
+                        .is_some_and(|bound| bound.text().trim_start_matches("r#") == name),
+                    None => leaf
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|bound| bound.text().trim_start_matches("r#") == name),
+                }
+        })
+    {
+        return false;
+    }
+    // #17276: a glob import may bring a forwarding `name` from another file
+    // while the declared helper sits unused in some other module. Only
+    // `use super::*` inside an inline module is admitted: it reads an
+    // enclosing module of this same file, whose own imports are checked
+    // here too.
+    if tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|leaf| leaf.star_token().is_some() && !same_file_super_glob(&leaf))
+    {
+        return false;
+    }
+    if helper
+        .syntax()
+        .parent()
+        .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()))
+    {
+        return false;
+    }
+    let Some(params) = helper.param_list() else {
+        return false;
+    };
+    if params.self_param().is_some() {
+        return false;
+    }
+    let mut each = params.params();
+    let (Some(param), None) = (each.next(), each.next()) else {
+        return false;
+    };
+    let Some(body) = helper.body() else {
+        return false;
+    };
+    match param.pat() {
+        Some(ast::Pat::WildcardPat(_)) => true,
+        Some(ast::Pat::IdentPat(pattern))
+            if pattern.pat().is_none() && pattern.ref_token().is_none() =>
+        {
+            pattern
+                .name()
+                .is_some_and(|bound| !body_reads_name(&body, bound.text().trim_start_matches("r#")))
+        }
+        _ => false,
+    }
+}
+
+/// [`Reader::body_may_bind`] over the test body text.
+fn body_may_bind(body: &str, name: &str) -> bool {
+    let Some(parse) = parse_body(body) else {
+        return true;
+    };
+    let root = parse.tree();
+    let pattern_binds = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(|pattern| {
+            pattern
+                .name()
+                .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+        })
+        .any(|pattern| {
+            binding_scope(&pattern).is_none_or(|scope| calls_name(&scope.text().to_string(), name))
+        });
+    pattern_binds || macro_tokens_may_bind(root.syntax(), name)
+}
+
+/// #17711: the node a scoped binding `pattern` is visible in: a closure or
+/// nested `fn` body for a parameter, the arm for a `match` pattern, the whole
+/// `if` / `while` for a `let` condition, the whole `for` for its pattern.
+/// `None` for a `let` statement or any other binding, read as visible
+/// everywhere in the body.
+fn binding_scope(pattern: &ast::IdentPat) -> Option<ra_ap_syntax::SyntaxNode> {
+    for ancestor in pattern.syntax().ancestors().skip(1) {
+        if ast::LetStmt::can_cast(ancestor.kind()) {
+            return None;
+        }
+        if let Some(param) = ast::Param::cast(ancestor.clone()) {
+            let owner = param.syntax().parent()?.parent()?;
+            if let Some(closure) = ast::ClosureExpr::cast(owner.clone()) {
+                return closure.body().map(|body| body.syntax().clone());
+            }
+            return ast::Fn::cast(owner)
+                .and_then(|item| item.body())
+                .map(|body| body.syntax().clone());
+        }
+        if ast::MatchArm::can_cast(ancestor.kind()) {
+            return Some(ancestor);
+        }
+        if ast::LetExpr::can_cast(ancestor.kind()) {
+            return ancestor.ancestors().find(|node| {
+                ast::IfExpr::can_cast(node.kind()) || ast::WhileExpr::can_cast(node.kind())
+            });
+        }
+        if let Some(each) = ast::ForExpr::cast(ancestor.clone())
+            && each.pat().is_some_and(|bound| {
+                bound
+                    .syntax()
+                    .text_range()
+                    .contains_range(pattern.syntax().text_range())
+            })
+        {
+            return Some(ancestor);
+        }
+        if ast::Stmt::can_cast(ancestor.kind()) || ast::Fn::can_cast(ancestor.kind()) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether `text` calls `name`: the whole word `name` (or `r#name`) followed
+/// by `(` or a `::` turbofish. A mention in a string counts too, which only
+/// keeps the binding (fail closed).
+fn calls_name(text: &str, name: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    text.match_indices(name).any(|(start, _)| {
+        let before = text[..start].strip_suffix("r#").unwrap_or(&text[..start]);
+        let after = text[start + name.len()..].trim_start();
+        !before.ends_with(is_ident)
+            && !text[start + name.len()..].starts_with(is_ident)
+            && (after.starts_with('(') || after.starts_with("::"))
+    })
+}
+
+/// #17711: whether a macro's tokens inside `root` spell `name` other than as
+/// a call or a field or path segment (`|ignore| ..`, `Some(ignore) =>`): the
+/// tokens are not parsed, so such a spelling may bind it.
+fn macro_tokens_may_bind(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    use ra_ap_syntax::{SyntaxKind, SyntaxToken};
+    // The next (or previous) two non-trivia token kinds.
+    let neighbours = |token: &SyntaxToken, forward: bool| {
+        let step = |token: &SyntaxToken| {
+            let mut next = if forward {
+                token.next_token()
+            } else {
+                token.prev_token()
+            };
+            while let Some(found) = next.as_ref().filter(|found| found.kind().is_trivia()) {
+                next = if forward {
+                    found.next_token()
+                } else {
+                    found.prev_token()
+                };
+            }
+            next
+        };
+        let first = step(token);
+        let second = first.as_ref().and_then(step);
+        (
+            first.map(|token| token.kind()),
+            second.map(|token| token.kind()),
+        )
+    };
+    let path_separator = |pair: (Option<SyntaxKind>, Option<SyntaxKind>)| {
+        matches!(
+            pair,
+            (Some(SyntaxKind::COLON2), _) | (Some(SyntaxKind::COLON), Some(SyntaxKind::COLON))
+        )
+    };
+    root.descendants()
+        .filter_map(ast::TokenTree::cast)
+        .flat_map(|tree| {
+            tree.syntax()
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .collect::<Vec<_>>()
+        })
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT && token.text().trim_start_matches("r#") == name
+        })
+        .any(|token| {
+            let after = neighbours(&token, true);
+            let before = neighbours(&token, false);
+            let called = after.0 == Some(SyntaxKind::L_PAREN) || path_separator(after);
+            let segment = before.0 == Some(SyntaxKind::DOT) || path_separator(before);
+            !called && !segment
+        })
+}
+
+/// Whether `glob` is exactly `use super::*;` written inside an inline
+/// `mod name { .. }` of the parsed file, so `super` is a module of that file.
+pub(in crate::analysis) fn same_file_super_glob(glob: &ast::UseTree) -> bool {
+    let plain_super = glob.path().is_some_and(|path| {
+        path.qualifier().is_none()
+            && path
+                .segment()
+                .is_some_and(|segment| segment.super_token().is_some())
+    });
+    let whole_use = glob
+        .syntax()
+        .parent()
+        .is_some_and(|parent| ast::Use::can_cast(parent.kind()));
+    plain_super
+        && whole_use
+        && glob
+            .syntax()
+            .ancestors()
+            .filter_map(ast::Module::cast)
+            .next()
+            .is_some_and(|module| module.item_list().is_some())
+}
+
+/// Whether `body` mentions `name` anywhere but a discarding statement. A
+/// macro's tokens (format strings included) count as a read.
+fn body_reads_name(body: &ast::BlockExpr, name: &str) -> bool {
+    let in_macro = body
+        .syntax()
+        .descendants()
+        .filter_map(ast::TokenTree::cast)
+        .any(|tree| contains_as_whole_word(&tree.syntax().text().to_string(), name));
+    in_macro
+        || body
+            .syntax()
+            .descendants()
+            .filter_map(ast::NameRef::cast)
+            .filter(|reference| reference.text().trim_start_matches("r#") == name)
+            .any(|reference| !is_discarded_read(&reference))
+}
+
+/// Whether `reference` is the whole of a bare path expression whose value a
+/// statement drops: `let _ = v;`, `_ = v;` or `v;`.
+fn is_discarded_read(reference: &ast::NameRef) -> bool {
+    let Some(segment) = reference.syntax().parent().and_then(ast::PathSegment::cast) else {
+        return false;
+    };
+    let path = segment.parent_path();
+    if path.qualifier().is_some() {
+        return false;
+    }
+    let Some(expr) = path.syntax().parent().and_then(ast::PathExpr::cast) else {
+        return false;
+    };
+    let Some(parent) = expr.syntax().parent() else {
+        return false;
+    };
+    if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
+        return matches!(statement.pat(), Some(ast::Pat::WildcardPat(_)))
+            && statement.let_else().is_none()
+            && statement
+                .initializer()
+                .is_some_and(|initializer| initializer.syntax() == expr.syntax());
+    }
+    if let Some(statement) = ast::ExprStmt::cast(parent.clone()) {
+        return statement
+            .expr()
+            .is_some_and(|value| value.syntax() == expr.syntax());
+    }
+    if let Some(assignment) = ast::BinExpr::cast(parent) {
+        return matches!(
+            assignment.op_kind(),
+            Some(ast::BinaryOp::Assignment { op: None })
+        ) && matches!(assignment.lhs(), Some(ast::Expr::UnderscoreExpr(_)))
+            && assignment
+                .rhs()
+                .is_some_and(|value| value.syntax() == expr.syntax())
+            && assignment
+                .syntax()
+                .parent()
+                .is_some_and(|statement| ast::ExprStmt::can_cast(statement.kind()));
+    }
+    false
+}
+
 /// `text` parsed as one expression.
-fn parse_expression(text: &str) -> Option<ast::Expr> {
+pub(super) fn parse_expression(text: &str) -> Option<ast::Expr> {
     let wrapped = format!("fn ripr_operand() {{ let _ = {text}\n; }}");
     let parse = parse_clean_source_file_memoized(&wrapped)?;
     parse
@@ -1049,415 +2675,4 @@ fn parse_body(body: &str) -> Option<ra_ap_syntax::Parse<ra_ap_syntax::SourceFile
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::syntax::ra::shadow_facts_for_body_text;
-
-    fn flow(body: &str, assertion: &str) -> OwnerValueFlow {
-        kept_flow(body, assertion, None)
-    }
-
-    fn kept_flow(body: &str, assertion: &str, kept_field: Option<&str>) -> OwnerValueFlow {
-        let (_, let_bindings) = shadow_facts_for_body_text(body);
-        let test = TestSummary {
-            name: "t".to_string(),
-            body: body.to_string().into(),
-            assertions: Vec::new(),
-            file: "src/lib.rs".into(),
-            start_line: 1,
-            end_line: 1,
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
-            generated: None,
-        };
-        owner_field_value_flow(&test, assertion, "over", kept_field)
-    }
-
-    /// #14701: only a plain `assert!` whose whole condition is the kept field
-    /// read off the owner's record (optionally negated once) is a field pin.
-    #[test]
-    fn a_bare_assert_on_the_kept_field_is_a_field_pin() {
-        let pins = |body: &str, assertion: &str| {
-            let (_, let_bindings) = shadow_facts_for_body_text(body);
-            let test = TestSummary {
-                name: "t".to_string(),
-                body: body.to_string().into(),
-                assertions: Vec::new(),
-                file: "src/lib.rs".into(),
-                start_line: 1,
-                end_line: 1,
-                calls: crate::analysis::facts::SharedFactSlice::empty(),
-                literals: crate::analysis::facts::SharedFactSlice::empty(),
-                attrs: crate::analysis::facts::SharedFactSlice::empty(),
-                nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-                let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
-                generated: None,
-            };
-            bool_field_assertion(&test, assertion, "over", "big")
-        };
-        for assertion in [
-            "assert!(over(10).big);",
-            "assert!(!over(9).big);",
-            "assert!(over(10).big, \"big at ten\");",
-            "assert!((over(10).big));",
-            "assert!(!(over(9).big));",
-            "assert!(over(10).clone().big);",
-            "assert!(over(10).unwrap().big);",
-        ] {
-            assert!(pins(assertion, assertion), "{assertion}");
-        }
-        let body = "let o = over(10);\nassert!(o.big);";
-        assert!(pins(body, "assert!(o.big);"));
-        for assertion in [
-            "assert!(over(10).retries);",
-            "assert!(over(10).big && ok);",
-            "assert!(over(10).big || true);",
-            "assert!(!!over(10).big);",
-            "assert!(over(10).big == true);",
-            "assert!(over(10).inner.big);",
-            "assert!(wrap(over(10)).big);",
-            "assert!(other(10).big);",
-            "assert!(over(10).big());",
-            "debug_assert!(over(10).big);",
-            "assert_eq!(over(10).big, true);",
-            "assert!(matches!(over(10), Opts { big: true, .. }));",
-            "my::assert!(over(10).big);",
-            // A namesake path or a method of the same name may be another
-            // function.
-            "assert!(rival::over(10).big);",
-            "assert!(crate::over(10).big);",
-            "assert!(over::<u8>(10).big);",
-            "assert!(cfg.over(10).big);",
-        ] {
-            assert!(!pins(assertion, assertion), "{assertion}");
-        }
-        // A nested `fn over` or a local `over` shadows the owner.
-        for body in [
-            "fn over(_: u32) -> Opts { Opts { big: true } }\nassert!(over(10).big);",
-            "let over = |_: u32| Opts { big: true };\nassert!(over(10).big);",
-        ] {
-            assert!(!pins(body, "assert!(over(10).big);"), "{body}");
-        }
-        // A `mut` or `ref` local may be overwritten before the read.
-        for body in [
-            "let mut o = over(10);\no.big = true;\nassert!(o.big);",
-            "let ref o = over(10);\nassert!(o.big);",
-            // Another pattern binds the same name.
-            "let o = over(10);\nif let Some(o) = other() {\n assert!(o.big);\n}",
-            "let o = over(10);\nfor o in list {\n assert!(o.big);\n}",
-            "let o = over(10);\nlet f = |o: Opts| assert!(o.big);",
-            // A write-capable initializer or a write through the name.
-            "let o = &mut over(10);\no.big = true;\nassert!(o.big);",
-            "let o = over(10).as_mut();\nassert!(o.big);",
-            "let o = & mut over(10);\nlet alias = &mut *o;\nalias.big = true;\nassert!(o.big);",
-            "let o = &\tmut over(10);\nassert!(o.big);",
-            "let o = over(10);\n*o = other();\nassert!(o.big);",
-        ] {
-            assert!(!pins(body, "assert!(o.big);"), "{body}");
-        }
-    }
-
-    #[test]
-    fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
-        let root = std::path::Path::new("src/lib.rs");
-        let nested = std::path::Path::new("src/opts.rs");
-        let deeper = std::path::Path::new("src/a/b.rs");
-        for source in [
-            "fn opts() {}\nmod tests {\n use super::*;\n fn t() {}\n}",
-            "fn opts() {}\nmod tests {\n use super::opts;\n fn t() {}\n}",
-            "use crate::opts;\nfn t() {}",
-            "use demo::opts;\nfn t() {}",
-            "use demo::{opts, Opts};\nfn t() {}",
-            "use demo::*;\nfn t() {}",
-            "use crate::rival::other;\nfn t() {}",
-        ] {
-            assert!(
-                !use_may_rebind_owner(source, "opts", root, 1, root),
-                "{source}"
-            );
-        }
-        for source in [
-            "use crate::rival::opts;\nfn t() {}",
-            "use rival::nested::opts;\nfn t() {}",
-            "use crate::rival::*;\nfn t() {}",
-            "use crate::{rival::{opts}};\nfn t() {}",
-            "use crate::make as opts;\nfn t() {}",
-            "fn t() { use crate::rival::opts; }",
-        ] {
-            assert!(
-                use_may_rebind_owner(source, "opts", root, 1, root),
-                "{source}"
-            );
-        }
-        assert!(use_may_rebind_owner(
-            "use crate::opts;",
-            "opts",
-            nested,
-            1,
-            nested
-        ));
-        // A crate-root glob reaches a rival when the owner is not at the root.
-        assert!(use_may_rebind_owner(
-            "use crate::*;",
-            "opts",
-            nested,
-            1,
-            root
-        ));
-        assert!(use_may_rebind_owner(
-            "use demo::*;",
-            "opts",
-            nested,
-            1,
-            root
-        ));
-        let inline = "fn opts() {}\nmod tests {\n use super::*;\n fn t() {}\n}";
-        assert!(!use_may_rebind_owner(inline, "opts", nested, 1, nested));
-        // The owner in an inline module: `super::*` reads the file-level
-        // namesake instead.
-        let rival =
-            "fn opts() {}\nmod inner {\n pub fn opts() {}\n}\nmod tests {\n use super::*;\n}";
-        assert!(use_may_rebind_owner(rival, "opts", nested, 3, nested));
-        assert!(!use_may_rebind_owner(rival, "opts", nested, 1, nested));
-        // `super` names a module this reader can place only in the owner's
-        // own file, and only at the depth of the `use`: from a test file
-        // elsewhere (`crate::a::b`) or from a nested inline module it names
-        // a parent module that may define a rival of the same name.
-        for (source, test_file) in [
-            ("use super::*;\nfn t() {}", deeper),
-            ("use super::opts;\nfn t() {}", deeper),
-            ("mod tests {\n use super::*;\n fn t() {}\n}", deeper),
-            ("mod tests {\n use super::opts;\n fn t() {}\n}", deeper),
-            ("use super::*;\nfn t() {}", root),
-            ("mod outer {\n mod tests {\n  use super::*;\n }\n}", root),
-            ("mod outer {\n mod tests {\n  use super::opts;\n }\n}", root),
-            ("mod tests {\n use self::opts;\n}", root),
-            ("mod tests {\n use super::super::*;\n}", root),
-            // A local module named like a crate.
-            (
-                "mod tests {\n use super::rival;\n use rival::opts;\n}",
-                root,
-            ),
-            ("mod rival {}\nuse rival::opts;", root),
-        ] {
-            assert!(
-                use_may_rebind_owner(source, "opts", root, 1, test_file),
-                "{source} in {test_file:?}"
-            );
-        }
-    }
-
-    /// #14562: with the changed field `big` kept, the owner's record reaches
-    /// the compared operand whole or through `big` only.
-    #[test]
-    fn a_kept_field_is_read_only_whole_or_through_that_field() {
-        for assertion in [
-            "assert_eq!(over(10).big, true);",
-            "assert!(over(10).big);",
-            "assert!(!over(10).big);",
-            "assert_eq!(over(10), Opts { retries: 3, big: true });",
-            "assert_eq!(over(10).clone().big, true);",
-            "assert_eq!(over(10).unwrap().big, true);",
-            "assert_eq!(over(10).big.to_string(), \"true\");",
-            "assert!(over(10).eq(&want));",
-            "assert!(matches!(over(10), Opts { big: true, .. }));",
-            "assert_eq!(over(10).borrow().big, true);",
-            "assert_eq!(wrap(over(10)).inner.big, true);",
-        ] {
-            assert_eq!(
-                kept_flow(assertion, assertion, Some("big")),
-                OwnerValueFlow::Reaches,
-                "{assertion}"
-            );
-        }
-        for assertion in [
-            "assert_eq!(over(10).retries, 3);",
-            "assert_eq!(over(10).unwrap().retries, 3);",
-            "assert_eq!(over(10).summary(), \"x\");",
-            "assert_eq!(over(10).retries.big, 3);",
-            "assert_eq!(Some(over(10).retries).unwrap(), 3);",
-            "assert_eq!(assert_ok!(over(10)).retries, 3);",
-            "assert_eq!(over(10).0, 3);",
-            "assert_eq!(match over(10) { Opts { retries, .. } => retries }, 3);",
-            "assert!(matches!(over(10), Opts { retries: 3, .. }));",
-        ] {
-            assert_eq!(
-                kept_flow(assertion, assertion, Some("big")),
-                OwnerValueFlow::Masked,
-                "{assertion}"
-            );
-            // Without a kept field the same assertion reads the owner's value.
-            assert_eq!(
-                kept_flow(assertion, assertion, None),
-                OwnerValueFlow::Reaches,
-                "{assertion}"
-            );
-        }
-        let body = "let o = over(10);\nassert_eq!(o.retries, 3);";
-        assert_eq!(
-            kept_flow(body, "assert_eq!(o.retries, 3);", Some("big")),
-            OwnerValueFlow::Masked
-        );
-        let body = "let o = over(10);\nassert_eq!(o.big, true);";
-        assert_eq!(
-            kept_flow(body, "assert_eq!(o.big, true);", Some("big")),
-            OwnerValueFlow::Reaches
-        );
-    }
-
-    fn one(assertion: &str) -> OwnerValueFlow {
-        flow(assertion, assertion)
-    }
-
-    #[test]
-    fn value_reaching_shapes_read_reaches() {
-        for assertion in [
-            "assert_eq!(over(10), true);",
-            "assert!(over(10));",
-            "assert!(!over(9));",
-            "assert!(over(10) == true);",
-            "assert_eq!(over(10) as u8, 1);",
-            "assert_eq!((over(10), over(9)), (true, false));",
-            "assert_eq!(Some(over(10)), Some(true));",
-            "assert_eq!(!over(10), false);",
-            "assert_eq!(over(10).then_some(1), Some(1));",
-            "assert_eq!(if over(10) { 1 } else { 2 }, 1);",
-            "assert_eq!(match over(10) { true => 'y', false => 'n' }, 'y');",
-            "assert_eq!((over(10), 1).0, true);",
-            "assert_eq!(Some(over(10)).unwrap(), true);",
-            "assert_eq!(vec![over(10), over(9)], vec![true, false]);",
-            "assert_eq!(format!(\"{}, {}\", 1, over(10)), \"1, true\");",
-            "assert!(matches!(over(10), true));",
-            "assert_eq!(u8::from(over(10)), 1);",
-            "assert_eq!(cart.over(10), true);",
-            "assert_eq!(Cart::over(&cart, 10), true);",
-            "assert!(ready && over(10));",
-            "assert!(true.eq(&over(10)));",
-            "assert!(Some(over(10)).eq(&Some(true)));",
-            "assert!(vec![over(10)].contains(&true));",
-            "assert_eq!(Some(over(10)).unwrap_or(false), true);",
-            "assert_eq!([over(10)].first(), Some(&true));",
-            "assert_eq!(vec![over(10)].pop(), Some(true));",
-            "assert_eq!(format!(\"a, b ({})\", over(10)), \"a, b (true)\");",
-            "assert_eq!(match over(10) { true => ',', false => 'n' }, ',');",
-            "assert_eq!(over(10), true, \"got {}\", Some(over(10)).is_some());",
-            // #14276 review: a turbofish comma does not split the operand,
-            // and a comparing method reads its argument past a masked receiver.
-            "assert_eq!(over::<u8, u16>(10), true);",
-            "assert!(Some(over(9)).is_some().eq(&over(10)));",
-        ] {
-            assert_eq!(one(assertion), OwnerValueFlow::Reaches, "{assertion}");
-        }
-    }
-
-    #[test]
-    fn discarded_or_masked_owner_values_read_masked() {
-        for assertion in [
-            "assert_eq!(Some(over(10)).is_some(), true);",
-            "assert_eq!(vec![over(10)].len(), 1);",
-            "assert_eq!((over(10), 1).1, 1);",
-            "assert_eq!({ over(10); true }, true);",
-            "assert_eq!(first(true, over(10)), true);",
-            "assert_eq!(Some(true).unwrap_or(over(10)), true);",
-            "assert_eq!(Some(true).unwrap_or_else(|| over(10)), true);",
-            "assert_eq!(r.unwrap_or_else(|_| over(10)), true);",
-            "assert_eq!(false.then(|| over(10)), None);",
-            "assert_eq!(o.map(|_| over(10)), None);",
-            "assert_eq!(None::<u32>.map_or(true, |_| over(10)), true);",
-            "assert_eq!(if true { true } else { over(10) }, true);",
-            "assert_eq!(std::iter::repeat_with(|| over(10)).take(0).count(), 0);",
-            "assert!(true || over(10));",
-            "assert_eq!([over(10)].len(), 1);",
-            "assert_eq!(Some(over(10)).iter().count(), 1);",
-            "assert_eq!([over(10)].first().is_some(), true);",
-            "assert_eq!(Some(over(10)).map(|_| 1), Some(1));",
-        ] {
-            assert_eq!(one(assertion), OwnerValueFlow::Masked, "{assertion}");
-        }
-    }
-
-    #[test]
-    fn an_assertion_without_an_owner_call_reads_absent() {
-        for assertion in [
-            "assert_eq!(label(10), \"big\");",
-            "assert_eq!(true, true);",
-            "assert_eq!(1, 1, \"over(10) was {}\", over(10));",
-            "assert_eq!(recover(10), true);",
-            "assert_that!(over(10)).is_true();",
-            "assert_eq!(first(true, over), true);",
-            "assert_eq!(first(config.over, 1), true);",
-            "assert_eq!(first(\"over(10)\", 1), true);",
-        ] {
-            assert_eq!(one(assertion), OwnerValueFlow::Absent, "{assertion}");
-        }
-    }
-
-    #[test]
-    fn a_single_let_binding_is_followed_to_its_initializer() {
-        assert_eq!(
-            flow(
-                "let a = over(10); assert_eq!(a, true);",
-                "assert_eq!(a, true);"
-            ),
-            OwnerValueFlow::Reaches
-        );
-        assert_eq!(
-            flow(
-                "let v = match Some(1) { Some(_) => true, None => over(10) }; assert_eq!(v, true);",
-                "assert_eq!(v, true);"
-            ),
-            OwnerValueFlow::Masked
-        );
-        assert_eq!(
-            flow(
-                "let a = over(10); let b = Some(a); assert_eq!(b.is_some(), true);",
-                "assert_eq!(b.is_some(), true);"
-            ),
-            OwnerValueFlow::Masked
-        );
-        // A `claims` extraction returns the payload it asserted on.
-        assert_eq!(
-            flow(
-                "let v = assert_ok!(over(10)); assert_eq!(v, true);",
-                "assert_eq!(v, true);"
-            ),
-            OwnerValueFlow::Reaches
-        );
-        assert_eq!(
-            flow(
-                "let v = assert_some!(Some(over(10))); assert_eq!(v, true);",
-                "assert_eq!(v, true);"
-            ),
-            OwnerValueFlow::Reaches
-        );
-        // Control: a macro outside the list keeps the masked reading.
-        assert_eq!(
-            flow(
-                "let v = assert_matches!(over(10), true); assert_eq!(v, ());",
-                "assert_eq!(v, ());"
-            ),
-            OwnerValueFlow::Masked
-        );
-    }
-
-    #[test]
-    fn a_name_bound_more_than_once_or_by_a_pattern_is_not_followed() {
-        assert_eq!(
-            flow(
-                "let v = Some(over(10)).is_some();\nlet v = true;\nassert_eq!(v, true);",
-                "assert_eq!(v, true);"
-            ),
-            OwnerValueFlow::Absent
-        );
-        assert_eq!(
-            flow(
-                "let (a, _b) = (over(10), 1); assert_eq!(a, true);",
-                "assert_eq!(a, true);"
-            ),
-            OwnerValueFlow::Absent
-        );
-    }
-}
+mod tests;

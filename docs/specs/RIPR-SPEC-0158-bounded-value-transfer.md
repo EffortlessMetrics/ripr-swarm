@@ -89,11 +89,62 @@ exercised boundary from a missing one.
   weakly asserted call is not read as pinning the guard), and each row is
   readable; one unreadable row keeps the unknown reading. The credit covers
   the guard's negation, `== 1` and constant `true`/`false` mutants; it does
-  not claim neighbours such as `len() < 2`, which need a one-character row. Rows may come from direct calls or from the cells of a constant
+  not claim neighbours such as `len() < 2`, which need a one-character row.
+  The credit is withheld when the empty and non-empty rows are shown to
+  agree (#19477): for every pair of an empty row and a non-empty row, the
+  two `assert_eq!` expected operands are both literals that normalise to one
+  value however spelled (`'?'` and `'\u{3f}'`, `1`, `0x1` and `1u8`, `"a"`
+  and `r"a"` or `r#"a"#`; string contents compare exactly; floats and a
+  raw string holding a quote are not read). Agreement is read from the
+  asserted values only, so it may also withhold rows whose fall-through
+  branch would compute another value; the reading only withholds. The
+  unknown then says the rows on both sides assert one expected value, rather
+  than asking for inputs the tests already pass. A path,
+  a constant, a local or a call is never shown equal, even in one identical
+  spelling, because one spelling can hold two values. A table row's expected
+  value is the cell of its constant column, read the same way. An expected
+  value that is not such a literal or cannot be located (a macro other than
+  `assert_eq!`, operands that do not split, the owner call on both sides or
+  neither, an unreadable table) is not shown equal, so the rows that were
+  credited stay credited unless they are shown to agree. Rows may come
+  from direct calls or from the cells of a constant
   `for` table, where a whole string literal cell is an exact input
   for this guard alone; any other string-valued column stays unread.
   Rows on one side only, a literal other than `0`, a compound condition and
-  a loop that can leave a row early keep the unknown reading. Integer owner
+  a loop that can leave a row early keep the unknown reading. A remainder
+  guard (#12771), the single comparison `text.len() % K == R` or `!= R` with
+  a plain decimal modulus of 2 or more and a plain decimal remainder below
+  it, credits on the same terms: some row's remainder is `R` and some row's
+  is not, and the credit is withheld when the rows with remainder `R` and the
+  rows without are shown to agree, read exactly as for the emptiness guard
+  (#19477). The credit covers the guard's negation and constant
+  `true`/`false` mutants; another modulus or remainder is a neighbour the
+  rows do not
+  separate. A length with arithmetic of its own (`(text.len() + 1) % 2`), a
+  method chain before `.len()` and rows on one side only stay unknown. For
+  both guards, only the owner call's own argument list is checked for a call
+  that would hide the input: text after its closing parenthesis, such as the
+  `Err(1)` an `assert_eq!` expects, is not an argument. An argument that
+  indexes a value, opens a block or reads a tuple field (`&"a"[1..]`) selects
+  part of what is written and is no row. The length may also be that of a
+  byte view of the caller's literal: a parameter of the owner's one type
+  parameter bound exactly `AsRef<[u8]>` when the only statement naming it
+  before the guard is `let data = data.as_ref();`. A string literal row has
+  its byte length; another bound, a `where` clause, a second statement, or
+  an `AsRef` the file binds itself stays unknown. Three kinds of row are
+  read, so that no call hides an input, and count for neither side: a smoke
+  check on the owner call (`decode("6b").unwrap();`), tolerated beside
+  strong assertions; a byte-string row (`decode(b"6b")`); and a row inside
+  an assertion wrapped over several lines. The discriminator stage pairs an
+  oracle only with a string or scalar input asserted on the call's own
+  line, and a side it cannot pair would read as a gap, not as unknown. A
+  plain `&[u8]` parameter takes only byte rows and stays unknown. An associated owner reads
+  only rows spelled on its own type (`Vec::half(..)`, `<Vec<u8> as
+  Half>::half(..)`); a row spelled on a bracketed, tuple or reference type
+  is another method's and is dropped, and any other spelling, another
+  `impl` of the method on a type with the same leading name, or a test file
+  other than the owner's that binds the type name keeps the unknown
+  reading. Integer owner
   parameters must be 32 bits or wider (`u32`, `i32`, `u64`, `i64`,
   `u128`, `i128`, `usize`, `isize`); `u8`/`i8`/`u16`/`i16` stay unknown.
   A computed or call-result argument, a generic or slice receiver and a
@@ -190,13 +241,31 @@ exercised boundary from a missing one.
   (including a continuation line that starts with `&&` or `||`), a block
   comment, or text the scan cannot balance, with or without a connective,
   give no boundary reading, so the stage falls back to its existing unknown
-  or connective-change reason. A `//` line comment ends the scanned text.
+  or connective-change reason. One two-comparison shape is read (#14726): a
+  bare equality `x == A` edited to `x == A || x == B` (either order), where
+  the pre-edit text is that one comparison kept verbatim, the connective is a
+  single top-level `||`, the added operand is a bare `==` on the same left
+  side, and `A` and `B` are literals of different value. The reading is the
+  added `x == B`: an input equal to `B` makes it true and the kept `x == A`
+  false, so the predicate flips. An added `&&` conjunct, a third operand, a
+  `!=` or ordered comparison, another left side, a left side that is not a
+  plain place path (`it.next()`, `xs[i]`), a non-literal side, an escaped
+  literal (`"\x41"`), or a second literal equal in value to the first (`5`
+  and `05`) keeps no reading.
+  A `//` line comment ends the scanned text.
   A balanced predicate with no top-level connective and no block comment is
   read whole, as before. A
   single-comparison compound is newly readable, so a test input at that
   comparison's boundary can be observed there. Masking by a sibling operand
   stays with propagation: the predicate finding of `label == "beta" && on`
   called only with `on = false` reads `propagation_unknown`, not `exposed`.
+  For a whole returned Boolean chain consisting of one changed comparison
+  and one unchanged Boolean parameter, a direct assertion can witness a
+  difference only when the old and new results differ for that same call.
+  A masking or unreadable gate supplies no such witness. A spelling-only
+  operand reversal (such as `level >= 3` to `3 <= level`) keeps the existing
+  comparison-pin reading when the asserted call opens the gate. Constant
+  test tables use the arguments from the same row (#14709).
   A comparison joined by `&&` only to bare bool owner parameters
   (`order_cents >= FREE_OVER_CENTS && !express`) is read by the guarded
   boundary rule in RIPR-SPEC-0001 (#13037) instead: only a row that holds
@@ -337,13 +406,45 @@ exercised boundary from a missing one.
   in the function. Any other shape keeps the boundary operand unresolved
   (`infection_unknown`).
 
+### Bounded string-parse fold (#12771)
+
+An owner-call argument that is one whole call `helper("DIGITS")` reads as the
+integer the file's parse helper turns the literal into, exactly as the integer
+literal would have been, when every condition below holds. Anything else keeps
+the argument unread, so the boundary operand stays `infection_unknown`:
+
+- the argument is the helper name and one string literal of ASCII decimal digits
+  and nothing more: no sign, space, separator, escape, raw string, extra argument,
+  path, method or arithmetic around the call;
+- `helper` is declared exactly once in the test's own file, as a free function the
+  test can see (the module rule of the constant and nullary helper above): not
+  imported, not generic, not in an `impl` or `trait` block, no attribute, no
+  `async`/`const`/`unsafe`/`extern` qualifier, the test body binds no such name,
+  and no second `fn helper` exists anywhere in the file (a copy in a sibling
+  module or a nested `fn` makes the name ambiguous and refuses);
+- the function has exactly one `&str` parameter and a builtin integer return type
+  and its body is nothing but `param.parse().unwrap()`,
+  `param.parse::<T>().unwrap()` or the same with `.expect("..")`, `T` being the
+  return type. A `Result` or `Option` result, `trim`/`split`/`strip_*`, a default
+  through `unwrap_or`, a cast or arithmetic, a struct result or any second
+  statement refuses;
+- the parsed value fits the return type and stays below the evaluator's
+  `i32::MAX` bound; a literal the `unwrap` would panic on refuses.
+
+The step budget is this fixed shape: one parse, no loop, no recursion, no call
+into another function. The fold feeds the same owner row an integer literal
+would, so the existing boundary rules still decide the verdict: a row on each
+side without an equality row reads `weakly_exposed`, never credit. It resolves
+the helper in the test's own file only; a parser declared in another file or in
+the owner's crate, or one that returns a struct, is not read here.
+
 ### Literal-only integer folding for observation (#10479)
 
 A changed `return_value` expression made only of plain decimal literals, `+ - * / %`
 and parentheses (`8 * 100`, `(2 + 2) * 200`) folds, through the same exact integer
 arithmetic, to its value. That value is one more owner-scoped digit token of the
 probe, so an exact-value assertion bound to the owner's result and carrying the
-folded literal confirms observation, as an unrewritten literal of three or more
+folded literal confirms observation, as a bare unrewritten literal of three or more
 digits already does. A one- or two-digit value is no token in either spelling
 (`40 + 2` and `42` both stay unconfirmed), so a short folded value never matches
 an assertion that merely mentions its digits. A wrong expected value (`801`), a result at or above the arithmetic bound, an
@@ -351,6 +452,45 @@ overflow, an underflow, a division by zero, and any name, suffix, sign,
 underscore, string or method call leave the expression unfolded and the
 assertion unconfirmed. The fold adds no reach and no new family: a test that
 only reaches the owner without a bound exact assertion stays below `exposed`.
+
+### Receiver-field boundary at the direct owner call (#17810)
+
+An inherent method taking only `self` or `&self` whose whole body is one
+comparison of a tuple field against a plain decimal literal
+(`fn is_zero(&self) -> bool { self.0 == 0 }`) has no argument row: its input is
+the receiver. A related test's owner call on a line whose every owner receiver is
+an own-type constructor the receiver-value reader above evaluates
+(`ByteSize::b(0).is_zero()`, `ByteSize(0).is_zero()`) records a boundary `==`
+fact only when the stored field equals the boundary exactly, so `kib(1)`
+(stores 1024) and `b(1)` credit nothing for a `0` boundary. Same-test pairing
+admits the zero-argument owner call only for a fact that carries this reader's
+provenance on the assertion's own line. A receiver the reader cannot evaluate (a
+binding, a field, a chained call) refuses the whole line, and an owner with any
+statement besides the comparison reads nothing
+(`analysis/classify/activation/receiver_boundary.rs`).
+
+The comparison may also be relational, and its other operand may be a constant
+(#9637). `self.0 >= KIB` with `pub const KIB: u64 = 1_024;` reads the boundary
+`1024` through the shared named-constant lookup: the owner's own file declares
+the constant exactly once with a plain integer value. A computed or suffixed
+initializer, an offset (`KIB - 1`), a second declaration, and a constant from
+another file give no boundary. A receiver that stores the boundary separates
+two versions of the comparison only when exactly one of them holds at equality
+(`>` against `>=`, `<` against `<=`, `==` against `!=`). So a relational
+comparison is read only when the pre-edit text is the same two operands under
+an operator that answers differently at equality; `>` to `<`, `>=` to `<=`, a
+moved constant and a new line record nothing. An equality whose known old form
+also held at equality (`>=` to `==`) records nothing either. Receivers beside
+the boundary (`b(1023)`, `b(2048)`) never credit it.
+
+The receiver may be written in another file of the workspace, such as an
+integration test under `tests/` (#19131). The receiver-value reader treats any
+`use` of the type's name as a possible second meaning and declines. At a direct
+owner call the owner-pin receiver reader has already established, in that test's
+file, that the receiver's type is the workspace declaration: it refuses a
+foreign import, a rename, an alias and a same-named item in the test's module
+chain. So that one file's own import does not decline the read. An import in any
+other file, and a second declaration of the name anywhere, still do.
 
 ## Required Evidence
 
@@ -554,23 +694,42 @@ only reaches the owner without a bound exact assertion stays below `exposed`.
     receiver) and `method-hop-field-read-second-ctor` (a constructor the reader
     declines) and `method-hop-multi-caller-both-reached` (two owner callers
     reached) stay `infection_unknown`.
+28. Accept: `classify_tier(tier_from("9"))` and `classify_tier(tier_from("10"))`
+    with the file's one `fn tier_from(text: &str) -> u32 { text.parse().unwrap() }`
+    fold to the rows `tier = 9` and `tier = 10`, so the boundary `tier < 10`
+    edited to `tier <= 10` is hit and the exact assertions credit it
+    (`parse-fold-pinned`).
+29. Accept without credit: inputs `grade_from("3")` and `grade_from("20")` fold,
+    both sides are seen and no row sits on the boundary, so the edit reads
+    `weakly_exposed` (`parse-fold-loose`).
+30. Reject: the helper name is declared twice in the test file (a top-level
+    identity `band_from` and, in the test's own `mod shifted` with `use
+    super::*`, a shadowing `band_from` that adds 5). Picking either one is a
+    guess, and the outer one places the inputs on the boundary the test never
+    reaches, so the argument stays unread and the row stays `infection_unknown`
+    (`parse-fold-ambiguous`); the other refusals (`Result` or struct result,
+    `trim`, `unwrap_or`, cast, attribute, `async`, import, signed or padded
+    literal, value out of range) are `parse_helper` unit tests.
 
 ## Test Mapping
 
-Compound predicate boundary: `analysis/classify/activation.rs`
+Compound predicate boundary: `crates/ripr/src/analysis/classify/activation/tests.rs`
 `a_compound_predicate_reads_only_its_one_changed_comparison` and
 `crates/ripr/tests/compound_predicate_boundary.rs`.
 
-`analysis/classify/argument_fold.rs` `tests` (every fold and refusal above);
+`crates/ripr/src/analysis/classify/argument_fold/tests.rs` (every fold and refusal above);
+`crates/ripr/src/analysis/classify/argument_fold/parse_helper/tests.rs` and `rust-verdict-corpus`
+cases `parse-fold-pinned`, `parse-fold-loose` and `parse-fold-ambiguous` (the
+string-parse fold);
 `rust-verdict-corpus` cases `spec0158-modfold-const-operand`,
 `spec0158-modfold-helper-call`, `spec0158-modfold-helper-shadowed`,
 `spec0158-modfold-helper-computes`, `spec0158-modfold-const-shadowed` and
 `spec0158-modfold-helper-glob-import`;
-`analysis/classify/value_transfer.rs` `tests` (including
+`crates/ripr/src/analysis/classify/value_transfer/tests.rs` `tests` (including
 `literal_only_integer_expressions_fold_to_their_value` and
 `literal_folding_refuses_everything_that_is_not_plain_integer_arithmetic`);
 `crates/ripr/tests/literal_arithmetic_observation.rs`;
-`analysis/classify/activation.rs`
+`crates/ripr/src/analysis/classify/activation/tests.rs`
 `activation_evidence_resolves_computed_local_boundary_operands`,
 `exact_values_compare_plain_decimals_by_digits_only` and
 `an_integer_local_meets_only_an_integer_counterpart_cell`;
@@ -591,7 +750,8 @@ reached, when a test calls the callee directly, or when there are more than
 eight callers),
 `analysis/classify/helper_transfer/receiver_value/tests.rs` and
 `analysis/classify/activation/method_hop_rows.rs` (every admit and decline
-rule of the method hop and the receiver value);
+rule of the method hop and the receiver value),
+`analysis/classify/activation/receiver_boundary.rs` (#17810 receiver-field boundary admit and decline rules);
 `rust-verdict-corpus` cases `method-hop-field-read-hit`,
 `method-hop-field-read-name-collision`, `method-hop-field-read-trap`, `method-hop-field-read-rebound`,
 `method-hop-field-read-nonliteral` (credited since the let-bound literal) and `method-hop-field-read-second-ctor`;
@@ -613,20 +773,23 @@ the #3295 family fixtures.
 
 ## Implementation Mapping
 
-- `analysis/classify/value_transfer.rs` — the typed evaluator.
-- `analysis/classify/argument_fold.rs` — the test-side argument fold and its
+- `crates/ripr/src/analysis/classify/value_transfer.rs` — the typed evaluator.
+- `crates/ripr/src/analysis/classify/argument_fold.rs` — the test-side argument fold and its
   `FoldScope` (the test's own file, for `const` operands and nullary
   helpers); the row reader (`owner_row_argument_values`) and same-test
   pairing consume it.
-- `analysis/classify/activation.rs` — exact operand resolution and the
+- `crates/ripr/src/analysis/classify/argument_fold/parse_helper.rs` — the string-parse fold of
+  one whole `helper("DIGITS")` argument; the row reader reads it before the
+  call-result reading, so a folded call is a row and an unfolded one stays a call.
+- `crates/ripr/src/analysis/classify/activation.rs` — exact operand resolution and the
   boundary/missing-discriminator wiring; char-literal extraction in
   `scalar_values`; the method hop's receiver cell and `self.<index>`
   binding in `helper_transferred_rows` / `bind_helper_argument`.
-- `analysis/classify/helper_transfer.rs` — the method-hop resolution
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — the method-hop resolution
   (`method_hop`), the free-callee caller filter (`chain_callers`, which drops a
   caller that only makes `x.name()` receiver calls, since a method call cannot
   resolve to a free fn) and the multi-caller rule (`resolve_multi_caller`).
-- `analysis/classify/helper_transfer/receiver_value.rs` — the one reader of
+- `crates/ripr/src/analysis/classify/helper_transfer/receiver_value.rs` — the one reader of
   a receiver argument and of a `self.<index>` projection.
 
 ## Metrics

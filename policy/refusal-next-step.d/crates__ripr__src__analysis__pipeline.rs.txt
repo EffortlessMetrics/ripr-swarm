@@ -1,0 +1,2 @@
+crates/ripr/src/analysis/pipeline.rs|language `{}` is not available in this ripr binary; {}
+crates/ripr/src/analysis/pipeline.rs|worktree diff mode cannot be combined with --diff

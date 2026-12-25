@@ -458,8 +458,26 @@ Two pattern terms are used below.
    payload (`Err(1..=5)`) assigns `broad_error` / weak. At steps 0, 1 and
    5, an or-pattern that is not irrefutable but has alternatives on both
    sides (`Ok` and `Err`, or `Some` and `None`) assigns `relational_check` /
-   weak, because it does not observe the side (`Ok(_) | Err(E::X)`); any
-   other or-pattern reads as its weakest alternative. Any other pattern
+   weak, because it does not observe the side (`Ok(_) | Err(E::X)`). An
+   or-pattern whose alternatives all pin a value (`4 | 5`,
+   `Mode::A | Mode::B`, `Some(3 | 4)`) accepts each of them, so, like the
+   disjunction in rule 1, it assigns `relational_check` / weak, or
+   `broad_error` / weak when every alternative is an `Err(..)` pin
+   (`Err(E::A) | Err(E::B)`, `Err(E::A | E::B)`) (#16286); a guard that pins
+   a value still decides first (decision 7). Any other or-pattern reads as
+   its weakest alternative. A whole `matches!` that an equality macro
+   compares with a boolean literal at positive polarity (rule 1:
+   `assert_eq!(matches!(..), true)` in either operand order, through
+   comments, grouping parentheses and a block that holds only the operand)
+   asserts the pattern, so it takes this rule's reading as the whole
+   condition of `assert!` does (#16290). `assert_ne!` stays an inequality
+   macro whatever the literal, so rule 1 keeps
+   `assert_ne!(matches!(..), false)` weak even for a pinned pattern. An
+   equality assertion that compares a boolean local with a boolean literal
+   (`let ok = value > 0; assert_eq!(ok, true);`) asserts the local's
+   initializer, so it takes the weaker of its own reading and the reading of
+   the same assertion with the initializer written in place, when the test
+   binds the name once with a plain immutable `let` (#16296). Any other pattern
    stays `exact_value` only when it pins a value: it contains a literal
    outside a range, a constant, or a variant of an enum shown to have more
    than one variant (the `Option` and `Result` constructors are read as
@@ -587,7 +605,19 @@ Two pattern terms are used below.
      region stops early at an item declaration or attribute at statement
      start, because a nested `fn` stays callable from earlier code; a
      divergence nested in a condition, a match arm or a closure ends only
-     its own block.
+     its own block;
+   - the statements after a statement that always diverges on a constant
+     (#14968), up to the same end: a `let PATTERN = VALUE else { .. };`
+     whose pattern is exactly one `Some(..)`, `None`, `Ok(..)` or `Err(..)`
+     variant and whose value is a literal of another variant
+     (`let Some(x) = None::<i32> else { return; };`), or a statement that
+     starts with a literal `Err(..)?` or `None?` (each optionally with a
+     turbofish). A value that can match, an or-pattern, a computed value,
+     `Ok(..)?` and `Some(..)?` stay reached. When the `else` block holds a
+     `return` at its own depth, RIPR-SPEC-0197 execution admission reads
+     that earlier return, so a strong assertion after it stays for that
+     refusal, as after a plain `return`; after any other constant
+     divergence admission reads no exit, so every oracle is dropped.
 
    One oracle stays for the authority that already decides it: a strong
    `assert_eq!` or `assert!` in a literal-false block, an uncalled closure
@@ -645,7 +675,8 @@ Two pattern terms are used below.
    Row cells are also the function's inputs (#6641). Each row runs the
    body with its cells bound to the parameters positionally, so activation
    reads a `test_case` row's literal cells as it reads an rstest `#[case]`
-   row: `#[test_case(10, 90)]`, `#[test_case(10 => 90)]` and
+   row (a named rstest row, `#[case::ten(10, 90)]` or `#[case :: ten(..)]`,
+   binds like `#[case(10, 90)]`; #15341): `#[test_case(10, 90)]`, `#[test_case(10 => 90)]` and
    `#[test_case(10, 90 ; "ten")]` each pass `10` to `q`. The cells are the
    text before the one top-level `=>` or the `;` that starts the name;
    strings and brackets do not split. A row binds nothing when its cell
@@ -703,17 +734,26 @@ Two pattern terms are used below.
     The line reads `unknown` / unknown instead of `exact_value` / strong
     when all of these hold:
 
-    - an operand names a local the same test body binds with `let`, and
-      every visible `let` initializer for that name is exactly a `todo!`,
-      `unimplemented!`, `unreachable!` or `panic!` invocation, with
-      comments and string contents masked first. A second binding of the
-      same name to anything else drops the name, so an ambiguous body
-      keeps today's reading;
+    - in a parsed Rust test, the asserted name resolves at the comparison
+      to a local whose initializer starts with a diverging `todo!`,
+      `unimplemented!`, `unreachable!` or `panic!` invocation (including
+      an expression such as `todo!() == price(10)`). A same-named closure
+      parameter, match-arm pattern or later local only shadows the
+      placeholder within its own lexical scope (#14868). The same rule
+      applies to a local declared inside a comparison operand block and to
+      a qualified assertion helper invoked inside a closure;
     - the reading this replaces is strong (`exact_value`,
-      `whole_object_equality`, `exact_error_variant` or `snapshot`).
+      `whole_object_equality`, `exact_error_variant` or `snapshot`), or
+      a medium or weak one (#14882).
 
-    Only a strong reading is lowered: a weak or smoke reading already
-    withholds the credit and keeps its kind. The rule only removes credit,
+    A weak `relational_check` is lowered too (#14882): the owner return pin
+    raises `assert!(price(amount, threshold) == expected)` to strong relative
+    to the probe, as it does the terminal guard
+    `if price(amount, threshold) != expected { return Err(..) }`, whose
+    assertion twin (#3284) takes this rule on the lexical and parser
+    extraction paths and in harness inline trials (#15020). A smoke
+    or none reading claims no comparison and keeps its kind. The rule
+    only removes credit,
     so it creates no path to `exposed`. A filled initializer
     (`let expected: i32 = 9_990;`), a computed one
     (`let expected = price(amount, threshold);`) and an assertion that
@@ -721,7 +761,10 @@ Two pattern terms are used below.
     the assertion with comments and string literals masked, so a message
     that merely contains the placeholder's name does not lower it, and the
     rule applies on both extraction paths: the parser adapter and the
-    line-scanned `ensure!`/custom-helper path.
+    line-scanned `ensure!`/custom-helper path. Braces in a literal operand,
+    including quoted JSON in a raw string, do not read a local. A capture
+    in a formatting macro’s template reads it in both ordinary and raw
+    strings. Escaped braces and literal value arguments retain credit (#14897).
 
 ### Reveal admission of an excluded sibling
 
@@ -867,7 +910,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   API. Every negative control is the credited twin with exactly one thing
   changed. The verdict-corpus row `lib-test-case-arrow-expected-value`
   credits, and the whole Rust corpus keeps zero false verdicts.
-- Rule 11: acceptance examples 45 to 48 read as stated, through the public
+- Rule 11: acceptance examples 49 to 52 read as stated, through the public
   API. Every negative control is the credited twin with exactly one thing
   changed. The golden fixture `rust_stub_todo_expected_value` pins the
   finding verdict (`weakly_exposed`; the test's oracle grade is `unknown`
@@ -1070,7 +1113,7 @@ rejected alternative. Any can be reversed later without touching the rest.
 41. `assert_ok_eq!(parse(5), 10)` under a verified `use claims::assert_ok_eq;`
     beside an `Ok(..)` tail change: the related test reads `exact_value` /
     strong and the finding reads `exposed`.
-42. The same line with no import, another crate's `assert_ok_eq`, a renamed
+42. [abstain] The same line with no import, another crate's `assert_ok_eq`, a renamed
     or path-qualified import, a local `macro_rules! assert_ok_eq`, or a
     `path`/`package` `claims` dependency: `unknown` / none, and the
     finding keeps `rust_macro_wrapped_assertion_unresolved`.
@@ -1092,16 +1135,16 @@ rejected alternative. Any can be reversed later without touching the rest.
     a body that rebinds `q`: nothing is bound and the finding does not read
     `exposed`.
 
-45. `let expected: i32 = todo!("ripr: write the value"); assert_eq!(price(100,
+49. `let expected: i32 = todo!("ripr: write the value"); assert_eq!(price(100,
     100), expected);` beside a `>` -> `>=` predicate change: `unknown` /
     unknown (rule 11; `exact_value` / strong before #14810), so the finding
     keeps its named gap instead of reading `exposed`.
-46. The same test with `let expected: i32 = 9_990;` or
+50. The same test with `let expected: i32 = 9_990;` or
     `let expected: i32 = price(100, 100);`: `exact_value` / strong, and the
     finding reads `exposed`.
-47. The same test with `unimplemented!()`, `unreachable!()` or `panic!(..)`
-    as the initializer: `unknown` / unknown, as example 45.
-48. The same test with `assert_eq!(price(100, 100), 9_990);` beside the
+51. The same test with `unimplemented!()`, `unreachable!()` or `panic!(..)`
+    as the initializer: `unknown` / unknown, as example 49.
+52. The same test with `assert_eq!(price(100, 100), 9_990);` beside the
     unfilled `let expected` (the assertion never names it), or with a second
     `let expected: i32 = 9_990;` in the same body: `exact_value` / strong.
 
@@ -1111,7 +1154,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   inventory rows in
   `crates/ripr/tests/rust_assertion_provider_macro_inventory.rs` are the
   predicate-family contrast.
-- Rule 11: `crates/ripr/src/analysis/extract/oracles/scan.rs`
+- Rule 11: `crates/ripr/src/analysis/extract/oracles/scan/unfilled_expected_tests.rs`
   (`unfilled_expected_tests`: the four placeholder macros, the filled and
   computed controls, the two ambiguity controls, and the message-word
   control), `crates/ripr/src/analysis/syntax/ra.rs` (the line-scanned
@@ -1134,19 +1177,19 @@ rejected alternative. Any can be reversed later without touching the rest.
   #7598), `spec0231-bool-method-inequality` (example 32's method
   spelling, #7931) and `spec0231-pinning-chain-relation-kind` (example 33,
   #7947).
-- Existing: `pattern_admission.rs::tests::spec_0231_rules_2_and_3_read_the_pattern`
+- Existing: `crates/ripr/src/analysis/extract/oracles/pattern_admission/tests.rs::spec_0231_rules_2_and_3_read_the_pattern`
   (the pattern forms of examples 3, 4, 7, 17, 18 and 21 to 26, the pinning
   controls 6, 22 and 23, and decision 7's guards).
-- Existing: `classify.rs::tests::spec_0231_pattern_readings_reach_the_classifier_and_scanner`
+- Existing: `crates/ripr/src/analysis/extract/oracles/classify/tests.rs::spec_0231_pattern_readings_reach_the_classifier_and_scanner`
   and `spec_0231_pattern_readings_reach_the_parser_path` (the same readings
   through `classify_assertion`, the line scanner and `syntax/ra.rs`).
-- Existing: `classify.rs::tests::spec_0231_rules_4_to_6_match_whole_names`
+- Existing: `crates/ripr/src/analysis/extract/oracles/classify/tests.rs::spec_0231_rules_4_to_6_match_whole_names`
   (examples 8, 9, 10, 12, 15, 16 and the `is_ok() || is_err()` form of 26).
-- Existing: `reveal.rs::tests::probe_relative_oracle_strength_preserves_family_overrides`
+- Existing: `crates/ripr/src/analysis/classify/reveal/tests.rs::probe_relative_oracle_strength_preserves_family_overrides`
   (a family override never raises a weakened strength).
-- Existing: `reveal.rs::tests::pin_strength_gate_keeps_exact_pins_strong_and_defers_bool_pins_to_owner_pin`
+- Existing: `crates/ripr/src/analysis/classify/reveal/tests.rs::pin_strength_gate_keeps_exact_pins_strong_and_defers_bool_pins_to_owner_pin`
   (decision 4's owner-pin gate and its RIPR-SPEC-0197 bool-owner exception).
-- Existing (example 30): `crates/ripr/src/analysis/syntax/ra/property_macros.rs`
+- Existing (example 30): `crates/ripr/src/analysis/syntax/ra/property_macros/tests.rs`
   `drop_in_assertion_crate_paths_keep_assertion_authority`,
   `qualified_drop_in_assertions_classify_unless_their_root_is_bound_locally` and
   `crates/ripr/src/analysis/classify/owner_pin/tests.rs`
@@ -1158,7 +1201,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   oracle-kind error that leaves the line verdict unchanged, so each case's
   `hard_case` records where ripr's related-test kind or strength differs
   from this spec.
-- Rule 1 (inequality): `classify.rs`
+- Rule 1 (inequality): `crates/ripr/src/analysis/extract/oracles/classify/tests.rs`
   `spec_0231_rule_1_inequality_is_never_exact` covers acceptance examples 1,
   2, 11, 13, 14, 19, 20 and the negated half of 26, with equality controls.
   Fixture `fixtures/inequality_assertion_not_exact` shows example 1's related
@@ -1167,9 +1210,9 @@ rejected alternative. Any can be reversed later without touching the rest.
   shows its seam is weakly gripped in the repo audit (strongly gripped
   before). `spec_0231_rule_1_inequality_helper_precedes_exact_kinds` and
   `spec_0231_rule_1_negated_pattern_must_be_the_whole_condition` pin the
-  helper and compound-negation readings, and `rust_index.rs`
+  helper and compound-negation readings, and `crates/ripr/src/analysis/rust_index/tests.rs`
   `parser_oracles_follow_spec_0231_rule_1_for_helpers_and_compound_negations`
-  checks them on both adapters. `reveal.rs`
+  checks them on both adapters. `crates/ripr/src/analysis/classify/reveal/tests.rs`
   `probe_relative_oracle_strength_never_promotes_an_inequality` and fixture
   `fixtures/inequality_struct_assertion_not_exact` show example 14's struct
   inequality stays weak under every probe family.
@@ -1193,7 +1236,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   weak in their `oracle` rows.
 - Rule 7: `exact_membership_any_assertion_admits_exact_equality` and
   `exact_membership_any_assertion_rejects_non_exact_shapes` in
-  `classify.rs` pin examples 27 to 29 at the classifier; example 27 is
+  `crates/ripr/src/analysis/extract/oracles/classify/tests.rs` pin examples 27 to 29 at the classifier; example 27 is
   additionally pinned end to end by golden fixture
   `exact_any_membership_oracle`, whose audit test reads `exact_value` /
   strong in `related_tests[]` (weak on the pre-rule-7 binary) while the
@@ -1214,7 +1257,7 @@ rejected alternative. Any can be reversed later without touching the rest.
   pins the RIPR-SPEC-0197 deferral and its strength and spelling bounds;
   `spec_0231_rule_8_fails_closed_on_unbalanced_and_macro_input` and
   `spec_0231_rule_8_marks_only_lines_whose_code_is_all_unreached` pin the
-  fail-closed boundary. `rust_index.rs`
+  fail-closed boundary. `crates/ripr/src/analysis/rust_index/tests.rs`
   `parser_and_lexical_oracles_skip_statements_that_never_run` checks that
   the parser and lexical adapters drop and keep the same lines.
   `crates/ripr/tests/returned_element_field_pin.rs`
@@ -1232,12 +1275,14 @@ rejected alternative. Any can be reversed later without touching the rest.
   reach filter disabled each still read a gap (other execution admissions
   already refused the assertion), so these cases guard the verdict and the
   unit tests above pin the oracle change itself.
-- Existing: `crates/ripr/tests/test_case_arrow_expected_value.rs` (rule 9,
+- Existing: `crates/ripr/tests/rust_test_attribute_contracts/test_case_arrow_expected_value.rs` (rule 9,
   examples 38 to 40, with the corpus case
   `lib-test-case-arrow-expected-value`).
-- `crates/ripr/tests/test_case_row_boundary_inputs.rs` (rule 9 row inputs,
+- `crates/ripr/tests/rust_test_attribute_contracts/test_case_row_boundary_inputs.rs` (rule 9 row inputs,
   examples 45 to 47) and the `test_case_*` unit tests in
   `crates/ripr/src/analysis/value_resolution/tests.rs`.
+- `crates/ripr/tests/rust_test_attribute_contracts/rstest_named_case_rows.rs` (rule 9 named rstest rows,
+  #15341) and `extract_rstest_cases_reads_named_case_rows`.
 
 ## Implementation Mapping
 

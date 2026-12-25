@@ -80,14 +80,14 @@
       },
       "recommended_test": {
         "file": "tests/pricing.rs",
-        "name": "discounted_total_boundary_discriminator",
+        "name": "discounted_total_boundary_test",
         "reason": "place the new targeted test next to the producer-owned related test"
       },
       "seam_id": "67fc764ba37d77bd",
       "seam_kind": "predicate_boundary",
       "severity": "warning",
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       },
       "why_now": {
         "confidence": "high",
@@ -96,6 +96,7 @@
       }
     }
   ],
+  "value_basis": "`expression`/`arm_result`: current source behavior; a seam counts as changed code here only where its `why_now.reason` is `changed_line_intersects_seam`; assert what it does now. `candidate_values`: inputs or values to assert, not all of one kind.",
   "warnings": [],
   "working_set": {
     "base": null,

@@ -1,0 +1,26 @@
+# Agent check/explain inherit the limitation-specific action for a named Rust helper-path limit.
+[[extend]]
+id = "RIPR-SPEC-0114"
+tests = [
+  "crates/ripr/src/output/human/agent_tests.rs::trace_limited_infection_unknown_surfaces_share_the_limitation_action",
+  "crates/ripr/tests/agent_static_trace_limit.rs::infection_unknown_static_trace_limit_shares_its_action_across_surfaces",
+]
+code = [
+  "crates/ripr/src/output/human/agent.rs::unresolved_edge_stop",
+  "crates/ripr/src/output/human/agent.rs::terminal_line",
+  "crates/ripr/src/output/human/agent.rs::render_finding",
+]
+
+# The compact agent check/explain terminal shapes are owned by the bounded
+# human-check-output contract.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/agent_tests.rs::trace_limited_infection_unknown_surfaces_share_the_limitation_action",
+  "crates/ripr/tests/agent_static_trace_limit.rs::infection_unknown_static_trace_limit_shares_its_action_across_surfaces",
+]
+code = [
+  "crates/ripr/src/output/human/agent.rs::unresolved_edge_stop",
+  "crates/ripr/src/output/human/agent.rs::terminal_line",
+  "crates/ripr/src/output/human/agent.rs::render_finding",
+]

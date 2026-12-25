@@ -11,6 +11,37 @@ fn assert_usage_error(output: Output, diagnostic: &str) {
 }
 
 #[test]
+fn misplaced_agent_pilot_preserves_usage_refusal_and_suggests_top_level() -> Result<(), String> {
+    let accepted = "Accepted: start, brief, packet, card, stub, verify, verify-execute, receipt, status, review-summary, repair.";
+    let hint = " `pilot` is a top-level command. Try `ripr pilot --root <dir>`.";
+    for (token, suffix) in [("pilot", hint), ("other", "")] {
+        let message = format!("unknown agent subcommand {token:?}. {accepted}{suffix}");
+        assert_usage_error(run_ripr(&["agent", token, "--root", "."]), &message);
+
+        let output = run_ripr(&["agent", token, "--root", ".", "--json"]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("ripr: {message}\n")
+        );
+        let document: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|err| format!("{err}: {output:?}"))?;
+        assert_eq!(document["schema_version"], "0.1", "{document}");
+        assert_eq!(document["status"], "refused", "{document}");
+        assert_eq!(document["tool"], "ripr", "{document}");
+        assert_eq!(document["error"]["code"], "unknown_value", "{document}");
+        assert_eq!(document["error"]["token"], token, "{document}");
+        assert_eq!(document["error"]["message"], message, "{document}");
+        assert_eq!(
+            document["error"].get("next"),
+            Some(&serde_json::Value::Null),
+            "{document}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn diff_format_errors_preserve_exit_and_suggestions() {
     for (value, diagnostic) in [
         (
@@ -120,11 +151,17 @@ fn pilot_format_help_agrees_with_accepted_values() -> Result<(), String> {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let help = String::from_utf8_lossy(&output.stdout);
-    let usage = help.lines().find(|line| line.starts_with("Usage:"));
-    assert!(
-        usage.is_some_and(|line| line.contains("[--format FORMAT]")),
-        "{help}"
-    );
+    // A long usage form wraps at 80 columns onto indented continuation
+    // lines (#17342), so read the `Usage:` line together with them.
+    let usage = help
+        .lines()
+        .skip_while(|line| !line.starts_with("Usage:"))
+        .enumerate()
+        .take_while(|(index, line)| *index == 0 || line.starts_with(' '))
+        .map(|(_, line)| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(usage.contains("[--format FORMAT]"), "{help}");
     assert!(
         help.lines().any(|line| {
             line.starts_with("  --format FORMAT") && line.contains("human (default) or json")

@@ -57,6 +57,15 @@ fn repository_with(
     base_source: &str,
     head_source: &str,
 ) -> Result<(TempRoot, PathBuf), String> {
+    repository_with_adjustment(label, base_source, head_source, "")
+}
+
+fn repository_with_adjustment(
+    label: &str,
+    base_source: &str,
+    head_source: &str,
+    adjustment: &str,
+) -> Result<(TempRoot, PathBuf), String> {
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
         "ripr-13622-{label}-{}-{counter}",
@@ -74,6 +83,9 @@ fn repository_with(
     )?;
     write(&root, "shop/__init__.py", "")?;
     write(&root, "shop/core.py", base_source)?;
+    if !adjustment.is_empty() {
+        write(&root, "shop/adjust.py", adjustment)?;
+    }
     write(&root, "tests/test_core.py", BASE_TESTS)?;
     fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
     for (key, value) in [
@@ -254,10 +266,11 @@ fn new_type_forms_close_the_gap() -> Result<(), String> {
     Ok(())
 }
 
-/// `QtyError(ValueError)`: the old-type assertion still passes against the
-/// new raise, so it is closure evidence.
+/// `QtyError(ValueError)`: the old-type assertion passes against the old and
+/// the new raise alike, so it is no stale pin, and it does not close the gap
+/// either: it cannot tell the two raises apart (#15356).
 #[test]
-fn old_type_assertion_closes_when_the_new_type_subclasses_it() -> Result<(), String> {
+fn old_type_assertion_of_a_subclass_raise_is_not_stale_and_does_not_close() -> Result<(), String> {
     let base = format!("class QtyError(ValueError):\n    pass\n\n\n{BASE_SOURCE}");
     let head = format!(
         "class QtyError(ValueError):\n    pass\n\n\n{}",
@@ -268,14 +281,16 @@ fn old_type_assertion_closes_when_the_new_type_subclasses_it() -> Result<(), Str
     commit_test(&root, STALE_TEST, "old-type test of a subclass raise")?;
     let after = continue_attempt(&root, &attempt)?;
     let text = combined(&after);
-    if !after.status.success() || text.contains("pins the old raised type") {
-        return Err(format!("a subclass raise must close:\n{text}"));
+    if after.status.code() != Some(3)
+        || text.contains("pins the old raised type")
+        || text.contains("closed: weakly_exposed -> exposed")
+    {
+        return Err(format!(
+            "a base-class test of a subclass raise must leave the gap open, got {:?}:\n{text}",
+            after.status.code()
+        ));
     }
-    need(
-        &text,
-        "closed: weakly_exposed -> exposed",
-        "subclass closes",
-    )
+    need(&text, "pytest.raises(QtyError)", "names the new class")
 }
 
 /// Review follow-up: a message built with an f-string does not change which
@@ -314,8 +329,9 @@ fn stale_old_type_test_is_refused_when_the_raise_message_is_an_f_string() -> Res
 }
 
 /// #13753: the `expected_exception=` keyword and a tuple of the old class are
-/// the same stale old-type pin; a tuple that also names the new class or a
-/// broader class still passes against the new raise and closes.
+/// the same stale old-type pin. A tuple that also names the new class or a
+/// broader class passes against the old and the new raise alike, so it is no
+/// stale pin and does not close the gap either (#15356).
 #[test]
 fn keyword_and_tuple_old_type_tests_are_refused_unless_the_tuple_names_the_new_type()
 -> Result<(), String> {
@@ -344,13 +360,18 @@ fn keyword_and_tuple_old_type_tests_are_refused_unless_the_tuple_names_the_new_t
             ));
         }
         if !refused {
-            if !after.status.success() || stale {
+            // Not a stale pin, but the gap stays open: the tuple accepts
+            // the old and the new raise alike.
+            if after.status.code() != Some(3)
+                || stale
+                || text.contains("closed: weakly_exposed -> exposed")
+            {
                 return Err(format!(
-                    "{label}: must close, got {:?}:\n{text}",
+                    "{label}: must leave the gap open without a stale pin, got {:?}:\n{text}",
                     after.status.code()
                 ));
             }
-            need(&text, "closed: weakly_exposed -> exposed", label)?;
+            need(&text, "still reads `weakly_exposed`", label)?;
         }
     }
     Ok(())
@@ -374,6 +395,130 @@ fn broad_raises_with_excinfo_type_new_is_not_refused_as_stale() -> Result<(), St
         return Err(format!(
             "excinfo.type is TypeError was refused as stale:\n{text}"
         ));
+    }
+    Ok(())
+}
+
+/// A direct old-class assertion is creditable under RIPR-SPEC-0238. An
+/// equivalent second spelling must not drop all stale evidence and let a
+/// failing test close the repair (#13753).
+#[test]
+fn aliased_old_class_beside_a_direct_pin_still_refuses_closure() -> Result<(), String> {
+    let classes =
+        "class OldError(Exception):\n    pass\n\nclass FreshError(Exception):\n    pass\n\n";
+    for (label, imports, expected) in [
+        (
+            "class-alias",
+            "from shop.core import OldError as Legacy",
+            "Legacy",
+        ),
+        (
+            "module-alias",
+            "import shop.core as errors",
+            "errors.OldError",
+        ),
+        (
+            "from-module",
+            "from shop import core as errors",
+            "errors.OldError",
+        ),
+        (
+            "builtin-alias",
+            "from builtins import ValueError as Legacy",
+            "Legacy",
+        ),
+        (
+            "builtin-module",
+            "import builtins as errors",
+            "errors.ValueError",
+        ),
+    ] {
+        let (old, new, source, class_import) = if label.starts_with("builtin") {
+            ("ValueError", "TypeError", "", "")
+        } else {
+            (
+                "OldError",
+                "FreshError",
+                classes,
+                "from shop.core import OldError\n",
+            )
+        };
+        let base = format!("{source}{}", BASE_SOURCE.replace("ValueError", old));
+        let head = format!("{source}{}", HEAD_SOURCE.replace("TypeError", new));
+        let (_guard, root) = repository_with(label, &base, &head)?;
+        let attempt = start_attempt(&root)?;
+        let test = format!(
+            "{class_import}{imports}\n\ndef test_negative():\n    with pytest.raises({old}, match=\"negative quantity\"):\n        validate_qty(-1)\n    with pytest.raises({expected}, match=\"negative quantity\"):\n        validate_qty(-2)\n"
+        );
+        commit_test(&root, &test, label)?;
+        let after = continue_attempt(&root, &attempt)?;
+        let text = combined(&after);
+        if after.status.code() != Some(3) || text.contains("closed: weakly_exposed -> exposed") {
+            return Err(format!("{label}: a stale alias closed the repair:\n{text}"));
+        }
+        need(&text, &format!("pins the old raised type `{old}`"), label)?;
+        need(&text, &format!("new `{new}` raise"), label)?;
+        need(&text, "remains `awaiting_edit`", label)?;
+    }
+    Ok(())
+}
+
+/// A workspace write must reach the advisory reader even when the file doing
+/// the writing is unchanged. A same-spelled class imported from elsewhere
+/// also cannot share the module alias's pin.
+#[test]
+fn stale_alias_evidence_requires_the_same_unmodified_class_across_files() -> Result<(), String> {
+    let classes =
+        "class OldError(Exception):\n    pass\n\nclass FreshError(Exception):\n    pass\n\n";
+    let base = format!("{classes}{}", BASE_SOURCE.replace("ValueError", "OldError"));
+    let head = format!(
+        "{classes}{}",
+        HEAD_SOURCE.replace("TypeError", "FreshError")
+    );
+    for (label, adjustment, direct, class, expected_pins) in [
+        (
+            "unrelated",
+            "import shop.core as core\ncore.unrelated = Exception\n",
+            "core",
+            "exposed",
+            2,
+        ),
+        (
+            "replaced",
+            "import shop.core as core\ncore.OldError = Exception\n",
+            "core",
+            "exposed",
+            0,
+        ),
+        (
+            "other-class",
+            "OldError = Exception\n",
+            "adjust",
+            "weakly_exposed",
+            0,
+        ),
+    ] {
+        let (_guard, root) = repository_with_adjustment(label, &base, &head, adjustment)?;
+        commit_test(
+            &root,
+            &format!(
+                "import shop.adjust\nfrom shop.{direct} import OldError\nimport shop.core as errors\n\ndef test_negative():\n    with pytest.raises(OldError, match=\"negative quantity\"):\n        validate_qty(-1)\n    with pytest.raises(errors.OldError, match=\"negative quantity\"):\n        validate_qty(-2)\n"
+            ),
+            label,
+        )?;
+        let check = ripr(&root, &["check", "--base", "HEAD~2", "--format", "json"])?;
+        let report: serde_json::Value = serde_json::from_slice(&check.stdout)
+            .map_err(|err| format!("{label}: {err}\n{}", combined(&check)))?;
+        let row = &report["findings"][0];
+        let pins = row["evidence"]
+            .as_array()
+            .ok_or_else(|| format!("{label}: missing evidence in {report}"))?
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|fact| fact.starts_with("stale_raised_type_pin:"))
+            .count();
+        assert_eq!(row["classification"], class, "{label}");
+        assert_eq!(pins, expected_pins, "{label}");
     }
     Ok(())
 }

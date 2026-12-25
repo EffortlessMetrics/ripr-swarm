@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 //! Argument-validation refusals, exit-code decisions and error messages of
 //! `ripr check` that no lib test pinned: the fan-out/`--committed`/`--path`/
 //! `--write-artifact`/`--gap-ledger` conflict matrix, the timeout environment
@@ -248,8 +249,7 @@ fn path_and_exclude_are_refused_where_they_would_claim_an_unapplied_bound() -> R
 fn suppression_policy_is_refused_on_formats_that_cannot_apply_it() -> Result<(), String> {
     let root = TempRoot::new("suppression-refusals")?;
     for format in [
-        "sarif",
-        "agent",
+        "json-terse",
         "badge-json",
         "repo-exposure-json",
         "repo-badge-json",
@@ -259,13 +259,32 @@ fn suppression_policy_is_refused_on_formats_that_cannot_apply_it() -> Result<(),
             &["--suppression-policy", "policy.toml", "--format", format],
         )?;
         if !(error.starts_with(
-            "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt)",
-        ) && error.ends_with("it is not yet supported for SARIF, badge, or repo formats"))
+            "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt, agent) and to sarif and sarif-compact",
+        ) && error.ends_with(&format!(
+            "--format {format} does not apply it. Drop the flag, or pick one of those formats"
+        )))
         {
             return Err(format!(
                 "{format}: refusal must name the limitation, got {error}"
             ));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn suppression_policy_is_not_refused_on_agent() -> Result<(), String> {
+    let root = TempRoot::new("suppression-agent")?;
+    let mut argv = vec!["--root".to_string(), root.arg()];
+    argv.extend(
+        ["--suppression-policy", "policy.toml", "--format", "agent"]
+            .iter()
+            .map(|value| value.to_string()),
+    );
+    if let Err(error) = check(&argv)
+        && error.contains("applies to the findings-based check formats")
+    {
+        return Err(format!("agent must accept the flag, got {error}"));
     }
     Ok(())
 }
@@ -1059,10 +1078,12 @@ fn json_family_refusals_keep_the_scope_guard_identity() -> Result<(), String> {
         root: PathBuf::from("."),
         ..CheckInput::default()
     };
-    let error = CoreError::message(
-        "diff_scope_oversized: 2301 changed Rust lines across 42 Rust files exceed \
-         RIPR_MAX_DIFF_CHANGED_LINES=2000",
-    );
+    let error = CoreError::from(crate::diff_scope_guard::DiffScopeOversized::changed_lines(
+        crate::domain::LanguageId::Rust,
+        2301,
+        42,
+        2000,
+    ));
     for format in [
         OutputFormat::Json,
         OutputFormat::JsonCompact,

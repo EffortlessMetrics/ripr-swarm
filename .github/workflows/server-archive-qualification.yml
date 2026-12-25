@@ -191,9 +191,9 @@ jobs:
           git -C "${GITHUB_WORKSPACE}" -c credential.helper= -c http.extraheader= fetch --no-tags --depth=1 origin "${CANDIDATE_SHA}"
           git -C "${GITHUB_WORKSPACE}" checkout --detach FETCH_HEAD
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           targets: ${{ matrix.target }}
 
       - name: Verify requested version matches candidate package
@@ -413,9 +413,9 @@ jobs:
           git -C "${GITHUB_WORKSPACE}" -c credential.helper= -c http.extraheader= fetch --no-tags --depth=1 origin "${CANDIDATE_SHA}"
           git -C "${GITHUB_WORKSPACE}" checkout --detach FETCH_HEAD
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -499,13 +499,8 @@ jobs:
           test "$(jq 'length' payload-identities.json)" -eq 5
           test "$(jq 'length' producer-builds.json)" -eq 5
 
-      - name: Verify aggregate checksums and write receipt
+      - name: Verify aggregate checksums and artifact identities
         shell: bash
-        env:
-          RULESET_MODE: ${{ needs.verify-candidate.outputs.ruleset_mode }}
-          RULESET_SOURCE_URL: ${{ needs.verify-candidate.outputs.ruleset_source_url }}
-          RULESET_RESPONSE_SHA256: ${{ needs.verify-candidate.outputs.ruleset_response_sha256 }}
-          RULESET_ID: ${{ needs.verify-candidate.outputs.ruleset_id }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS)
@@ -526,13 +521,16 @@ jobs:
             --slurpfile manifest "dist/ripr-server-manifest-v${version}.json" \
             --slurpfile payloads payload-identities.json \
             --slurpfile producers producer-builds.json \
-            'length == 5 and
-             ([.[].target] == ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]) and
-             ($payloads[0] | length == 5) and ($producers[0] | length == 5) and
-             all(.[ ];
+            '($manifest[0].assets | keys) as $targets |
+             length == 5 and
+             (map(.target) == $targets) and
+             ($payloads[0] | map(.target) == $targets) and
+             ($producers[0] | map(.target) == $targets) and
+             all(.[];
                . as $build |
                ($payloads[0][] | select(.target == $build.target)) as $payload |
                ($producers[0][] | select(.target == $build.target)) as $producer |
+               ($payload.files | map(select(.role == "executable"))) as $executables |
                .candidate_sha == $sha and .candidate_tree == $tree and .version == $version and
                .cargo_lock_sha256 == $lock and
                .qualification_workflow_sha256 == $qualification and
@@ -541,7 +539,12 @@ jobs:
                (.cargo_verbose_version | length > 0) and
                (.archive_sha256 == $manifest[0].assets[.target].sha256) and
                (.archive_size_bytes > 0) and
-               (.executable_size_bytes == ($payload.files | map(select(.role == "executable")) | .[0].size_bytes)) and
+               ($executables | length == 1) and
+               ($executables[0].path | type == "string" and length > 0) and
+               ($executables[0].path == $payload.executable and $payload.executable == $producer.executable) and
+               ($executables[0].sha256 == $producer.executable_sha256 and ($executables[0].sha256 | test("^[0-9a-f]{64}$"))) and
+               (.executable_size_bytes | type == "number" and . > 0) and
+               (.executable_size_bytes == $executables[0].size_bytes) and
                (.payload_total_size_bytes == ($payload.files | map(.size_bytes) | add)) and
                (.archive_readback_verified == true) and
                (.payload_identity_sha256 == $payload.identity_sha256) and
@@ -561,6 +564,19 @@ jobs:
                (.archive_file == ("ripr-server-v" + $version + "-" + .target +
                  (if .target == "x86_64-pc-windows-msvc" then ".zip" else ".tar.gz" end))))' \
             build-identities.json >/dev/null
+
+      - name: Write qualification receipt
+        shell: bash
+        env:
+          RULESET_MODE: ${{ needs.verify-candidate.outputs.ruleset_mode }}
+          RULESET_SOURCE_URL: ${{ needs.verify-candidate.outputs.ruleset_source_url }}
+          RULESET_RESPONSE_SHA256: ${{ needs.verify-candidate.outputs.ruleset_response_sha256 }}
+          RULESET_ID: ${{ needs.verify-candidate.outputs.ruleset_id }}
+        run: |
+          set -euo pipefail
+          version="${QUALIFICATION_VERSION#v}"
+          candidate_sha="${CANDIDATE_SHA,,}"
+          candidate_tree="$(git rev-parse 'HEAD^{tree}')"
           manifest_sha256="$(sha256sum "dist/ripr-server-manifest-v${version}.json" | cut -d ' ' -f 1)"
           checksums_sha256="$(sha256sum dist/SHA256SUMS | cut -d ' ' -f 1)"
           jq -n \
@@ -665,9 +681,9 @@ jobs:
           git -C "${GITHUB_WORKSPACE}" -c credential.helper= -c http.extraheader= fetch --no-tags --depth=1 origin "${RECEIPT_INSTRUMENT_SHA}"
           git -C "${GITHUB_WORKSPACE}" checkout --detach FETCH_HEAD
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # v1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
 
       - name: Read target outcomes from the public workflow-run API
         shell: bash

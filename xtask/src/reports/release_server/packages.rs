@@ -7,11 +7,10 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 
-use super::{npm_native, wheel_native};
+use super::{npm_native, unique_dir_suffix, wheel_native};
 use crate::policy::distribution::{TargetContract, load_distribution_contract};
 
 /// Largest single payload file accepted from an archive (the executable is
@@ -207,14 +206,7 @@ fn family_staging(out_dir: &Path) -> Result<PathBuf, String> {
         }
     }
     fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
-    let family = out_dir.join(format!(
-        ".family-staging-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    ));
+    let family = out_dir.join(format!(".family-staging-{}", unique_dir_suffix()?));
     fs::create_dir(&family).map_err(|e| format!("create {}: {e}", family.display()))?;
     Ok(family)
 }
@@ -260,14 +252,8 @@ fn produce_family_for(
     // output, which is promoted only when every target succeeded, so a failed
     // run leaves nothing behind and a corrected retry starts clean.
     let family = family_staging(out_dir)?;
-    let staging = std::env::temp_dir().join(format!(
-        "ripr-package-family-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    ));
+    let staging =
+        std::env::temp_dir().join(format!("ripr-package-family-{}", unique_dir_suffix()?));
     if let Err(e) = fs::create_dir(&staging) {
         let _ = fs::remove_dir_all(&family);
         return Err(format!("create {}: {e}", staging.display()));
@@ -335,14 +321,8 @@ mod tests {
     use std::io::Write;
 
     fn temp(label: &str) -> Result<PathBuf, String> {
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-packages-{label}-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ripr-packages-{label}-{}", unique_dir_suffix()?));
         fs::create_dir(&dir).map_err(|e| e.to_string())?;
         Ok(dir)
     }
@@ -358,9 +338,17 @@ mod tests {
             header.set_size(bytes.len() as u64);
             header.set_mode(*mode);
             header.set_entry_type(tar::EntryType::Regular);
+            // Write the member name verbatim: `set_path`/`append_data` validate
+            // the path with host rules (a Windows host refuses `c:ripr`), which
+            // would make the hostile archives differ by host.
+            let raw = name.as_bytes();
+            let field = &mut header.as_old_mut().name;
+            if raw.len() > field.len() {
+                return Err(format!("tar member name {name} exceeds the header field"));
+            }
+            field[..raw.len()].copy_from_slice(raw);
             header.set_cksum();
-            tar.append_data(&mut header, name, *bytes)
-                .map_err(|e| e.to_string())?;
+            tar.append(&header, *bytes).map_err(|e| e.to_string())?;
         }
         tar.into_inner()
             .map_err(|e| e.to_string())?

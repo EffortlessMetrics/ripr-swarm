@@ -17,6 +17,7 @@ use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use ra_ap_syntax::ast::{self, HasName, HasVisibility};
 use ra_ap_syntax::{AstNode, SyntaxKind};
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::collections::btree_map::Entry;
 use std::path::{Component, Path};
 
@@ -87,7 +88,18 @@ impl FieldTable {
         let FunctionImplContext::Impl { self_type } = impl_context else {
             return None;
         };
-        let type_name = self_type.split('<').next().unwrap_or(self_type).trim();
+        self.struct_field_reach(self_type.split('<').next().unwrap_or(self_type), field)
+    }
+
+    /// The declared reach of `field` on the record struct `type_name`, when
+    /// this file declares that struct exactly once with that field (#13700:
+    /// a struct literal names its type directly, not through an impl).
+    pub(in crate::analysis) fn struct_field_reach(
+        &self,
+        type_name: &str,
+        field: &str,
+    ) -> Option<FieldReach> {
+        let type_name = type_name.trim();
         if self.struct_counts.get(type_name) != Some(&1) {
             return None;
         }
@@ -127,9 +139,21 @@ pub(in crate::analysis) fn declared_field_reach(
     FieldTable::parse(&facts.source)?.reach(&owner.impl_context, field)
 }
 
+/// How many times each identifier of `source` appears outside a `fn <name>`
+/// definition.
+fn file_identifier_mentions(source: &str) -> HashMap<&str, usize> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for_each_identifier(source, |word, definition| {
+        if !definition {
+            *counts.entry(word).or_insert(0) += 1;
+        }
+    });
+    counts
+}
+
 /// Calls `visit` with every identifier of `text` and whether the previous
 /// identifier was `fn` (a definition, not a mention).
-fn for_each_identifier(text: &str, mut visit: impl FnMut(&str, bool)) {
+fn for_each_identifier<'text>(text: &'text str, mut visit: impl FnMut(&'text str, bool)) {
     let mut previous_is_fn = false;
     let mut chars = text.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
@@ -159,13 +183,38 @@ pub(in crate::analysis) fn owner_name_mentions(index: &RustIndex, name: &str) ->
     index
         .call_identity_memos
         .identifier_mentions(|| {
+            // #18222: on a large workspace this whole-corpus count ran serially
+            // on the inventory's critical path. Files are counted
+            // independently (in parallel where that is safe) and summed, so
+            // the totals equal the in-order count.
+            let sources: Vec<std::sync::Arc<str>> = index
+                .files()
+                .iter()
+                .map(|(_, facts)| std::sync::Arc::clone(&facts.source))
+                .collect();
+            let per_file: Vec<HashMap<&str, usize>> =
+                if super::owner_pin::nested_parallelism_allowed() {
+                    use rayon::prelude::*;
+                    sources
+                        .par_iter()
+                        .map(|source| file_identifier_mentions(source))
+                        .collect()
+                } else {
+                    sources
+                        .iter()
+                        .map(|source| file_identifier_mentions(source))
+                        .collect()
+                };
             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-            for (_, facts) in index.files().iter() {
-                for_each_identifier(&facts.source, |word, definition| {
-                    if !definition {
-                        *counts.entry(word.to_string()).or_insert(0) += 1;
+            for file_counts in per_file {
+                for (word, count) in file_counts {
+                    match counts.get_mut(word) {
+                        Some(total) => *total += count,
+                        None => {
+                            counts.insert(word.to_string(), count);
+                        }
                     }
-                });
+                }
             }
             counts
         })

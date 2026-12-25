@@ -27,9 +27,10 @@ const BY_VALUE_TYPES: &[&str] = &[
 /// `skip`th of the test's eager calls of it whose readable arguments `pins`
 /// accepts (an unrelated earlier call such as `check(0, 0)` does not hide a
 /// later one, and the caller moves past a call a later gate refuses), or `None` when the helper does not compare two distinct
-/// plain parameters of one by-value type, or no call qualifies. An argument that is a plain identifier is
-/// read through its one `let` ([`bound_owner_initializer`]): bound once,
-/// immutable, in the test's own block, and used only by this call.
+/// plain parameters of one by-value type, or no call qualifies. Boolean
+/// literals stay literals; another plain identifier is read through its one
+/// `let` ([`bound_owner_initializer`]): bound once, immutable, in the test's
+/// own block, and used only by this call.
 pub(super) fn substituted_operands(
     test: &TestSummary,
     loan: &HelperLoan,
@@ -65,7 +66,9 @@ pub(super) fn substituted_operands(
             }
             let read = |at: usize| -> Option<String> {
                 let argument = arguments.get(at)?.trim();
-                if is_plain_identifier(argument) {
+                if matches!(argument, "true" | "false") {
+                    Some(argument.to_string())
+                } else if is_plain_identifier(argument) {
                     bound_owner_initializer(test, argument, owner)
                         .map(|init| init.trim().to_string())
                 } else {
@@ -107,7 +110,7 @@ fn parameter_types(helper: &str, name: &str) -> Option<Vec<String>> {
 }
 
 /// The argument texts of the one call statement `text` holds when that
-/// statement is exactly `name(..);`.
+/// statement is exactly `name(..);` or the propagated form `name(..)?;`.
 fn call_arguments(text: &str, name: &str) -> Option<Vec<String>> {
     let parse = parse_clean_source_file(&format!("fn ripr_call() {{ {} }}", text.trim()))?;
     let function = parse
@@ -121,8 +124,13 @@ fn call_arguments(text: &str, name: &str) -> Option<Vec<String>> {
     else {
         return None;
     };
-    let ast::Expr::CallExpr(call) = statement.expr()? else {
-        return None;
+    let call = match statement.expr()? {
+        ast::Expr::CallExpr(call) => call,
+        ast::Expr::TryExpr(try_expr) => match try_expr.expr()? {
+            ast::Expr::CallExpr(call) => call,
+            _ => return None,
+        },
+        _ => return None,
     };
     let ast::Expr::PathExpr(callee) = call.expr()? else {
         return None;
@@ -307,132 +315,4 @@ fn template_parts(template: &str) -> Option<(String, String)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::rust_index::summarize_file;
-
-    #[test]
-    fn reads_only_a_bare_call_statement() {
-        assert_eq!(
-            call_arguments("    check(actual, expected);", "check"),
-            Some(vec!["actual".to_string(), "expected".to_string()])
-        );
-        for (text, name) in [
-            ("let _ = check(a, b);", "check"),
-            ("m::check(a, b);", "check"),
-            ("check(a, b); check(b, a);", "check"),
-            ("recheck(a, b);", "check"),
-        ] {
-            assert_eq!(call_arguments(text, name), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn reads_a_template_around_one_placeholder() {
-        let operand = r#"format!("{{\"score\":{}}}", score(2))"#;
-        assert_eq!(
-            rendered_template_call(operand, r#""{\"score\":4}""#),
-            Some("score(2)")
-        );
-        assert_eq!(
-            rendered_template_call(r#"format!("{:?}", f(1))"#, r#""7""#),
-            Some("f(1)")
-        );
-        for (operand, expected) in [
-            // The expected text does not hold the template's text.
-            (operand, r#""{\"total\":4}""#),
-            // An empty middle, or NaN, names no single value.
-            (operand, r#""{\"score\":}""#),
-            (operand, r#""{\"score\":NaN}""#),
-            // Two placeholders, positional and formatted placeholders.
-            (r#"format!("{}{}", f(1), f(2))"#, r#""12""#),
-            (r#"format!("{0}", f(1))"#, r#""1""#),
-            (r#"format!("{:>3}", f(1))"#, r#""  1""#),
-            (r#"format!("{x}")"#, r#""1""#),
-            // Escapes other than quote and backslash.
-            (r#"format!("a\n{}", f(1))"#, r#""a\n1""#),
-            (r#"format!(r"{}", f(1))"#, r#""1""#),
-            // A transform chained after the rendering.
-            (r#"format!("{}", f(1)).len().to_string()"#, r#""1""#),
-            (r#"format!("{}", f(12)).replace("6", "2")"#, r#""12""#),
-            (r#"format!("w{}", f(1)).trim_start_matches('w')"#, r#""w1""#),
-            (r#"format!("{}", f(1)) + &g()"#, r#""1""#),
-            (r#"format!("{}", f(1))("{}", g(2))"#, r#""2""#),
-        ] {
-            assert_eq!(rendered_template_call(operand, expected), None, "{operand}");
-        }
-    }
-
-    #[test]
-    fn reads_only_literal_expected_values() {
-        let plain = RustIndex::default();
-        for (operand, literal) in [
-            ("4", "4"),
-            ("-1.5", "-1.5"),
-            ("'x'", "'x'"),
-            ("true", "true"),
-            (r#""a\"b""#, r#""a\"b""#),
-            (r#"String::from("4")"#, r#""4""#),
-        ] {
-            assert_eq!(
-                expected_literal(operand, &plain).as_deref(),
-                Some(literal),
-                "{operand}"
-            );
-        }
-        for operand in [
-            "four",
-            "score(2)",
-            "-four",
-            r#""4".to_string()"#,
-            r#"String::from(four)"#,
-            r#"String::from("4", "5")"#,
-            "String::from(4)",
-            r#"std::string::String::from("4")"#,
-        ] {
-            assert_eq!(expected_literal(operand, &plain), None, "{operand}");
-        }
-        let mut shadowed = RustIndex::default();
-        let path = std::path::PathBuf::from("src/lib.rs");
-        let facts = summarize_file(path.clone(), "pub struct String(u8);\n".to_string());
-        shadowed.insert_file_only(path, facts);
-        assert_eq!(expected_literal(r#"String::from("4")"#, &shadowed), None);
-        assert_eq!(expected_literal("4", &shadowed).as_deref(), Some("4"));
-        // A local `trait From` is refused as a precaution (unit-level only:
-        // the ordinary-prelude form does not compile, E0034).
-        let mut converting = RustIndex::default();
-        let path = std::path::PathBuf::from("src/lib.rs");
-        let facts = summarize_file(
-            path.clone(),
-            "trait From<T> { fn from(value: T) -> Self; }\n".to_string(),
-        );
-        converting.insert_file_only(path, facts);
-        assert_eq!(expected_literal(r#"String::from("4")"#, &converting), None);
-        assert_eq!(expected_literal("4", &converting).as_deref(), Some("4"));
-    }
-
-    #[test]
-    fn compares_only_one_by_value_type() {
-        let plain = RustIndex::default();
-        assert!(compares_by_value("u32", "u32", &plain));
-        assert!(compares_by_value("String", "String", &plain));
-        // `&str` takes Deref coercion from any `&W` with `Target = str`.
-        assert!(!compares_by_value("&str", "&str", &plain));
-        assert!(!compares_by_value("String", "&str", &plain));
-        assert!(!compares_by_value("u32", "u64", &plain));
-        assert!(!compares_by_value("Score", "Score", &plain));
-        let mut shadowed = RustIndex::default();
-        let path = std::path::PathBuf::from("src/lib.rs");
-        let facts = summarize_file(path.clone(), "pub struct u32(u8);\n".to_string());
-        shadowed.insert_file_only(path, facts);
-        assert!(!compares_by_value("u32", "u32", &shadowed));
-    }
-
-    #[test]
-    fn reads_parameter_types_without_spacing() {
-        assert_eq!(
-            parameter_types("fn check(a: & str, b: String) { }", "check"),
-            Some(vec!["&str".to_string(), "String".to_string()])
-        );
-    }
-}
+mod tests;

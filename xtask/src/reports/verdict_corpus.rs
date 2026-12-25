@@ -8,6 +8,7 @@
 //! does not run mutation testing, and its rates describe this corpus only.
 
 use super::fixtures::{ripr_fixture_binary, ripr_perl_fixture_binary};
+use super::mutation_spot_check::analyzer_version;
 use crate::normalize_path;
 use crate::run::run_output_owned_with_envs;
 use coverage::{Ledger, SpecExampleCoverage, SpecExamples};
@@ -253,7 +254,7 @@ pub(crate) enum TruthState {
 }
 
 impl TruthState {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Discriminated => "discriminated",
             Self::PartiallyDiscriminated => "partially_discriminated",
@@ -291,8 +292,18 @@ pub(crate) struct Mutant {
     #[serde(default)]
     pub(crate) mutated_line: Option<String>,
     pub(crate) outcome: MutantOutcome,
+    /// Omitted on older labels: a failed command named its failing test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kill_kind: Option<KillKind>,
     pub(crate) failing_test: Option<String>,
     pub(crate) equivalence_review: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KillKind {
+    Test,
+    Process,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -300,15 +311,6 @@ pub(crate) struct Mutant {
 pub(crate) enum MutantOutcome {
     TestsFailed,
     TestsPassed,
-}
-
-impl MutantOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::TestsFailed => "tests_failed",
-            Self::TestsPassed => "tests_passed",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -354,7 +356,7 @@ pub(crate) enum Outcome {
 }
 
 impl Outcome {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Ideal => "ideal",
             Self::Abstained => "abstained",
@@ -754,9 +756,13 @@ pub(crate) struct CaseRow {
     /// against the full pinned checkout before accepting the new verdict.
     pub(crate) changed_since_labeling: bool,
     pub(crate) observed_classifications: Vec<String>,
+    /// Sorted unique machine-readable stop reasons on the anchored findings
+    /// (RIPR-SPEC-0411). An explicit empty array means the anchored findings
+    /// carried no stop reasons; it is not missing metadata.
+    pub(crate) stop_reasons: Vec<String>,
     pub(crate) outcome: Outcome,
-    /// The tests catch the change, every spec example the case cites is a
-    /// `Reject` example and the case accepts `limited`: its spec withholds the
+    /// The tests catch the change, every spec example the case cites requires
+    /// an abstention and the case accepts `limited`: its spec withholds the
     /// only credit that could resolve it, so an abstention here is the
     /// specified behavior, not a miss analyzer work could remove
     /// (RIPR-SPEC-0219, [`abstention_expected`]). Absent when false.
@@ -783,6 +789,13 @@ pub(crate) struct CaseRow {
 pub(crate) struct Report {
     pub(crate) schema_version: String,
     pub(crate) spec: String,
+    /// The `--version` line of the ripr build a fresh run executed (version
+    /// plus commit, `-dirty` when built from uncommitted source). Absent
+    /// from the report the committed rows describe: rows are not a run, and
+    /// the required `verdict-corpus check-all` gate is what ties them to the
+    /// analyzer of the tree they sit in (#6618).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) analyzer_version: Option<String>,
     pub(crate) cases_total: usize,
     pub(crate) by_truth: BTreeMap<String, usize>,
     pub(crate) by_outcome: BTreeMap<String, usize>,
@@ -794,10 +807,15 @@ pub(crate) struct Report {
     pub(crate) ideal_rate: Ratio,
     pub(crate) abstention_rate: Ratio,
     /// Abstained rows that are not [`CaseRow::abstention_expected`]: the
-    /// abstentions analyzer work could remove without breaking a spec's
-    /// `Reject` example. Same denominator as `abstention_rate`, so the
+    /// abstentions analyzer work could remove without breaking a spec
+    /// example. Same denominator as `abstention_rate`, so the
     /// abstention-expected share is the difference (RIPR-SPEC-0219).
     pub(crate) avoidable_abstention_rate: Ratio,
+    /// Discriminated rows whose outcome is an abstention: tests catch the
+    /// change, but ripr gives no specific verdict. The denominator is the
+    /// discriminated-truth rows, independently of the all-case abstention rate
+    /// (#9619).
+    pub(crate) missed_credit_rate: Ratio,
     pub(crate) contradiction_rate: Ratio,
     pub(crate) contradictions_by_code: BTreeMap<String, usize>,
     /// Abstained rows again, by what the abstention missed (`gap_missed` or
@@ -843,10 +861,12 @@ pub(crate) struct OriginRates {
     pub(crate) ideal_rate: Ratio,
     pub(crate) abstention_rate: Ratio,
     /// Abstained rows that are not [`CaseRow::abstention_expected`]: the
-    /// abstentions analyzer work could remove without breaking a spec's
-    /// `Reject` example. Same denominator as `abstention_rate`, so the
+    /// abstentions analyzer work could remove without breaking a spec
+    /// example. Same denominator as `abstention_rate`, so the
     /// abstention-expected share is the difference (RIPR-SPEC-0219).
     pub(crate) avoidable_abstention_rate: Ratio,
+    /// [`Report::missed_credit_rate`] for this origin's rows only.
+    pub(crate) missed_credit_rate: Ratio,
     /// [`Report::abstention_by_cause`] for this origin's rows only.
     pub(crate) abstention_by_cause: BTreeMap<String, usize>,
 }
@@ -856,6 +876,16 @@ fn avoidable_abstentions<R: std::borrow::Borrow<CaseRow>>(rows: &[R]) -> usize {
     rows.iter()
         .map(std::borrow::Borrow::borrow)
         .filter(|row| row.outcome == Outcome::Abstained && !row.abstention_expected)
+        .count()
+}
+
+/// Discriminated rows whose acceptable-but-not-ideal outcome hid credit the
+/// tests earned. This is not a false-verdict count and never recategorizes the
+/// abstention as a wrong outcome.
+fn missed_credit<R: std::borrow::Borrow<CaseRow>>(rows: &[R]) -> usize {
+    rows.iter()
+        .map(std::borrow::Borrow::borrow)
+        .filter(|row| row.truth == TruthState::Discriminated && row.outcome == Outcome::Abstained)
         .count()
 }
 
@@ -909,6 +939,7 @@ fn origin_rates(rows: &[&CaseRow]) -> OriginRates {
         ideal_rate: ratio(count(Outcome::Ideal), rows.len()),
         abstention_rate: ratio(count(Outcome::Abstained), rows.len()),
         avoidable_abstention_rate: ratio(avoidable_abstentions(rows), rows.len()),
+        missed_credit_rate: ratio(missed_credit(rows), discriminated),
         abstention_by_cause: abstention_by_cause(rows),
     }
 }
@@ -930,6 +961,9 @@ pub(crate) fn case_row(
         .iter()
         .any(|f| f.pointer("/probe/line").and_then(Value::as_u64) != Some(case.anchor.line as u64));
     let observed = case_verdict(&anchored);
+    if let Some(err) = spec_abstention_violation(case, observed, reject_examples) {
+        return Err(err);
+    }
     let mut classes: Vec<String> = anchored
         .iter()
         .filter_map(|f| f.get("classification").and_then(Value::as_str))
@@ -937,6 +971,20 @@ pub(crate) fn case_row(
         .collect();
     classes.sort();
     classes.dedup();
+    let mut stop_reasons: Vec<String> = anchored
+        .iter()
+        .flat_map(|finding| {
+            finding
+                .get("stop_reasons")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+        })
+        .map(str::to_string)
+        .collect();
+    stop_reasons.sort();
+    stop_reasons.dedup();
     let mut contradictions = BTreeSet::new();
     let mut scored = 0;
     let mut contradicted = 0;
@@ -982,6 +1030,7 @@ pub(crate) fn case_row(
         changed_since_labeling: observed != case.labeling_observation.full_checkout_verdict
             || classes != case.labeling_observation.full_checkout_classifications,
         observed_classifications: classes,
+        stop_reasons,
         outcome: score(case.truth.state, observed),
         abstention_expected: abstention_expected(case, reject_examples),
         contradictions: contradictions.into_iter().collect(),
@@ -995,13 +1044,17 @@ pub(crate) fn case_row(
 
 /// Whether the case's spec asks for the abstention: the tests catch the
 /// change (ideal `credited`), the case cites at least one spec example, every
-/// cited example is an abstaining `Reject` example (one that pins the outcome
-/// as unresolved, not one that only forbids a route to credit; see
-/// [`coverage::abstaining_reject_examples`]), and the case lists `limited`
+/// cited example requires an abstention (an `[abstain]`-marked example, or a
+/// `Reject` example that pins the outcome as unresolved, not one that only
+/// forbids a route to credit; see [`coverage::abstaining_reject_examples`]),
+/// and the case lists `limited`
 /// among its acceptable verdicts. Such an example withholds credit, so with
 /// credit ruled out the only verdicts left are `limited`/`silent`. When the
-/// tests miss the change (ideal `gap`), a gap still obeys the Reject example,
-/// so that abstention stays avoidable.
+/// tests miss the change (ideal `gap`), a gap still obeys a Reject example,
+/// so that abstention stays avoidable. A gap against an `[abstain]` example is
+/// a spec disagreement the run does not refuse: [`spec_abstention_violation`]
+/// guards only the credit, the direction that would turn a required
+/// abstention into a wrong actionable signal.
 pub(crate) fn abstention_expected(case: &Case, reject_examples: &BTreeSet<String>) -> bool {
     case.truth.state.ideal() == Verdict::Credited
         && !case.spec_examples.is_empty()
@@ -1015,9 +1068,34 @@ pub(crate) fn abstention_expected(case: &Case, reject_examples: &BTreeSet<String
             .contains(&Verdict::Limited)
 }
 
+/// A case whose cited spec examples all require an abstention cannot read
+/// `credited`: either the analyzer broke the spec or an example that also
+/// describes a credited row was marked and has to be split (RIPR-SPEC-0219).
+/// Both the run and the committed rows refuse it, so a marked example keeps
+/// pinning one outcome.
+pub(crate) fn spec_abstention_violation(
+    case: &Case,
+    observed: Verdict,
+    reject_examples: &BTreeSet<String>,
+) -> Option<String> {
+    (observed == Verdict::Credited
+        && !case.spec_examples.is_empty()
+        && case
+            .spec_examples
+            .iter()
+            .all(|id| reject_examples.contains(id)))
+    .then(|| {
+        format!(
+            "case {} reads `credited`, but every spec example it cites ({}) requires an abstention; split the example or restore the spec's behavior",
+            case.case_id,
+            case.spec_examples.join(", ")
+        )
+    })
+}
+
 /// `anchor_lines` maps a case id to its anchor line's text, read from the
-/// patched run copy. `reject_examples` holds the abstaining `Reject`
-/// acceptance examples of the corpus's specs ([`abstention_expected`]).
+/// patched run copy. `reject_examples` holds the acceptance examples of the
+/// corpus's specs that require an abstention ([`abstention_expected`]).
 pub(crate) fn build_report(
     corpus: &Corpus,
     checks: &[(String, Value)],
@@ -1111,6 +1189,7 @@ pub(crate) fn summarize(spec: String, non_claims: Vec<String>, rows: Vec<CaseRow
     Report {
         schema_version: REPORT_SCHEMA.to_string(),
         spec,
+        analyzer_version: None,
         cases_total: rows.len(),
         by_truth,
         by_outcome,
@@ -1122,6 +1201,7 @@ pub(crate) fn summarize(spec: String, non_claims: Vec<String>, rows: Vec<CaseRow
         ideal_rate: ratio(count(Outcome::Ideal), rows.len()),
         abstention_rate: ratio(count(Outcome::Abstained), rows.len()),
         avoidable_abstention_rate: ratio(avoidable_abstentions(&rows), rows.len()),
+        missed_credit_rate: ratio(missed_credit(&rows), discriminated),
         contradiction_rate: ratio(findings_contradicted, findings_scored),
         contradictions_by_code: by_code,
         abstention_by_cause: abstention_by_cause(&rows),
@@ -1178,7 +1258,7 @@ pub(crate) fn expected_report(dir: &Path) -> Result<Report, String> {
         .map(|subject| (subject.subject_id.as_str(), subject))
         .collect();
     // The abstention-expected flag is derived from the case and the specs'
-    // abstaining `Reject` examples; a committed row cannot carry a flag its
+    // examples that require an abstention; a committed row cannot carry a flag its
     // definition does not support (RIPR-SPEC-0219).
     let reject_examples = coverage::abstaining_reject_example_ids_for_corpus(dir)?;
     for row in &rows {
@@ -1188,6 +1268,9 @@ pub(crate) fn expected_report(dir: &Path) -> Result<Report, String> {
         let subject = subjects
             .get(case.subject_id.as_str())
             .ok_or_else(|| format!("case {} has no subject `{}`", case.case_id, case.subject_id))?;
+        if let Some(err) = spec_abstention_violation(case, row.observed_verdict, &reject_examples) {
+            return Err(err);
+        }
         if row.subject_id != case.subject_id
             || row.truth != case.truth.state
             || row.origin != subject.origin
@@ -1223,6 +1306,9 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
         "Spec: {}. Cases: {}.\n\n",
         report.spec, report.cases_total
     ));
+    if let Some(version) = &report.analyzer_version {
+        out.push_str(&format!("Analyzer: {version}.\n\n"));
+    }
     out.push_str("| Rate | Count | Rate |\n| --- | --- | --- |\n");
     for (label, ratio) in [
         ("False verdicts (all cases)", &report.false_verdict_rate),
@@ -1244,8 +1330,12 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
             &report.abstention_rate,
         ),
         (
-            "Avoidable abstentions (abstained, not asked for by a spec Reject example)",
+            "Avoidable abstentions (abstained, not asked for by a spec example)",
             &report.avoidable_abstention_rate,
+        ),
+        (
+            "Missed credit (discriminated rows that abstain)",
+            &report.missed_credit_rate,
         ),
         ("Findings with a contradiction", &report.contradiction_rate),
     ] {
@@ -1290,12 +1380,12 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
         out.push_str(
             "\nBy subject origin. Authored cases are written to fill cells the upstream cases leave empty, so only the upstream rates describe real-world tests.\n\n",
         );
-        out.push_str("| Origin | Cases | False verdicts | False actionable | False exposed | False silent | Ideal | Abstained |\n");
-        out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+        out.push_str("| Origin | Cases | False verdicts | False actionable | False exposed | False silent | Ideal | Abstained | Missed credit |\n");
+        out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
         for (origin, rates) in &report.by_origin {
             let cell = |r: &Ratio| format!("{}/{}", r.numerator, r.denominator);
             out.push_str(&format!(
-                "| {origin} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| {origin} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 rates.cases_total,
                 cell(&rates.false_verdict_rate),
                 cell(&rates.false_actionable_rate),
@@ -1303,6 +1393,7 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
                 cell(&rates.false_silent_rate),
                 cell(&rates.ideal_rate),
                 cell(&rates.abstention_rate),
+                cell(&rates.missed_credit_rate),
             ));
         }
     }
@@ -1310,12 +1401,12 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
         out.push_str(
             "\nBy fact-packet provenance. An edited packet changes named producer facts to reach a shape a spec defines that the producer does not emit today, so only the producer rates describe what a Perl user gets now.\n\n",
         );
-        out.push_str("| Packet | Cases | False verdicts | False actionable | False exposed | False silent | Ideal | Abstained |\n");
-        out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+        out.push_str("| Packet | Cases | False verdicts | False actionable | False exposed | False silent | Ideal | Abstained | Missed credit |\n");
+        out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
         for (provenance, rates) in &report.by_packet_provenance {
             let cell = |r: &Ratio| format!("{}/{}", r.numerator, r.denominator);
             out.push_str(&format!(
-                "| {provenance} | {} | {} | {} | {} | {} | {} | {} |\n",
+                "| {provenance} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 rates.cases_total,
                 cell(&rates.false_verdict_rate),
                 cell(&rates.false_actionable_rate),
@@ -1323,6 +1414,7 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
                 cell(&rates.false_silent_rate),
                 cell(&rates.ideal_rate),
                 cell(&rates.abstention_rate),
+                cell(&rates.missed_credit_rate),
             ));
         }
     }
@@ -2296,12 +2388,18 @@ pub(crate) fn case_violations(case: &Case, subject: &Subject, dir: &Path) -> Vec
                 mutant.replacement
             ));
         }
-        if (mutant.outcome == MutantOutcome::TestsFailed) != mutant.failing_test.is_some() {
+        let failed = mutant.outcome == MutantOutcome::TestsFailed;
+        if !failed && mutant.kill_kind.is_some() {
             violations.push(format!(
-                "case `{id}` mutant `{}` is `{}` but {} a failing test; name the failing test exactly when the outcome is tests_failed",
-                mutant.replacement,
-                mutant.outcome.as_str(),
-                if mutant.failing_test.is_some() { "names" } else { "does not name" }
+                "case `{id}` mutant `{}` records a kill_kind but its tests passed",
+                mutant.replacement
+            ));
+        }
+        let named_failure = failed && mutant.kill_kind != Some(KillKind::Process);
+        if named_failure != mutant.failing_test.is_some() {
+            violations.push(format!(
+                "case `{id}` mutant `{}` must name one failing test for a test kill and none for a process kill or passing outcome",
+                mutant.replacement
             ));
         }
         if let Some(name) = &mutant.failing_test
@@ -2982,11 +3080,14 @@ pub(crate) fn relativize_probe_files(check: &mut Value, root: &Path) {
 /// cache directories, so runs share nothing; rows keep the corpus order.
 fn run_corpus(dir: &Path, corpus: &Corpus, work_root: &Path) -> Result<Report, String> {
     // Build once before fanning out so no case waits on the package lock.
+    // Each build that runs a case names itself, so the report records the
+    // analyzer that produced these rows rather than one inferred later.
+    let mut versions = BTreeSet::new();
     if corpus.cases.iter().any(|case| case.perl_facts.is_some()) {
-        ripr_perl_fixture_binary()?;
+        versions.insert(analyzer_version(Path::new(&ripr_perl_fixture_binary()?))?);
     }
     if corpus.cases.iter().any(|case| case.perl_facts.is_none()) {
-        ripr_fixture_binary()?;
+        versions.insert(analyzer_version(Path::new(&ripr_fixture_binary()?))?);
     }
     let results: Vec<Result<(Value, Option<String>), String>> = corpus
         .cases
@@ -3003,7 +3104,19 @@ fn run_corpus(dir: &Path, corpus: &Corpus, work_root: &Path) -> Result<Report, S
         checks.push((case.case_id.clone(), check));
     }
     let reject_examples = coverage::abstaining_reject_example_ids_for_corpus(dir)?;
-    build_report(corpus, &checks, &anchor_lines, &reject_examples)
+    let mut report = build_report(corpus, &checks, &anchor_lines, &reject_examples)?;
+    report.analyzer_version = run_analyzer_version(versions);
+    Ok(report)
+}
+
+/// The builds a run executed, one line each; the Perl and default fixture
+/// builds normally share one identity, so they collapse to it.
+fn run_analyzer_version(versions: BTreeSet<String>) -> Option<String> {
+    if versions.is_empty() {
+        None
+    } else {
+        Some(versions.into_iter().collect::<Vec<_>>().join("; "))
+    }
 }
 
 pub(crate) fn validated_corpus(dir: &Path) -> Result<(Corpus, SpecExampleCoverage), String> {
@@ -3258,7 +3371,7 @@ fn refuse_expected_out(out: &Path, expected_dir: &Path, language: &str) -> Resul
 /// --out fixtures/rust-verdict-corpus/expected` would otherwise pass the
 /// selected guard and let `write_report` pollute the sibling's blessed
 /// state, failing the next run on files only `bless` should write.
-fn refuse_any_expected_out(out: &Path, dir: &Path) -> Result<(), String> {
+pub(super) fn refuse_any_expected_out(out: &Path, dir: &Path) -> Result<(), String> {
     // The selected corpus is always guarded, even when sibling discovery
     // fails or this corpus lives outside a fixtures tree.
     refuse_expected_out(out, &dir.join("expected"), &corpus_language(dir)?)?;
@@ -3703,12 +3816,20 @@ pub(crate) fn classify_affected_path(path: &str) -> AffectedPath {
         }
         return AffectedPath::All;
     }
-    // The verdict-corpus harness itself is shared by every corpus.
-    if (path.starts_with("xtask/src/reports/verdict_corpus") && basename.ends_with(".rs"))
-        || matches!(
-            path,
-            "xtask/src/reports/fixtures.rs" | "xtask/src/command.rs" | "xtask/src/dispatch.rs"
-        )
+    // The scorer, fixture builders and process runner serve every corpus.
+    // A Rust file in those xtask modules can change a non-Rust fixture run.
+    if basename.ends_with(".rs")
+        && (path.starts_with("xtask/src/reports/verdict_corpus")
+            || path.starts_with("xtask/src/reports/fixtures/")
+            || path.starts_with("xtask/src/run/")
+            || matches!(
+                path,
+                "xtask/src/reports/fixtures.rs"
+                    | "xtask/src/run.rs"
+                    | "xtask/src/main.rs"
+                    | "xtask/src/command.rs"
+                    | "xtask/src/dispatch.rs"
+            ))
     {
         return AffectedPath::All;
     }
@@ -4040,6 +4161,11 @@ pub(crate) fn parse_corpus_args(args: &[String]) -> Result<CorpusArgs, String> {
 }
 
 pub(crate) fn verdict_corpus(args: &[String]) -> Result<(), String> {
+    if let Some((sub, rest)) = args.split_first()
+        && sub == "inventory"
+    {
+        return super::semantic_inventory::run(rest);
+    }
     if args.first().map(String::as_str) == Some("relabel") {
         return super::verdict_corpus_relabel::relabel(&args[1..]);
     }
@@ -4145,3 +4271,7 @@ pub(crate) mod known_false;
 #[cfg(test)]
 #[path = "verdict_corpus_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "verdict_corpus_stage_axes_tests.rs"]
+mod stage_axes_tests;

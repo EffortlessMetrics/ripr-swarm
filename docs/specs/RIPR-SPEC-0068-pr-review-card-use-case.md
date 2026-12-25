@@ -45,7 +45,7 @@ Policy impact:
 ## Problem
 
 The PR review surface already exists as mechanism: review guidance
-JSON/Markdown (`crates/ripr/src/output/review_comments.rs`) and an
+JSON/Markdown (`crates/ripr/src/output/review_comments/`) and an
 advisory inline-comment publish plan
 (`crates/ripr/src/output/pr_inline_comment_publish_plan.rs`). What is
 missing is the product contract that says what a single review card
@@ -179,7 +179,7 @@ the rename is traceable string-for-string:
 | `navigation_only_cross_language_target` | implemented for review guidance; tokenizes the former free-text `summary_reason` "navigation-only cross-language target limitation; no PR repair comment emitted" | cross-language test target unresolved; navigation context only, no repair comment. |
 | `nearby_test_changed` | existing | the recommended test file changed in this PR, and the seam is not headline-eligible. Unresolved headline-eligible recommendations remain visible with their original evidence and limitations: changing a nearby test does not establish discrimination. |
 | `summary_cap` | existing | the summary item cap was reached. |
-| `static_limitation` | implemented for review guidance (#13892); replaces the warning-only disclosure for these seams | a gap-class seam on a changed line or in a changed owner was withheld from repair guidance because its evidence names a static limitation (for example a computed boundary operand on an owner no test calls). The item names the limitation; it grants no repair route and does not mean the gap is resolved. |
+| `static_limitation` | implemented for review guidance (#13892); replaces the warning-only disclosure for these seams | a gap-class seam on a changed line or in a changed owner was withheld from repair guidance because its evidence names a static limitation (for example a computed boundary operand on an owner no test calls). The item names the limitation; it grants no repair route and does not mean the gap is resolved. For an unresolved boundary input the producer names the typed `activation_boundary_input_unresolved` kind, and the `ripr check` finding for an owner nothing in the workspace names carries the same `static_limit_kind`, so `check`, the agent header and guidance agree that it is a withheld limit, not a gap (#14951). |
 | `suppressed_by_policy` | implemented (#13895) | an explicit `--suppression-policy` file, or a suppression recorded in `--check-output`, matched the seam. The seam leaves `comments` and `summary_only`; `suppressed[].message` names the policy entry. Opt-in only: the default `.ripr/suppressions.toml` is never applied implicitly. |
 | `missing_verification_command` | existing (emitted on the gap-ledger path today; the working-set path adopts it in the same slice) | actionable guidance requires a verify command; without one the card is suppressed, not weakened. |
 
@@ -190,8 +190,13 @@ gap-ledger projection path (`gap_record_comment_json` in
 — `not_pr_comment_eligible`, `not_pr_local_repairable`,
 `policy_state_not_commentable`, `missing_anchor`,
 `missing_dedupe_fingerprint`, `duplicate_dedupe_fingerprint`,
-`missing_repair_route`, and `missing_verification_command` — and
-the same closure rule applies to that set.
+`missing_repair_route`, `missing_verification_command`, and
+`unavailable_typescript_package_root` — and the same closure rule
+applies to that set. The last reason means the ledger's nested TypeScript
+package directory cannot be resolved safely under the selected root.
+Withhold Verify and retain the gap identity. Tell the user to restore the
+package directory under the selected root and regenerate the gap ledger.
+First-action reports stale evidence and the gate keeps the gap suppressed.
 
 ### Scope honesty
 
@@ -308,23 +313,23 @@ these states as success:
 
 ## Test Mapping
 
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_reject_seam_id_without_source_location`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_reject_seam_id_without_source_location`
   — seam_id always co-occurs with a resolved or unresolved source_location.
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_reject_seam_id_without_source_location_summary_only`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_reject_seam_id_without_source_location_summary_only`
   — same rule on summary-only cards.
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_actionable_card_carries_verify_and_receipt_commands`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_actionable_card_carries_verify_and_receipt_commands`
   — actionable cards carry non-empty verify_command and receipt_command.
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_every_card_carries_gap_state`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_every_card_carries_gap_state`
   — every rendered card (inline, summary-only, cross-language) carries gap_state.
-- `crates/ripr/src/output/review_comments.rs::tests::spec0068_summary_reason_is_closed_vocabulary`
+- `crates/ripr/src/output/review_comments/tests.rs::spec0068_summary_reason_is_closed_vocabulary`
   — every summary_reason value is a member of the closed vocabulary constants.
-- `crates/ripr/src/output/review_comments.rs::tests::review_comments_gap_ledger_renders_only_eligible_repair_cards`
+- `crates/ripr/src/output/review_comments/tests.rs::review_comments_gap_ledger_renders_only_eligible_repair_cards`
   — gap-ledger review guidance carries `analysis_scope.run_status =
   "artifact_scope"` and the named ledger-artifact limitation.
-- `crates/ripr/src/cli/commands/review_comments.rs::tests::review_comments_gap_ledger_writes_repair_cards_without_loading_diff`
+- `crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_gap_ledger_writes_repair_cards_without_loading_diff`
   — `ripr review-comments --gap-ledger` writes the same ledger-artifact scope
   without loading the diff.
-- `crates/ripr/src/output/pr_inline_comment_publish_plan.rs::tests::inline_comment_publish_plan_uses_spec0068_inline_cap_token`
+- `crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token`
   — the publish-plan cap skip reason uses `inline_comment_cap_reached`, not
   the historical `cap_reached` token.
 
@@ -337,12 +342,14 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 ## Implementation Mapping
 
 - docs/specs/RIPR-SPEC-0068-pr-review-card-use-case.md — this document.
-- `crates/ripr/src/output/review_comments.rs` — primary renderer;
-  all reject-list tests live here.
+- `crates/ripr/src/output/review_comments/mod.rs` assembles each report.
+  `render.rs` projects review-card JSON, `guidance.rs` writes repair and
+  limitation guidance, and `markdown.rs` renders the report as Markdown.
+  The reject-list tests live in `review_comments/tests.rs`.
 - `crates/ripr/src/output/evidence_record.rs` — exports
   `gap_state_for`, `actionability_for`, `canonical_receipt_command_for`,
   `static_limitations_for`, `is_static_limited` as `pub(crate)`;
-  `review_comments.rs` calls these directly so no duplicate logic exists.
+  The review-card JSON projection calls these functions directly.
 - `crates/ripr/src/output/pr_inline_comment_publish_plan.rs` — publish plan.
 - `schemas/ripr/review-comments.schema.json` — schema updated to allow
   `gap_state`, `receipt_command`, `non_claims`, `why_not_actionable`,
@@ -366,6 +373,10 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 - `why_not_actionable` (first static-limitation reason) on every
   `gap_state == "static_limitation"` card.
 - `non_claims` (`language_status`, `authority_boundary`) on every limitation card.
+- A withheld Rust static limitation records `on_changed_line` from the resolved
+  diff. CI and first-pr can surface it for manual inspection without inventing
+  a repair. Summary-only items with no safe placement are repository context.
+  Older records without placement evidence cannot establish a changed line.
 - `analysis_scope` on gap-ledger review guidance via
   `ReviewCommentsAnalysisScope::gap_ledger_artifact`.
 - Five reject-list unit tests (SPEC-0068 prefix).
@@ -412,8 +423,11 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 
 - Card-level `oracle_kind` / `oracle_strength` on every working-set card,
   projecting the representative related test's oracle (the nearest strong
-  related test, else the top-ranked related test) from the closed domain
-  vocabulary. When no related test observes the seam they degrade honestly to
+  related test, else the top-ranked eligible test) from the closed domain
+  vocabulary. A row supplies an oracle or existing test to imitate only when its
+  relation establishes reach for this owner and the seam has established reach
+  and observed or weak observation evidence. Assertion-target affinity requires
+  an indexed non-function owner. When no related test observes the seam they degrade honestly to
   `oracle_kind = "unknown"` / `oracle_strength = "none"`, never a fabricated
   observer. The review card projects the same oracle facts agent briefs and
   seam packets carry; it computes no oracle of its own. The gap-ledger artifact
@@ -424,6 +438,15 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 - Output-contract tests `spec0068_card_carries_oracle_kind_and_strength` and
   `working_set_card_reports_no_oracle_without_related_tests` pin the closed
   vocabulary and the honest no-oracle degradation.
+
+A same-file test can call a changed predicate or return-value owner while
+its unconditional assertion compares only an unrelated pure function on
+literal inputs. The compact evidence producer retains the direct call and
+withholds that assertion's observation and oracle credit. For the same closed
+comparison inside a guard, the compact producer also checks canonical assertion
+admission for the predicate or return value. An owner-dependent operand or a
+function outside the closed primitive grammar retains its existing evidence
+(#15807, RIPR-SPEC-0094).
 
 ### Canonical working-set identity (shipped)
 

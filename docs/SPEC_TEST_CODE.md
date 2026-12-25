@@ -48,6 +48,27 @@ Registered `file::symbol` suffixes are currently advisory, not proof that the
 symbol exists, has a test role, ran, or establishes the behavior. Exact symbol
 and role verification belongs to #2345.
 
+To register fixtures that already declare their owning spec, run
+`cargo xtask specs fixture-links RIPR-SPEC-0090` with the relevant ID. It prints
+the missing fixture paths in a TOML fragment, in path order. Review that
+fragment and save it under `.ripr/traceability.d/` alongside the change.
+Existing links in the base manifest or a fragment count as registered.
+A fixture's `Spec:` declaration establishes its owner. Execution evidence
+still comes from the fixture check.
+
+Run `cargo xtask specs source-links RIPR-SPEC-0077` with the relevant ID
+to derive Rust links from the registered document. Under **Test Mapping**,
+start a bullet with `` - `tests/example.rs::rejects_empty_input` ``. Under
+**Implementation Mapping**, use `` - `crates/example/src/lib.rs` ``. Use
+unindented bullets directly under the heading. Subheadings, planned tests,
+fenced examples, comments and module-qualified names stay manual.
+
+The command checks that each file exists inside the checkout and that the
+Rust test scanner finds a single matching declaration in the named file.
+A stale path or ambiguous test stops generation before any fragment is
+printed. Review the sorted additions before saving them. This command
+does not run tests or change the traceability gate.
+
 ## Test Mapping
 
 Tests should make the behavior visible in names or comments.
@@ -72,6 +93,13 @@ test_output
 
 Golden fixtures should map to specs in a small manifest or README beside the
 fixture.
+
+[RIPR-SPEC-0002](specs/RIPR-SPEC-0002-fixture-laboratory.md) covers human
+golden drift. In xtask, `golden_drift_human_evidence_classification` exercises
+the detail-window swap, semantic change, and malformed fallback through the
+classifier in `xtask/src/reports/fixtures.rs`.
+`golden_drift_human_evidence_reports_preserve_unknown_and_multiword_states`
+checks the Markdown and JSON projections in that module.
 
 ## Code Mapping
 

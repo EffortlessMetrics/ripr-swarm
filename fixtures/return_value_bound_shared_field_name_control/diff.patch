@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -9,6 +9,6 @@ impl Version {
+     }
+ 
+     pub fn next_major(&self) -> u64 {
+-        self.major
++        self.major + 1
+     }
+ }

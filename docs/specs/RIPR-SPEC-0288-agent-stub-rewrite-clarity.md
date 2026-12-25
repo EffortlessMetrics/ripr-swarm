@@ -150,6 +150,29 @@ module files, benches, examples and build scripts, a registered target ripr
 cannot name, a non-Rust file, a non-identifier test name, or a file outside
 any package. JSON output is unchanged.
 
+### Fill-in guidance names the discriminating input (#15281)
+
+A fill-in label for a predicate seam names the inputs where the changed
+predicate and its likely neighbor disagree. It does not restate the predicate.
+Inputs that merely satisfy the changed predicate pass under both spellings.
+
+- A seam whose whole expression is one `&&` or `||`, optionally inside outer
+  parentheses, names the split, for
+  example `exactly one of `in_stock` and `paid` is true (where `||` and `&&`
+  differ)`. A chain such as `a && b && c` keeps the plain description, because
+  which connective changed cannot be recovered from its text.
+- A relational boundary that reads receiver state (`self.len > MAX`) names that
+  state on the receiver binding with the same receiver note a match-arm stub
+  uses: `; for this case, set it so `subject.len == MAX``. The note goes on the
+  constructed receiver's comment or on the fill-in receiver's label. A boundary
+  that reads a parameter (`self.tokens > n`) adds no receiver note, because that
+  parameter's own fill-in already reaches the boundary. A field that shares a
+  parameter's name (`self.len` with a `len` parameter) is not a parameter read,
+  and only receiver paths (`self.`) are respelled, so `self::MAX` stays as
+  written.
+
+These change the emitted stub text only. Classifier credit rules are unchanged.
+
 ## Required Evidence
 
 - A second `--write` for the same seam leaves the file with exactly one
@@ -170,15 +193,18 @@ any package. JSON output is unchanged.
 
 - `crates/ripr/src/analysis/test_stub/tests.rs::recomputed_stub_for_the_same_seam_is_flagged_already_present`
 - `crates/ripr/src/analysis/test_stub/tests.rs::same_named_but_different_test_still_suffixes`
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::second_write_for_the_same_seam_reports_already_written`
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::strongly_gripped_stub_names_the_real_reason`
-- `crates/ripr/src/cli/commands/agent_stub.rs::tests::config_disabled_class_stub_keeps_the_configured_off_wording`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::second_write_for_the_same_seam_reports_already_written`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::strongly_gripped_stub_names_the_real_reason`
+- `crates/ripr/src/cli/commands/agent_stub_tests.rs::config_disabled_class_stub_keeps_the_configured_off_wording`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::second_write_reports_already_written_instead_of_a_duplicate`
 - `crates/ripr/tests/agent_stub_compiles.rs::at_kind_stub_discloses_strongly_gripped_classification`
-- `crates/ripr/src/app/test_stub.rs::tests::focused_test_run_command_names_the_target_or_refuses`
-- `crates/ripr/src/app/test_stub.rs::tests::focused_test_run_command_keeps_a_literal_backslash_unix_root`
-- `crates/ripr/src/cli/commands/agent.rs::tests::human_stdout_names_the_focused_test_command_when_known`
+- `crates/ripr/src/app/test_stub/tests.rs::focused_test_run_command_names_the_target_or_refuses`
+- `crates/ripr/src/app/test_stub/tests.rs::focused_test_run_command_keeps_a_literal_backslash_unix_root`
+- `crates/ripr/src/cli/commands/agent_before_phase_stdout_tests.rs::human_stdout_names_the_focused_test_command_when_known`
 - `crates/ripr/tests/cli_smoke/agent_output_budget.rs::agent_repair_start_prints_one_next_command_inside_a_line_budget`
+- `crates/ripr/src/analysis/test_stub/tests.rs::logical_connective_names_the_inputs_that_split_and_from_or`
+- `crates/ripr/src/analysis/test_stub/tests.rs::relational_boundary_over_receiver_state_names_the_receiver_state`
+- `crates/ripr/src/analysis/syntax/fn_signature/tests.rs::single_logical_accepts_one_connective_and_refuses_chains`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::off_line_predicate_note_precedes_the_grip_class_warning`
   (ordering pin; the grip warning wording it pins is the new reasoned
   form)
@@ -190,7 +216,7 @@ Second `--write` for the same seam, human output (excerpt):
 ```text
 seam <id> is strongly_gripped: existing tests already discriminate it, so this stub is an optional scaffold for the location you named, not evidence of a missing discriminator
 Stub already written at src/lib.rs:14 (existing inline module).
-Run it: cargo test --manifest-path Cargo.toml clamp_to_boundary_discriminator
+Run it: cargo test --manifest-path Cargo.toml clamp_to_boundary_test
 ```
 
 Same run under `--json` (excerpt):
@@ -208,8 +234,8 @@ Same run under `--json` (excerpt):
 }
 ```
 
-A user test named `price_boundary_discriminator` with different body
-content still yields `test_name: "price_boundary_discriminator_2"` and a
+A user test named `price_boundary_test` with different body
+content still yields `test_name: "price_boundary_test_2"` and a
 normal write.
 
 While the stub's expected value is still an unfilled `todo!()`, the seam is
@@ -219,7 +245,7 @@ empty:
 
 ```text
 Stub already written at src/lib.rs:16 (existing inline module).
-Run it: cargo test --manifest-path Cargo.toml clamp_to_boundary_discriminator
+Run it: cargo test --manifest-path Cargo.toml clamp_to_boundary_test
 ```
 
 With `weakly_gripped = "off"` in `ripr.toml`, a weakly gripped seam's stub

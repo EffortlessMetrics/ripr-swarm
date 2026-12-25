@@ -31,7 +31,7 @@ RUN_PATH = f"actions/runs/{RUN}"
 MAIN = "git/ref/heads/main"
 
 
-def fixture(docs=False, extension=False):
+def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None, refusal_hygiene=None):
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -43,11 +43,20 @@ def fixture(docs=False, extension=False):
                                           sha=SHA, ref=f"refs/heads/{branch}") for name in
                                      ("rust-gates.yml", "rust-test-shards.yml", "vscode-e2e.yml")])
     outcomes = {
-        "Route Ripr Rust Small": "success", "Detect Docs-Only Surface": "success",
-        "Admit PR Candidate": "success", "vscode surface": "success", RESULT: "success",
-        "Ripr Rust Small on CX43": "skipped", "Ripr Rust Small on CPX42": "skipped",
-        "Ripr Rust Small on CX53": "skipped", "Ripr Docs Gate": "success" if docs else "skipped",
+        "Detect Docs-Only Surface": "success", "Admit PR Candidate": "success",
+        "vscode surface": "success", RESULT: "success",
+        "Ripr Docs Gate": "success" if docs else "skipped",
     }
+    if failure_stops:
+        outcomes.update({"Stop the merge group after a hosted gate failure": "skipped",
+                         "Stop the merge group after a hosted test failure": "skipped"})
+    if admission_policy:
+        outcomes["Repository policy preflight for the admitted head"] = admission_policy
+    if refusal_hygiene:
+        outcomes["Remove merge-ready after an admission refusal"] = refusal_hygiene
+    if legacy:
+        outcomes.update({"Route Ripr Rust Small": "success", "Ripr Rust Small on CX43": "skipped",
+                         "Ripr Rust Small on CPX42": "skipped", "Ripr Rust Small on CX53": "skipped"})
     outcomes["vscode extension e2e / vscode" if extension else "vscode extension e2e"] = "success" if extension else "skipped"
     if docs:
         outcomes.update({"Ripr Rust Small on GitHub Hosted": "skipped", PREFIX: "skipped"})
@@ -125,6 +134,9 @@ entry = {"route": route, "write": not is_read}
 with calls.open("a") as output: output.write(json.dumps(entry) + "\n")
 mode = os.environ.get("OBSERVER_MODE", "")
 if route == "search/issues":
+    if mode == "search_unavailable":
+        print("gh: Server Error (HTTP 502)", file=sys.stderr)
+        raise SystemExit(1)
     print("" if mode == "no_tracker" else "7")
     raise SystemExit(0)
 if "/issues" in route:
@@ -166,6 +178,114 @@ class MainQualificationTests(unittest.TestCase):
                     self.assertEqual("green", result["verdict"], result)
                     self.assertEqual((RUN, ATTEMPT, SHA), (result["run_id"], result["run_attempt"], result["sha"]))
                     self.assertEqual([MAIN, RUNS, RUN_PATH, JOBS, CHECKS, RUN_PATH, RUNS, MAIN], api.calls)
+
+    def test_green_failure_stops_must_be_the_complete_skipped_pair(self):
+        for docs in (False, True):
+            facts = fixture(docs=docs, failure_stops=True)
+            self.assertEqual(self.observe(facts)["verdict"], "green")
+        for name in ("Stop the merge group after a hosted gate failure",
+                     "Stop the merge group after a hosted test failure"):
+            for conclusion in ("success", "failure", "cancelled"):
+                with self.subTest(name=name, conclusion=conclusion):
+                    facts = fixture(failure_stops=True)
+                    job(facts, name)["conclusion"] = conclusion
+                    self.unknown(facts)
+            facts = fixture(failure_stops=True)
+            jobs = facts[JOBS]
+            jobs["jobs"].remove(job(facts, name))
+            jobs["total_count"] -= 1
+            self.unknown(facts)
+
+    def test_superseded_sweep_is_optional_housekeeping_not_proof(self):
+        sweep = "Cancel superseded merge-group runs"
+        for conclusion in ("success", "failure", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep, conclusion=conclusion,
+                                                html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                                check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+                facts[JOBS]["total_count"] += 1
+                self.assertEqual("green", self.observe(facts)["verdict"])
+        for status, conclusion in (("in_progress", None), ("completed", "cancelled")):
+            with self.subTest(status=status, conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep, status=status,
+                                                conclusion=conclusion,
+                                                html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                                check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+                facts[JOBS]["total_count"] += 1
+                self.unknown(facts)
+        # The housekeeping job never makes a failed producer or an extra job acceptable.
+        facts = fixture(failure_stops=True)
+        job(facts, f"{PREFIX} / Rust tests shard 2 of 2")["conclusion"] = "failure"
+        facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep,
+                                        html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                        check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+        facts[JOBS]["total_count"] += 1
+        self.unknown(facts)
+        facts = fixture(legacy=True)
+        facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep,
+                                        html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                        check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+        facts[JOBS]["total_count"] += 1
+        self.unknown(facts)
+
+    def test_admission_policy_row_is_skipped_housekeeping_never_proof(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.assertEqual(self.observe(fixture(docs=docs, failure_stops=True, admission_policy="skipped"))["verdict"], "green")
+        for conclusion in ("success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.unknown(fixture(failure_stops=True, admission_policy=conclusion))
+        self.unknown(fixture(legacy=True, admission_policy="skipped"))
+
+    def test_refusal_hygiene_row_is_skipped_housekeeping_never_proof(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.assertEqual(self.observe(fixture(docs=docs, failure_stops=True, refusal_hygiene="skipped"))["verdict"], "green")
+        for conclusion in ("success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.unknown(fixture(failure_stops=True, refusal_hygiene=conclusion))
+        self.unknown(fixture(legacy=True, refusal_hygiene="skipped"))
+
+    def test_skipped_stops_do_not_admit_other_roster_changes(self):
+        for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):
+            facts = fixture(failure_stops=True)
+            job(facts, "Stop the merge group after a hosted gate failure")["name"] = replacement
+            self.unknown(facts)
+        facts = fixture(failure_stops=True)
+        facts[JOBS]["jobs"].remove(job(facts, f"{PREFIX} / Rust tests shard 2 of 2"))
+        facts[JOBS]["total_count"] -= 1
+        self.unknown(facts)
+
+    def test_complete_historical_layout_remains_observable(self):
+        for docs in (False, True):
+            for extension in (False, True):
+                with self.subTest(docs=docs, extension=extension):
+                    result = self.observe(fixture(docs, extension, legacy=True))
+                    self.assertEqual("green", result["verdict"], result)
+
+    def test_retired_private_route_cannot_coexist_with_hosted_failure_stops(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.unknown(fixture(docs=docs, legacy=True, failure_stops=True))
+
+    def test_partial_historical_layout_cannot_supply_current_proof(self):
+        retired = ("Route Ripr Rust Small", "Ripr Rust Small on CX43",
+                   "Ripr Rust Small on CPX42", "Ripr Rust Small on CX53")
+        for missing in retired:
+            with self.subTest(missing=missing):
+                facts = fixture(legacy=True)
+                facts[JOBS]["jobs"] = [row for row in facts[JOBS]["jobs"] if row["name"] != missing]
+                facts[JOBS]["total_count"] -= 1
+                self.unknown(facts)
+        for name in retired:
+            for conclusion in ("success", "skipped"):
+                if conclusion == ("success" if name == retired[0] else "skipped"):
+                    continue
+                facts = fixture(legacy=True)
+                job(facts, name)["conclusion"] = conclusion
+                self.unknown(facts)
 
     def test_no_landed_correspondence_never_selects_a_nearby_success_or_failure(self):
         facts = fixture()
@@ -289,7 +409,7 @@ class MainQualificationTests(unittest.TestCase):
         facts = fixture()
         job(facts, f"{PREFIX} / Rust tests shard 2 of 2")["name"] = f"{PREFIX} / Rust tests shard 2 of 4"
         self.unknown(facts)
-        facts = fixture()
+        facts = fixture(legacy=True)
         job(facts, "Ripr Rust Small on CX43")["conclusion"] = "success"
         self.unknown(facts)
 
@@ -332,6 +452,68 @@ class MainQualificationTests(unittest.TestCase):
         with patch.object(OBSERVER.subprocess, "run", return_value=completed):
             with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
                 OBSERVER.GitHub().get("git/ref/heads/main")
+
+    def test_transport_retries_transient_faults_inside_the_budget(self):
+        fault = subprocess.CompletedProcess([], 1, b"", b"gh: Server Error (HTTP 502)")
+        ok = subprocess.CompletedProcess([], 0, b'{"ok":true}', b"")
+        with patch.object(OBSERVER.subprocess, "run", side_effect=[fault, ok]) as spawn, \
+             patch.object(OBSERVER.time, "sleep") as pause, patch("sys.stderr", new=io.StringIO()) as log:
+            self.assertEqual({"ok": True}, OBSERVER.GitHub().get("git/ref/heads/main"))
+        self.assertEqual(2, spawn.call_count)
+        self.assertEqual(1, pause.call_count)
+        self.assertIn("HTTP 502", log.getvalue())
+        timeout = subprocess.TimeoutExpired(["gh"], 15)
+        with patch.object(OBSERVER.subprocess, "run", side_effect=[timeout, ok]), \
+             patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()):
+            self.assertEqual({"ok": True}, OBSERVER.GitHub().get("git/ref/heads/main"))
+
+    def test_transport_gives_up_on_persistent_or_non_transient_faults(self):
+        for stderr, calls in ((b"gh: Server Error (HTTP 503)", OBSERVER.ATTEMPTS),
+                              (b"gh: Too Many Requests (HTTP 429)", OBSERVER.ATTEMPTS),
+                              (b"gh: Not Found (HTTP 404)", 1), (b"sensitive token", 1)):
+            with self.subTest(stderr=stderr):
+                fault = subprocess.CompletedProcess([], 1, b"sensitive response", stderr)
+                with patch.object(OBSERVER.subprocess, "run", return_value=fault) as spawn, \
+                     patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()) as log:
+                    with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
+                        OBSERVER.GitHub().get("git/ref/heads/main")
+                self.assertEqual(calls, spawn.call_count)
+                self.assertNotIn("sensitive", log.getvalue())
+        timeout = subprocess.TimeoutExpired(["gh"], 15)
+        with patch.object(OBSERVER.subprocess, "run", side_effect=timeout) as spawn, \
+             patch.object(OBSERVER.time, "sleep"), patch("sys.stderr", new=io.StringIO()):
+            with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_unavailable$"):
+                OBSERVER.GitHub().get("git/ref/heads/main")
+        self.assertEqual(OBSERVER.ATTEMPTS, spawn.call_count)
+
+    def test_transport_never_retries_past_the_read_budget(self):
+        fault = subprocess.CompletedProcess([], 1, b"", b"gh: Server Error (HTTP 502)")
+        api = OBSERVER.GitHub()
+        api.deadline = OBSERVER.time.monotonic() + 2
+        with patch.object(OBSERVER.subprocess, "run", return_value=fault) as spawn, \
+             patch.object(OBSERVER.time, "sleep") as pause, patch("sys.stderr", new=io.StringIO()):
+            with self.assertRaisesRegex(OBSERVER.Unknown, "^native_read_failed$"):
+                api.get("git/ref/heads/main")
+        self.assertEqual(1, spawn.call_count)
+        self.assertEqual(0, pause.call_count)
+
+    def test_moved_main_is_distinct_from_an_unreadable_ref(self):
+        facts = fixture()
+        facts[MAIN]["object"]["sha"] = OTHER
+        self.assertEqual("main_moved", self.unknown(facts)["reason"])
+        for broken in ({"object": {"type": "commit", "sha": "short"}}, {"object": None}, []):
+            with self.subTest(broken=broken):
+                facts = fixture()
+                facts[MAIN] = broken if not isinstance(broken, dict) else {**facts[MAIN], **broken}
+                self.assertEqual("main_ref_unreadable", self.unknown(facts)["reason"])
+
+    def test_actual_tracker_search_outage_leaves_the_tracker_and_verdict_alone(self):
+        for verdict in ("green", "red"):
+            with self.subTest(verdict=verdict):
+                result, calls = self.tracker(verdict, "search_unavailable")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn("Tracker search unavailable", result.stdout)
+                self.assertFalse(any(row["write"] for row in calls), calls)
 
     def tracker(self, verdict, mode=""):
         with tempfile.TemporaryDirectory(prefix="main-tracker-") as temporary:
@@ -391,6 +573,8 @@ class MainQualificationTests(unittest.TestCase):
     def test_actual_judge_fails_unknown_missing_wrong_subject_and_red(self):
         for payload, expected in ((None, "unknown"), ({"verdict": "green", "sha": OTHER}, "unknown"),
                                   ({"verdict": "unknown", "sha": SHA}, "unknown"),
+                                  ({"verdict": "unknown", "sha": SHA, "reason": "main_ref_unreadable"}, "unknown"),
+                                  ({"verdict": "unknown", "sha": OTHER, "reason": "main_moved"}, "unknown"),
                                   ({"verdict": "red", "sha": SHA}, "red"),
                                   ({"verdict": "green", "sha": SHA}, "green")):
             with tempfile.TemporaryDirectory(prefix="main-judge-") as temporary:
@@ -404,6 +588,264 @@ class MainQualificationTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(0 if expected == "green" else 1, result.returncode, result.stderr)
                 self.assertEqual(f"verdict={expected}\n", output.read_text())
+
+    def test_actual_judge_reports_a_moved_main_as_superseded_not_red(self):
+        with tempfile.TemporaryDirectory(prefix="main-judge-") as temporary:
+            root = Path(temporary)
+            (root / "main-health-sentinel").mkdir()
+            (root / "main-health-sentinel/qualification.json").write_text(json.dumps(
+                {"verdict": "unknown", "sha": SHA, "reason": "main_moved"}))
+            output = root / "output"
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", workflow_step("Judge native observation")],
+                                    env={**os.environ, "RUNNER_TEMP": str(root), "GITHUB_OUTPUT": str(output), "GITHUB_SHA": SHA},
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("Observed main superseded", result.stdout)
+            # Still unknown, so the reconcile step neither opens nor heals a tracker.
+            self.assertEqual("verdict=unknown\n", output.read_text())
+
+
+
+class HostedStackTests(unittest.TestCase):
+    """Exercise the actual Bash emitter and Result step against real Git trees."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", self.root, "-c", "user.name=Fixture",
+                                            "-c", "user.email=fixture@example.invalid", *args], text=True).strip()
+
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "trunk")
+        trunk = git("rev-parse", "HEAD")
+        members, commits = [], {}
+        git("remote", "add", "origin", str(self.root))
+        group = trunk
+        for number in (5, 6, 7):
+            git("checkout", "--detach", "-q", trunk)
+            path = self.root / str(number)
+            path.write_text(str(number))
+            git("add", "--", path.name)
+            git("commit", "-qm", f"source {number}")
+            head = git("rev-parse", "HEAD")
+            git("update-ref", f"refs/pull/{number}/head", head)
+            members.append(dict(pr=number, head=head, queue_entry=f"QE_{number}"))
+            git("checkout", "--detach", "-q", group)
+            git("merge", "--squash", "-q", head)
+            git("commit", "-qm", f"Independent change (#{number})")
+            group = git("rev-parse", "HEAD")
+            commits[f"git/commits/{group}"] = dict(sha=group, tree=dict(sha=git("rev-parse", "HEAD^{tree}")),
+                                                    parents=[dict(sha=git("rev-parse", "HEAD^"))],
+                                                    message=git("show", "-s", "--format=%s", "HEAD"))
+        self.group = group
+        self.facts = json.loads(json.dumps(fixture()).replace(SHA, group).replace(OTHER, head))
+        self.facts.update(commits)
+        pins = {}
+        for filename in ("routed-rust.yml", "rust-gates.yml"):
+            path = ".github/workflows/" + filename
+            pins[path] = git("hash-object", str(ROOT / path))
+            self.facts[f"contents/{path}?ref={group}"] = dict(path=path, type="file", sha=pins[path])
+        self.freeze = dict(trunk=trunk, members=members, workflow_blobs=pins)
+        gates = job(self.facts, OBSERVER.GATES)
+        result = job(self.facts, RESULT)
+        for row, linked in [(gates, 99001), (result, 99002)]:
+            row["check_run_url"] = f"https://api.github.com/repos/{REPO}/check-runs/{linked}"
+            check = dict(id=linked, name=row["name"], head_sha=group, status="completed", conclusion="success",
+                         check_suite=dict(id=456), app=dict(id=15368, slug="github-actions"), details_url=row["html_url"])
+            self.facts[f"check-runs/{linked}"] = check
+            if row is result:
+                self.facts[CHECKS.replace(SHA, group)]["check_runs"] = [check]
+        gates["steps"] = [self.step("Record hosted group checkout")]
+        self.env = dict(os.environ, GITHUB_SHA=group, GROUP=group, BASE=trunk, CHECK_ID="99001",
+                        GITHUB_REPOSITORY=REPO, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT="1",
+                        MEMBERS=json.dumps([dict(member, docs_only="false") for member in members]),
+                        GITHUB_OUTPUT=str(self.root / "out"), GITHUB_STEP_SUMMARY=str(self.root / "summary"))
+        producer = self.run_step("rust-gates.yml", "Record hosted group checkout", self.env)
+        self.assertEqual(0, producer.returncode, producer.stderr)
+        self.digest = (self.root / "out").read_text().strip().split("=")[1]
+        self.assertRegex(self.digest, "^[0-9a-f]{64}$")
+        marker = self.run_step("routed-rust.yml", "Hosted group receipt ${{ needs.rust-github.outputs.group_digest }}",
+                               dict(self.env, DIGEST=self.digest))
+        self.assertEqual(0, marker.returncode, marker.stderr)
+        self.assertIn(self.digest, marker.stdout)
+        result["steps"].append(self.step("Hosted group receipt " + self.digest))
+
+    @staticmethod
+    def step(name):
+        return dict(name=name, status="completed", conclusion="success")
+
+    def run_step(self, filename, name, env):
+        source = (ROOT / ".github/workflows" / filename).read_text()
+        body = source.split("      - name: " + name + "\n", 1)[1].split("        run: |\n", 1)[1]
+        lines = []
+        for line in body.splitlines():
+            if line and not line.startswith("          "):
+                break
+            lines.append(line[10:])
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", "\n".join(lines)], env=env, cwd=self.root,
+                              capture_output=True, text=True)
+
+    def observe(self, facts=None, freeze=None):
+        api = NativeAPI(self.facts if facts is None else facts)
+        return OBSERVER.observe(REPO, self.group, api, self.freeze if freeze is None else freeze)
+
+    def test_exact_full_stack_with_distinct_job_and_check_ids(self):
+        observation = self.observe()
+        self.assertEqual("green", observation["verdict"], observation)
+        self.assertEqual(self.digest, observation["hosted_group_digest"])
+
+    def test_actual_admission_drives_hosted_producer_for_three_independent_heads(self):
+        # Only the network facts are stubbed. Git fetches real pull refs and
+        # production admission independently recomputes each successive tree.
+        gh = self.root / "gh"
+        gh.write_text("""#!/usr/bin/env python3
+import json, os, sys
+members = json.loads(os.environ["FIXTURE_MEMBERS"])
+args = sys.argv[1:]
+if args[:2] == ["api", "graphql"]:
+    member = next(m for m in members if args[-1] == f"number={m['pr']}")
+    value = {"data": {"repository": {"pullRequest": {"headRefOid": member["head"],
+             "mergeQueueEntry": {"id": member["queue_entry"]}}}}}
+elif args[:2] == ["api", "--paginate"] and "/files?" in args[-1]:
+    value = [{"filename": "src/change.rs"}]
+elif args[0] == "api" and "/pulls/" in args[-1]:
+    member = next(m for m in members if args[-1].endswith("/" + str(m["pr"])))
+    value = {"changed_files": 1, "head": {"sha": member["head"]}, "labels": []}
+else:
+    raise SystemExit(2)
+print(json.dumps(value))
+""")
+        gh.chmod(0o700)
+        path = self.root / "admission"
+        env = dict(self.env, PATH=str(self.root) + os.pathsep + self.env["PATH"], EVENT_NAME="merge_group",
+                   REPOSITORY=REPO, PR_NUMBER="", PR_HEAD_SHA="", PR_LABELS="", GITHUB_OUTPUT=str(path),
+                   GROUP_HEAD_REF=self.facts[RUN_PATH]["head_branch"], GROUP_BASE_SHA=self.freeze["trunk"],
+                   GROUP_HEAD_SHA=self.group, FIXTURE_MEMBERS=json.dumps(self.freeze["members"]))
+        admitted = self.run_step("routed-rust.yml", "Resolve queued PR", env)
+        self.assertEqual(0, admitted.returncode, admitted.stderr)
+        outputs = dict(line.split("=", 1) for line in path.read_text().splitlines())
+        produced = self.run_step("rust-gates.yml", "Record hosted group checkout",
+                                 dict(self.env, MEMBERS=outputs["constituents"]))
+        self.assertEqual(0, produced.returncode, produced.stderr)
+        self.assertEqual("digest=" + self.digest, (self.root / "out").read_text().splitlines()[-1])
+        self.assertEqual("green", self.observe()["verdict"])
+
+    def test_cli_requires_an_unambiguous_freeze_for_stack_observation(self):
+        path, output = self.root / "freeze.json", self.root / "observer.json"
+        valid = json.dumps(self.freeze)
+        for document, verdict in ((valid, "green"), ('{"trunk":null,' + valid[1:], "unknown"),
+                                  ("null", "unknown"), ("", "unknown")):
+            path.write_text(document)
+            argv = ["main-qualification.py", "--repository", REPO, "--sha", self.group,
+                    "--out", str(output), "--frozen-stack", str(path)]
+            with patch.object(sys, "argv", argv), patch.object(OBSERVER, "GitHub", return_value=NativeAPI(self.facts)), \
+                    patch("sys.stdout", new=io.StringIO()), patch.dict(os.environ, {}, clear=True):
+                status = OBSERVER.main()
+            observation = json.loads(output.read_text())
+            self.assertEqual(verdict, observation["verdict"])
+            self.assertEqual(verdict == "green", status == 0)
+            self.assertEqual(verdict == "green", "hosted_group_digest" in observation)
+
+    def test_workflow_handoff_and_selection(self):
+        # Like the Rust workflow contract tests, select the checked-in sections
+        # by indentation. Keep the observer suite runnable with isolated Python.
+        def section(text, header):
+            lines = text.splitlines()
+            start = lines.index(header)
+            indent = len(header) - len(header.lstrip())
+            selected = [header]
+            for line in lines[start+1:]:
+                if line.strip() and not line.lstrip().startswith("#") and len(line) - len(line.lstrip()) <= indent:
+                    break
+                selected.append(line)
+            return "\n".join(selected)
+
+        routed = (ROOT / ".github/workflows/routed-rust.yml").read_text()
+        gates = (ROOT / ".github/workflows/rust-gates.yml").read_text()
+        self.assertIn("types: [labeled]", section(routed, "  pull_request:"))
+        self.assertIn("types: [checks_requested]", section(routed, "  merge_group:"))
+        self.assertIn("constituents: ${{ steps.entry.outputs.constituents }}", section(routed, "  admission:"))
+        caller = section(routed, "  rust-github:")
+        self.assertIn("uses: ./.github/workflows/rust-gates.yml", caller)
+        self.assertIn("needs: [admission,", caller)
+        self.assertEqual(1, routed.count("      group-members:"))
+        self.assertIn("group-members: ${{ github.event_name == 'merge_group' && needs.admission.outputs.constituents || '' }}",
+                      caller)
+        self.assertIn("default: ''", section(gates, "      group-members:"))
+        self.assertIn("value: ${{ jobs.rust-gates.outputs.group_digest }}", section(gates, "      group_digest:"))
+        producer = section(gates, "  rust-gates:")
+        self.assertIn("group_digest: ${{ steps.group_receipt.outputs.digest }}", producer)
+        emitter = section(producer, "      - name: Record hosted group checkout")
+        for binding in ("id: group_receipt", "MEMBERS: ${{ inputs.group-members }}", "CHECK_ID: ${{ job.check_run_id }}",
+                        "if: success() && github.event_name == 'merge_group' && inputs.group-members != ''"):
+            self.assertIn(binding, emitter)
+        result = section(routed, "  result:")
+        self.assertIn("rust-github, rust-github-tests", next(line for line in result.splitlines() if "needs: [" in line))
+        marker = section(result, "      - name: Hosted group receipt ${{ needs.rust-github.outputs.group_digest }}")
+        for binding in ("DIGEST: ${{ needs.rust-github.outputs.group_digest }}", "success() && github.event_name == 'merge_group'",
+                        "needs.rust-github.result == 'success' && needs.rust-github.outputs.group_digest != ''"):
+            self.assertIn(binding, marker)
+        self.assertTrue(result.index(marker) < result.index("      - name: Summarize routed result"))
+
+    def test_membership_recomposition_and_tampering(self):
+        a, b, c = self.freeze["members"]
+        cases = [[a, b], [b, c], [b, a, c], [a, c], [a, b, b, c], [a, b, c, dict(a, pr=8)],
+                 [a, dict(b, head="d"*40), c], [a, dict(b, queue_entry="replacement"), c]]
+        for members in cases:
+            with self.subTest(members=members):
+                self.assertEqual("unknown", self.observe(freeze=dict(self.freeze, members=members))["verdict"])
+        # Event span starts at an earlier speculative G. A valid suffix receipt
+        # cannot satisfy the independent full freeze, even with the correct tip.
+        parent = self.facts[f"git/commits/{self.group}"]["parents"][0]["sha"]
+        produced = self.run_step("rust-gates.yml", "Record hosted group checkout",
+                                 dict(self.env, BASE=parent, MEMBERS=json.dumps([c])))
+        self.assertEqual(0, produced.returncode)
+        suffix = (self.root / "out").read_text().splitlines()[-1].split("=")[1]
+        job(self.facts, RESULT)["steps"][-1] = self.step("Hosted group receipt " + suffix)
+        self.assertEqual("unknown", self.observe()["verdict"])
+
+    def test_wrong_checkout_dirty_tracked_tree_and_empty_members_emit_nothing(self):
+        for overrides in (dict(GROUP=OTHER), dict(GITHUB_SHA=OTHER, GROUP=OTHER), dict(MEMBERS="[]"),
+                          dict(CHECK_ID=""), {}):
+            if not overrides:
+                (self.root / "5").write_text("different bytes")
+            (self.root / "out").unlink(missing_ok=True)
+            result = self.run_step("rust-gates.yml", "Record hosted group checkout", dict(self.env, **overrides))
+            self.assertNotEqual(0, result.returncode)
+            self.assertFalse((self.root / "out").exists())
+
+    def test_wrong_source_tree_issuer_attempt_and_marker(self):
+        def refuse(change):
+            facts = copy.deepcopy(self.facts)
+            change(facts)
+            observation = self.observe(facts=facts)
+            self.assertEqual("unknown", observation["verdict"], observation)
+            self.assertNotIn("hosted_group_digest", observation)
+        refuse(lambda f: f[f"git/commits/{self.group}"]["tree"].update(sha=OTHER))
+        refuse(lambda f: f[f"git/commits/{self.group}"]["parents"].append(dict(sha=OTHER)))
+        refuse(lambda f: f[f"contents/{OBSERVER.WORKFLOW_PATH}?ref={self.group}"].update(sha=OTHER))
+        refuse(lambda f: f["check-runs/99001"]["app"].update(id=42))
+        refuse(lambda f: job(f, OBSERVER.GATES).update(run_attempt=2))
+        refuse(lambda f: job(f, OBSERVER.GATES)["steps"].clear())
+        refuse(lambda f: job(f, RESULT)["steps"].pop())
+        refuse(lambda f: job(f, RESULT)["steps"].append(job(f, RESULT)["steps"][-1]))
+        refuse(lambda f: job(f, RESULT)["steps"][-1].update(conclusion="skipped"))
+        refuse(lambda f: job(f, RESULT).update(conclusion="cancelled"))
+        rerun = copy.deepcopy(self.facts)
+        run_list = RUNS.replace(SHA, self.group)
+        rerun[RUN_PATH]["run_attempt"] = rerun[run_list]["workflow_runs"][0]["run_attempt"] = 2
+        for entry in rerun[JOBS]["jobs"]:
+            entry["run_attempt"] = 2
+        rerun[JOBS.replace("/attempts/1", "/attempts/2")] = rerun.pop(JOBS)
+        self.assertEqual("unsupported_stack_attempt_or_route", self.observe(facts=rerun)["reason"])
+        # The API can advance after the receipt is read. Existing end fence
+        # discards both the verdict and the digest on that race.
+        api = NativeAPI(self.facts)
+        api.after[RUN_PATH] = dict(self.facts[RUN_PATH], run_attempt=2)
+        self.assertNotIn("hosted_group_digest", OBSERVER.observe(REPO, self.group, api, self.freeze))
 
 
 if __name__ == "__main__":

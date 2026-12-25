@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Tests for removed-only TypeScript probes (#7689, RIPR-SPEC-0156): a
 //! deleted behavior line no added line pairs with is base-side evidence on
 //! its owner, never nothing and never a candidate edit target.
@@ -72,6 +73,8 @@ fn analyze(label: &str, lines: &[&str]) -> Result<Vec<Finding>, String> {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -187,6 +190,119 @@ fn even_block_leaves_no_base_side_record() -> Result<(), String> {
             .any(|finding| finding.probe.location.line == 3),
         "the replacement keeps its candidate finding: {findings:?}"
     );
+    Ok(())
+}
+
+/// A statement replaced by an empty statement is removed all the same: the
+/// `;` carries no behavior, so it does not stand in for the old line, and
+/// the removal is a `base_deleted` record on the live function (#15335).
+#[test]
+fn statement_replaced_by_an_empty_statement_is_base_side_evidence() -> Result<(), String> {
+    let findings = analyze(
+        "empty-statement",
+        &[
+            " const CAP = 100;",
+            " ",
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  total = Math.min(total, CAP);",
+            "+  ;",
+            "   return total;",
+            " }",
+        ],
+    )?;
+    assert_eq!(
+        base_side(&findings),
+        vec![record(5, "cappedTotal")],
+        "{findings:?}"
+    );
+    let finding = findings
+        .iter()
+        .find(|finding| finding.source_currentness.is_base_side())
+        .ok_or("no base-side finding")?;
+    assert_eq!(
+        finding.probe.before.as_deref().map(str::trim),
+        Some("total = Math.min(total, CAP);")
+    );
+    assert!(!finding.is_candidate_actionable());
+    let commented = analyze(
+        "commented-empty-statement",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  total = Math.min(total, 100);",
+            "+  ; // no clamp for now",
+            "   return total;",
+            " }",
+        ],
+    )?;
+    assert_eq!(
+        base_side(&commented),
+        vec![record(3, "cappedTotal")],
+        "{commented:?}"
+    );
+    Ok(())
+}
+
+/// A replacement that still runs behavior keeps the pairing, a reflowed
+/// call whose last argument line becomes a bare `);` keeps it too, an
+/// initializer joined onto its declaration line leaves a blank behind but
+/// still runs, and a removed comment replaced by `;` was never behavior:
+/// none leaves a record.
+#[test]
+fn empty_statement_counterpart_needs_a_removed_behavior_line() -> Result<(), String> {
+    let reflowed = analyze(
+        "reflowed-call",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  total = Math.min(total,",
+            "-    100);",
+            "+  total = Math.min(total, 100",
+            "+  );",
+            "   return total;",
+            " }",
+        ],
+    )?;
+    assert_eq!(base_side(&reflowed), Vec::new(), "{reflowed:?}");
+    let joined = analyze(
+        "joined-initializer",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  const cap =",
+            "-    Math.min(total, 100);",
+            "+  const cap = Math.min(total, 100);",
+            "+",
+            "   return cap;",
+            " }",
+        ],
+    )?;
+    assert_eq!(base_side(&joined), Vec::new(), "{joined:?}");
+    let behavior = analyze(
+        "behavior-replacement",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  total = Math.min(total, 100);",
+            "+  total = Math.min(total, 100) + 0;",
+            "   return total;",
+            " }",
+        ],
+    )?;
+    assert_eq!(base_side(&behavior), Vec::new(), "{behavior:?}");
+    let comment = analyze(
+        "comment-replacement",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  // clamp to the cap",
+            "+  ;",
+            "   return total;",
+            " }",
+        ],
+    )?;
+    assert_eq!(base_side(&comment), Vec::new(), "{comment:?}");
     Ok(())
 }
 
@@ -1178,6 +1294,34 @@ fn deleted_nested_header_inside_a_callback_is_not_stolen() -> Result<(), String>
     Ok(())
 }
 
+#[test]
+fn an_edited_standalone_regex_stays_on_its_candidate_owner() -> Result<(), String> {
+    let findings = analyze(
+        "standalone-regex",
+        &[
+            " export const email: RegExp =",
+            "-  /[a-z]{2,}$/;",
+            "+  /[a-z]{1,}$/;",
+        ],
+    )?;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let finding = &findings[0];
+    assert_eq!(
+        finding.source_currentness,
+        SourceCurrentness::CandidateCurrent
+    );
+    assert_eq!(finding.probe.location.line, 2);
+    assert_eq!(
+        finding.probe.owner.as_ref().map(|owner| owner.0.as_str()),
+        Some("typescript:src/cart.ts::email")
+    );
+    assert!(
+        finding.related_tests.is_empty(),
+        "the fixture's tests import other owners"
+    );
+    Ok(())
+}
+
 /// #7705 residual 2: a deleted regex literal whose pattern holds `(` must
 /// stay a live-owner behavior line. The `(` is not code, so a following
 /// removed method in the same run is its own header and does not join the
@@ -1296,5 +1440,342 @@ fn deleted_slash_inside_a_string_does_not_open_a_regex() -> Result<(), String> {
         Some(r#"const msg = "/(/";"#)
     );
     assert!(!finding.is_candidate_actionable());
+    Ok(())
+}
+
+/// Code replaced by a comment was deleted. The diff pairs the comment with
+/// the removed guard, a comment is never a probe, and the guard used to
+/// leave no record at all. It is base-side evidence, as it is when nothing
+/// is added in its place.
+#[test]
+fn code_replaced_by_a_comment_is_base_side_evidence() -> Result<(), String> {
+    let block = |replacement: &[&'static str]| {
+        let mut lines = vec![
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  if (total > 100) {",
+            "-    total = 100;",
+            "-  }",
+        ];
+        lines.extend_from_slice(replacement);
+        lines.extend_from_slice(&["   return total;", " }"]);
+        lines
+    };
+    let texts = |findings: &[Finding]| {
+        let mut texts: Vec<String> = findings
+            .iter()
+            .map(|finding| {
+                format!(
+                    "{} => {:?} {:?}",
+                    finding.probe.expression.trim(),
+                    finding.source_currentness,
+                    finding.class
+                )
+            })
+            .collect();
+        texts.sort();
+        texts
+    };
+    let commented = analyze(
+        "comment-for-code",
+        &block(&["+  // The cap moved to the caller."]),
+    )?;
+    let mut recorded: Vec<String> = commented
+        .iter()
+        .filter(|finding| finding.source_currentness == SourceCurrentness::BaseDeleted)
+        .map(|finding| finding.probe.expression.trim().to_string())
+        .collect();
+    recorded.sort();
+    assert_eq!(
+        recorded,
+        vec!["if (total > 100) {".to_string(), "total = 100;".to_string()],
+        "{commented:?}"
+    );
+    assert!(
+        commented
+            .iter()
+            .all(|finding| finding.source_currentness.is_base_side()),
+        "a comment is no candidate finding: {commented:?}"
+    );
+    // The same deletion with nothing added reads the same.
+    let pure = analyze("comment-for-code-pure", &block(&[]))?;
+    assert_eq!(texts(&commented), texts(&pure));
+    Ok(())
+}
+
+/// A comment added beside replacement code is not a deletion: the removed
+/// line is read through the code that replaced it.
+#[test]
+fn comment_beside_replacement_code_leaves_no_base_side_record() -> Result<(), String> {
+    let findings = analyze(
+        "comment-beside-code",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  total = Math.min(total, 100);",
+            "-  total = Math.max(total, 0);",
+            "+  // one clamp",
+            "+  total = Math.min(Math.max(total, 0), 100);",
+            "   return total;",
+            " }",
+        ],
+    )?;
+    assert_eq!(base_side(&findings), Vec::new(), "{findings:?}");
+    Ok(())
+}
+
+/// A block comment in front of a statement is not a comment-only line: the
+/// statement still runs, so the removed line it replaced was not deleted.
+#[test]
+fn block_comment_before_a_statement_keeps_its_pairing() -> Result<(), String> {
+    let findings = analyze(
+        "block-comment-before-code",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  total = Math.min(total, 100);",
+            "+  /* already positive */ total = Math.min(total, 100);",
+            "   return total;",
+            " }",
+        ],
+    )?;
+    assert_eq!(base_side(&findings), Vec::new(), "{findings:?}");
+    Ok(())
+}
+
+/// The body rows of a block comment are comment text whatever they start
+/// with, so a multi-line comment that replaces code holds no code.
+#[test]
+fn code_replaced_by_a_multi_line_block_comment_is_base_side_evidence() -> Result<(), String> {
+    let findings = analyze(
+        "block-comment-for-code",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   let total = items.reduce((sum, item) => sum + item, 0);",
+            "-  if (total > 100) {",
+            "-    total = 100;",
+            "-  }",
+            "+  /*",
+            "+   The cap moved to the caller.",
+            "+   */",
+            "   return total;",
+            " }",
+        ],
+    )?;
+    let mut recorded: Vec<String> = findings
+        .iter()
+        .filter(|finding| finding.source_currentness == SourceCurrentness::BaseDeleted)
+        .map(|finding| finding.probe.expression.trim().to_string())
+        .collect();
+    recorded.sort();
+    assert_eq!(
+        recorded,
+        vec!["if (total > 100) {".to_string(), "total = 100;".to_string()],
+        "{findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.source_currentness.is_base_side()),
+        "a comment body row is no candidate finding: {findings:?}"
+    );
+    Ok(())
+}
+
+/// Candidate (new-side) findings as (line, owner name, classification).
+fn candidates(findings: &[Finding]) -> Vec<(usize, String, String)> {
+    findings
+        .iter()
+        .filter(|finding| !finding.source_currentness.is_base_side())
+        .map(|finding| {
+            (
+                finding.probe.location.line,
+                finding
+                    .probe
+                    .owner
+                    .as_ref()
+                    .map(|owner| owner.0.rsplit("::").next().unwrap_or_default().to_string())
+                    .unwrap_or_default(),
+                format!("{:?}", finding.class),
+            )
+        })
+        .collect()
+}
+
+/// #18932: a pattern Prettier wrapped onto its own row is the only code on
+/// the changed line. The stripped line used to be a lone `;`, which reads as
+/// no code, so the edit produced no finding at all. It gets the finding the
+/// one-line spelling gets, on the same owner.
+#[test]
+fn changed_regex_alone_on_its_line_is_a_candidate() -> Result<(), String> {
+    let wrapped = analyze(
+        "regex-wrapped-initializer",
+        &[
+            " const guard =",
+            "-  /^(?:proto|ctor)\\s*:/;",
+            "+  /^(?:proto|ctr)\\s*:/;",
+            " export function cappedTotal(items: number[]): number {",
+            "   return guard.test(String(items.length)) ? 0 : items.length;",
+            " }",
+        ],
+    )?;
+    let one_line = analyze(
+        "regex-one-line-initializer",
+        &[
+            "-const guard = /^(?:proto|ctor)\\s*:/;",
+            "+const guard = /^(?:proto|ctr)\\s*:/;",
+            " export function cappedTotal(items: number[]): number {",
+            "   return guard.test(String(items.length)) ? 0 : items.length;",
+            " }",
+        ],
+    )?;
+    let one_line = candidates(&one_line);
+    assert_eq!(
+        one_line.len(),
+        1,
+        "control must yield one finding: {one_line:?}"
+    );
+    assert_eq!(
+        candidates(&wrapped),
+        vec![(2, one_line[0].1.clone(), one_line[0].2.clone())],
+        "{wrapped:?}"
+    );
+    assert_eq!(one_line[0].1, "guard", "{one_line:?}");
+    Ok(())
+}
+
+/// #18932: the same for a pattern on its own argument row inside a function.
+#[test]
+fn changed_regex_argument_row_is_a_candidate() -> Result<(), String> {
+    let findings = analyze(
+        "regex-argument-row",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   return String(items.length).replace(",
+            "-    /0+$/,",
+            "+    /0*$/,",
+            "     \"\",",
+            "   ).length;",
+            " }",
+        ],
+    )?;
+    let found = candidates(&findings);
+    assert_eq!(found.len(), 1, "{findings:?}");
+    assert_eq!(
+        (found[0].0, found[0].1.as_str()),
+        (3, "cappedTotal"),
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+/// #18932 control: a comment whose text holds a pattern is still no code, as
+/// a line comment and as a one-row block comment.
+#[test]
+fn comment_holding_a_pattern_is_still_no_candidate() -> Result<(), String> {
+    let findings = analyze(
+        "regex-in-comment",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "+  // was /^(?:proto|ctor)\\s*:/;",
+            "+  /* matches /0+$/, */",
+            "   return items.length;",
+            " }",
+        ],
+    )?;
+    assert_eq!(candidates(&findings), Vec::new(), "{findings:?}");
+    Ok(())
+}
+
+/// #18932: a deleted row that held only a pattern ran behavior, so it is
+/// base-side evidence on its owner like any other deleted statement row.
+#[test]
+fn deleted_regex_alone_on_its_line_is_base_side_evidence() -> Result<(), String> {
+    let findings = analyze(
+        "regex-row-deleted",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   const patterns = [",
+            "     /^a/,",
+            "-    /^b/,",
+            "   ];",
+            "   return patterns.length + items.length;",
+            " }",
+        ],
+    )?;
+    assert_eq!(
+        base_side(&findings),
+        vec![record(4, "cappedTotal")],
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+/// #18932: a regex literal leaves its placeholder, never its pattern, so the
+/// brackets and arrows inside it are still not code, a line holding only a
+/// pattern is not a lone bracket or a comment, and a `/` after it divides.
+#[test]
+fn code_only_keeps_a_placeholder_for_a_regex_literal() {
+    assert_eq!(deleted_lines::code_only("  /\\((x) => {/;"), "  / /;");
+    assert_eq!(deleted_lines::code_only("    /[/)]+$/g,"), "    / /g,");
+    assert_eq!(
+        deleted_lines::code_only("x = /a/.source.length / 2; // half"),
+        "x = / /.source.length / 2; "
+    );
+    // The placeholder ends in `/`, which is no expression-position token:
+    // the next `/` divides. Before, it opened a second "pattern" that
+    // swallowed the rest of the row.
+    assert_eq!(
+        deleted_lines::code_only("x = /a/ / 2; // half"),
+        "x = / / / 2; "
+    );
+    for line in ["  /^b/,", "  /a|b/;", "/x/"] {
+        assert!(
+            !should_ignore_typescript_changed_line(&deleted_lines::code_only(line)),
+            "{line:?} holds code"
+        );
+    }
+    assert!(should_ignore_typescript_changed_line(
+        &deleted_lines::code_only("  // /^b/,")
+    ));
+}
+
+/// #18932: a wrapped division row (`/ 2;` under its dividend) opens with a
+/// `/` this line reader takes for a pattern, so it used to strip to nothing
+/// and the edit left no finding. It is code on both sides.
+#[test]
+fn changed_division_continuation_row_is_a_candidate() -> Result<(), String> {
+    let changed = analyze(
+        "division-row-changed",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   return items.length",
+            "-    / 2;",
+            "+    / 3;",
+            " }",
+        ],
+    )?;
+    let found = candidates(&changed);
+    assert_eq!(found.len(), 1, "{changed:?}");
+    assert_eq!(
+        (found[0].0, found[0].1.as_str()),
+        (3, "cappedTotal"),
+        "{changed:?}"
+    );
+    let removed = analyze(
+        "division-row-removed",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   return items.length",
+            "-    / 2",
+            "   ;",
+            " }",
+        ],
+    )?;
+    assert_eq!(
+        base_side(&removed),
+        vec![record(3, "cappedTotal")],
+        "{removed:?}"
+    );
     Ok(())
 }

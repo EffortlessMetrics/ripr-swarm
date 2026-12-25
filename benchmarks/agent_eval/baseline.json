@@ -1,28 +1,29 @@
 {
   "advisory": true,
-  "ripr_version": "ripr 0.11.0 (7f5580181be60a05fb4c6066bb9440f310e3cfe6)",
+  "ripr_version": "ripr 0.11.0 (c81c495d92fc426c414ddaa39a799a9eb8887711)",
   "routes": [
-    {"answered":6,"route":"cli-agent-loop","scenarios":6,"tokens_to_answer":1487,"total_tokens":2594},
-    {"answered":6,"route":"cli-agent-find","scenarios":6,"tokens_to_answer":1487,"total_tokens":1487},
-    {"answered":5,"route":"cli-human","scenarios":6,"tokens_to_answer":5257,"total_tokens":6367},
-    {"answered":6,"route":"cli-json-terse","scenarios":6,"tokens_to_answer":23085,"total_tokens":23085},
-    {"answered":6,"route":"agent-brief","scenarios":6,"tokens_to_answer":8701,"total_tokens":8701},
-    {"answered":6,"route":"mcp","scenarios":6,"tokens_to_answer":50657,"total_tokens":55060},
-    {"answered":6,"route":"mcp-brief","scenarios":6,"tokens_to_answer":34049,"total_tokens":35171}
+    {"answered":24,"route":"cli-agent-loop","scenarios":24,"tokens_to_answer":7135,"total_tokens":12369},
+    {"answered":24,"route":"cli-agent-find","scenarios":24,"tokens_to_answer":7135,"total_tokens":7135},
+    {"answered":20,"route":"cli-human","scenarios":24,"tokens_to_answer":23470,"total_tokens":29016},
+    {"answered":24,"route":"cli-json-terse","scenarios":24,"tokens_to_answer":102246,"total_tokens":102246},
+    {"answered":10,"route":"agent-brief","scenarios":24,"tokens_to_answer":12260,"total_tokens":20718},
+    {"answered":24,"route":"mcp","scenarios":24,"tokens_to_answer":214950,"total_tokens":229396},
+    {"answered":24,"route":"mcp-brief","scenarios":24,"tokens_to_answer":142755,"total_tokens":146531}
   ],
   "scenarios": [
     {
       "id": "boundary_threshold",
       "keyed_gaps": 1,
+      "language": "rust",
       "loop": {
-        "expected_gap_lines": [5],
+        "expected_gap_lines": ["src/lib.rs:5"],
         "extra_gaps": 0,
         "find_exit": 0,
         "gaps_header": 1,
         "missed_gaps": 0,
         "reference_key_valid": true,
         "reference_test_closes_loop": true,
-        "reported_gap_lines": [5],
+        "reported_gap_lines": ["src/lib.rs:5"],
         "silent_on_control": null,
         "weak_key_valid": true,
         "weak_test_still_flagged": true
@@ -33,33 +34,33 @@
           "failed_steps": 0,
           "route": "cli-agent-loop",
           "steps": [
-            {"bytes":621,"exit":0,"step":"find","tokens":232}
+            {"bytes":642,"exit":0,"step":"find","tokens":239}
           ],
-          "tokens_to_answer": 232,
-          "total_bytes": 621,
-          "total_tokens": 232
+          "tokens_to_answer": 239,
+          "total_bytes": 642,
+          "total_tokens": 239
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-agent-find",
           "steps": [
-            {"bytes":621,"exit":0,"step":"find","tokens":232}
+            {"bytes":642,"exit":0,"step":"find","tokens":239}
           ],
-          "tokens_to_answer": 232,
-          "total_bytes": 621,
-          "total_tokens": 232
+          "tokens_to_answer": 239,
+          "total_bytes": 642,
+          "total_tokens": 239
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":3325,"exit":0,"step":"check","tokens":1011}
+            {"bytes":3275,"exit":0,"step":"check","tokens":992}
           ],
-          "tokens_to_answer": 1011,
-          "total_bytes": 3325,
-          "total_tokens": 1011
+          "tokens_to_answer": 992,
+          "total_bytes": 3275,
+          "total_tokens": 992
         },
         {
           "answer_reached": true,
@@ -77,43 +78,43 @@
           "failed_steps": 0,
           "route": "agent-brief",
           "steps": [
-            {"bytes":3881,"exit":0,"step":"brief","tokens":1289}
+            {"bytes":4069,"exit":0,"step":"brief","tokens":1353}
           ],
-          "tokens_to_answer": 1289,
-          "total_bytes": 3881,
-          "total_tokens": 1289
+          "tokens_to_answer": 1353,
+          "total_bytes": 4069,
+          "total_tokens": 1353
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
-            {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
-            {"bytes":4224,"exit":0,"step":"ripr_list_gaps","tokens":790},
-            {"bytes":8681,"exit":0,"step":"ripr_get_gap#1","tokens":1654}
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4220,"exit":0,"step":"ripr_list_gaps","tokens":788},
+            {"bytes":8721,"exit":0,"step":"ripr_get_gap#1","tokens":1661}
           ],
-          "tokens_to_answer": 8755,
-          "total_bytes": 35112,
-          "total_tokens": 8755
+          "tokens_to_answer": 9066,
+          "total_bytes": 36025,
+          "total_tokens": 9066
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp-brief",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
-            {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
-            {"bytes":2664,"exit":0,"step":"ripr_list_gaps","tokens":186},
-            {"bytes":5531,"exit":0,"step":"ripr_get_gap#1","tokens":416}
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2660,"exit":0,"step":"ripr_list_gaps","tokens":184},
+            {"bytes":5548,"exit":0,"step":"ripr_get_gap#1","tokens":414}
           ],
-          "tokens_to_answer": 5733,
-          "total_bytes": 27310,
-          "total_tokens": 5733
+          "tokens_to_answer": 5997,
+          "total_bytes": 28083,
+          "total_tokens": 5997
         }
       ],
       "summary": "`>` becomes `>=` on a named threshold; tests use inputs far from it"
@@ -121,15 +122,16 @@
     {
       "id": "error_variant",
       "keyed_gaps": 1,
+      "language": "rust",
       "loop": {
-        "expected_gap_lines": [12],
+        "expected_gap_lines": ["src/lib.rs:12"],
         "extra_gaps": 0,
         "find_exit": 0,
         "gaps_header": 1,
         "missed_gaps": 0,
         "reference_key_valid": true,
         "reference_test_closes_loop": true,
-        "reported_gap_lines": [12],
+        "reported_gap_lines": ["src/lib.rs:12"],
         "silent_on_control": null,
         "weak_key_valid": true,
         "weak_test_still_flagged": true
@@ -140,33 +142,33 @@
           "failed_steps": 0,
           "route": "cli-agent-loop",
           "steps": [
-            {"bytes":622,"exit":0,"step":"find","tokens":240}
+            {"bytes":639,"exit":0,"step":"find","tokens":246}
           ],
-          "tokens_to_answer": 240,
-          "total_bytes": 622,
-          "total_tokens": 240
+          "tokens_to_answer": 246,
+          "total_bytes": 639,
+          "total_tokens": 246
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-agent-find",
           "steps": [
-            {"bytes":622,"exit":0,"step":"find","tokens":240}
+            {"bytes":639,"exit":0,"step":"find","tokens":246}
           ],
-          "tokens_to_answer": 240,
-          "total_bytes": 622,
-          "total_tokens": 240
+          "tokens_to_answer": 246,
+          "total_bytes": 639,
+          "total_tokens": 246
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":3472,"exit":0,"step":"check","tokens":1065}
+            {"bytes":3454,"exit":0,"step":"check","tokens":1055}
           ],
-          "tokens_to_answer": 1065,
-          "total_bytes": 3472,
-          "total_tokens": 1065
+          "tokens_to_answer": 1055,
+          "total_bytes": 3454,
+          "total_tokens": 1055
         },
         {
           "answer_reached": true,
@@ -184,45 +186,45 @@
           "failed_steps": 0,
           "route": "agent-brief",
           "steps": [
-            {"bytes":6080,"exit":0,"step":"brief","tokens":2013}
+            {"bytes":6378,"exit":0,"step":"brief","tokens":2109}
           ],
-          "tokens_to_answer": 2013,
-          "total_bytes": 6080,
-          "total_tokens": 2013
+          "tokens_to_answer": 2109,
+          "total_bytes": 6378,
+          "total_tokens": 2109
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
-            {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
-            {"bytes":4694,"exit":0,"step":"ripr_list_gaps","tokens":890},
-            {"bytes":8841,"exit":0,"step":"ripr_get_gap#1","tokens":1747},
-            {"bytes":8731,"exit":0,"step":"ripr_get_gap#2","tokens":1715}
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4658,"exit":0,"step":"ripr_list_gaps","tokens":880},
+            {"bytes":8703,"exit":0,"step":"ripr_get_gap#1","tokens":1721},
+            {"bytes":8771,"exit":0,"step":"ripr_get_gap#2","tokens":1722}
           ],
-          "tokens_to_answer": 8948,
-          "total_bytes": 44473,
-          "total_tokens": 10663
+          "tokens_to_answer": 9218,
+          "total_bytes": 45216,
+          "total_tokens": 10940
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp-brief",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
-            {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
-            {"bytes":3014,"exit":0,"step":"ripr_list_gaps","tokens":232},
-            {"bytes":5551,"exit":0,"step":"ripr_get_gap#1","tokens":434},
-            {"bytes":5446,"exit":0,"step":"ripr_get_gap#2","tokens":405}
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2977,"exit":0,"step":"ripr_list_gaps","tokens":222},
+            {"bytes":5394,"exit":0,"step":"ripr_get_gap#1","tokens":397},
+            {"bytes":5463,"exit":0,"step":"ripr_get_gap#2","tokens":403}
           ],
-          "tokens_to_answer": 5797,
-          "total_bytes": 33126,
-          "total_tokens": 6202
+          "tokens_to_answer": 6018,
+          "total_bytes": 33709,
+          "total_tokens": 6421
         }
       ],
       "summary": "a too-long input now returns a new error variant; tests only check is_err"
@@ -230,15 +232,16 @@
     {
       "id": "changed_constant_return",
       "keyed_gaps": 1,
+      "language": "rust",
       "loop": {
-        "expected_gap_lines": [2],
+        "expected_gap_lines": ["src/lib.rs:2"],
         "extra_gaps": 0,
         "find_exit": 0,
         "gaps_header": 1,
         "missed_gaps": 0,
         "reference_key_valid": true,
         "reference_test_closes_loop": true,
-        "reported_gap_lines": [2],
+        "reported_gap_lines": ["src/lib.rs:2"],
         "silent_on_control": null,
         "weak_key_valid": true,
         "weak_test_still_flagged": true
@@ -249,35 +252,34 @@
           "failed_steps": 0,
           "route": "cli-agent-loop",
           "steps": [
-            {"bytes":600,"exit":0,"step":"find","tokens":222},
-            {"bytes":588,"exit":0,"step":"detail:explain","tokens":210},
-            {"bytes":2566,"exit":0,"step":"detail:context","tokens":897}
+            {"bytes":625,"exit":0,"step":"find","tokens":230},
+            {"bytes":525,"exit":0,"step":"detail:explain","tokens":185}
           ],
-          "tokens_to_answer": 222,
-          "total_bytes": 3754,
-          "total_tokens": 1329
+          "tokens_to_answer": 230,
+          "total_bytes": 1150,
+          "total_tokens": 415
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-agent-find",
           "steps": [
-            {"bytes":600,"exit":0,"step":"find","tokens":222}
+            {"bytes":625,"exit":0,"step":"find","tokens":230}
           ],
-          "tokens_to_answer": 222,
-          "total_bytes": 600,
-          "total_tokens": 222
+          "tokens_to_answer": 230,
+          "total_bytes": 625,
+          "total_tokens": 230
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":3213,"exit":0,"step":"check","tokens":963}
+            {"bytes":3163,"exit":0,"step":"check","tokens":944}
           ],
-          "tokens_to_answer": 963,
-          "total_bytes": 3213,
-          "total_tokens": 963
+          "tokens_to_answer": 944,
+          "total_bytes": 3163,
+          "total_tokens": 944
         },
         {
           "answer_reached": true,
@@ -295,43 +297,43 @@
           "failed_steps": 0,
           "route": "agent-brief",
           "steps": [
-            {"bytes":3207,"exit":0,"step":"brief","tokens":1080}
+            {"bytes":3395,"exit":0,"step":"brief","tokens":1144}
           ],
-          "tokens_to_answer": 1080,
-          "total_bytes": 3207,
-          "total_tokens": 1080
+          "tokens_to_answer": 1144,
+          "total_bytes": 3395,
+          "total_tokens": 1144
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
-            {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
-            {"bytes":4218,"exit":0,"step":"ripr_list_gaps","tokens":788},
-            {"bytes":6381,"exit":0,"step":"ripr_get_gap#1","tokens":1160}
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4214,"exit":0,"step":"ripr_list_gaps","tokens":786},
+            {"bytes":6421,"exit":0,"step":"ripr_get_gap#1","tokens":1167}
           ],
-          "tokens_to_answer": 7099,
-          "total_bytes": 32806,
-          "total_tokens": 8259
+          "tokens_to_answer": 7403,
+          "total_bytes": 33719,
+          "total_tokens": 8570
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp-brief",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
-            {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
-            {"bytes":2659,"exit":0,"step":"ripr_list_gaps","tokens":184},
-            {"bytes":4185,"exit":0,"step":"ripr_get_gap#1","tokens":330}
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2655,"exit":0,"step":"ripr_list_gaps","tokens":182},
+            {"bytes":4202,"exit":0,"step":"ripr_get_gap#1","tokens":328}
           ],
-          "tokens_to_answer": 5315,
-          "total_bytes": 25959,
-          "total_tokens": 5645
+          "tokens_to_answer": 5581,
+          "total_bytes": 26732,
+          "total_tokens": 5909
         }
       ],
       "summary": "a default timeout changes value; the only test checks it is positive"
@@ -339,15 +341,16 @@
     {
       "id": "struct_field",
       "keyed_gaps": 1,
+      "language": "rust",
       "loop": {
-        "expected_gap_lines": [10],
-        "extra_gaps": 1,
+        "expected_gap_lines": ["src/lib.rs:10"],
+        "extra_gaps": 0,
         "find_exit": 0,
-        "gaps_header": 2,
+        "gaps_header": 1,
         "missed_gaps": 0,
         "reference_key_valid": true,
-        "reference_test_closes_loop": false,
-        "reported_gap_lines": [10,10],
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/lib.rs:10"],
         "silent_on_control": null,
         "weak_key_valid": true,
         "weak_test_still_flagged": true
@@ -358,89 +361,89 @@
           "failed_steps": 0,
           "route": "cli-agent-loop",
           "steps": [
-            {"bytes":922,"exit":0,"step":"find","tokens":370}
+            {"bytes":729,"exit":0,"step":"find","tokens":286}
           ],
-          "tokens_to_answer": 370,
-          "total_bytes": 922,
-          "total_tokens": 370
+          "tokens_to_answer": 286,
+          "total_bytes": 729,
+          "total_tokens": 286
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-agent-find",
           "steps": [
-            {"bytes":922,"exit":0,"step":"find","tokens":370}
+            {"bytes":729,"exit":0,"step":"find","tokens":286}
           ],
-          "tokens_to_answer": 370,
-          "total_bytes": 922,
-          "total_tokens": 370
+          "tokens_to_answer": 286,
+          "total_bytes": 729,
+          "total_tokens": 286
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":4103,"exit":0,"step":"check","tokens":1266}
+            {"bytes":4085,"exit":0,"step":"check","tokens":1256}
           ],
-          "tokens_to_answer": 1266,
-          "total_bytes": 4103,
-          "total_tokens": 1266
+          "tokens_to_answer": 1256,
+          "total_bytes": 4085,
+          "total_tokens": 1256
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-json-terse",
           "steps": [
-            {"bytes":9742,"exit":0,"step":"check","tokens":4285}
+            {"bytes":10034,"exit":0,"step":"check","tokens":4423}
           ],
-          "tokens_to_answer": 4285,
-          "total_bytes": 9742,
-          "total_tokens": 4285
+          "tokens_to_answer": 4423,
+          "total_bytes": 10034,
+          "total_tokens": 4423
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "agent-brief",
           "steps": [
-            {"bytes":5697,"exit":0,"step":"brief","tokens":1896}
+            {"bytes":8222,"exit":0,"step":"brief","tokens":2724}
           ],
-          "tokens_to_answer": 1896,
-          "total_bytes": 5697,
-          "total_tokens": 1896
+          "tokens_to_answer": 2724,
+          "total_bytes": 8222,
+          "total_tokens": 2724
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
-            {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
-            {"bytes":4884,"exit":0,"step":"ripr_list_gaps","tokens":924},
-            {"bytes":8839,"exit":0,"step":"ripr_get_gap#1","tokens":1729},
-            {"bytes":8035,"exit":0,"step":"ripr_get_gap#2","tokens":1528}
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4882,"exit":0,"step":"ripr_list_gaps","tokens":921},
+            {"bytes":8879,"exit":0,"step":"ripr_get_gap#1","tokens":1736},
+            {"bytes":8727,"exit":0,"step":"ripr_get_gap#2","tokens":1669}
           ],
-          "tokens_to_answer": 8964,
-          "total_bytes": 43965,
-          "total_tokens": 10492
+          "tokens_to_answer": 9274,
+          "total_bytes": 45572,
+          "total_tokens": 10943
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp-brief",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
-            {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
-            {"bytes":3205,"exit":0,"step":"ripr_list_gaps","tokens":266},
-            {"bytes":5595,"exit":0,"step":"ripr_get_gap#1","tokens":441},
-            {"bytes":5077,"exit":0,"step":"ripr_get_gap#2","tokens":387}
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":3203,"exit":0,"step":"ripr_list_gaps","tokens":263},
+            {"bytes":5612,"exit":0,"step":"ripr_get_gap#1","tokens":439},
+            {"bytes":5403,"exit":0,"step":"ripr_get_gap#2","tokens":379}
           ],
-          "tokens_to_answer": 5838,
-          "total_bytes": 32992,
-          "total_tokens": 6225
+          "tokens_to_answer": 6101,
+          "total_bytes": 34093,
+          "total_tokens": 6480
         }
       ],
       "summary": "a constructor gains a long-flag spelling; tests assert another field"
@@ -448,6 +451,7 @@
     {
       "id": "tested_control",
       "keyed_gaps": 0,
+      "language": "rust",
       "loop": {
         "expected_gap_lines": [],
         "extra_gaps": 0,
@@ -489,11 +493,11 @@
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":3105,"exit":0,"step":"check","tokens":952}
+            {"bytes":3109,"exit":0,"step":"check","tokens":949}
           ],
-          "tokens_to_answer": 952,
-          "total_bytes": 3105,
-          "total_tokens": 952
+          "tokens_to_answer": 949,
+          "total_bytes": 3109,
+          "total_tokens": 949
         },
         {
           "answer_reached": true,
@@ -511,41 +515,41 @@
           "failed_steps": 0,
           "route": "agent-brief",
           "steps": [
-            {"bytes":1509,"exit":0,"step":"brief","tokens":568}
+            {"bytes":979,"exit":0,"step":"brief","tokens":348}
           ],
-          "tokens_to_answer": 568,
-          "total_bytes": 1509,
-          "total_tokens": 568
+          "tokens_to_answer": 348,
+          "total_bytes": 979,
+          "total_tokens": 348
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
-            {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
-            {"bytes":3914,"exit":0,"step":"ripr_list_gaps","tokens":721}
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4024,"exit":0,"step":"ripr_list_gaps","tokens":737}
           ],
-          "tokens_to_answer": 7032,
-          "total_bytes": 26121,
-          "total_tokens": 7032
+          "tokens_to_answer": 7354,
+          "total_bytes": 27108,
+          "total_tokens": 7354
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp-brief",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
-            {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
-            {"bytes":2488,"exit":0,"step":"ripr_list_gaps","tokens":168}
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2543,"exit":0,"step":"ripr_list_gaps","tokens":168}
           ],
-          "tokens_to_answer": 5299,
-          "total_bytes": 21603,
-          "total_tokens": 5299
+          "tokens_to_answer": 5567,
+          "total_bytes": 22418,
+          "total_tokens": 5567
         }
       ],
       "summary": "a boundary change whose existing tests already pin below, equal and above"
@@ -553,15 +557,16 @@
     {
       "id": "mixed_three_changes",
       "keyed_gaps": 2,
+      "language": "rust",
       "loop": {
-        "expected_gap_lines": [2,6],
+        "expected_gap_lines": ["src/lib.rs:2","src/lib.rs:6"],
         "extra_gaps": 0,
         "find_exit": 0,
         "gaps_header": 2,
         "missed_gaps": 0,
         "reference_key_valid": true,
         "reference_test_closes_loop": true,
-        "reported_gap_lines": [2,6],
+        "reported_gap_lines": ["src/lib.rs:2","src/lib.rs:6"],
         "silent_on_control": null,
         "weak_key_valid": true,
         "weak_test_still_flagged": true
@@ -572,33 +577,33 @@
           "failed_steps": 0,
           "route": "cli-agent-loop",
           "steps": [
-            {"bytes":905,"exit":0,"step":"find","tokens":348}
+            {"bytes":943,"exit":0,"step":"find","tokens":360}
           ],
-          "tokens_to_answer": 348,
-          "total_bytes": 905,
-          "total_tokens": 348
+          "tokens_to_answer": 360,
+          "total_bytes": 943,
+          "total_tokens": 360
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-agent-find",
           "steps": [
-            {"bytes":905,"exit":0,"step":"find","tokens":348}
+            {"bytes":943,"exit":0,"step":"find","tokens":360}
           ],
-          "tokens_to_answer": 348,
-          "total_bytes": 905,
-          "total_tokens": 348
+          "tokens_to_answer": 360,
+          "total_bytes": 943,
+          "total_tokens": 360
         },
         {
           "answer_reached": false,
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":3599,"exit":0,"step":"check","tokens":1110}
+            {"bytes":3561,"exit":0,"step":"check","tokens":1094}
           ],
           "tokens_to_answer": null,
-          "total_bytes": 3599,
-          "total_tokens": 1110
+          "total_bytes": 3561,
+          "total_tokens": 1094
         },
         {
           "answer_reached": true,
@@ -616,48 +621,2008 @@
           "failed_steps": 0,
           "route": "agent-brief",
           "steps": [
-            {"bytes":5735,"exit":0,"step":"brief","tokens":1855}
+            {"bytes":5905,"exit":0,"step":"brief","tokens":1917}
           ],
-          "tokens_to_answer": 1855,
-          "total_bytes": 5735,
-          "total_tokens": 1855
+          "tokens_to_answer": 1917,
+          "total_bytes": 5905,
+          "total_tokens": 1917
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
-            {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
-            {"bytes":4874,"exit":0,"step":"ripr_list_gaps","tokens":926},
-            {"bytes":7205,"exit":0,"step":"ripr_get_gap#1","tokens":1389},
-            {"bytes":6665,"exit":0,"step":"ripr_get_gap#2","tokens":1233}
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4866,"exit":0,"step":"ripr_list_gaps","tokens":922},
+            {"bytes":7245,"exit":0,"step":"ripr_get_gap#1","tokens":1396},
+            {"bytes":6705,"exit":0,"step":"ripr_get_gap#2","tokens":1240}
           ],
-          "tokens_to_answer": 9859,
-          "total_bytes": 40951,
-          "total_tokens": 9859
+          "tokens_to_answer": 10175,
+          "total_bytes": 41900,
+          "total_tokens": 10175
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "mcp-brief",
           "steps": [
-            {"bytes":1643,"exit":0,"step":"initialize","tokens":491},
-            {"bytes":11452,"exit":0,"step":"tools/list","tokens":4189},
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
-            {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
-            {"bytes":3208,"exit":0,"step":"ripr_list_gaps","tokens":266},
-            {"bytes":4575,"exit":0,"step":"ripr_get_gap#1","tokens":342},
-            {"bytes":4301,"exit":0,"step":"ripr_get_gap#2","tokens":328}
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":3200,"exit":0,"step":"ripr_list_gaps","tokens":262},
+            {"bytes":4592,"exit":0,"step":"ripr_get_gap#1","tokens":340},
+            {"bytes":4318,"exit":0,"step":"ripr_get_gap#2","tokens":326}
           ],
-          "tokens_to_answer": 6067,
-          "total_bytes": 31199,
-          "total_tokens": 6067
+          "tokens_to_answer": 6327,
+          "total_bytes": 31985,
+          "total_tokens": 6327
         }
       ],
       "summary": "three changed functions: two gaps and one change the tests already pin"
+    },
+    {
+      "id": "match_arm_value",
+      "keyed_gaps": 1,
+      "language": "rust",
+      "loop": {
+        "expected_gap_lines": ["src/lib.rs:10"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 1,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/lib.rs:10"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":610,"exit":0,"step":"find","tokens":234}
+          ],
+          "tokens_to_answer": 234,
+          "total_bytes": 610,
+          "total_tokens": 234
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":610,"exit":0,"step":"find","tokens":234}
+          ],
+          "tokens_to_answer": 234,
+          "total_bytes": 610,
+          "total_tokens": 234
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":3365,"exit":0,"step":"check","tokens":1035}
+          ],
+          "tokens_to_answer": 1035,
+          "total_bytes": 3365,
+          "total_tokens": 1035
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":6416,"exit":0,"step":"check","tokens":2813}
+          ],
+          "tokens_to_answer": 2813,
+          "total_bytes": 6416,
+          "total_tokens": 2813
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":4068,"exit":0,"step":"brief","tokens":1384}
+          ],
+          "tokens_to_answer": 1384,
+          "total_bytes": 4068,
+          "total_tokens": 1384
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4190,"exit":0,"step":"ripr_list_gaps","tokens":785},
+            {"bytes":8723,"exit":0,"step":"ripr_get_gap#1","tokens":1740}
+          ],
+          "tokens_to_answer": 9142,
+          "total_bytes": 35997,
+          "total_tokens": 9142
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2631,"exit":0,"step":"ripr_list_gaps","tokens":181},
+            {"bytes":5495,"exit":0,"step":"ripr_get_gap#1","tokens":426}
+          ],
+          "tokens_to_answer": 6006,
+          "total_bytes": 28001,
+          "total_tokens": 6006
+        }
+      ],
+      "summary": "one match arm's value changes; tests only cover the other arms"
+    },
+    {
+      "id": "private_helper",
+      "keyed_gaps": 1,
+      "language": "rust",
+      "loop": {
+        "expected_gap_lines": ["src/lib.rs:2"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 1,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/lib.rs:2"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":575,"exit":0,"step":"find","tokens":222},
+            {"bytes":514,"exit":0,"step":"detail:explain","tokens":192}
+          ],
+          "tokens_to_answer": 222,
+          "total_bytes": 1089,
+          "total_tokens": 414
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":575,"exit":0,"step":"find","tokens":222}
+          ],
+          "tokens_to_answer": 222,
+          "total_bytes": 575,
+          "total_tokens": 222
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":3793,"exit":0,"step":"check","tokens":1142}
+          ],
+          "tokens_to_answer": 1142,
+          "total_bytes": 3793,
+          "total_tokens": 1142
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":5633,"exit":0,"step":"check","tokens":2382}
+          ],
+          "tokens_to_answer": 2382,
+          "total_bytes": 5633,
+          "total_tokens": 2382
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":979,"exit":0,"step":"brief","tokens":348}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 979,
+          "total_tokens": 348
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4214,"exit":0,"step":"ripr_list_gaps","tokens":791},
+            {"bytes":7359,"exit":0,"step":"ripr_get_gap#1","tokens":1366}
+          ],
+          "tokens_to_answer": 8774,
+          "total_bytes": 34657,
+          "total_tokens": 8774
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2655,"exit":0,"step":"ripr_list_gaps","tokens":187},
+            {"bytes":4802,"exit":0,"step":"ripr_get_gap#1","tokens":385}
+          ],
+          "tokens_to_answer": 5971,
+          "total_bytes": 27332,
+          "total_tokens": 5971
+        }
+      ],
+      "summary": "a private helper's rounding changes; only the public caller is tested, far from the edge"
+    },
+    {
+      "id": "inclusive_range",
+      "keyed_gaps": 1,
+      "language": "rust",
+      "loop": {
+        "expected_gap_lines": ["src/lib.rs:2"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 1,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/lib.rs:2"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":543,"exit":0,"step":"find","tokens":218},
+            {"bytes":506,"exit":0,"step":"detail:explain","tokens":203}
+          ],
+          "tokens_to_answer": 218,
+          "total_bytes": 1049,
+          "total_tokens": 421
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":543,"exit":0,"step":"find","tokens":218}
+          ],
+          "tokens_to_answer": 218,
+          "total_bytes": 543,
+          "total_tokens": 218
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":3742,"exit":0,"step":"check","tokens":1130}
+          ],
+          "tokens_to_answer": 1130,
+          "total_bytes": 3742,
+          "total_tokens": 1130
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":5490,"exit":0,"step":"check","tokens":2377}
+          ],
+          "tokens_to_answer": 2377,
+          "total_bytes": 5490,
+          "total_tokens": 2377
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":942,"exit":0,"step":"brief","tokens":334}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 942,
+          "total_tokens": 334
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4194,"exit":0,"step":"ripr_list_gaps","tokens":788},
+            {"bytes":7223,"exit":0,"step":"ripr_get_gap#1","tokens":1386}
+          ],
+          "tokens_to_answer": 7405,
+          "total_bytes": 34501,
+          "total_tokens": 8791
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2635,"exit":0,"step":"ripr_list_gaps","tokens":184},
+            {"bytes":4684,"exit":0,"step":"ripr_get_gap#1","tokens":383}
+          ],
+          "tokens_to_answer": 5583,
+          "total_bytes": 27194,
+          "total_tokens": 5966
+        }
+      ],
+      "summary": "an exclusive range becomes inclusive in a sum; tests only use n = 0"
+    },
+    {
+      "id": "refactor_control",
+      "keyed_gaps": 0,
+      "language": "rust",
+      "loop": {
+        "expected_gap_lines": [],
+        "extra_gaps": 1,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": null,
+        "reference_test_closes_loop": null,
+        "reported_gap_lines": ["src/lib.rs:2"],
+        "silent_on_control": false,
+        "weak_key_valid": null,
+        "weak_test_still_flagged": null
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":726,"exit":0,"step":"find","tokens":256},
+            {"bytes":601,"exit":0,"step":"detail:explain","tokens":211}
+          ],
+          "tokens_to_answer": 256,
+          "total_bytes": 1327,
+          "total_tokens": 467
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":726,"exit":0,"step":"find","tokens":256}
+          ],
+          "tokens_to_answer": 256,
+          "total_bytes": 726,
+          "total_tokens": 256
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":3720,"exit":0,"step":"check","tokens":1119}
+          ],
+          "tokens_to_answer": 1119,
+          "total_bytes": 3720,
+          "total_tokens": 1119
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":9270,"exit":0,"step":"check","tokens":4042}
+          ],
+          "tokens_to_answer": 4042,
+          "total_bytes": 9270,
+          "total_tokens": 4042
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1007,"exit":0,"step":"brief","tokens":354}
+          ],
+          "tokens_to_answer": 354,
+          "total_bytes": 1007,
+          "total_tokens": 354
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4428,"exit":0,"step":"ripr_list_gaps","tokens":831},
+            {"bytes":8317,"exit":0,"step":"ripr_get_gap#1","tokens":1571}
+          ],
+          "tokens_to_answer": 7448,
+          "total_bytes": 35829,
+          "total_tokens": 9019
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2883,"exit":0,"step":"ripr_list_gaps","tokens":225},
+            {"bytes":5485,"exit":0,"step":"ripr_get_gap#1","tokens":449}
+          ],
+          "tokens_to_answer": 5624,
+          "total_bytes": 28243,
+          "total_tokens": 6073
+        }
+      ],
+      "summary": "a behavior-preserving refactor (extracted local); the useful answer is silence"
+    },
+    {
+      "id": "py_retry_backoff",
+      "keyed_gaps": 1,
+      "language": "python",
+      "loop": {
+        "expected_gap_lines": ["src/retrykit/backoff.py:7"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/retrykit/backoff.py:7"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":1079,"exit":0,"step":"find","tokens":397},
+            {"bytes":1986,"exit":0,"step":"detail:agent","tokens":647}
+          ],
+          "tokens_to_answer": 397,
+          "total_bytes": 3065,
+          "total_tokens": 1044
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":1079,"exit":0,"step":"find","tokens":397}
+          ],
+          "tokens_to_answer": 397,
+          "total_bytes": 1079,
+          "total_tokens": 397
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4471,"exit":0,"step":"check","tokens":1366}
+          ],
+          "tokens_to_answer": 1366,
+          "total_bytes": 4471,
+          "total_tokens": 1366
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":11896,"exit":0,"step":"check","tokens":4788}
+          ],
+          "tokens_to_answer": 4788,
+          "total_bytes": 11896,
+          "total_tokens": 4788
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1290,"exit":0,"step":"brief","tokens":453}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1290,
+          "total_tokens": 453
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4300,"exit":0,"step":"ripr_list_gaps","tokens":803},
+            {"bytes":11575,"exit":0,"step":"ripr_get_gap#1","tokens":2193}
+          ],
+          "tokens_to_answer": 9619,
+          "total_bytes": 38987,
+          "total_tokens": 9619
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2717,"exit":0,"step":"ripr_list_gaps","tokens":192},
+            {"bytes":6960,"exit":0,"step":"ripr_get_gap#1","tokens":429}
+          ],
+          "tokens_to_answer": 6020,
+          "total_bytes": 29565,
+          "total_tokens": 6020
+        }
+      ],
+      "summary": "Python, urllib3 `Retry` backoff shape: the first retry now waits; tests use attempts far from the boundary"
+    },
+    {
+      "id": "py_invalid_version",
+      "keyed_gaps": 1,
+      "language": "python",
+      "loop": {
+        "expected_gap_lines": ["src/verlib/version.py:9"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/verlib/version.py:9"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":1117,"exit":0,"step":"find","tokens":403},
+            {"bytes":916,"exit":0,"step":"detail:explain","tokens":334},
+            {"bytes":4243,"exit":0,"step":"detail:context","tokens":1514}
+          ],
+          "tokens_to_answer": 403,
+          "total_bytes": 6276,
+          "total_tokens": 2251
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":1117,"exit":0,"step":"find","tokens":403}
+          ],
+          "tokens_to_answer": 403,
+          "total_bytes": 1117,
+          "total_tokens": 403
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4417,"exit":0,"step":"check","tokens":1356}
+          ],
+          "tokens_to_answer": 1356,
+          "total_bytes": 4417,
+          "total_tokens": 1356
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":11279,"exit":0,"step":"check","tokens":4559}
+          ],
+          "tokens_to_answer": 4559,
+          "total_bytes": 11279,
+          "total_tokens": 4559
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1286,"exit":0,"step":"brief","tokens":453}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1286,
+          "total_tokens": 453
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4348,"exit":0,"step":"ripr_list_gaps","tokens":811},
+            {"bytes":11225,"exit":0,"step":"ripr_get_gap#1","tokens":2051}
+          ],
+          "tokens_to_answer": 9485,
+          "total_bytes": 38685,
+          "total_tokens": 9485
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2765,"exit":0,"step":"ripr_list_gaps","tokens":200},
+            {"bytes":6894,"exit":0,"step":"ripr_get_gap#1","tokens":450}
+          ],
+          "tokens_to_answer": 6049,
+          "total_bytes": 29547,
+          "total_tokens": 6049
+        }
+      ],
+      "summary": "Python, `packaging` InvalidVersion shape: a bad version now raises a ValueError subclass; tests catch ValueError"
+    },
+    {
+      "id": "py_default_headers",
+      "keyed_gaps": 1,
+      "language": "python",
+      "loop": {
+        "expected_gap_lines": ["src/httpkit/utils.py:9"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/httpkit/utils.py:9"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":1096,"exit":0,"step":"find","tokens":408}
+          ],
+          "tokens_to_answer": 408,
+          "total_bytes": 1096,
+          "total_tokens": 408
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":1096,"exit":0,"step":"find","tokens":408}
+          ],
+          "tokens_to_answer": 408,
+          "total_bytes": 1096,
+          "total_tokens": 408
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4386,"exit":0,"step":"check","tokens":1349}
+          ],
+          "tokens_to_answer": 1349,
+          "total_bytes": 4386,
+          "total_tokens": 1349
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":11920,"exit":0,"step":"check","tokens":4919}
+          ],
+          "tokens_to_answer": 4919,
+          "total_bytes": 11920,
+          "total_tokens": 4919
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1284,"exit":0,"step":"brief","tokens":453}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1284,
+          "total_tokens": 453
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4338,"exit":0,"step":"ripr_list_gaps","tokens":809},
+            {"bytes":11331,"exit":0,"step":"ripr_get_gap#1","tokens":2109}
+          ],
+          "tokens_to_answer": 9541,
+          "total_bytes": 38781,
+          "total_tokens": 9541
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2755,"exit":0,"step":"ripr_list_gaps","tokens":198},
+            {"bytes":6971,"exit":0,"step":"ripr_get_gap#1","tokens":483}
+          ],
+          "tokens_to_answer": 6080,
+          "total_bytes": 29614,
+          "total_tokens": 6080
+        }
+      ],
+      "summary": "Python, requests `default_headers` shape: one dict value changes; tests check only other keys"
+    },
+    {
+      "id": "py_refactor_control",
+      "keyed_gaps": 0,
+      "language": "python",
+      "loop": {
+        "expected_gap_lines": [],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": null,
+        "reference_test_closes_loop": null,
+        "reported_gap_lines": [],
+        "silent_on_control": true,
+        "weak_key_valid": null,
+        "weak_test_still_flagged": null
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":338,"exit":0,"step":"find","tokens":108}
+          ],
+          "tokens_to_answer": 108,
+          "total_bytes": 338,
+          "total_tokens": 108
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":338,"exit":0,"step":"find","tokens":108}
+          ],
+          "tokens_to_answer": 108,
+          "total_bytes": 338,
+          "total_tokens": 108
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4145,"exit":0,"step":"check","tokens":1263}
+          ],
+          "tokens_to_answer": 1263,
+          "total_bytes": 4145,
+          "total_tokens": 1263
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":10148,"exit":0,"step":"check","tokens":4301}
+          ],
+          "tokens_to_answer": 4301,
+          "total_bytes": 10148,
+          "total_tokens": 4301
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1371,"exit":0,"step":"brief","tokens":480}
+          ],
+          "tokens_to_answer": 480,
+          "total_bytes": 1371,
+          "total_tokens": 480
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4794,"exit":0,"step":"ripr_list_gaps","tokens":914}
+          ],
+          "tokens_to_answer": 7537,
+          "total_bytes": 27906,
+          "total_tokens": 7537
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":3111,"exit":0,"step":"ripr_list_gaps","tokens":254}
+          ],
+          "tokens_to_answer": 5653,
+          "total_bytes": 22999,
+          "total_tokens": 5653
+        }
+      ],
+      "summary": "Python control: a behavior-preserving refactor (extracted local); the useful answer is silence"
+    },
+    {
+      "id": "ts_duration_hour",
+      "keyed_gaps": 1,
+      "language": "typescript",
+      "loop": {
+        "expected_gap_lines": ["src/format.ts:12"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/format.ts:12"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":756,"exit":0,"step":"find","tokens":267}
+          ],
+          "tokens_to_answer": 267,
+          "total_bytes": 756,
+          "total_tokens": 267
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":756,"exit":0,"step":"find","tokens":267}
+          ],
+          "tokens_to_answer": 267,
+          "total_bytes": 756,
+          "total_tokens": 267
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4322,"exit":0,"step":"check","tokens":1295}
+          ],
+          "tokens_to_answer": 1295,
+          "total_bytes": 4322,
+          "total_tokens": 1295
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":11198,"exit":0,"step":"check","tokens":4407}
+          ],
+          "tokens_to_answer": 4407,
+          "total_bytes": 11198,
+          "total_tokens": 4407
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1279,"exit":0,"step":"brief","tokens":449}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1279,
+          "total_tokens": 449
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4212,"exit":0,"step":"ripr_list_gaps","tokens":785},
+            {"bytes":12933,"exit":0,"step":"ripr_get_gap#1","tokens":2250}
+          ],
+          "tokens_to_answer": 9658,
+          "total_bytes": 40261,
+          "total_tokens": 9658
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2625,"exit":0,"step":"ripr_list_gaps","tokens":173},
+            {"bytes":7714,"exit":0,"step":"ripr_get_gap#1","tokens":439}
+          ],
+          "tokens_to_answer": 6011,
+          "total_bytes": 30229,
+          "total_tokens": 6011
+        }
+      ],
+      "summary": "TypeScript, vercel/ms `fmtShort` shape: exactly one hour now formats as 1h; tests import through an index re-export and use other durations"
+    },
+    {
+      "id": "ts_slugify_default",
+      "keyed_gaps": 1,
+      "language": "typescript",
+      "loop": {
+        "expected_gap_lines": ["src/slugify.ts:8"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": true,
+        "reported_gap_lines": ["src/slugify.ts:8"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":849,"exit":0,"step":"find","tokens":293},
+            {"bytes":606,"exit":0,"step":"detail:explain","tokens":208}
+          ],
+          "tokens_to_answer": 293,
+          "total_bytes": 1455,
+          "total_tokens": 501
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":849,"exit":0,"step":"find","tokens":293}
+          ],
+          "tokens_to_answer": 293,
+          "total_bytes": 849,
+          "total_tokens": 293
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4361,"exit":0,"step":"check","tokens":1298}
+          ],
+          "tokens_to_answer": 1298,
+          "total_bytes": 4361,
+          "total_tokens": 1298
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":11668,"exit":0,"step":"check","tokens":4547}
+          ],
+          "tokens_to_answer": 4547,
+          "total_bytes": 11668,
+          "total_tokens": 4547
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1280,"exit":0,"step":"brief","tokens":449}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1280,
+          "total_tokens": 449
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4214,"exit":0,"step":"ripr_list_gaps","tokens":785},
+            {"bytes":13823,"exit":0,"step":"ripr_get_gap#1","tokens":2402}
+          ],
+          "tokens_to_answer": 9810,
+          "total_bytes": 41153,
+          "total_tokens": 9810
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2627,"exit":0,"step":"ripr_list_gaps","tokens":173},
+            {"bytes":8280,"exit":0,"step":"ripr_get_gap#1","tokens":479}
+          ],
+          "tokens_to_answer": 6051,
+          "total_bytes": 30797,
+          "total_tokens": 6051
+        }
+      ],
+      "summary": "TypeScript, sindresorhus/slugify options shape: an option default flips; tests always pass the option"
+    },
+    {
+      "id": "ts_tested_control",
+      "keyed_gaps": 0,
+      "language": "typescript",
+      "loop": {
+        "expected_gap_lines": [],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": null,
+        "reference_test_closes_loop": null,
+        "reported_gap_lines": [],
+        "silent_on_control": true,
+        "weak_key_valid": null,
+        "weak_test_still_flagged": null
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":338,"exit":0,"step":"find","tokens":108}
+          ],
+          "tokens_to_answer": 108,
+          "total_bytes": 338,
+          "total_tokens": 108
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":338,"exit":0,"step":"find","tokens":108}
+          ],
+          "tokens_to_answer": 108,
+          "total_bytes": 338,
+          "total_tokens": 108
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":3588,"exit":0,"step":"check","tokens":1071}
+          ],
+          "tokens_to_answer": 1071,
+          "total_bytes": 3588,
+          "total_tokens": 1071
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":9212,"exit":0,"step":"check","tokens":3680}
+          ],
+          "tokens_to_answer": 3680,
+          "total_bytes": 9212,
+          "total_tokens": 3680
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1272,"exit":0,"step":"brief","tokens":447}
+          ],
+          "tokens_to_answer": 447,
+          "total_bytes": 1272,
+          "total_tokens": 447
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4184,"exit":0,"step":"ripr_list_gaps","tokens":781}
+          ],
+          "tokens_to_answer": 7404,
+          "total_bytes": 27300,
+          "total_tokens": 7404
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2597,"exit":0,"step":"ripr_list_gaps","tokens":169}
+          ],
+          "tokens_to_answer": 5568,
+          "total_bytes": 22487,
+          "total_tokens": 5568
+        }
+      ],
+      "summary": "TypeScript control: a boundary change whose existing tests already pin below, equal and above"
+    },
+    {
+      "id": "rs_semver_prerelease",
+      "keyed_gaps": 1,
+      "language": "rust",
+      "loop": {
+        "expected_gap_lines": ["src/version/compare.rs:16"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": false,
+        "reported_gap_lines": ["src/version/compare.rs:16"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":1129,"exit":0,"step":"find","tokens":412},
+            {"bytes":876,"exit":0,"step":"detail:explain","tokens":328}
+          ],
+          "tokens_to_answer": 412,
+          "total_bytes": 2005,
+          "total_tokens": 740
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":1129,"exit":0,"step":"find","tokens":412}
+          ],
+          "tokens_to_answer": 412,
+          "total_bytes": 1129,
+          "total_tokens": 412
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":3530,"exit":0,"step":"check","tokens":1067}
+          ],
+          "tokens_to_answer": 1067,
+          "total_bytes": 3530,
+          "total_tokens": 1067
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":7505,"exit":0,"step":"check","tokens":3181}
+          ],
+          "tokens_to_answer": 3181,
+          "total_bytes": 7505,
+          "total_tokens": 3181
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1691,"exit":0,"step":"brief","tokens":580}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1691,
+          "total_tokens": 580
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4224,"exit":0,"step":"ripr_list_gaps","tokens":787},
+            {"bytes":10879,"exit":0,"step":"ripr_get_gap#1","tokens":2108}
+          ],
+          "tokens_to_answer": 9512,
+          "total_bytes": 38187,
+          "total_tokens": 9512
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2643,"exit":0,"step":"ripr_list_gaps","tokens":177},
+            {"bytes":6731,"exit":0,"step":"ripr_get_gap#1","tokens":509}
+          ],
+          "tokens_to_answer": 6085,
+          "total_bytes": 29249,
+          "total_tokens": 6085
+        }
+      ],
+      "summary": "Rust, semver `Prerelease` ordering shape in a nested module: numeric identifiers now compare as numbers; tests use single digits"
+    },
+    {
+      "id": "rs_retry_policy_two_files",
+      "keyed_gaps": 2,
+      "language": "rust",
+      "loop": {
+        "expected_gap_lines": ["src/policy.rs:5","src/backoff.rs:7"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 2,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": false,
+        "reported_gap_lines": ["src/backoff.rs:7","src/policy.rs:5"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":995,"exit":0,"step":"find","tokens":376},
+            {"bytes":665,"exit":0,"step":"detail:explain","tokens":242}
+          ],
+          "tokens_to_answer": 376,
+          "total_bytes": 1660,
+          "total_tokens": 618
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":995,"exit":0,"step":"find","tokens":376}
+          ],
+          "tokens_to_answer": 376,
+          "total_bytes": 995,
+          "total_tokens": 376
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4711,"exit":0,"step":"check","tokens":1431}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 4711,
+          "total_tokens": 1431
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":16277,"exit":0,"step":"check","tokens":7110}
+          ],
+          "tokens_to_answer": 7110,
+          "total_bytes": 16277,
+          "total_tokens": 7110
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":8169,"exit":0,"step":"brief","tokens":2620}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 8169,
+          "total_tokens": 2620
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":5666,"exit":0,"step":"ripr_list_gaps","tokens":1085},
+            {"bytes":9285,"exit":0,"step":"ripr_get_gap#1","tokens":1740},
+            {"bytes":8749,"exit":0,"step":"ripr_get_gap#2","tokens":1632},
+            {"bytes":8345,"exit":0,"step":"ripr_get_gap#3","tokens":1566}
+          ],
+          "tokens_to_answer": 7702,
+          "total_bytes": 55129,
+          "total_tokens": 12640
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":3727,"exit":0,"step":"ripr_list_gaps","tokens":319},
+            {"bytes":5931,"exit":0,"step":"ripr_get_gap#1","tokens":453},
+            {"bytes":5804,"exit":0,"step":"ripr_get_gap#2","tokens":486},
+            {"bytes":5472,"exit":0,"step":"ripr_get_gap#3","tokens":453}
+          ],
+          "tokens_to_answer": 5718,
+          "total_bytes": 40809,
+          "total_tokens": 7110
+        }
+      ],
+      "summary": "Rust, two-file change in a retry crate (policy and backoff modules): 429 becomes retryable and the backoff gains a cap; tests use statuses and attempts far from both"
+    },
+    {
+      "id": "py_humanize_two_files",
+      "keyed_gaps": 2,
+      "language": "python",
+      "loop": {
+        "expected_gap_lines": ["src/humanish/number.py:7","src/humanish/filesize.py:14"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": false,
+        "reported_gap_lines": ["src/humanish/filesize.py:14","src/humanish/number.py:7"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":1504,"exit":0,"step":"find","tokens":581},
+            {"bytes":1988,"exit":0,"step":"detail:agent","tokens":651}
+          ],
+          "tokens_to_answer": 581,
+          "total_bytes": 3492,
+          "total_tokens": 1232
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":1504,"exit":0,"step":"find","tokens":581}
+          ],
+          "tokens_to_answer": 581,
+          "total_bytes": 1504,
+          "total_tokens": 581
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4939,"exit":0,"step":"check","tokens":1526}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 4939,
+          "total_tokens": 1526
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":16244,"exit":0,"step":"check","tokens":6685}
+          ],
+          "tokens_to_answer": 6685,
+          "total_bytes": 16244,
+          "total_tokens": 6685
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1402,"exit":0,"step":"brief","tokens":489}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1402,
+          "total_tokens": 489
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4834,"exit":0,"step":"ripr_list_gaps","tokens":914},
+            {"bytes":9237,"exit":0,"step":"ripr_get_gap#1","tokens":1719},
+            {"bytes":10565,"exit":0,"step":"ripr_get_gap#2","tokens":1993}
+          ],
+          "tokens_to_answer": 9256,
+          "total_bytes": 47748,
+          "total_tokens": 11249
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":3151,"exit":0,"step":"ripr_list_gaps","tokens":254},
+            {"bytes":5766,"exit":0,"step":"ripr_get_gap#1","tokens":394},
+            {"bytes":6514,"exit":0,"step":"ripr_get_gap#2","tokens":442}
+          ],
+          "tokens_to_answer": 6047,
+          "total_bytes": 35319,
+          "total_tokens": 6489
+        }
+      ],
+      "summary": "Python, humanize shape, two-file change: 13 now reads 13th and a size just under 1 MB rounds up to 1.0 MB; tests import through the package root and miss both edges"
+    },
+    {
+      "id": "ts_cookie_two_files",
+      "keyed_gaps": 2,
+      "language": "typescript",
+      "loop": {
+        "expected_gap_lines": ["src/serialize.ts:10","src/parse.ts:6"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": false,
+        "reported_gap_lines": ["src/parse.ts:6","src/serialize.ts:10"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":1225,"exit":0,"step":"find","tokens":458}
+          ],
+          "tokens_to_answer": 458,
+          "total_bytes": 1225,
+          "total_tokens": 458
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":1225,"exit":0,"step":"find","tokens":458}
+          ],
+          "tokens_to_answer": 458,
+          "total_bytes": 1225,
+          "total_tokens": 458
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4960,"exit":0,"step":"check","tokens":1495}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 4960,
+          "total_tokens": 1495
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":18984,"exit":0,"step":"check","tokens":7428}
+          ],
+          "tokens_to_answer": 7428,
+          "total_bytes": 18984,
+          "total_tokens": 7428
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1374,"exit":0,"step":"brief","tokens":481}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1374,
+          "total_tokens": 481
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4676,"exit":0,"step":"ripr_list_gaps","tokens":883},
+            {"bytes":13409,"exit":0,"step":"ripr_get_gap#1","tokens":2312},
+            {"bytes":11879,"exit":0,"step":"ripr_get_gap#2","tokens":2060}
+          ],
+          "tokens_to_answer": 11878,
+          "total_bytes": 53080,
+          "total_tokens": 11878
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2963,"exit":0,"step":"ripr_list_gaps","tokens":215},
+            {"bytes":7849,"exit":0,"step":"ripr_get_gap#1","tokens":400},
+            {"bytes":7513,"exit":0,"step":"ripr_get_gap#2","tokens":530}
+          ],
+          "tokens_to_answer": 6544,
+          "total_bytes": 38215,
+          "total_tokens": 6544
+        }
+      ],
+      "summary": "TypeScript, jshttp/cookie shape, two-file change: a negative maxAge now serializes as 0 and a pair with an empty name is skipped; tests import through an index re-export and use ordinary values"
+    },
+    {
+      "id": "ts_invalid_version",
+      "keyed_gaps": 1,
+      "language": "typescript",
+      "loop": {
+        "expected_gap_lines": ["src/parse.ts:7"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": false,
+        "reported_gap_lines": ["src/parse.ts:7"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":860,"exit":0,"step":"find","tokens":305},
+            {"bytes":723,"exit":0,"step":"detail:explain","tokens":254}
+          ],
+          "tokens_to_answer": 305,
+          "total_bytes": 1583,
+          "total_tokens": 559
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":860,"exit":0,"step":"find","tokens":305}
+          ],
+          "tokens_to_answer": 305,
+          "total_bytes": 860,
+          "total_tokens": 305
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4317,"exit":0,"step":"check","tokens":1281}
+          ],
+          "tokens_to_answer": 1281,
+          "total_bytes": 4317,
+          "total_tokens": 1281
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":11335,"exit":0,"step":"check","tokens":4421}
+          ],
+          "tokens_to_answer": 4421,
+          "total_bytes": 11335,
+          "total_tokens": 4421
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1276,"exit":0,"step":"brief","tokens":449}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1276,
+          "total_tokens": 449
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4206,"exit":0,"step":"ripr_list_gaps","tokens":785},
+            {"bytes":13757,"exit":0,"step":"ripr_get_gap#1","tokens":2360}
+          ],
+          "tokens_to_answer": 9768,
+          "total_bytes": 41079,
+          "total_tokens": 9768
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2619,"exit":0,"step":"ripr_list_gaps","tokens":173},
+            {"bytes":8746,"exit":0,"step":"ripr_get_gap#1","tokens":619}
+          ],
+          "tokens_to_answer": 6191,
+          "total_bytes": 31255,
+          "total_tokens": 6191
+        }
+      ],
+      "summary": "TypeScript, node-semver constructor shape: a bad version now throws a TypeError subclass; tests only check that something is thrown"
+    },
+    {
+      "id": "py_redirect_property",
+      "keyed_gaps": 1,
+      "language": "python",
+      "loop": {
+        "expected_gap_lines": ["src/respkit/models.py:10"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": false,
+        "reported_gap_lines": ["src/respkit/models.py:10"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":968,"exit":0,"step":"find","tokens":336},
+            {"bytes":771,"exit":0,"step":"detail:explain","tokens":265}
+          ],
+          "tokens_to_answer": 336,
+          "total_bytes": 1739,
+          "total_tokens": 601
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":968,"exit":0,"step":"find","tokens":336}
+          ],
+          "tokens_to_answer": 336,
+          "total_bytes": 968,
+          "total_tokens": 336
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":3926,"exit":0,"step":"check","tokens":1184}
+          ],
+          "tokens_to_answer": 1184,
+          "total_bytes": 3926,
+          "total_tokens": 1184
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":7483,"exit":0,"step":"check","tokens":3119}
+          ],
+          "tokens_to_answer": 3119,
+          "total_bytes": 7483,
+          "total_tokens": 3119
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1287,"exit":0,"step":"brief","tokens":453}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1287,
+          "total_tokens": 453
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5850,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4186,"exit":0,"step":"ripr_list_gaps","tokens":782},
+            {"bytes":8749,"exit":0,"step":"ripr_get_gap#1","tokens":1583}
+          ],
+          "tokens_to_answer": 8988,
+          "total_bytes": 36047,
+          "total_tokens": 8988
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3546,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2625,"exit":0,"step":"ripr_list_gaps","tokens":177},
+            {"bytes":5569,"exit":0,"step":"ripr_get_gap#1","tokens":405}
+          ],
+          "tokens_to_answer": 5981,
+          "total_bytes": 28082,
+          "total_tokens": 5981
+        }
+      ],
+      "summary": "Python, requests `Response.is_redirect` shape: a property now counts 308; tests read the attribute (no call) for other statuses"
+    },
+    {
+      "id": "ts_lru_evict_method",
+      "keyed_gaps": 1,
+      "language": "typescript",
+      "loop": {
+        "expected_gap_lines": ["src/lru.ts:13"],
+        "extra_gaps": 0,
+        "find_exit": 0,
+        "gaps_header": 0,
+        "missed_gaps": 0,
+        "reference_key_valid": true,
+        "reference_test_closes_loop": false,
+        "reported_gap_lines": ["src/lru.ts:13"],
+        "silent_on_control": null,
+        "weak_key_valid": true,
+        "weak_test_still_flagged": true
+      },
+      "routes": [
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-loop",
+          "steps": [
+            {"bytes":895,"exit":0,"step":"find","tokens":317}
+          ],
+          "tokens_to_answer": 317,
+          "total_bytes": 895,
+          "total_tokens": 317
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-agent-find",
+          "steps": [
+            {"bytes":895,"exit":0,"step":"find","tokens":317}
+          ],
+          "tokens_to_answer": 317,
+          "total_bytes": 895,
+          "total_tokens": 317
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-human",
+          "steps": [
+            {"bytes":4390,"exit":0,"step":"check","tokens":1318}
+          ],
+          "tokens_to_answer": 1318,
+          "total_bytes": 4390,
+          "total_tokens": 1318
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "cli-json-terse",
+          "steps": [
+            {"bytes":10898,"exit":0,"step":"check","tokens":4264}
+          ],
+          "tokens_to_answer": 4264,
+          "total_bytes": 10898,
+          "total_tokens": 4264
+        },
+        {
+          "answer_reached": false,
+          "failed_steps": 0,
+          "route": "agent-brief",
+          "steps": [
+            {"bytes":1273,"exit":0,"step":"brief","tokens":447}
+          ],
+          "tokens_to_answer": null,
+          "total_bytes": 1273,
+          "total_tokens": 447
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":5854,"exit":0,"step":"ripr_workspace_status","tokens":1083},
+            {"bytes":3524,"exit":0,"step":"ripr_refresh","tokens":592},
+            {"bytes":4200,"exit":0,"step":"ripr_list_gaps","tokens":783},
+            {"bytes":12319,"exit":0,"step":"ripr_get_gap#1","tokens":2127}
+          ],
+          "tokens_to_answer": 9533,
+          "total_bytes": 39635,
+          "total_tokens": 9533
+        },
+        {
+          "answer_reached": true,
+          "failed_steps": 0,
+          "route": "mcp-brief",
+          "steps": [
+            {"bytes":1734,"exit":0,"step":"initialize","tokens":519},
+            {"bytes":12004,"exit":0,"step":"tools/list","tokens":4429},
+            {"bytes":3548,"exit":0,"step":"ripr_workspace_status","tokens":207},
+            {"bytes":2604,"exit":0,"step":"ripr_refresh","tokens":244},
+            {"bytes":2613,"exit":0,"step":"ripr_list_gaps","tokens":171},
+            {"bytes":7358,"exit":0,"step":"ripr_get_gap#1","tokens":412}
+          ],
+          "tokens_to_answer": 5982,
+          "total_bytes": 29861,
+          "total_tokens": 5982
+        }
+      ],
+      "summary": "TypeScript, lru-cache shape: a class method's eviction check stops evicting one entry early; tests only check that the oldest entry goes"
     }
   ],
   "schema_version": "ripr-agent-eval-v1",

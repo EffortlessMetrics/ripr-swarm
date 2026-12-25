@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "edit_cage"))]
 //! Repository-level controls for the inline test-module region bound to a
 //! repair attempt (#5210): the production `capture_attempt_baseline` and
 //! `evaluate_repository_edit_cage_with_head_movement` path over real Git.
@@ -84,6 +85,7 @@ fn inline_policy() -> Result<EditCagePolicy, String> {
         untracked_build_lockfile: None,
         inline_test_module_target: true,
         external_test_file_target: false,
+        declared_cargo_test_target: false,
         new_test_proposal: None,
     })
 }

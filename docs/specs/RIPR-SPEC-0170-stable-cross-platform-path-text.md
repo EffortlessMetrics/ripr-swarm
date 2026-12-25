@@ -126,26 +126,34 @@ the three characters `%FF` renders as `%25FF`.
    `src/odd/receipt.rs` stays `src/odd/receipt.rs`; the two identities differ.
 6. On Windows, `tests\receipt.rs` encodes as `tests/receipt.rs` through
    `stable_source_path_text`.
+7. A consumer that opens a file named by stable path text decodes it first: a
+   Rust source file `src/100%.rs` (gap file `src/100%25.rs`) gets the same
+   repair start and edit-cage rules as `src/lib.rs`. A seam packet path that
+   decodes to a literal backslash refuses instead of naming another file. A
+   TypeScript or Python gap-ledger packet carries native spellings and is read
+   as written; a Rust gap-ledger packet carries stable path text and decodes.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/mod.rs::tests::stable_path_text_escapes_reserved_percent_on_every_platform`
-- `crates/ripr/src/analysis/mod.rs::tests::stable_path_text_keeps_invalid_byte_encoding_distinct_from_literal_escape`
-- `crates/ripr/src/analysis/mod.rs::tests::stable_source_path_text_preserves_literal_backslashes_before_display`
-- `crates/ripr/src/analysis/mod.rs::tests::stable_source_path_text_normalizes_native_separators_on_windows`
-- `crates/ripr/src/output/observed_values.rs::tests::human_source_value_line_preserves_literal_backslash_paths`
-- `crates/ripr/src/analysis/diff/load.rs::tests::given_quote_path_disabled_repo_when_diff_loaded_then_raw_byte_and_mimic_names_stay_distinct`
-- `crates/ripr/src/analysis/diff/path.rs::tests::named_c_control_escapes_keep_native_path_identity`
-- `crates/ripr/src/analysis/diff/path.rs::tests::quoted_whitespace_old_headers_keep_plain_file_sections_separate`
-- `crates/ripr/src/analysis/diff/path.rs::tests::quoted_control_header_pair_inside_declared_hunk_stays_source_payload`
-- `crates/ripr/src/analysis/diff/path.rs::tests::tab_delimited_plain_headers_keep_paths_and_line_coordinates`
-- `crates/ripr/src/analysis/diff/path.rs::tests::tab_delimited_header_pair_inside_declared_hunk_stays_source`
-- `crates/ripr/src/analysis/diff/path.rs::tests::unquoted_path_tokens_preserve_trailing_whitespace`
-- `crates/ripr/src/analysis/diff/path.rs::tests::trailing_whitespace_file_sections_keep_distinct_paths_and_scope`
+- `crates/ripr/src/analysis/tests.rs::stable_path_text_escapes_reserved_percent_on_every_platform`
+- `crates/ripr/src/analysis/tests.rs::stable_path_text_keeps_invalid_byte_encoding_distinct_from_literal_escape`
+- `crates/ripr/src/analysis/tests.rs::stable_source_path_text_preserves_literal_backslashes_before_display`
+- `crates/ripr/src/analysis/tests.rs::stable_source_path_text_normalizes_native_separators_on_windows`
+- `crates/ripr/src/output/observed_values/tests.rs::human_source_value_line_preserves_literal_backslash_paths`
+- `crates/ripr/src/analysis/diff/load/tests.rs::given_quote_path_disabled_repo_when_diff_loaded_then_raw_byte_and_mimic_names_stay_distinct`
+- `crates/ripr/src/analysis/diff/path/tests.rs::named_c_control_escapes_keep_native_path_identity`
+- `crates/ripr/src/analysis/diff/path/tests.rs::quoted_whitespace_old_headers_keep_plain_file_sections_separate`
+- `crates/ripr/src/analysis/diff/path/tests.rs::quoted_control_header_pair_inside_declared_hunk_stays_source_payload`
+- `crates/ripr/src/analysis/diff/path/tests.rs::tab_delimited_plain_headers_keep_paths_and_line_coordinates`
+- `crates/ripr/src/analysis/diff/path/tests.rs::tab_delimited_header_pair_inside_declared_hunk_stays_source`
+- `crates/ripr/src/analysis/diff/path/tests.rs::unquoted_path_tokens_preserve_trailing_whitespace`
+- `crates/ripr/src/analysis/diff/path/tests.rs::trailing_whitespace_file_sections_keep_distinct_paths_and_scope`
 - `crates/ripr/src/analysis/diff/load/contract_tests.rs::git_patch_preserves_trailing_whitespace_paths_and_empty_renames`
 - `crates/ripr/tests/cli_smoke/portable_diff_paths.rs::plain_patch_json_keeps_portable_locations_and_exact_crlf_provenance`
 - `crates/ripr/tests/cli_smoke/diff_selection.rs::git_named_control_paths_select_the_live_predicate_from_root_and_subdirectory`
 - `crates/ripr/tests/native_path_roots.rs::equivalent_root_spellings_preserve_analysis_identity_and_repeated_json`
+- `crates/ripr/tests/user_journeys.rs::rust_repair_closes_when_the_source_file_name_has_a_percent`
+- `crates/ripr/src/app/repair_attempt/tests.rs::cage_policy_decodes_a_percent_escaped_packet_path`
 
 ## Implementation Mapping
 
@@ -162,6 +170,10 @@ the three characters `%FF` renders as `%25FF`.
   symbol identity so distinct raw-byte files keep distinct owners.
 - `crates/ripr/src/app/check_artifact.rs` renders non-UTF-8 finding paths
   through the projection at the artifact boundary.
+- `crates/ripr/src/app/task_first.rs` (check-screen repair route) and
+  `crates/ripr/src/app/repair_attempt/mod.rs::edit_cage_policy_from_packet`
+  decode gap and seam-packet path text with `decode_stable_path_text` before
+  opening a file or building edit-cage rules.
 - `crates/ripr/src/analysis/language/rust/mod.rs`,
   `crates/ripr/src/analysis/probes/ids.rs`, and
   `crates/ripr/src/output/path.rs` consume that projection for their existing

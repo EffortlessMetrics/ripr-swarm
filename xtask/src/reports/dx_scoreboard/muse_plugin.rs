@@ -48,7 +48,7 @@ pub(super) fn complete_projection(
         if !samples.iter().any(|sample| sample.metric == id) {
             samples.push(super::Sample {
                 metric: id,
-                repo: Some(identity.clone()),
+                repo: Some(super::SampleRepo::named(identity.clone())),
                 outcome: super::SampleOutcome::NotMeasured,
                 detail: if value.get("observations").is_some() {
                     "not observed or incomplete in supplied trial".to_string()

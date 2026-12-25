@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for the persistent per-file Python fact store (#10914): a served
 //! envelope restores exactly the facts a fresh extraction produces (less the
 //! per-statement list diff mode never reads), reuse is keyed on content, and
@@ -100,6 +101,53 @@ fn stored_facts_restore_every_interned_field() -> Result<(), String> {
         "owners of one file share one module-object list"
     );
     assert_eq!(production.owner_foreign_writes.values.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn module_instances_and_subclasses_survive_store_and_load_once_per_module() -> Result<(), String> {
+    let source = "from rules import Target\n\n\nclass Sub(Target):\n    pass\n\n\nSUBJECT = Target()\n\n\ndef test_one():\n    assert SUBJECT.total(1)\n\n\ndef test_two():\n    assert Sub().total(1)\n";
+    let facts = extract_source_facts(Path::new("tests/test_rules.py"), source);
+    assert_eq!(facts.tests.len(), 2);
+    for test in &facts.tests {
+        let rebinding = &test.constant_rebinding;
+        assert_eq!(
+            rebinding
+                .module_instances
+                .iter()
+                .map(|i| (i.name.as_str(), i.callee.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("SUBJECT", "Target")]
+        );
+        assert_eq!(
+            rebinding
+                .module_subclasses
+                .iter()
+                .map(|c| (c.name.as_str(), c.base.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("Sub", "Target")]
+        );
+    }
+    let stored = StoredFacts::from_facts(&facts);
+    assert!(
+        stored.test_rebindings.values.iter().all(|rebinding| {
+            rebinding.module_instances.is_empty() && rebinding.module_subclasses.is_empty()
+        }),
+        "the per-test rebinding does not repeat the module lists"
+    );
+    assert_eq!(
+        stored.rebinding_modules.values.len(),
+        1,
+        "both tests share one set of module lists"
+    );
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    assert_eq!(restored, served_view(facts));
+    for test in &restored.tests {
+        assert_eq!(test.constant_rebinding.module_instances.len(), 1);
+        assert_eq!(test.constant_rebinding.module_subclasses.len(), 1);
+    }
     Ok(())
 }
 
@@ -253,6 +301,8 @@ fn run_adapter(root: &Path) -> Result<LanguageDiffResult, String> {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

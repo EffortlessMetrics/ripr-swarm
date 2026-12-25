@@ -42,10 +42,21 @@ versioned producer-owned comparison. Only `introduced_by_change`,
 blocking count. Resolved, existing, adjacent, baseline, and unknown
 attributions remain visible but non-blocking. Missing, ambiguous, or low
 coverage comparison evidence is disclosed and fails closed rather than being
-treated as a complete causal comparison.
+treated as a complete causal comparison. The artifact applies only to the
+commits it records: a delta left from another branch or an older head, or one
+that records no commit, is ignored with a warning and cannot turn a blocker
+into an advisory (#18061). With `--pr-guidance` carrying a `run_receipt`, both
+the base and the head commit must match; without one the gate can bind only the
+checkout's `HEAD`, so a delta for the same head computed against another base is
+not detected. Pass the guidance from the same run to bind the base too.
 
-Only `--pr-guidance`, `--mode`, `--out`, and `--out-md` are required for the
-smallest local run. Other inputs refine the decision when available:
+The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
+either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
+`target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
+`--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
+`--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
+`review-comments` and `gate evaluate` in one command and defaults to
+`acknowledgeable`. Other inputs refine the decision when available:
 
 | Input | Effect |
 | --- | --- |
@@ -147,6 +158,13 @@ Copyable generated-CI adoption examples live in
 external repository; do not fork the generated workflow just to change gate
 mode.
 
+To reproduce a generated-CI gate decision locally, run `ripr gate check --base
+origin/main --mode baseline-check --baseline .ripr/gate-baseline.json`; see
+[Reproduce the CI gate locally](ADOPTING_IN_CI.md#reproduce-the-ci-gate-locally).
+`gate check` produces its own PR guidance and does not take the calibration
+inputs above; supply those through `ripr review-comments` and `ripr gate
+evaluate`.
+
 The baseline create, diff, and shrink-only update workflow lives in
 [Baseline ledger workflow](BASELINE_LEDGER_WORKFLOW.md). Use that workflow
 before moving from visible decisions to `baseline-check`.
@@ -178,11 +196,18 @@ Top-level statuses are:
 
 | Status | Meaning |
 | --- | --- |
-| `pass` | A configured non-advisory mode found no visible candidate decisions. |
-| `advisory` | Findings are visible but non-blocking. |
+| `pass` | An enforcing mode (`acknowledgeable`, `baseline-check`, `calibrated-gate`) recorded no advisory, suppressed, unknown-confidence, acknowledged, or blocking candidates and no warnings. Not reachable in `visible-only`. |
+| `advisory` | Either advisory evidence was recorded without a block or acknowledgement, or the mode is `visible-only`, which never blocks on findings and reads `advisory` for every completed run that an exception-policy violation does not block, including one that recorded nothing. |
 | `acknowledged` | At least one policy-eligible candidate was acknowledged by a configured label and none blocked. |
 | `blocked` | At least one policy-eligible candidate blocks under the explicit mode. |
 | `config_error` | Required input or policy configuration is invalid. |
+
+In `visible-only` mode the `advisory` token therefore does not say whether
+anything was found. Read the `summary` counts and `warnings` instead: a
+visible-only report with every count at zero and no warnings recorded nothing,
+and its Markdown report says so under the counts. To get an enforcing `pass` or
+`blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check`, or
+`--mode calibrated-gate`.
 
 Candidate decisions are `blocking`, `acknowledged`, `advisory`, `suppressed`,
 or `not_applicable`. Review the per-candidate `gate_reason` before changing a

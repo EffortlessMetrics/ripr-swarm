@@ -1,5 +1,6 @@
 //! Watched-file events for sources the committed snapshot already analyzed
-//! (#14099).
+//! (#14099), for sources created since (#18047), and for the pytest
+//! configuration that decides which Python tests are collected.
 //!
 //! A file that is not open has no document-sync path: when it is deleted,
 //! renamed or rewritten outside the editor (a terminal, a formatter, a coding
@@ -21,8 +22,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tower_lsp_server::ls_types::{FileChangeType, FileEvent, LSPAny, Uri};
 
-/// `WatchKind.Change`: a rewrite of a source file. Creations are never drift,
-/// so the client is not asked to report them.
+/// `WatchKind.Create`: a new source file, such as a test an agent or a
+/// terminal wrote, can add the discriminator a committed gap says is missing.
+const WATCH_CREATE: u32 = 1;
+/// `WatchKind.Change`: a rewrite of a source file.
 const WATCH_CHANGE: u32 = 2;
 /// `WatchKind.Delete`.
 const WATCH_DELETE: u32 = 4;
@@ -33,8 +36,12 @@ const WATCH_DELETE: u32 = 4;
 /// already validated; it is used only when the client cannot anchor a
 /// `RelativePattern`.
 ///
+/// A third registration covers the pytest configuration files the Python
+/// collection pass reads (`pytest.ini`, `pyproject.toml`, ...) for creation
+/// and change; their deletion rides the root-wide delete watcher.
+///
 /// Two registrations, so a source file never reaches the server twice for one
-/// deletion: source files are watched for changes, and every path under the
+/// deletion: source files are watched for creation and change, and every path under the
 /// root is watched for deletion. The deletion glob is not limited to source
 /// extensions because a folder deleted as one entry (`rm -rf src/nested`, a
 /// branch switch) is reported as the folder, not as the files it held, and a
@@ -43,7 +50,7 @@ pub(super) fn committed_source_watchers(
     root_uri: Option<&Uri>,
     absolute_root: &str,
 ) -> Vec<LSPAny> {
-    let extensions = ["rs", "py", "pm", "pl", "t"]
+    let extensions = ["rs", "py", "pm", "pl", "t", "psgi"]
         .iter()
         .chain(crate::analysis::TYPESCRIPT_SOURCE_EXTENSIONS)
         .chain(crate::analysis::JAVASCRIPT_SOURCE_EXTENSIONS)
@@ -55,9 +62,14 @@ pub(super) fn committed_source_watchers(
         Some(base) => serde_json::json!({"baseUri": base.as_str(), "pattern": pattern}),
         None => serde_json::json!(format!("{absolute_root}/{pattern}")),
     };
+    let pytest_config = format!(
+        "**/{{{}}}",
+        crate::config::PYTEST_CONFIG_FILE_NAMES.join(",")
+    );
     vec![
-        serde_json::json!({"globPattern": glob(&pattern), "kind": WATCH_CHANGE}),
+        serde_json::json!({"globPattern": glob(&pattern), "kind": WATCH_CREATE | WATCH_CHANGE}),
         serde_json::json!({"globPattern": glob("**/*"), "kind": WATCH_DELETE}),
+        serde_json::json!({"globPattern": glob(&pytest_config), "kind": WATCH_CREATE | WATCH_CHANGE}),
     ]
 }
 
@@ -69,6 +81,10 @@ pub(super) struct CommittedSources<'a> {
     pub(super) diagnostic_uris: Vec<&'a Uri>,
     /// Root-relative files that committed findings list as related tests.
     pub(super) related_test_files: BTreeSet<PathBuf>,
+    /// The repository's `[languages]` configuration: each preview adapter's
+    /// handwritten-file and excluded-pattern declarations decide which script
+    /// sources it reads.
+    pub(super) languages: &'a crate::config::LanguagesConfig,
 }
 
 /// The root-relative files that committed findings list as related tests. A
@@ -128,15 +144,29 @@ fn paths_match_on(left: &Path, right: &Path, case_insensitive: bool) -> bool {
 
 /// Whether any event names a committed source whose saved bytes moved.
 ///
-/// - `Created` is never drift: no committed evidence refers to a new file.
+/// - A `Created` source file drifts when it is still a file and the analysis
+///   would read it: a new test (an agent, a terminal, `git stash pop`) can
+///   discriminate a committed gap, so "no test checks this" is stale once it
+///   exists. A creation over a captured path is compared like a change, so an
+///   atomic save that recreates the analyzed bytes schedules nothing.
+/// - A pytest configuration file (`pytest.ini`, `pyproject.toml`, `tox.ini`,
+///   `setup.cfg`, ...) outside dependency and build directories drifts on any
+///   event, open or not: its `testpaths`, `python_files` or `addopts` decide
+///   which tests pytest collects, so an edit can move a Python finding with
+///   no source change, and document sync refreshes no analysis for it. A
+///   deletion drifts once the file is confirmed gone.
 /// - An open document is skipped: document sync owns it (#1970, #11153), and
 ///   the watcher echo of a save the editor already reported must not analyze
 ///   the same bytes twice.
 /// - A path with a captured commitment drifts only when its current bytes
 ///   hash differently or cannot be read, so a `touch` schedules nothing.
-/// - A path without a commitment (a non-Rust source) drifts when it carries
-///   committed diagnostics: `Changed` has nothing to compare against, and
-///   `Deleted` must be confirmed by the file actually being gone.
+/// - A path without a commitment drifts when it carries committed
+///   diagnostics: `Changed` has nothing to compare against, and `Deleted`
+///   must be confirmed by the file actually being gone.
+/// - A Python, TypeScript, JavaScript or Perl source never has a commitment,
+///   so a change to one outside dependency and build directories drifts
+///   whether or not it carries diagnostics, and a deletion drifts once the
+///   file is confirmed gone (see [`is_uncaptured_script_source`]).
 /// - A deleted directory drifts when it is gone and covered a committed
 ///   source or a diagnostics URI. The registered deletion glob covers every
 ///   path under the root, so a folder deleted as one entry reaches here.
@@ -176,8 +206,12 @@ fn event_drifts_committed_source(
     case_insensitive: bool,
 ) -> bool {
     let deleted = event.typ == FileChangeType::DELETED;
-    if !deleted && event.typ != FileChangeType::CHANGED {
+    let created = event.typ == FileChangeType::CREATED;
+    if !deleted && !created && event.typ != FileChangeType::CHANGED {
         return false;
+    }
+    if let Some(drifts) = pytest_config_event_drifts(committed, &event.uri, deleted) {
+        return drifts;
     }
     if is_open(&event.uri) {
         return false;
@@ -190,22 +224,36 @@ fn event_drifts_committed_source(
         // still names a committed source, that source was replaced by a link
         // pointing outside: drift, without reading the new target.
         return paths_equal_or_below_on(committed.root, &path, case_insensitive)
-            && committed
-                .consumed
-                .digest(&strip_root_prefix_on(
-                    committed.root,
-                    &path,
-                    case_insensitive,
-                ))
-                .is_some();
+            && committed.consumed.is_captured_input(&strip_root_prefix_on(
+                committed.root,
+                &path,
+                case_insensitive,
+            ));
     };
-    if committed.consumed.digest(&relative).is_some() {
+    if committed.consumed.is_captured_input(&relative) {
         return committed
             .consumed
             .first_drift([relative.as_path()], |relative| {
-                std::fs::read(committed.root.join(relative)).ok()
+                // A committed source is a file the checkout controls, so it
+                // is read only when it is a regular file: a FIFO planted at a
+                // captured source would block the editor session forever on
+                // `open` (#19221). A refused read is "cannot be read", which
+                // is the drift this rule already reports for an unreadable
+                // captured path.
+                crate::bounded_input::read_repository_file_bytes(committed.root.join(relative)).ok()
             })
             .is_some();
+    }
+    let is_uncaptured_script_source = is_uncaptured_script_source(&relative, committed.languages);
+    if created {
+        // A new file: nothing committed refers to it, so what matters is
+        // whether the analysis would read it now. The path rules are answered
+        // from memory first; only a path they admit is stat'd. A link or a
+        // directory is left alone (discovery skips links; a created folder is
+        // not reported through the source glob).
+        return (is_uncaptured_script_source
+            || is_analyzed_rust_source(&relative, committed.languages))
+            && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
     }
     let carries_diagnostics = committed
         .diagnostic_uris
@@ -216,13 +264,14 @@ fn event_drifts_committed_source(
         .iter()
         .any(|file| paths_match_on(file, &relative, case_insensitive));
     if !deleted {
-        return carries_diagnostics || is_related_test;
+        return carries_diagnostics || is_related_test || is_uncaptured_script_source;
     }
     // The delete watcher covers every path under the root, so most events
     // (build output, editor scratch files) name nothing committed: answer that
     // from memory first and touch the filesystem only for a covered path.
     let covers_committed_input = carries_diagnostics
         || is_related_test
+        || is_uncaptured_script_source
         || committed
             .related_test_files
             .iter()
@@ -239,513 +288,100 @@ fn event_drifts_committed_source(
     covers_committed_input && std::fs::symlink_metadata(&path).is_err()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::lsp::uri::{file_uri_for_path, file_uris_match};
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
-
-    struct TempRoot(PathBuf);
-
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.0);
-        }
+/// `Some` when the event names a pytest configuration file under the root:
+/// whether it drifts (Python analysis is enabled for this session, the file
+/// is present, or confirmed gone for a deletion, and it sits outside the
+/// directories the Python walk never enters). `None` for any other path.
+///
+/// Without Python in the enabled languages (a Rust-only configuration, or a
+/// binary built without `lang-python`) no collection pass reads these files,
+/// so a `pyproject.toml` edited for other tooling schedules nothing. A change
+/// that turns Python detection on is answered by the configuration path
+/// (`event_may_change_detection_unclassified`), not here.
+fn pytest_config_event_drifts(
+    committed: &CommittedSources<'_>,
+    uri: &Uri,
+    deleted: bool,
+) -> Option<bool> {
+    let path = path_from_file_uri(uri)?;
+    let name = path.file_name()?.to_str()?;
+    if !crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name) {
+        return None;
     }
-
-    fn temp_root(name: &str) -> Result<TempRoot, String> {
-        let path = std::env::temp_dir().join(format!(
-            "ripr-watched-drift-{name}-{}-{}",
-            std::process::id(),
-            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(path.join("src")).map_err(|err| format!("create root: {err}"))?;
-        // Resolve the temp alias once so root-relative keys are stable.
-        let path = std::fs::canonicalize(&path).map_err(|err| format!("canonicalize: {err}"))?;
-        // Windows canonicalize returns a verbatim `\\?\` spelling, which the
-        // URI encoder refuses; keep the resolved path in its plain spelling.
-        let path = match path.to_string_lossy().strip_prefix(r"\\?\") {
-            Some(plain) => PathBuf::from(plain),
-            None => path,
-        };
-        Ok(TempRoot(path))
+    if !committed
+        .languages
+        .enabled()
+        .contains(&crate::domain::LanguageId::Python)
+    {
+        return Some(false);
     }
-
-    fn write(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
-        std::fs::write(root.join(relative), bytes).map_err(|err| format!("write {relative}: {err}"))
+    let root = committed.root;
+    let relative = file_uri_relative_to_root(root, uri)?;
+    let normalized = relative.to_string_lossy().replace('\\', "/");
+    if crate::analysis::path_enters_ignored_dir(&normalized)
+        || crate::config::is_detectable_excluded_python_path(&relative)
+    {
+        return Some(false);
     }
-
-    fn event(root: &Path, relative: &str, typ: FileChangeType) -> Result<FileEvent, String> {
-        Ok(FileEvent {
-            uri: file_uri_for_path(&root.join(relative))?,
-            typ,
-        })
-    }
-
-    fn consumed(entries: &[(&str, &[u8])]) -> ConsumedRustSources {
-        let mut sources = ConsumedRustSources::default();
-        for (relative, bytes) in entries {
-            sources.record(Path::new(relative), Some(bytes));
-        }
-        sources
-    }
-
-    fn drifts(
-        root: &Path,
-        consumed: &ConsumedRustSources,
-        diagnostic_uris: &[Uri],
-        changes: &[FileEvent],
-        open: &[Uri],
-    ) -> bool {
-        drifts_with_tests(root, consumed, diagnostic_uris, &[], changes, open)
-    }
-
-    fn drifts_with_tests(
-        root: &Path,
-        consumed: &ConsumedRustSources,
-        diagnostic_uris: &[Uri],
-        related_tests: &[&str],
-        changes: &[FileEvent],
-        open: &[Uri],
-    ) -> bool {
-        let committed = CommittedSources {
-            root,
-            consumed,
-            diagnostic_uris: diagnostic_uris.iter().collect(),
-            related_test_files: related_tests.iter().map(PathBuf::from).collect(),
-        };
-        events_drift_committed_sources(&committed, changes, &|uri| {
-            open.iter().any(|open| file_uris_match(open, uri))
-        })
-    }
-
-    fn drifts_with_tests_on(
-        root: &Path,
-        consumed: &ConsumedRustSources,
-        related_test_files: BTreeSet<PathBuf>,
-        changes: &[FileEvent],
-        case_insensitive: bool,
-    ) -> bool {
-        let committed = CommittedSources {
-            root,
-            consumed,
-            diagnostic_uris: Vec::new(),
-            related_test_files,
-        };
-        events_drift_committed_sources_on(&committed, changes, &|_| false, case_insensitive)
-    }
-
-    #[test]
-    fn rewritten_committed_source_drifts_and_an_unchanged_one_does_not() -> Result<(), String> {
-        let root = temp_root("rewrite")?;
-        let analyzed = b"pub fn f() -> bool { true }\n";
-        write(&root.0, "src/lib.rs", analyzed)?;
-        let sources = consumed(&[("src/lib.rs", analyzed)]);
-        let changed = [event(&root.0, "src/lib.rs", FileChangeType::CHANGED)?];
-
-        // A `touch` or a save echo: same bytes, nothing to refresh.
-        assert!(!drifts(&root.0, &sources, &[], &changed, &[]));
-
-        write(&root.0, "src/lib.rs", b"pub fn f() -> bool { false }\n")?;
-        assert!(drifts(&root.0, &sources, &[], &changed, &[]));
-        Ok(())
-    }
-
-    #[test]
-    fn deleted_committed_source_drifts() -> Result<(), String> {
-        let root = temp_root("delete")?;
-        let analyzed = b"pub fn f() {}\n";
-        let sources = consumed(&[("src/lib.rs", analyzed)]);
-        let deleted = [event(&root.0, "src/lib.rs", FileChangeType::DELETED)?];
-
-        // The file was never written: the committed bytes are unreadable.
-        assert!(drifts(&root.0, &sources, &[], &deleted, &[]));
-
-        // A delete event for a file that is back with the analyzed bytes
-        // (delete-and-recreate by an atomic save) is not drift.
-        write(&root.0, "src/lib.rs", analyzed)?;
-        assert!(!drifts(&root.0, &sources, &[], &deleted, &[]));
-        Ok(())
-    }
-
-    #[test]
-    fn open_documents_and_created_files_are_left_to_their_owners() -> Result<(), String> {
-        let root = temp_root("owners")?;
-        write(&root.0, "src/lib.rs", b"rewritten\n")?;
-        let sources = consumed(&[("src/lib.rs", b"analyzed\n")]);
-        let changed = event(&root.0, "src/lib.rs", FileChangeType::CHANGED)?;
-
-        // Control: the same event drifts while the document is closed.
-        assert!(drifts(
-            &root.0,
-            &sources,
-            &[],
-            std::slice::from_ref(&changed),
-            &[]
-        ));
-        // Open: document sync owns the buffer and its saves.
-        assert!(!drifts(
-            &root.0,
-            &sources,
-            &[],
-            std::slice::from_ref(&changed),
-            std::slice::from_ref(&changed.uri),
-        ));
-        // Created: no committed evidence refers to it.
-        let created = [event(&root.0, "src/lib.rs", FileChangeType::CREATED)?];
-        assert!(!drifts(&root.0, &sources, &[], &created, &[]));
-        Ok(())
-    }
-
-    #[test]
-    fn uncommitted_paths_drift_only_when_they_carry_diagnostics() -> Result<(), String> {
-        let root = temp_root("uncommitted")?;
-        write(&root.0, "src/app.py", b"x = 1\n")?;
-        write(&root.0, "src/other.py", b"y = 1\n")?;
-        let sources = ConsumedRustSources::default();
-        let carried = [file_uri_for_path(&root.0.join("src/app.py"))?];
-
-        let changed_carrier = [event(&root.0, "src/app.py", FileChangeType::CHANGED)?];
-        let changed_other = [event(&root.0, "src/other.py", FileChangeType::CHANGED)?];
-        assert!(drifts(&root.0, &sources, &carried, &changed_carrier, &[]));
-        assert!(!drifts(&root.0, &sources, &carried, &changed_other, &[]));
-
-        // A delete event is confirmed against the filesystem.
-        let deleted_carrier = [event(&root.0, "src/app.py", FileChangeType::DELETED)?];
-        assert!(!drifts(&root.0, &sources, &carried, &deleted_carrier, &[]));
-        std::fs::remove_file(root.0.join("src/app.py")).map_err(|err| format!("remove: {err}"))?;
-        assert!(drifts(&root.0, &sources, &carried, &deleted_carrier, &[]));
-        Ok(())
-    }
-
-    #[test]
-    fn deleted_directory_drifts_only_when_it_covered_a_committed_source() -> Result<(), String> {
-        let root = temp_root("directory")?;
-        let sources = consumed(&[("src/nested/a.rs", b"pub fn a() {}\n")]);
-        let carried = [file_uri_for_path(&root.0.join("pkg/app.py"))?];
-
-        // Gone directories covering a committed source or a diagnostics URI.
-        let nested = [event(&root.0, "src/nested", FileChangeType::DELETED)?];
-        let pkg = [event(&root.0, "pkg", FileChangeType::DELETED)?];
-        assert!(drifts(&root.0, &sources, &[], &nested, &[]));
-        assert!(drifts(&root.0, &sources, &carried, &pkg, &[]));
-
-        // A gone directory covering neither, and a sibling whose name merely
-        // shares the prefix (`src/nest` vs `src/nested`).
-        let unrelated = [event(&root.0, "docs", FileChangeType::DELETED)?];
-        let prefix = [event(&root.0, "src/nest", FileChangeType::DELETED)?];
-        assert!(!drifts(&root.0, &sources, &carried, &unrelated, &[]));
-        assert!(!drifts(&root.0, &sources, &carried, &prefix, &[]));
-
-        // A directory that still exists is not a deletion.
-        std::fs::create_dir_all(root.0.join("src/nested"))
-            .map_err(|err| format!("mkdir: {err}"))?;
-        std::fs::create_dir_all(root.0.join("pkg")).map_err(|err| format!("mkdir: {err}"))?;
-        assert!(!drifts(&root.0, &sources, &carried, &pkg, &[]));
-        Ok(())
-    }
-
-    #[test]
-    fn related_test_without_a_commitment_drifts_on_change_and_confirmed_delete()
-    -> Result<(), String> {
-        let root = temp_root("related-test")?;
-        std::fs::create_dir_all(root.0.join("tests")).map_err(|err| format!("mkdir: {err}"))?;
-        write(&root.0, "tests/end_to_end.rs", b"#[test] fn t() {}\n")?;
-        write(&root.0, "tests/other.rs", b"#[test] fn o() {}\n")?;
-        let sources = consumed(&[("src/lib.rs", b"pub fn f() {}\n")]);
-        let related = ["tests/end_to_end.rs"];
-        let changed = [event(
-            &root.0,
-            "tests/end_to_end.rs",
-            FileChangeType::CHANGED,
-        )?];
-        let unrelated = [event(&root.0, "tests/other.rs", FileChangeType::CHANGED)?];
-
-        // The snapshot captured no bytes for the test, so a change cannot be
-        // compared and refreshes; the same event for a test no committed
-        // finding lists does not, and neither does a creation.
-        assert!(drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &related,
-            &changed,
-            &[]
-        ));
-        assert!(!drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &related,
-            &unrelated,
-            &[]
-        ));
-        // A related test recorded with an internal dot segment or a repeated
-        // separator names the same file as the watch event's spelling.
-        for dotted in ["tests/./end_to_end.rs", "tests//end_to_end.rs"] {
-            assert!(
-                drifts_with_tests(&root.0, &sources, &[], &[dotted], &changed, &[]),
-                "{dotted}"
-            );
-        }
-        assert!(!drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &[],
-            &changed,
-            &[]
-        ));
-        let created = [event(
-            &root.0,
-            "tests/end_to_end.rs",
-            FileChangeType::CREATED,
-        )?];
-        assert!(!drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &related,
-            &created,
-            &[]
-        ));
-        // An open document stays with document sync.
-        assert!(!drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &related,
-            &changed,
-            std::slice::from_ref(&changed[0].uri),
-        ));
-
-        // Differently cased root and test path (#14729): the analyzer recorded
-        // the test under an upper-cased root, the editor reports the real
-        // spelling. On a case-insensitive host they are the same file.
-        let cased_root = PathBuf::from(root.0.to_string_lossy().to_uppercase());
-        let cased_files = related_test_files_on(
-            &cased_root,
-            [cased_root.join("TESTS/END_TO_END.RS").as_path()],
-            true,
-        );
-        assert!(drifts_with_tests_on(
-            &root.0,
-            &sources,
-            cased_files.clone(),
-            &changed,
-            true
-        ));
-        // Case-sensitive control: the same differently cased path does not drift.
-        assert!(!drifts_with_tests_on(
-            &root.0,
-            &sources,
-            cased_files.clone(),
-            &changed,
-            false
-        ));
-
-        // A delete event is confirmed against the filesystem, and a deleted
-        // folder covers the related tests below it.
-        let deleted = [event(
-            &root.0,
-            "tests/end_to_end.rs",
-            FileChangeType::DELETED,
-        )?];
-        let folder = [event(&root.0, "tests", FileChangeType::DELETED)?];
-        assert!(!drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &related,
-            &deleted,
-            &[]
-        ));
-        std::fs::remove_dir_all(root.0.join("tests")).map_err(|err| format!("remove: {err}"))?;
-        assert!(drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &related,
-            &deleted,
-            &[]
-        ));
-        assert!(drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &related,
-            &folder,
-            &[]
-        ));
-        assert!(!drifts_with_tests(
-            &root.0,
-            &sources,
-            &[],
-            &[],
-            &folder,
-            &[]
-        ));
-        // Differently cased test path: a confirmed delete and a deleted
-        // folder both drift on a case-insensitive host, neither does when
-        // case sensitivity is on.
-        let cased_folder = [event(&root.0, "TESTS", FileChangeType::DELETED)?];
-        assert!(drifts_with_tests_on(
-            &root.0,
-            &sources,
-            cased_files.clone(),
-            &deleted,
-            true
-        ));
-        assert!(drifts_with_tests_on(
-            &root.0,
-            &sources,
-            cased_files.clone(),
-            &folder,
-            true
-        ));
-        assert!(drifts_with_tests_on(
-            &root.0,
-            &sources,
-            cased_files.clone(),
-            &cased_folder,
-            true
-        ));
-        assert!(!drifts_with_tests_on(
-            &root.0,
-            &sources,
-            cased_files.clone(),
-            &deleted,
-            false
-        ));
-        assert!(!drifts_with_tests_on(
-            &root.0,
-            &sources,
-            cased_files,
-            &folder,
-            false
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn related_test_files_are_root_relative_and_drop_escaping_paths() {
-        let root = Path::new("/work/repo");
-        let listed = [
-            "tests/a.rs",
-            "/work/repo/tests/b.rs",
-            "../c.rs",
-            "/else/d.rs",
-        ];
-        let files = related_test_files(root, listed.iter().map(Path::new));
-        let files: Vec<_> = files.iter().map(|file| file.to_string_lossy()).collect();
-        assert_eq!(files, ["tests/a.rs", "tests/b.rs"]);
-
-        // Differently cased root (#14729): on a case-insensitive host the
-        // absolute file still strips, keeping its own spelling below the root.
-        let cased_root = Path::new("/WORK/REPO");
-        let cased = related_test_files_on(
-            cased_root,
-            [Path::new("/work/repo/Tests/B.rs"), Path::new("/else/d.rs")],
-            true,
-        );
-        let cased: Vec<_> = cased
-            .iter()
-            .map(|file| file.to_string_lossy().replace('\\', "/"))
-            .collect();
-        assert_eq!(cased, ["Tests/B.rs"]);
-        // Case-sensitive control: the differently cased absolute path is not
-        // under the root, so it is dropped like any escaping path.
-        let sensitive =
-            related_test_files_on(cased_root, [Path::new("/work/repo/Tests/B.rs")], false);
-        assert!(sensitive.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn committed_source_replaced_by_an_outside_link_drifts() -> Result<(), String> {
-        let root = temp_root("retarget")?;
-        let outside = temp_root("retarget-outside")?;
-        let analyzed = b"pub fn f() {}\n";
-        write(&outside.0, "src/other.rs", analyzed)?;
-        let sources = consumed(&[("src/lib.rs", analyzed)]);
-        let changed = [event(&root.0, "src/lib.rs", FileChangeType::CHANGED)?];
-        let uncommitted = [event(&root.0, "src/extra.rs", FileChangeType::CHANGED)?];
-        let link = |name: &str| {
-            std::os::unix::fs::symlink(outside.0.join("src/other.rs"), root.0.join(name))
-                .map_err(|err| format!("symlink {name}: {err}"))
-        };
-        link("src/lib.rs")?;
-        link("src/extra.rs")?;
-
-        // Same bytes behind the link, but the committed entry left the root.
-        assert!(drifts(&root.0, &sources, &[], &changed, &[]));
-        // An outside link at a path with no commitment stays excluded.
-        assert!(!drifts(&root.0, &sources, &[], &uncommitted, &[]));
-        Ok(())
-    }
-
-    #[test]
-    fn source_watcher_reports_changes_and_deletions_under_the_root_only() -> Result<(), String> {
-        let root = std::env::temp_dir().join("ripr-watched-drift-watcher-root");
-        let base = file_uri_for_path(&root)?;
-        let anchored = committed_source_watchers(Some(&base), "/unused");
-        assert_eq!(anchored.len(), 2);
-        assert_eq!(anchored[0]["kind"], serde_json::json!(2));
-        assert_eq!(
-            anchored[0]["globPattern"]["baseUri"],
-            serde_json::json!(base.as_str())
-        );
-        let pattern = anchored[0]["globPattern"]["pattern"]
-            .as_str()
-            .ok_or("anchored pattern must be a string")?;
-        assert!(pattern.starts_with("**/*.{rs,py,pm,pl,t"), "{pattern}");
-
-        // Deletions are watched on every path under the root, so a folder
-        // deleted as one entry is reported (#14099). Nothing is watched twice
-        // for the same kind of event.
-        assert_eq!(anchored[1]["kind"], serde_json::json!(4));
-        assert_eq!(
-            anchored[1]["globPattern"]["baseUri"],
-            serde_json::json!(base.as_str())
-        );
-        assert_eq!(
-            anchored[1]["globPattern"]["pattern"],
-            serde_json::json!("**/*")
-        );
-
-        let plain = committed_source_watchers(None, "/work/repo");
-        assert_eq!(plain.len(), 2);
-        assert_eq!(plain[0]["kind"], serde_json::json!(2));
-        assert_eq!(
-            plain[0]["globPattern"],
-            serde_json::json!(format!("/work/repo/{pattern}"))
-        );
-        assert_eq!(plain[1]["kind"], serde_json::json!(4));
-        assert_eq!(
-            plain[1]["globPattern"],
-            serde_json::json!("/work/repo/**/*")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn events_outside_the_root_or_without_a_file_path_are_ignored() -> Result<(), String> {
-        let root = temp_root("outside")?;
-        let outside = temp_root("outside-sibling")?;
-        let sources = consumed(&[("src/lib.rs", b"analyzed\n")]);
-        let foreign = [event(&outside.0, "src/lib.rs", FileChangeType::DELETED)?];
-        assert!(!drifts(&root.0, &sources, &[], &foreign, &[]));
-
-        let not_a_file = [FileEvent {
-            uri: "untitled:Untitled-1"
-                .parse()
-                .map_err(|err| format!("parse uri: {err:?}"))?,
-            typ: FileChangeType::DELETED,
-        }];
-        assert!(!drifts(&root.0, &sources, &[], &not_a_file, &[]));
-        Ok(())
-    }
+    let present = std::fs::symlink_metadata(&path).is_ok();
+    Some(present != deleted)
 }
+
+/// Whether `relative` is a Rust source the workspace walk would read: outside
+/// the directories the walk never enters (`target`, `fixtures`, `.ripr`,
+/// `node_modules`, ...). The pipeline's exclusion authority is consulted too,
+/// though it excludes no Rust path today.
+fn is_analyzed_rust_source(relative: &Path, languages: &crate::config::LanguagesConfig) -> bool {
+    if crate::analysis::route(relative) != Some(crate::domain::LanguageId::Rust) {
+        return false;
+    }
+    if crate::analysis::is_excluded_from_diff_and_workspace_index(
+        crate::domain::LanguageId::Rust,
+        relative,
+        languages,
+    ) {
+        return false;
+    }
+    let normalized = relative.to_string_lossy().replace('\\', "/");
+    !crate::analysis::path_enters_ignored_dir(&normalized)
+}
+
+/// Whether `relative` is a Python, TypeScript, JavaScript or Perl source the
+/// analysis would read, for which a snapshot holds no captured bytes.
+///
+/// Only Rust sources are captured (`ConsumedRustSources`), so for these
+/// languages there is nothing to compare a rewrite against. A snapshot with no
+/// diagnostics on such a file therefore knows nothing about it: before this
+/// rule, a clean Python or TypeScript file rewritten outside the editor kept
+/// its clean result until the next save inside the editor, while the same
+/// rewrite of a Rust file refreshed. The event is treated as drift instead,
+/// which costs at most one interactive refresh for a `touch`.
+///
+/// Dependency, environment and build directories are left out so an install
+/// or a build that rewrites thousands of files schedules nothing. The
+/// rule is the one the analysis pipeline applies to decide that neither the
+/// diff loop nor the workspace walk of a language reads a path, so a file
+/// declared in `[languages.<lang>] handwritten_files` refreshes although it
+/// sits in an excluded directory, and a file matched by
+/// `excluded_file_patterns` does not.
+fn is_uncaptured_script_source(
+    relative: &Path,
+    languages: &crate::config::LanguagesConfig,
+) -> bool {
+    let Some(language) = crate::analysis::route(relative) else {
+        return false;
+    };
+    if language == crate::domain::LanguageId::Rust {
+        return false;
+    }
+    // The producers' own authority: generated names, configured exclusion
+    // globs, and excluded directories minus declared handwritten files.
+    if crate::analysis::is_excluded_from_diff_and_workspace_index(language, relative, languages) {
+        return false;
+    }
+    let normalized = relative.to_string_lossy().replace('\\', "/");
+    !crate::analysis::path_enters_ignored_dir(&normalized)
+}
+
+#[cfg(test)]
+mod tests;

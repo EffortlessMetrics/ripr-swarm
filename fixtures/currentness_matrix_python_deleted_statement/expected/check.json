@@ -96,6 +96,7 @@
       "observed_sink": "assert capped_total([80, 50]) == 100",
       "oracle_alignment": "direct",
       "alignment_reason": "strong_oracle_observes_owner_name",
+      "base_line": 8,
       "source_currentness": "base_deleted"
     },
     {
@@ -184,6 +185,7 @@
       "observed_sink": "assert floored_total([1, 2]) == 3",
       "oracle_alignment": "direct",
       "alignment_reason": "strong_oracle_observes_owner_name",
+      "base_line": 14,
       "source_currentness": "base_deleted"
     },
     {
