@@ -2342,6 +2342,12 @@ change.
    computed, bound or suffixed pinned value. A float literal such as `15.0`
    is not a `.0` projection. The rule covers the owners
    rule 6 lowers.
+   Known limit (#19599): the finding still reads `exposed` when the pinned
+   value neither version returns is spelled `T(0_99)`, `T((99))`, `T(99i64)`
+   or `crate::T(99)`, or is bound by a `let` or `const` first. It also does
+   for the plain `T(99)` of a free-function owner whose test sits in the same
+   file. Such a test fails on both versions, so a suite that passes does not
+   contain it.
    The `.0` projection of such an owner's call (`owner(..).0`, or `r.0` for
    a `let r = owner(..);` binding) is read through the same gates whether it
    is spelled `assert_eq!(owner(..).0, v)` or as the lone top-level `==` of
