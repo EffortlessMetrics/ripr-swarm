@@ -42,11 +42,16 @@ struct OwnerMentions<'a> {
     lines: Vec<usize>,
 }
 
+/// One replaced line of the owner's file.
+pub(super) struct ReplacedLine<'a> {
+    pub(super) number: usize,
+    pub(super) text: &'a str,
+    pub(super) old_text: Option<&'a str>,
+}
+
 /// The sentence for a change that no related assertion can see.
 pub(super) fn ts_change_unseen_by_tested_inputs(
-    line: usize,
-    line_text: &str,
-    old_line_text: Option<&str>,
+    line: &ReplacedLine<'_>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     sources: Option<&HashMap<PathBuf, String>>,
@@ -60,7 +65,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     ) {
         return None;
     }
-    let versions = owner_versions(line, line_text, old_line_text?, owner, root)?;
+    let versions = owner_versions(line.number, line.text, line.old_text?, owner, root)?;
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
