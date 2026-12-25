@@ -674,10 +674,14 @@ const PICK: &str = "export function pick<T>(x: number): number {\n  return x > 2
 const PICK_LINE: (usize, &str) = (2, "  return x >= 2 ? 1 : 0;");
 
 fn pick_finding(label: &str, body: &str) -> Result<Finding, String> {
+    pick_finding_in(label, "tests/pick.test.ts", body)
+}
+
+fn pick_finding_in(label: &str, file: &str, body: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/pick.ts"), PICK)?;
     ts_write_file(
-        &root.join("tests/pick.test.ts"),
+        &root.join(file),
         &format!(
             "import {{ it, expect }} from 'vitest';\nimport {{ pick }} from '../src/pick';\n\nit('picks', () => {{\n  {body}\n}});\n"
         ),
@@ -776,27 +780,116 @@ fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(),
     Ok(())
 }
 
-/// Type arguments spread over several lines are no call for the relation
-/// arm (#18650 round 2). The finding keeps main's reading, with no
-/// owner-call relation and no ready packet. The local-binding reader now
-/// reads a wrapped initializer whole (#19354), but the generic relation arm
-/// still requires the call on one line.
+// #19354. The relation and the boundary reader use the same wrapped inputs.
 #[test]
-fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
+fn wrapped_generic_local_preserves_the_pinned_input() -> Result<(), String> {
     for (label, body) in [
         (
             "ts-18650-multi-line-type-arguments",
             "const r = pick<\n    number\n  >(2);\n  expect(r).toBe(0);",
         ),
-        // A break between the type arguments and `(`, or inside the
-        // argument list, leaves the argument off the initializer line too.
         (
             "ts-18650-break-before-paren",
             "const r = pick<number>\n  (2);\n  expect(r).toBe(0);",
         ),
         (
+            "ts-19354-multi-line-both",
+            "const r = pick<\n number\n >(\n 2\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrap-before-open",
+            "const r = pick<number>\n (\n 2\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrap-before-type",
+            "const r = pick\n <number>(2); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrap-asserted-integer",
+            "const r = pick<\n number\n >(\n 2 as number,\n ); expect(r).toBe(0);",
+        ),
+        (
             "ts-18650-break-inside-arguments",
             "const r = pick<number>(\n    2\n  );\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-constant",
+            "const b = 2; const r = pick<Array<number>>(\n ((b)),\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-comment",
+            "const r = pick<() => number>(\n /*;*/ 2,\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-unmodified-let",
+            "let r = pick<number>(\n 2,\n ); expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+            }),
+            "{label}: {:?}",
+            finding.related_tests
+        );
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("repair_packet_ready: true")),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+// #18650. An opaque input or a local that no longer holds the call still
+// cannot establish the observed-call relation.
+#[test]
+fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "ts-19354-wrapped-opaque",
+            "const r = pick<number>(\n Number(2)\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-comma",
+            "const r = pick<number>(\n (9,2)\n ); expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-multiply",
+            "const r = pick<number>(\n 2\n )\n * 0; expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-overwritten",
+            "let r = pick<number>(\n 2\n ); [r] = [0]; expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-write",
+            "let r = pick<number>(\n 2\n ); (r as number) = 0; expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-shadow",
+            "const r = pick<number>(\n 2\n ); { const {r} = {r:0}; expect(r).toBe(0); }",
+        ),
+        (
+            "ts-19354-wrapped-loop",
+            "const r = pick<number>(\n 2\n ); for(const r of [0]) { expect(r).toBe(0); }",
+        ),
+        (
+            "ts-19354-wrapped-decoy",
+            "const r = 0; /* pick<number>(\n 2\n ) */ expect(r).toBe(0);",
+        ),
+        (
+            "ts-19354-wrapped-comparison",
+            "const r = pick.length < 1 && 3 > (\n 2\n ); expect(r).toBe(false);",
         ),
     ] {
         assert_multi_line_starts_no_repair(label, body)?;
@@ -806,6 +899,7 @@ fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), Str
 
 fn assert_multi_line_starts_no_repair(label: &str, body: &str) -> Result<(), String> {
     let finding = pick_finding(label, body)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
     assert!(
         !finding.related_tests.iter().any(|test| {
             test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
@@ -1103,5 +1197,328 @@ fn an_inner_binding_cannot_borrow_an_outer_result() -> Result<(), String> {
     }
     let body = "const r = pick(2); { const {k} = {k: 0}; expect(r).toBe(0); }";
     assert_eq!(pick_finding("other", body)?.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn grouping_the_local_call_or_its_callee_preserves_the_observed_boundary() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for (label, call, exposed) in [
+        ("whole", "(pick(2))", true),
+        ("callee", "(pick)(2)", true),
+        ("nested", "(((pick))((2)))", true),
+        ("wrapped", "(\n pick(\n 2,\n )\n)", true),
+        ("comment", "((/*a*/pick/*b*/)(2))", true),
+        ("continued", "(pick(2))\n * 0", false),
+        ("derived", "((pick(2)) * 0)", false),
+        ("earlier", "(pick(2), pick(1))", false),
+        ("substitute", "(pick, () => 0)(2)", false),
+        ("nearby", "(pick)(1)", false),
+        ("wrapper", "((x: number) => 0)(pick(2))", false),
+    ] {
+        let body = format!("const r = {call};\n  expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        if (finding.class == ExposureClass::Exposed) != exposed {
+            wrong.push((label, finding.class.clone()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}
+
+// #19354. Grouping the whole call leaves both its type and value arguments
+// intact. Grouping a longer expression does not identify the observed value.
+#[test]
+fn grouped_generic_local_preserves_only_the_direct_boundary() -> Result<(), String> {
+    for (label, call) in [
+        ("type-split", "(pick<\n number\n >(\n 2\n ))"),
+        ("name-split", "(pick\n <number>(\n 2\n ))"),
+        ("open-split", "(pick<number>\n (\n 2\n ))"),
+        ("whole", "(pick<number>(\n 2,\n ))"),
+        ("nested", "((pick<Array<number>>(\n ((2)),\n )))"),
+        ("spaced", "(pick < () => number > (\n /* input */ 2,\n ))"),
+        ("inline", "(pick<number>(2))"),
+    ] {
+        let body = format!("const r = {call};\n  expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+            }),
+            "{label}"
+        );
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}"
+        );
+    }
+    for (label, call) in [
+        (
+            "false-end",
+            r#"(pick<">(">(
+            2
+        ))"#,
+        ),
+        ("type-cr", "(pick<\rnumber>(\n 2\n ))"),
+        ("name-separator", "(pick\u{2028}<number>(\n 2\n ))"),
+        ("opaque", "(pick<number>(\n Number(2)\n ))"),
+        ("spread", "(pick<number>(\n ...[2]\n ))"),
+        ("comma", "(pick<number>(\n (9, 2)\n ))"),
+        ("optional", "(pick?.<number>(\n 2\n ))"),
+        ("derived", "(pick<number>(\n 2\n ) * 0)"),
+        ("continued", "(pick<number>(\n 2\n ))\n * 0"),
+        ("substitute", "((pick, () => 0)<number>(\n 2\n ))"),
+    ] {
+        let body = format!("const r = {call};\n  expect(r).toBe(0);");
+        assert_multi_line_starts_no_repair(label, &body)?;
+    }
+    for (label, body) in [
+        (
+            "off-boundary",
+            "const r = (pick<number>(\n 1\n )); expect(r).toBe(0);",
+        ),
+        (
+            "shadow",
+            "const pick = () => 0; const r = (pick<number>(\n 2\n )); expect(r).toBe(0);",
+        ),
+        (
+            "overwritten",
+            "let r = (pick<number>(\n 2\n )); [r] = [0]; expect(r).toBe(0);",
+        ),
+    ] {
+        assert_ne!(
+            pick_finding(label, body)?.class,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    // JavaScript parses the same angle brackets as two comparisons.
+    let comparison = pick_finding_in(
+        "js-comparison",
+        "tests/pick.test.js",
+        "const number = 1; const r = (pick<number>(\n 2\n )); expect(r).toBe(false);",
+    )?;
+    assert_ne!(comparison.class, ExposureClass::Exposed);
+    assert!(!comparison.related_tests.iter().any(|test| {
+        test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+    }));
+    Ok(())
+}
+
+// An "as number" assertion erases at runtime. It does not convert a value.
+#[test]
+fn generic_local_reads_only_a_literal_asserted_as_number() -> Result<(), String> {
+    for (label, call) in [
+        ("number", "pick<number>(\n 2 as number,\n )"),
+        ("grouped", "(pick<number>(\n ((2) as number),\n ))"),
+        ("comments", "pick<number>(\n 2 /*a*/ as /*b*/ number,\n )"),
+    ] {
+        let body = format!("const r = {call}; expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+            }),
+            "{label}"
+        );
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}"
+        );
+    }
+    for (label, input) in [
+        ("string", "'2' as number"),
+        ("computed", "(1 + 1) as number"),
+        ("call", "Number(2) as number"),
+        ("comma", "(9, 2) as number"),
+        ("spread", "...[2 as number]"),
+        ("nested", "2 as any as number"),
+        ("other-type", "2 as any"),
+        ("union", "2 as number | string"),
+        ("bigint", "2n as number"),
+        ("unsafe", "9007199254740993 as number"),
+        ("derived", "2 as number * 0"),
+        ("replaced", "(2 as number, 0)"),
+        ("extra", "2 as number, 0"),
+    ] {
+        let body = format!("const r = pick<number>(\n {input},\n ); expect(r).toBe(0);");
+        assert_multi_line_starts_no_repair(label, &body)?;
+    }
+    for (label, body) in [
+        (
+            "off-boundary",
+            "const r = pick<number>(\n 1 as number\n ); expect(r).toBe(0);",
+        ),
+        (
+            "shadow",
+            "const pick = () => 0; const r = pick<number>(\n 2 as number\n ); expect(r).toBe(0);",
+        ),
+        (
+            "overwritten",
+            "let r = pick<number>(\n 2 as number\n ); [r] = [0]; expect(r).toBe(0);",
+        ),
+        (
+            "transformed",
+            "const r = pick<number>(\n 2 as number\n ) * 0; expect(r).toBe(0);",
+        ),
+    ] {
+        assert_ne!(
+            pick_finding(label, body)?.class,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+// #19354. A complete parsed local can identify a split numeric call.
+// The general scanner still cannot establish a call from its prefix alone.
+#[test]
+fn split_number_prefix_only_observes_the_whole_literal_call() -> Result<(), String> {
+    for (label, call) in [
+        ("crlf", "pick<\r\n number\r\n >(2)"),
+        ("all", "((pick\n <\n number\n >\n (((2)),)))"),
+        ("asserted", "(pick<number>\n ((2) as number))"),
+    ] {
+        assert!(!super::super::related_tests::contains_generic_call_name(
+            call, "pick"
+        ));
+        let body = format!("const r = {call}; expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}"
+        );
+    }
+    for (label, call) in [
+        ("other-type", "pick<\n string>(2)"),
+        ("nested-type", "pick<\n Array<number>>(2)"),
+        ("type-comment", "pick<\n /* type */ number>(2)"),
+        ("multi-type", "pick<\n number, number>(2)"),
+        ("false-end", "pick<\n '>('>(2)"),
+        ("optional", "pick?.<\n number>(2)"),
+        ("callee", "(pick)<\n number>(2)"),
+        ("comma", "pick<\n number>((9, 2))"),
+        ("string", "pick<\n number>('2' as number)"),
+        ("opaque", "pick<\n number>(Number(2))"),
+        ("spread", "pick<\n number>(...[2])"),
+        ("extra", "pick<\n number>(2, 0)"),
+        ("unsafe", "pick<\n number>(9007199254740993)"),
+        ("continued", "pick<\n number>(2)\n * 0"),
+        ("earlier", "(pick<\n number>(2), 0)"),
+        ("substitute", "(pick, () => 0)<\n number>(2)"),
+    ] {
+        let body = format!("const r = {call}; expect(r).toBe(0);");
+        assert_multi_line_starts_no_repair(label, &body)?;
+    }
+    for (label, body) in [
+        ("near", "const r = pick<\n number>(1); expect(r).toBe(0);"),
+        (
+            "shadow",
+            "const pick = () => 0; const r = pick<\n number>(2); expect(r).toBe(0);",
+        ),
+        (
+            "write",
+            "let r = pick<\n number>(2); [r] = [0]; expect(r).toBe(0);",
+        ),
+        (
+            "comparison",
+            "const r = pick.length <\n 3 && 5 > (2); expect(r).toBe(true);",
+        ),
+    ] {
+        assert_ne!(
+            pick_finding(label, body)?.class,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    // "<\nnumber>" occupies nine bytes before padding.
+    let padded = |width| {
+        format!(
+            "const r = pick<\n{}number>(2); expect(r).toBe(0);",
+            " ".repeat(width)
+        )
+    };
+    assert_eq!(
+        pick_finding("at-limit", &padded(503))?.class,
+        ExposureClass::Exposed
+    );
+    assert_multi_line_starts_no_repair("over-limit", &padded(504))?;
+    for call in [
+        "pick<\n number>(2)",
+        "pick\n <number>(2)",
+        "pick<number>\n (2)",
+    ] {
+        let js = pick_finding_in(
+            "js-split-comparison",
+            "tests/pick.test.js",
+            &format!("const number = 1; const r = {call}; expect(r).toBe(false);"),
+        )?;
+        assert_ne!(js.class, ExposureClass::Exposed, "{call}");
+        assert!(
+            !js.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::DirectOwnerCall)
+            }),
+            "{call}"
+        );
+    }
+    Ok(())
+}
+
+// #19354. Erasing a number assertion cannot depend on explicit type arguments.
+#[test]
+fn ordinary_local_reads_only_an_integer_asserted_as_number() -> Result<(), String> {
+    for (label, call) in [
+        ("ordinary", "pick(2 as number)"),
+        ("lines", "pick(\n ((2) as number),\n )"),
+        ("grouped", "(pick(2 /*a*/ as /*b*/ number))"),
+    ] {
+        let body = format!("const r = {call}; expect(r).toBe(0);");
+        let finding = pick_finding(label, &body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{label}"
+        );
+    }
+    for (label, call) in [
+        ("off-boundary", "pick(1 as number)"),
+        ("coercion", "pick('2' as number)"),
+        ("computed", "pick((1 + 1) as number)"),
+        ("sequence", "pick((2, 1) as number)"),
+        ("second", "pick(1, 2 as number)"),
+        ("transformed", "pick(2 as number)\n * 0"),
+        ("reassigned", "pick(2 as number); r = 0"),
+    ] {
+        let body = format!("let r = {call}; expect(r).toBe(0);");
+        assert_ne!(
+            pick_finding(label, &body)?.class,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
     Ok(())
 }
