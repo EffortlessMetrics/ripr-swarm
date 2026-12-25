@@ -194,6 +194,18 @@ still read without the rebinding check. The shared rebinding scan counts
 six `no_std` bytesize verdict-corpus rows from `no_static_path` to
 `weakly_exposed`, with no user macro involved.
 
+A macro whose whole definition ripr can read also leaves reach at `no` when
+nothing in it can hide a call (#17339, #21279). The definition may be in the
+test's own file, or be the workspace's own macro in scope there through
+`#[macro_use]`, an earlier definition in a parent module, or a crate-path
+import. Its body may use only macros read as calling nothing and other macros
+closed in the same way. A macro that builds names, emits an attribute, takes a
+macro name as input, has two definitions, or is reached through a path keeps
+reach `weak`. A `#[cfg(..)]` definition in another file may be compiled out, so
+it counts only when no file from the test up to the crate root imports that
+name or a glob from another crate; `core`, `alloc` and `std` globs bring no
+user macro. A body that names the owner is a macro witness, as before.
+
 #### `infection_unknown` with an owner-named test (#11481)
 
 The same trigger also admits an `infection_unknown` finding with `weak` reach

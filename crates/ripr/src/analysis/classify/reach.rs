@@ -2,8 +2,8 @@ use super::super::facts::FunctionContainer;
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use super::related_tests::{is_established_free_function, package_prefix};
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::syntax::closed_local_macros;
 use crate::analysis::syntax::external_docs::may_include_external_docs;
+use crate::analysis::syntax::{closed_local_macros, closed_visible_macros};
 use crate::domain::{
     CALLEE_ONLY_REACH_PREFIX, Confidence, PROXIMITY_ONLY_REACH_MARKER, RelationReason,
     StageEvidence, StageState,
@@ -1487,16 +1487,35 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
 }
 
 /// Whether `test` invokes a macro that may hide a call: one that neither
-/// [`invokes_unestablished_macro`] accepts nor the test's own file defines in
-/// full.
+/// [`invokes_unestablished_macro`] accepts nor a definition the test's file
+/// sees spells in full.
 fn may_call_through_a_macro(test: &TestSummary, macros: ProximityMacros<'_>) -> bool {
     if !invokes_unestablished_macro(&test.body, macros.0) {
         return false;
     }
-    let Some(file) = macros.1.and_then(|index| index.files().get(&test.file)) else {
+    let Some(index) = macros.1 else {
         return true;
     };
-    let closed = closed_local_macros(&file.data().source, TRANSPARENT_TEST_MACROS);
+    let Some(file) = index.files().get(&test.file) else {
+        return true;
+    };
+    let source = &file.data().source;
+    let closed = closed_local_macros(source, TRANSPARENT_TEST_MACROS);
+    if !closed.is_empty() && !invokes_macro_outside(&test.body, macros.0, &closed) {
+        return false;
+    }
+    // #21279: a macro the file sees from its crate's other files hides
+    // nothing either.
+    let closed = index
+        .call_identity_memos
+        .closed_macros(index, &test.file, |visibility| {
+            closed_visible_macros(
+                source,
+                &visibility.imported_macros(&test.file),
+                visibility.declaring_sources(&test.file).as_deref(),
+                TRANSPARENT_TEST_MACROS,
+            )
+        });
     closed.is_empty() || invokes_macro_outside(&test.body, macros.0, &closed)
 }
 

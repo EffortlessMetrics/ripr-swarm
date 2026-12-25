@@ -327,6 +327,33 @@ impl MacroVisibility {
         }
     }
 
+    /// A resolver for every workspace `macro_rules!`, whatever it expands to:
+    /// which definitions a test's own macro calls run (#21279).
+    pub(crate) fn for_every_macro(files: impl Iterator<Item = (PathBuf, Arc<str>)>) -> Self {
+        Self::with_generator_marker(files, "macro_rules")
+    }
+
+    /// `file` and the files that declare it, up to its crate root: the
+    /// modules whose `use` items a `super::*` glob can bring into `file`.
+    /// `None` when the chain does not reach a root.
+    pub(crate) fn declaring_sources(&self, file: &Path) -> Option<Vec<&str>> {
+        let root = self.crate_root(file)?;
+        let mut chain = vec![file.to_path_buf()];
+        while let Some(current) = chain.last()
+            && *current != root
+        {
+            let (parent, _) = self.parent(current)?;
+            if chain.len() > CRATE_ROOT_DEPTH {
+                return None;
+            }
+            chain.push(parent);
+        }
+        chain
+            .iter()
+            .map(|path| self.sources.get(path).map(|source| &**source))
+            .collect()
+    }
+
     fn with_generator_marker(
         files: impl Iterator<Item = (PathBuf, Arc<str>)>,
         marker: &str,
@@ -352,10 +379,10 @@ impl MacroVisibility {
             }
             acc
         };
-        // The assertion-wrapper resolver is built lazily inside a classify
+        // The other two resolvers are built lazily inside a classify
         // worker, under a `OnceLock`; nested rayon work there could steal a
         // sibling probe that waits on the same lock. Scan it in line.
-        let generators: BTreeSet<String> = if marker == "assert" {
+        let generators: BTreeSet<String> = if marker != "test" {
             candidates.iter().fold(BTreeSet::new(), names_of)
         } else {
             candidates.par_iter().fold(BTreeSet::new, names_of).reduce(

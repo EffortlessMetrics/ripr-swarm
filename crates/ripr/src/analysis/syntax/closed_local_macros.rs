@@ -1,4 +1,4 @@
-//! Same-file macros whose expansion cannot call an unnamed function (#17339).
+//! Macros whose expansion cannot call an unnamed function (#17339).
 //!
 //! A test that invokes a macro ripr does not know may run code its text does
 //! not show, so a function no test names stays "maybe reached" while such a
@@ -19,12 +19,18 @@
 //!   bare name (`paste!`, `$callback!(..)` and `helper::check!(..)` refuse);
 //! - nothing in the file can bring in or redefine a macro unseen: no
 //!   `include!`, no `macro_use`, no raw identifier, no out-of-line `mod`.
+//!
+//! [`closed_visible_macros`] applies the same rules to the definitions the
+//! file sees from its crate's other files (#21279). Those tokens are in the
+//! workspace too, and an unqualified call looks in textual scope before any
+//! `use`, so the definition the resolver found is the one that runs.
 
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::local_test_macros::{code_tokens, is_item_position, local_macro_names};
+use super::local_test_macros::{code_tokens, imported_names, is_item_position, local_macro_names};
+use super::macro_scope::{ImportedMacros, splice_imported_macros};
 use super::nesting::parse_clean_source_file;
 use super::owner_pin::supported_item_context;
 use super::run_memo::{Product, memoize};
@@ -40,12 +46,122 @@ pub(crate) fn closed_local_macros(source: &str, transparent: &[&str]) -> BTreeSe
     }
     memoize(Product::ClosedLocalMacros, 0, source, || {
         parse_clean_source_file(source)
-            .map(|parse| closed_macros_in(parse.tree().syntax(), transparent))
+            .map(|parse| closed_macros_in(parse.tree().syntax(), transparent, |_| false))
             .unwrap_or_default()
     })
 }
 
-fn closed_macros_in(root: &SyntaxNode, transparent: &[&str]) -> BTreeSet<String> {
+/// The closed macros `source` defines or sees from its crate's other files,
+/// whose definitions are `imported`.
+///
+/// A definition behind a `#[cfg(..)]` may be compiled out, and another
+/// crate's macro of its name could then answer the call through a `use`. It
+/// counts only when `declaring`, the text of the file and of every module
+/// above it, brings in no macro from another crate that way.
+pub(crate) fn closed_visible_macros(
+    source: &str,
+    imported: &ImportedMacros,
+    declaring: Option<&[&str]>,
+    transparent: &[&str],
+) -> BTreeSet<String> {
+    if imported.is_empty() || source.contains("macro_use") || has_raw_identifier(source) {
+        return BTreeSet::new();
+    }
+    let Some(spliced) = splice_imported_macros(source, imported) else {
+        return BTreeSet::new();
+    };
+    let Some(parse) = parse_clean_source_file(&spliced) else {
+        return BTreeSet::new();
+    };
+    let elsewhere: Option<BTreeSet<String>> = declaring.and_then(|sources| {
+        sources
+            .iter()
+            .map(|text| names_from_other_crates(text))
+            .try_fold(BTreeSet::new(), |mut names, found| {
+                names.extend(found?);
+                Some(names)
+            })
+    });
+    closed_macros_in(parse.tree().syntax(), transparent, |rule| {
+        let cfg_free = rule
+            .attrs()
+            .all(|attr| !compact(attr.syntax()).starts_with("#[cfg("));
+        let answered_elsewhere = || {
+            elsewhere
+                .as_ref()
+                .is_none_or(|names| rule.name().is_none_or(|name| names.contains(&*name.text())))
+        };
+        rule.attrs().all(|attr| {
+            let text = compact(attr.syntax());
+            text == "#[macro_export]"
+                || ["#[cfg(", "#[doc", "#[allow(", "#[warn(", "#[deny("]
+                    .iter()
+                    .any(|known| text.starts_with(known))
+        }) && (cfg_free || !answered_elsewhere())
+    })
+}
+
+fn compact(node: &SyntaxNode) -> String {
+    node.text()
+        .to_string()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect()
+}
+
+/// Every name a `use` in `source` takes from outside the crate and the
+/// standard library. `None` when an unknown name could come in: a glob over
+/// anything but the standard library, `super` or the crate root, or an
+/// `extern crate` of another crate with `#[macro_use]`.
+fn names_from_other_crates(source: &str) -> Option<BTreeSet<String>> {
+    const STANDARD: [&str; 3] = ["std", "core", "alloc"];
+    let parse = parse_clean_source_file(source)?;
+    let root = parse.tree();
+    let brings_macros = |item: &ast::ExternCrate| {
+        item.attrs()
+            .any(|attr| attr.syntax().text().to_string().contains("macro_use"))
+            && !item
+                .name_ref()
+                .is_some_and(|name| STANDARD.contains(&&*name.text()))
+    };
+    if root
+        .syntax()
+        .descendants()
+        .filter_map(ast::ExternCrate::cast)
+        .any(|item| brings_macros(&item))
+    {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    for item in root.syntax().descendants().filter_map(ast::Use::cast) {
+        let text = compact(item.use_tree()?.syntax());
+        let path = text.trim_start_matches("::");
+        let head = path.split("::").next().unwrap_or_default();
+        if STANDARD.contains(&head) {
+            continue;
+        }
+        // `super::*`, `super::super::*` and `crate::*` bring in the modules
+        // whose own `use` items are read here too.
+        let above = path
+            .strip_suffix("::*")
+            .is_some_and(|path| path == "crate" || path.split("::").all(|part| part == "super"));
+        if above {
+            continue;
+        }
+        if text.contains('*') {
+            return None;
+        }
+        names.extend(imported_names(item.syntax()));
+    }
+    Some(names)
+}
+
+/// `accepted` admits a definition that carries attributes.
+fn closed_macros_in(
+    root: &SyntaxNode,
+    transparent: &[&str],
+    accepted: impl Fn(&ast::MacroRules) -> bool,
+) -> BTreeSet<String> {
     let includes = root
         .descendants_with_tokens()
         .filter_map(NodeOrToken::into_token)
@@ -72,9 +188,13 @@ fn closed_macros_in(root: &SyntaxNode, transparent: &[&str]) -> BTreeSet<String>
         };
         if counts.get(&name) != Some(&1)
             || imported.contains(&name)
-            || rule.attrs().next().is_some()
+            || (rule.attrs().next().is_some() && !accepted(&rule))
             || !is_item_position(rule.syntax())
-            || !supported_item_context(rule.syntax())
+            // The definition's own attributes were read above.
+            || !rule
+                .syntax()
+                .parent()
+                .is_some_and(|scope| supported_item_context(&scope))
         {
             continue;
         }

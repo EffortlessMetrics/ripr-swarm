@@ -70,3 +70,92 @@ fn a_name_that_may_mean_another_macro_is_not_closed() {
         assert!(closed(&source).is_empty(), "{source}");
     }
 }
+
+/// The indexmap shape (#21279): the crate's exported macro, seen from a test
+/// module in another file.
+const INDEXSET: &str = "#[cfg(feature = \"std\")] #[macro_export] macro_rules! indexset { ($($v:expr),*) => { { const _: () = { stringify!($($v),*); }; let mut set = $crate::IndexSet::new(); $(set.insert($v);)* set } }; }";
+
+fn visible(definition: &str, test_file: &str, declaring: Option<&[&str]>) -> Vec<String> {
+    let imported = ImportedMacros {
+        definitions: definition.to_string(),
+        ..ImportedMacros::default()
+    };
+    closed_visible_macros(
+        test_file,
+        &imported,
+        declaring,
+        &["assert", "assert_eq", "stringify"],
+    )
+    .into_iter()
+    .collect()
+}
+
+#[test]
+fn a_crate_macro_from_another_file_is_closed() {
+    let test_file = "use super::*;\n#[test]\nfn t() { assert_eq!(indexset![1].len(), 1); }\n";
+    let parent = "use crate::vec::Vec;\nuse std::ops::*;\n#[cfg(test)]\nmod tests;\n";
+    let root = "#[macro_use]\nextern crate std;\n#[macro_use]\nmod macros;\npub mod set;\npub use other::Equivalent;\n";
+    let declaring = [test_file, parent, root];
+    assert_eq!(visible(INDEXSET, test_file, Some(&declaring)), ["indexset"]);
+    // The file's own text alone does not hold the definition.
+    assert!(closed(test_file).is_empty());
+
+    // The definition may be compiled out, and another crate's macro of the
+    // name may then answer.
+    for elsewhere in [
+        "use other::indexset;\n",
+        "use other::{thing, make as indexset};\n",
+        "use other::*;\n",
+        "use crate::prelude::*;\n",
+        "#[macro_use]\nextern crate other;\n",
+    ] {
+        let declaring = [test_file, elsewhere, root];
+        assert!(
+            visible(INDEXSET, test_file, Some(&declaring)).is_empty(),
+            "{elsewhere}"
+        );
+    }
+    assert!(visible(INDEXSET, test_file, None).is_empty());
+
+    // Without a `cfg` the definition is always there, so textual scope
+    // settles the call whatever a glob brings in.
+    let always = INDEXSET.replace("#[cfg(feature = \"std\")] ", "");
+    assert_eq!(
+        visible(&always, test_file, Some(&["use other::*;\n"])),
+        ["indexset"]
+    );
+}
+
+#[test]
+fn a_crate_macro_that_may_hide_a_call_is_not_closed() {
+    let test_file = "#[test]\nfn t() { assert_eq!(indexset![1].len(), 1); }\n";
+    let declaring = [test_file];
+    let refused = |definition: &str, test_file: &str| {
+        assert!(
+            visible(definition, test_file, Some(&declaring)).is_empty(),
+            "{definition} {test_file}"
+        );
+    };
+    refused(&INDEXSET.replace("stringify!", "paste!"), test_file);
+    refused(
+        &INDEXSET.replace("stringify!", "helpers::stringify!"),
+        test_file,
+    );
+    refused(&format!("#[generated] {INDEXSET}"), test_file);
+    refused(
+        &INDEXSET.replace("macro_export", "macro_export(local_inner_macros)"),
+        test_file,
+    );
+    refused(&format!("{INDEXSET} {INDEXSET}"), test_file);
+    // The test file defines or imports the name itself.
+    refused(
+        INDEXSET,
+        &format!("macro_rules! indexset {{ () => {{}}; }}\n{test_file}"),
+    );
+    refused(INDEXSET, &format!("use other::indexset;\n{test_file}"));
+    // A crate macro that replaces a standard one.
+    refused(
+        &format!("{INDEXSET} macro_rules! assert_eq {{ ($($t:tt)*) => {{ hidden!() }}; }}"),
+        test_file,
+    );
+}

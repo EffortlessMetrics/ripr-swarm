@@ -357,6 +357,12 @@ pub(crate) struct CallIdentityMemos {
     /// macros, built on first use by a gap that needs it.
     assertion_wrapper_visibility:
         std::sync::OnceLock<crate::analysis::facts::macro_visibility::MacroVisibility>,
+    /// #21279: the cross-file resolver for every workspace macro, and per
+    /// test file the macros whose expansion hides no call. Many probes ask
+    /// about the same file.
+    every_macro_visibility:
+        std::sync::OnceLock<crate::analysis::facts::macro_visibility::MacroVisibility>,
+    closed_macros: Mutex<BTreeMap<PathBuf, Arc<std::collections::BTreeSet<String>>>>,
     /// #15277: whether no workspace source may answer `.into()` another way
     /// and the workspace is closed, read once per index by the `.into()`
     /// through `From` reading.
@@ -600,6 +606,37 @@ impl CallIdentityMemos {
         build: impl FnOnce() -> crate::analysis::facts::macro_visibility::MacroVisibility,
     ) -> &crate::analysis::facts::macro_visibility::MacroVisibility {
         self.assertion_wrapper_visibility.get_or_init(build)
+    }
+
+    /// The memoized set of macros that hide no call from `file`'s text, read
+    /// by `read` through the resolver of every workspace macro.
+    pub(super) fn closed_macros(
+        &self,
+        index: &RustIndex,
+        file: &std::path::Path,
+        read: impl FnOnce(
+            &crate::analysis::facts::macro_visibility::MacroVisibility,
+        ) -> std::collections::BTreeSet<String>,
+    ) -> Arc<std::collections::BTreeSet<String>> {
+        if let Ok(cache) = self.closed_macros.lock()
+            && let Some(closed) = cache.get(file)
+        {
+            return closed.clone();
+        }
+        let visibility = self.every_macro_visibility.get_or_init(|| {
+            crate::analysis::facts::macro_visibility::MacroVisibility::for_every_macro(
+                index
+                    .files()
+                    .iter()
+                    .map(|(path, file)| (path.clone(), file.source.clone())),
+            )
+            .with_declared_roots(index.declared_crate_roots.clone())
+        });
+        let closed = Arc::new(read(visibility));
+        if let Ok(mut cache) = self.closed_macros.lock() {
+            cache.insert(file.to_path_buf(), closed.clone());
+        }
+        closed
     }
 
     pub(super) fn hidden_impls(&self, index: &RustIndex) -> &super::implicit_call::HiddenImpls {
