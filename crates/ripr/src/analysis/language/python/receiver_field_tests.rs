@@ -75,6 +75,14 @@ fn a_field_the_constructor_may_not_decide_is_not_read() -> Result<(), String> {
             "        self.balance = balance\n",
             "        self.balance = balance * 2\n",
         ),
+        // The class is changed after its block (#21435 review).
+        account(
+            "\n\n_orig = Account.__init__\n\n\ndef _init(self, balance):\n    _orig(self, balance + 1)\n\n\nAccount.__init__ = _init\n",
+        ),
+        account(
+            "\n\ndef _get(self):\n    return self._b + 1\n\n\ndef _set(self, v):\n    self._b = v\n\n\nAccount.balance = property(_get, _set)\n",
+        ),
+        account("\n\ndef close():\n    del Account.can_withdraw\n"),
     ];
     for owner in &owners {
         assert_ne!(
