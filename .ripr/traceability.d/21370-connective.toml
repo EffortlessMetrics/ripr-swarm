@@ -1,0 +1,17 @@
+# `&&` changed to `||` where both operands agree (#21370).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/connective_same_value_21370.rs::an_operator_both_versions_agree_on_is_not_credited",
+]
+fixtures = [
+  "fixtures/connective_agreeing",
+  "fixtures/connective_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/connective_agreeing",
+  "fixtures/connective_separating",
+]

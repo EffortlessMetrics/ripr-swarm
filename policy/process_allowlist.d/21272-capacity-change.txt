@@ -1,0 +1,2 @@
+crates/ripr/tests/capacity_change_21272.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove a changed capacity is not credited by an equality on the collection. No shell, network, or user-repository mutation.
+crates/ripr/tests/capacity_change_21272.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,7 +5,7 @@
+ }
+ 
+ pub fn boxes(cart: &Cart) -> u32 {
+-    cart.items * 2
++    cart.items + 2
+ }
+ 
+ #[cfg(test)]

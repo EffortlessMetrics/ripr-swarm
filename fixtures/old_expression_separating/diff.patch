@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,5 +4,5 @@
+ 
+ pub fn total(n: i32) -> i32 {
+-    helper(n)
++    n * 3
+ }
+ 

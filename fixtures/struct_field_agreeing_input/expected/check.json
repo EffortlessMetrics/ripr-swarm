@@ -1,0 +1,155 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/struct_field_agreeing_input/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:de37f682b4d59d68d930d906d13903c08227a509a28e7a40d781a5e9050851cf","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:field_construction:b05cd54f",
+      "canonical_gap_id": "gap:rust:src/lib.rs:bump:field_construction:field_construction:minor_minor+2",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:bump:field_construction:field_construction:minor_minor+2",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "bump",
+        "behavior_kind": "field_construction",
+        "probe_kind": "field_construction",
+        "normalized_discriminator": "minor_minor+2"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:field_construction:b05cd54f",
+        "family": "field_construction",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 11,
+        "expression": "minor: minor + 2"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach bump: both_versions_agree"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: minor: minor + 2"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach bump: both_versions_agree", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: minor: minor + 2", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)", "local flow reaches constructed field: minor: minor + 2 (line 11)", "related test src/lib.rs:21 both_versions_agree uses weak whole object equality oracle: assert_eq!(\n            bump(1, 2, 3),\n            Version { major: 1, minor: 4, patch: 3 }\n        );", "source assertion argument value 1 at line 22", "source assertion argument value 3 at line 22", "source assertion argument value 4 at line 22", "source function argument value major = 1 at line 23", "source function argument value minor = 2 at line 23", "source function argument value patch = 3 at line 23"],
+      "flow_sinks": [
+        {"kind":"struct_field","text":"minor: minor + 2","line":11}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: minor: minor + 2", "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach bump: both_versions_agree"],
+      "missing": ["No strong discriminator was detected"],
+      "assertion_texts": {
+        "22": "assert_eq!(\n            bump(1, 2, 3),\n            Version { major: 1, minor: 4, patch: 3 }\n        );",
+        "23": "bump(1, 2, 3),"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 22,
+            "value": "1",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 22,
+            "value": "3",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 22,
+            "value": "4",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 23,
+            "value": "major = 1",
+            "context": "function_argument"
+          },
+          {
+            "line": 23,
+            "value": "minor = 2",
+            "context": "function_argument"
+          },
+          {
+            "line": 23,
+            "value": "patch = 3",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 22,
+          "value": "1",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 22,
+          "value": "3",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 22,
+          "value": "4",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 23,
+          "value": "major = 1",
+          "context": "function_argument"
+        },
+        {
+          "line": 23,
+          "value": "minor = 2",
+          "context": "function_argument"
+        },
+        {
+          "line": 23,
+          "value": "patch = 3",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "both_versions_agree",
+          "file": "src/lib.rs",
+          "line": 21,
+          "oracle_strength": "weak",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(\n            bump(1, 2, 3),\n            Version { major: 1, minor: 4, patch: 3 }\n        );",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "whole_object_equality",
+      "oracle_strength": "weak",
+      "recommended_next_step": "Strengthen the related assertion so it discriminates the changed behavior.",
+      "suggested_next_action": "Strengthen the related assertion so it discriminates the changed behavior.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

@@ -111,6 +111,9 @@ fn a_repeated_or_copied_local_is_folded_like_the_literal() -> Result<(), String>
             "let a = 2;\n        let b = a;\n        let c = b;\n        assert_eq!(price(c, a), 5);",
             // Four copies is the last length followed.
             "let a = 2;\n        let b = a;\n        let c = b;\n        let d = c;\n        let e = d;\n        assert_eq!(price(e, a), 5);",
+            // The fold follows no fifth copy, but the test's value on either
+            // version is 5 (#20831).
+            "let a = 2;\n        let b = a;\n        let c = b;\n        let d = c;\n        let e = d;\n        let f = e;\n        assert_eq!(price(f, f), 5);",
         ],
         "weakly_exposed",
     )
@@ -155,8 +158,6 @@ fn a_local_written_anywhere_else_keeps_its_verdict() -> Result<(), String> {
             // The `let` is only the input of a macro, so the call reads the const.
             "let _ = stringify!(let k = 2;);\n        assert_eq!(price(k, k), 7);",
             "let _ = stringify!(let k = 2;);\n        let b = k;\n        assert_eq!(price(b, b), 7);",
-            // A fifth copy is not followed, so this input is not read.
-            "let a = 2;\n        let b = a;\n        let c = b;\n        let d = c;\n        let e = d;\n        let f = e;\n        assert_eq!(price(f, f), 5);",
         ],
         "exposed",
     )

@@ -1,0 +1,25 @@
+{
+  "id": "21014-rust-constant-agreeing-input",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/constant_agreeing_input",
+  "vector": "asserted_value_is_the_same_on_both_versions_for_a_constant_input",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

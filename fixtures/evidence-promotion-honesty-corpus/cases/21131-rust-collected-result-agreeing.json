@@ -1,0 +1,25 @@
+{
+  "id": "21131-rust-collected-result-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/collected_result_agreeing",
+  "vector": "assertion_compares_another_collected_result_than_the_changed_one",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
