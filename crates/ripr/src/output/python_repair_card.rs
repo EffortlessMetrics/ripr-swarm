@@ -307,6 +307,23 @@ fn project_relative<'a>(cwd: Option<&str>, file: &'a str) -> Option<&'a str> {
     }
 }
 
+/// The root-relative directory a nested Python project's verify command runs
+/// from: the producer's single `suggested_verify_cwd` line. `None` for a
+/// root-level project, or for a value that is not a plain relative path.
+pub(crate) fn python_nested_verify_cwd(finding: &Finding) -> Option<String> {
+    let mut values = finding
+        .evidence
+        .iter()
+        .filter_map(|line| line.strip_prefix(VERIFY_CWD));
+    let dir = values.next()?;
+    let plain = !dir.is_empty()
+        && !dir.chars().any(char::is_control)
+        && Path::new(dir)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+    (values.next().is_none() && plain).then(|| dir.to_string())
+}
+
 /// Render the producer's pytest selector as a Bash action at the selected root.
 /// The compatibility command remains unchanged for framework/ledger consumers.
 pub(crate) fn rooted_pytest_action(finding: &Finding, root: &Path) -> Option<String> {
@@ -531,23 +548,6 @@ pub(crate) fn rooted_verify_display(cwd: Option<&str>, command: &str) -> String 
         ),
         None => command.to_string(),
     }
-}
-
-/// The root-relative directory a nested Python project's verify command runs
-/// from: the producer's single `suggested_verify_cwd` line. `None` for a
-/// root-level project, or for a value that is not a plain relative path.
-pub(crate) fn python_nested_verify_cwd(finding: &Finding) -> Option<String> {
-    let mut values = finding
-        .evidence
-        .iter()
-        .filter_map(|line| line.strip_prefix(VERIFY_CWD));
-    let dir = values.next()?;
-    let plain = !dir.is_empty()
-        && !dir.chars().any(char::is_control)
-        && Path::new(dir)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)));
-    (values.next().is_none() && plain).then(|| dir.to_string())
 }
 
 /// The producer's repair placement for a weak or reached-but-unnoticed Python
