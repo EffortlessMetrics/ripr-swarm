@@ -30,6 +30,7 @@ fn under_cap_lists_every_refusal_sorted_without_summary() -> Result<(), String> 
             refusal("src/alpha.ts"),
             refusal("src/mid.ts"),
         ],
+        &[],
         RECOVERY,
     )?;
     assert_eq!(limitations.len(), 3, "no summary entry under the cap");
@@ -70,7 +71,7 @@ fn over_cap_bounds_entries_and_preserves_the_refused_total() -> Result<(), Strin
         .map(|index| refusal(&format!("pkg/{index:04}.py")))
         .rev()
         .collect::<Vec<_>>();
-    let limitations = bounded_read_limit_limitations("testlang", refusals, RECOVERY)?;
+    let limitations = bounded_read_limit_limitations("testlang", refusals, &[], RECOVERY)?;
     assert_eq!(
         limitations.len(),
         MAX_READ_LIMIT_SAMPLE_PATHS + 1,
@@ -133,8 +134,8 @@ fn sample_is_byte_stable_regardless_of_input_order() -> Result<(), String> {
         .map(|index| refusal(&format!("f{index}.ts")))
         .collect::<Vec<_>>();
     let reversed = forward.iter().rev().cloned().collect::<Vec<_>>();
-    let first = bounded_read_limit_limitations("testlang", forward, RECOVERY)?;
-    let second = bounded_read_limit_limitations("testlang", reversed, RECOVERY)?;
+    let first = bounded_read_limit_limitations("testlang", forward, &[], RECOVERY)?;
+    let second = bounded_read_limit_limitations("testlang", reversed, &[], RECOVERY)?;
     assert_eq!(
         first, second,
         "same workspace must emit identical disclosure"
@@ -144,7 +145,48 @@ fn sample_is_byte_stable_regardless_of_input_order() -> Result<(), String> {
 
 #[test]
 fn empty_refusal_list_discloses_nothing() -> Result<(), String> {
-    let limitations = bounded_read_limit_limitations("testlang", Vec::new(), RECOVERY)?;
+    let limitations = bounded_read_limit_limitations("testlang", Vec::new(), &[], RECOVERY)?;
     assert!(limitations.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_refused_changed_file_is_named_before_any_other() -> Result<(), String> {
+    let refusals = (0..MAX_READ_LIMIT_SAMPLE_PATHS + 3)
+        .map(|index| refusal(&format!("a/{index}.ts")))
+        .chain([refusal("z/changed.ts")])
+        .collect::<Vec<_>>();
+    let changed = ["z/changed.ts".to_string()];
+    let limitations =
+        bounded_read_limit_limitations("testlang", refusals.clone(), &changed, RECOVERY)?;
+    let first = limitations.first().ok_or("no limitation")?;
+    assert_eq!(first.path.as_deref(), Some("z/changed.ts"));
+    let says_unchecked = |limitation: &AnalysisLimitation| {
+        limitation
+            .bounded_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("changes were not checked"))
+    };
+    assert!(says_unchecked(first), "{first:?}");
+    assert_eq!(
+        limitations.iter().filter(|l| says_unchecked(l)).count(),
+        1,
+        "an unchanged file says nothing about changes"
+    );
+
+    // More changed files than the sample holds: the summary counts them.
+    let all_changed: Vec<String> = refusals.iter().map(|(path, _)| path.clone()).collect();
+    let limitations = bounded_read_limit_limitations("testlang", refusals, &all_changed, RECOVERY)?;
+    let summary = limitations
+        .last()
+        .and_then(|limitation| limitation.bounded_detail.as_deref())
+        .ok_or("no summary")?;
+    assert!(
+        summary.contains(&format!(
+            "{} of the refused files are changed in this diff",
+            MAX_READ_LIMIT_SAMPLE_PATHS + 4
+        )),
+        "{summary}"
+    );
     Ok(())
 }

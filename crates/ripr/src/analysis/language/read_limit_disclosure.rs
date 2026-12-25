@@ -34,11 +34,15 @@ pub(crate) const MAX_READ_LIMIT_SAMPLE_PATHS: usize = 8;
 ///   machine-readable prefix.
 /// - `refusals` carries one `(normalized path, refusal reason)` pair per
 ///   refused file, in any order.
+/// - `changed_paths` names the diff's files. A refused changed file is listed
+///   before any other and says that its changes were not checked, so a run
+///   that never read the change cannot pass for one with nothing to report
+///   (#21307).
 /// - `recovery_detail` is the shared recovery text naming the env knobs that
 ///   raise the read caps.
 ///
 /// The returned vector holds at most `MAX_READ_LIMIT_SAMPLE_PATHS` per-file
-/// entries — the first entries after a stable sort by path, so repeated runs
+/// entries — changed files first, then a stable sort by path, so repeated runs
 /// over the same workspace emit byte-stable output regardless of
 /// directory-enumeration order — plus one summary entry when the refusal
 /// list overflows the sample. The summary entry's `affected_items` is the
@@ -48,10 +52,17 @@ pub(crate) const MAX_READ_LIMIT_SAMPLE_PATHS: usize = 8;
 pub(crate) fn bounded_read_limit_limitations(
     adapter: &str,
     mut refusals: Vec<(String, String)>,
+    changed_paths: &[String],
     recovery_detail: &str,
 ) -> Result<Vec<AnalysisLimitation>, String> {
-    refusals.sort_by(|left, right| left.0.cmp(&right.0));
+    let changed: std::collections::HashSet<&String> = changed_paths.iter().collect();
+    let is_changed = |path: &String| changed.contains(path);
+    refusals.sort_by_cached_key(|(path, _)| (!is_changed(path), path.clone()));
     let total = refusals.len();
+    let changed_total = refusals
+        .iter()
+        .take_while(|(path, _)| is_changed(path))
+        .count();
     let recovery =
         |detail: &str| AnalysisRecovery::new(AnalysisRecoveryKind::IncreaseConfiguredLimit, detail);
     let mut limitations = Vec::new();
@@ -64,11 +75,23 @@ pub(crate) fn bounded_read_limit_limitations(
             )
             .with_path(path)?
             .with_affected_items(1)?
-            .with_detail(reason.clone())?,
+            .with_detail(if is_changed(path) {
+                format!("{reason}; this changed file was not read, so its changes were not checked")
+            } else {
+                reason.clone()
+            })?,
         );
     }
     if total > MAX_READ_LIMIT_SAMPLE_PATHS {
         let remainder = total - MAX_READ_LIMIT_SAMPLE_PATHS;
+        let unlisted_changed = if changed_total > MAX_READ_LIMIT_SAMPLE_PATHS {
+            format!(
+                "; {changed_total} of the refused files are changed in this diff, and their \
+                 changes were not checked"
+            )
+        } else {
+            String::new()
+        };
         limitations.push(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
@@ -84,7 +107,8 @@ pub(crate) fn bounded_read_limit_limitations(
                  the first {MAX_READ_LIMIT_SAMPLE_PATHS} sample paths (sorted) are listed above; \
                  {remainder} further refused path(s) are not listed individually and the full \
                  per-file list is not materialized in output (bounded disclosure cap of \
-                 {MAX_READ_LIMIT_SAMPLE_PATHS}); raise the read caps to analyze the refused files"
+                 {MAX_READ_LIMIT_SAMPLE_PATHS}); raise the read caps to analyze the refused files\
+                 {unlisted_changed}"
             ))?,
         );
     }

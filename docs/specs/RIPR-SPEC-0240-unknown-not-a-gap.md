@@ -1298,6 +1298,11 @@ leave the changed file itself unread and report nothing about the change. A
 workspace that fits the budget is read in its discovery order, and its output
 does not change.
 
+A changed file that is still refused, for example because it is larger than the
+per-file cap, is named before any other refused file, and its entry says that
+its changes were not checked. When the changed files outnumber the sample, the
+summary entry counts them.
+
 When at least one workspace source was refused by either byte cap, every
 TypeScript or JavaScript finding classed `no_static_path` with no earlier
 `static_limit_kind` is rewritten through the shared `withhold_gap` owner to

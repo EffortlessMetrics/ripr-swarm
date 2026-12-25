@@ -2308,6 +2308,7 @@ impl PythonAdapter {
                 .iter()
                 .map(|(file, err)| (normalized_path(file), err.reason()))
                 .collect(),
+            &changed_paths,
             "Raise RIPR_PYTHON_MAX_FILE_READ_BYTES and/or RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.",
         )?);
 

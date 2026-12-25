@@ -320,7 +320,19 @@ fn an_observed_test_keeps_its_finding_beside_unread_sources() -> Result<(), Stri
 fn a_refused_changed_source_does_not_invent_a_finding() -> Result<(), String> {
     let workspace = Workspace::new()?;
     let report = workspace.check_json(1, LARGE_CAP)?;
-    named_refusal(&report, "src/discount.ts", "file_read_capped:")?;
+    let refusal = named_refusal(&report, "src/discount.ts", "file_read_capped:")?;
+    assert!(
+        refusal["bounded_detail"].as_str().is_some_and(|detail| {
+            detail.ends_with("this changed file was not read, so its changes were not checked")
+        }),
+        "{refusal}"
+    );
+    let human = String::from_utf8(workspace.check_output(1, LARGE_CAP, "human")?)
+        .map_err(|error| format!("decode human: {error}"))?;
+    assert!(
+        human.contains("this changed file was not read, so its changes were not checked"),
+        "{human}"
+    );
     assert_eq!(report["findings"], serde_json::json!([]));
     assert_eq!(report["analysis_outcome"]["analysis_complete"], false);
     Ok(())
