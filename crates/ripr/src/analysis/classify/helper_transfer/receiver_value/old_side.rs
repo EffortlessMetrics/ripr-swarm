@@ -40,8 +40,8 @@ pub(in crate::analysis) struct ChangedRustFiles {
     /// changed, or a new gate, path or comment may sit on one. The text of a
     /// deleted file is not part of the diff read here.
     module_unmounted: bool,
-    /// The files that lose a line with an `impl` or a `derive`.
-    losing_traits: Vec<ChangedFile>,
+    /// The files that lose a line. Any may hold a part of an `impl`'s heading.
+    losing_lines: Vec<ChangedFile>,
     /// The methods taking `self` by value that a removed line declares.
     removed_by_value: BTreeSet<(PathBuf, String)>,
 }
@@ -77,12 +77,9 @@ impl ChangedRustFiles {
                     || file.added_lines.iter().any(|line| gates(&line.text))
             }),
             paths: files.iter().map(|file| file.path.clone()).collect(),
-            losing_traits: files
+            losing_lines: files
                 .iter()
-                .filter(|file| {
-                    let gives = |text: &str| text.contains("impl") || text.contains("derive");
-                    file.removed_lines.iter().any(|line| gives(&line.text))
-                })
+                .filter(|file| !file.removed_lines.is_empty())
                 .cloned()
                 .collect(),
             removed_by_value: files
@@ -102,7 +99,7 @@ impl ChangedRustFiles {
     /// The old text of the files, other than the owner's, that may have given a
     /// type another trait.
     fn old_sources(&self, index: &RustIndex, owner: &FunctionSummary) -> Vec<String> {
-        self.losing_traits
+        self.losing_lines
             .iter()
             .filter(|changed| changed.path != owner.file)
             .filter_map(|changed| {
@@ -531,6 +528,17 @@ impl<'a> SideReader<'a> {
                 self.aliases.extend(name_of(&alias));
             }
         }
+        // `pub use crate::Quota as Held;` gives other files a name too.
+        for import in file.syntax().descendants().filter_map(ast::Use::cast) {
+            if import.visibility().is_some() {
+                let names = imported(&import).into_iter();
+                self.aliases.extend(
+                    names
+                        .filter(|(_, path)| self.spellings.contains(last_segment(path)))
+                        .map(|(name, _)| name),
+                );
+            }
+        }
         self.spellings.extend(self.aliases.iter().cloned());
     }
 
@@ -900,7 +908,7 @@ impl OutsideTraits {
         loop {
             let known = found.aliases.len();
             for source in sources {
-                let gives = ["impl", "derive", "type "];
+                let gives = ["impl", "derive", "type ", "use "];
                 if !gives.iter().any(|word| source.contains(word))
                     || !found.aliases.iter().any(|name| source.contains(name))
                 {
@@ -992,7 +1000,7 @@ const ITERATOR_TESTS: [&str; 10] = [
 
 /// Standard traits whose methods a test does not reach by the name of an
 /// inherent method of the type. `Iterator` is not one: see [`ITERATOR_TESTS`].
-const STANDARD_TRAITS: [&str; 67] = [
+const STANDARD_TRAITS: [&str; 69] = [
     "Add",
     "AddAssign",
     "AsMut",
@@ -1010,6 +1018,8 @@ const STANDARD_TRAITS: [&str; 67] = [
     "Copy",
     "Debug",
     "Default",
+    "Deref",
+    "DerefMut",
     "Deserialize",
     "Display",
     "Div",

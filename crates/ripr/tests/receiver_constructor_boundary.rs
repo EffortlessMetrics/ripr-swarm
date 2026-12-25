@@ -1426,55 +1426,45 @@ fn a_trait_the_old_code_gave_the_type_elsewhere_is_not_overlooked() -> Result<()
     let quota = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\npub mod ext;\npub mod names;\n";
     let test = "use external::Cmp;\nuse receiver_boundary::*;\n\n#[test]\nfn t() {\n    assert!(Quota { limit: 10 }.over());\n}\n";
     let header = |file: &str| format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n");
-    let alias = "pub type Held = crate::Quota;\n";
-    for (in_lib, ext, removed, exposed) in [
-        (false, "\n", "impl external::Cmp for crate::Quota {}", false),
-        (false, "\n", "impl external::Cmp for crate::Rate {}", true),
+    let alias = "pub type Held = crate::Quota;\npub use crate::Quota as Kept;\n";
+    // The last line of `ext.rs` replaces the removed line; with no `ext.rs` the
+    // line goes from the top of the owner's file.
+    let rate = "impl external::Cmp\nfor crate::Rate {}\n";
+    for (ext, removed, exposed) in [
+        ("\n", "impl external::Cmp for crate::Quota {}", false),
+        ("\n", "impl external::Cmp for crate::Rate {}", true),
+        ("\n", "impl std::fmt::Write for crate::Quota {}", true),
+        ("\n", "pub trait Cmp { fn over(self) -> bool; }", false),
+        (rate, "for crate::Quota {}", false),
+        (rate, "for crate::Other {}", true),
         (
-            false,
-            "\n",
-            "impl std::fmt::Write for crate::Quota {}",
-            true,
-        ),
-        (
-            false,
             "use crate::Quota as Q;\n\n",
             "impl external::Cmp for Q {}",
             false,
         ),
         (
-            false,
             "use crate::names::Held;\n\n",
             "impl external::Cmp for Held {}",
             false,
         ),
         (
-            false,
-            "\n",
-            "pub trait Cmp: Sized { fn over(self) -> bool { true } }",
-            false,
-        ),
-        (
-            true,
-            "",
-            "fn hidden() { impl external::Cmp for Quota {} }",
+            "use crate::names::Kept;\n\n",
+            "impl external::Cmp for Kept {}",
             false,
         ),
-        (true, "", "fn hidden() { let _ = 1; }", true),
-        (true, "", "#[derive(external::Cmp)]", false),
-        (true, "", "#[derive(Clone, Debug)]", true),
+        ("", "fn hidden() { impl external::Cmp for Quota {} }", false),
+        ("", "fn hidden() { let _ = 1; }", true),
+        ("", "#[derive(external::Cmp)]", false),
+        ("", "#[derive(Clone, Debug)]", true),
     ] {
-        let at = ext.lines().count();
-        let (source, diff) = if in_lib {
-            let removed = format!("@@ -1 +1 @@\n-{removed}\n+\n");
-            (
-                format!("\n{quota}"),
-                format!("{}{removed}", header("src/lib.rs")),
-            )
+        let at = ext.lines().count().max(1);
+        let added = ext.lines().last().unwrap_or_default();
+        let hunk = format!("@@ -{at} +{at} @@\n-{removed}\n+{added}\n");
+        let source = format!("\n{quota}");
+        let diff = if ext.is_empty() {
+            format!("{}{hunk}", header("src/lib.rs"))
         } else {
-            let removed = format!("@@ -{at} +{at} @@\n-{removed}\n+\n");
-            let diff = format!("{}{removed}{}", header("src/ext.rs"), header("src/lib.rs"));
-            (format!("\n{quota}"), diff)
+            format!("{}{hunk}{}", header("src/ext.rs"), header("src/lib.rs"))
         };
         let diff =
             format!("{diff}@@ -7 +7 @@\n-        self.limit > 10\n+        self.limit >= 10\n");
@@ -1552,6 +1542,8 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
     let sorted = |text: &str| text.replace("over", "is_sorted");
     let iterates = "impl Iterator for Quota {\n    type Item = u8;\n    fn next(&mut self) -> Option<u8> { None }\n}\n";
     let plain = outside.replace("use external::Cmp;", "");
+    let glob = outside.replace("external::Cmp", "external::prelude::*");
+    let derefs = "impl std::ops::Deref for Quota {\n    type Target = u64;\n    fn deref(&self) -> &u64 { &self.limit }\n}\n";
     for (source, other, test, exposed) in [
         (
             format!("{owner}use external::Cmp;\n#[cfg(test)]\nmod tests;\n"),
@@ -1594,6 +1586,12 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
             ("src/ext.rs", ""),
             Some(&sorted(&plain)),
             false,
+        ),
+        (
+            format!("{bare}{derefs}"),
+            ("src/ext.rs", ""),
+            Some(glob.as_str()),
+            true,
         ),
         // `ext` hands on the whole crate, trait and all.
         (
