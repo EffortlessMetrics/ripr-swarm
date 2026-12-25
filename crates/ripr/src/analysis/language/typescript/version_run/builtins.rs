@@ -3,7 +3,7 @@
 //! `None` for the rest.
 
 use super::interpreter::Run;
-use super::values::{Value, text};
+use super::values::{Value, text, whole};
 use std::rc::Rc;
 
 /// The longest array the reader builds.
@@ -31,7 +31,7 @@ fn relative(args: &[Value<'_>], at: usize, length: usize, missing: usize) -> Opt
     } else {
         position.min(length as f64)
     };
-    Some(position as usize)
+    Some(whole(position))
 }
 
 /// A `substring`-style position: a negative one is zero.
@@ -39,7 +39,9 @@ fn clamped(args: &[Value<'_>], at: usize, length: usize, missing: usize) -> Opti
     if matches!(args.get(at), None | Some(Value::Undefined)) {
         return Some(missing);
     }
-    Some(number_at(args, at)?.trunc().clamp(0.0, length as f64) as usize)
+    Some(whole(
+        number_at(args, at)?.trunc().clamp(0.0, length as f64),
+    ))
 }
 
 fn found<'a>(at: Option<usize>) -> Value<'a> {
@@ -103,7 +105,7 @@ pub(super) fn string_method<'a>(
                 return Some(Value::Undefined);
             }
             value
-                .get(at as usize..at as usize + 1)
+                .get(whole(at)..whole(at) + 1)
                 .map_or(Some(Value::Undefined), text)
         }
         "concat" => {
@@ -118,14 +120,14 @@ pub(super) fn string_method<'a>(
             if times < 0.0 || times * length as f64 > ITEM_LIMIT as f64 {
                 return None;
             }
-            text(value.repeat(times as usize))
+            text(value.repeat(whole(times)))
         }
         "padStart" | "padEnd" => {
             let wanted = number_at(args, 0)?;
             if wanted > ITEM_LIMIT as f64 {
                 return None;
             }
-            let wanted = wanted.max(0.0) as usize;
+            let wanted = whole(wanted.max(0.0));
             let filler = match args.get(1) {
                 None | Some(Value::Undefined) => Rc::from(" "),
                 _ => needle(1)?,
@@ -148,7 +150,7 @@ pub(super) fn string_method<'a>(
                     if !(0.0..=1e6).contains(&limit) {
                         return None;
                     }
-                    limit as usize
+                    whole(limit)
                 }
             };
             let mut parts: Vec<String> = match args.first() {
@@ -257,7 +259,7 @@ fn clamped_index(args: &[Value<'_>]) -> Option<Option<usize>> {
         return Some(Some(0));
     }
     let at = number_at(args, 0)?.trunc();
-    Some((0.0..=1e9).contains(&at).then_some(at as usize))
+    Some((0.0..=1e9).contains(&at).then_some(whole(at)))
 }
 
 pub(super) fn array_method<'a>(
@@ -386,7 +388,7 @@ pub(super) fn array_method<'a>(
             Some(if at < 0.0 {
                 Value::Undefined
             } else {
-                items.get(at as usize).cloned().unwrap_or(Value::Undefined)
+                items.get(whole(at)).cloned().unwrap_or(Value::Undefined)
             })
         }
         "concat" => {
@@ -474,7 +476,7 @@ pub(super) fn number_method<'a>(number: f64, name: &str, args: &[Value<'a>]) -> 
             if (scaled.fract() - 0.5).abs() < 1e-6 {
                 return None;
             }
-            let shown = format!("{number:.*}", digits as usize);
+            let shown = format!("{number:.*}", whole(digits));
             // `-0.001.toFixed(1)` is `-0.0` in both, `(-0).toFixed()` is not.
             if number == 0.0 && number.is_sign_negative() {
                 return None;
@@ -529,7 +531,11 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
         "Math.round" => number(|value| {
             let floor = value.floor();
             if value - floor >= 0.5 {
-                if floor == -1.0 { -0.0 } else { floor + 1.0 }
+                if floor.to_bits() == (-1.0f64).to_bits() {
+                    -0.0
+                } else {
+                    floor + 1.0
+                }
             } else {
                 floor
             }
@@ -554,7 +560,7 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
             let radix = match args.get(1) {
                 None | Some(Value::Undefined) => None,
                 Some(Value::Num(radix)) if (2.0..=36.0).contains(radix) && radix.fract() == 0.0 => {
-                    Some(*radix as u32)
+                    Some(u32::try_from(whole(*radix)).ok()?)
                 }
                 Some(_) => return None,
             };
