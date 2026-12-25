@@ -244,7 +244,7 @@ fn observed_local_initializer(
     if ts_test_local_is_mutated(test, ident) {
         return None;
     }
-    let uses = assertion_observed_use_offsets(test, assertion, ident, &scan)?;
+    let uses = assertion_observed_use_offsets(test, assertion, ident, &scan, init.observer)?;
     let scope = innermost_scope_containing(&scan.scopes, init.name_start);
     if !uses
         .iter()
