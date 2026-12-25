@@ -1,0 +1,22 @@
+# Registers imported modules and test tables of the two-version reading (#18936) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unseen_change.rs::inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit",
+]
+fixtures = [
+  "fixtures/typescript_imported_constant_unseen",
+  "fixtures/typescript_imported_constant_seen_control",
+  "fixtures/typescript_table_rows_unseen",
+  "fixtures/typescript_table_rows_seen_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_imported_constant_unseen",
+  "fixtures/typescript_imported_constant_seen_control",
+  "fixtures/typescript_table_rows_unseen",
+  "fixtures/typescript_table_rows_seen_control",
+]

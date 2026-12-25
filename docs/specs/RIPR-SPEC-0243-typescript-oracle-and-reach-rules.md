@@ -4048,11 +4048,15 @@ tells the versions apart, with both results.
 The reading covers literals, operators, templates, arrays, objects,
 destructuring, defaults, `const` and `let` locals, `if`, `switch`, `for`,
 `for..of`, `while`, callbacks, other functions and constants of the same
-file, common string, array, `Math`, `Number` and `Object` functions, and
-regular expressions without lookaround or back-references, over ASCII text.
-In the test it follows locals, module constants and table rows. Everything
-else ends the reading and the class stays as it was: an import the function
-uses, `this`, `new`, `throw`, a clock or random number, module state that is
+file and of the files it imports by a relative path, common string, array,
+`Math`, `Number` and `Object` functions, `match`, and regular expressions
+without look-behind, named groups or back-references, over ASCII text.
+In the test it follows locals, module constants and tables: `for..of`,
+`for..in`, `forEach` and `it.each` run the assertion once for each row, and
+every row must give the same value on both versions. Everything
+else ends the reading and the class stays as it was: an import from a
+package, an imported binding that its module writes to, a row that the test
+writes to, `this`, `new`, `throw`, a clock or random number, module state that is
 written or exported, a test file that mocks the module, rebinds the function
 or replaces a built-in the reading used, an expected side that is not
 written down, an identity matcher on an array or object, and more work than

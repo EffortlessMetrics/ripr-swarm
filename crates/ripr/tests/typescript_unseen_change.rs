@@ -37,6 +37,17 @@ struct Edit {
     new: &'static str,
 }
 
+/// The module beside `src/m.ts` that some edits import from.
+const NAMES: &str = r#"export const PREFIX = "x-";
+export function initial(s: string): string {
+  return s.charAt(0).toLowerCase();
+}
+export let state = "x-";
+export function change(to: string) {
+  state = to;
+}
+"#;
+
 /// The class of the one finding on the edited line when `src/m.test.ts` is
 /// `test`.
 fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
@@ -58,6 +69,7 @@ fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", &edit.source.replace("@@", edit.new))?;
     write_file(root, "src/m.test.ts", test)?;
+    write_file(root, "src/names.ts", NAMES)?;
     write_file(
         root,
         "change.diff",
@@ -423,6 +435,60 @@ export function f(s: string): string {
 "#,
     old: "s",
     new: "s.slice(0, N)",
+};
+
+/// A constant of another module decides.
+const IMPORTED_CONSTANT: Edit = Edit {
+    source: r#"import { PREFIX } from "./names";
+export function f(s: string): boolean {
+  return @@;
+}
+"#,
+    old: "s.startsWith(PREFIX)",
+    new: "s.includes(PREFIX)",
+};
+
+/// A function of another module decides.
+const IMPORTED_FUNCTION: Edit = Edit {
+    source: r#"import * as names from "./names";
+export function f(s: string): boolean {
+  return names.initial(s) @@;
+}
+"#,
+    old: r#"=== "a""#,
+    new: r#"<= "a""#,
+};
+
+/// A binding that the other module writes to.
+const IMPORTED_STATE: Edit = Edit {
+    source: r#"import { state } from "./names";
+export function f(s: string): boolean {
+  return @@;
+}
+"#,
+    old: "s.startsWith(state)",
+    new: "s.includes(state)",
+};
+
+/// A pattern takes one dash instead of all.
+const DASHES: Edit = Edit {
+    source: r#"export function f(s: string): string {
+  return s.replace(@@, "");
+}
+"#,
+    old: "/-+$/",
+    new: "/-$/",
+};
+
+/// A captured part, read by its place.
+const CAPTURED: Edit = Edit {
+    source: r#"export function f(s: string): string {
+  const [, name = "", value = ""] = s.match(@@) || [];
+  return name + ":" + value;
+}
+"#,
+    old: r"/^(\w+)=(\w*)/",
+    new: r"/^(\w+)=?(\w*)/",
 };
 
 /// A Vitest file with `rest` below its imports.
@@ -1098,5 +1164,84 @@ it("t", () => { expect(f([1, [[2]]])).toEqual([1, 2]); });
             ),
         ],
         "exposed",
+    )
+}
+
+/// #18936: the function reads another module, or the test runs over a table.
+#[test]
+fn inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            ("a prefix both read", &IMPORTED_CONSTANT, file(PREFIXED)),
+            ("a letter both accept", &IMPORTED_FUNCTION, file(LETTER)),
+            ("no row ends in two dashes", &DASHES, file(&rows("b-"))),
+            ("no `it.each` row does", &DASHES, file(&each("b-"))),
+            (
+                "a text with the sign",
+                &CAPTURED,
+                file(&captured("a=1", "a:1")),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// The same edits on an input that tells, and those the reading must leave.
+#[test]
+fn inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit() -> Result<(), String> {
+    let mocked = format!("vi.mock(\"./names\", () => ({{ PREFIX: \"id\" }}));\n{PREFIXED}")
+        .replace(
+            "import { f }",
+            "import { vi } from \"vitest\";\nimport { f }",
+        );
+    assert_class(
+        &[
+            (
+                "a prefix in the middle",
+                &IMPORTED_CONSTANT,
+                file(&PREFIXED.replace("x-id", "id-x-").replace("true", "false")),
+            ),
+            ("a mocked module", &IMPORTED_CONSTANT, file(&mocked)),
+            ("a binding that changes", &IMPORTED_STATE, file(PREFIXED)),
+            (
+                "a text before the letter",
+                &IMPORTED_FUNCTION,
+                file(&LETTER.replace("Abc", "").replace("true", "false")),
+            ),
+            ("a row ends in two dashes", &DASHES, file(&rows("b--"))),
+            ("an `it.each` row does", &DASHES, file(&each("b--"))),
+            (
+                "a text without the sign",
+                &CAPTURED,
+                file(&captured("ab", ":")),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+const PREFIXED: &str = r#"import { f } from "./m";
+it("t", () => { expect(f("x-id")).toBe(true); });
+"#;
+
+const LETTER: &str = r#"import { f } from "./m";
+it("t", () => { expect(f("Abc")).toBe(true); });
+"#;
+
+fn rows(last: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nfor (const text of [\"a\", \"{last}\"]) {{\n  it(text, () => {{ expect(f(text)).toBe(text[0]); }});\n}}\n"
+    )
+}
+
+fn each(last: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nit.each([[\"a\", \"a\"], [\"{last}\", \"b\"]])(\"%s\", (text, want) => {{ expect(f(text)).toBe(want); }});\n"
+    )
+}
+
+fn captured(text: &str, want: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nit(\"t\", () => {{ expect(f(\"{text}\")).toBe(\"{want}\"); }});\n"
     )
 }
