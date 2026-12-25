@@ -1775,10 +1775,81 @@ fn suppression_health_reads_a_function_selector_and_reports_a_malformed_one() ->
     Ok(())
 }
 
-/// #21182: a root inside the Cargo package (`src`, by `--root` or by running
-/// there) used to read the changed `src/lib.rs` as a loose `lib.rs`, consider
-/// no production file and let `gate check` report `pass` (exit 0) for the
-/// change the package root blocks. The control proves the fixture blocks.
+/// The boundary-gap fixture as the member `crates/pricing` of a virtual
+/// workspace, with its predicate changed on HEAD vs HEAD~1.
+fn build_changed_workspace_repo(label: &str) -> Result<Fixture, String> {
+    let root = unique_root(label)?;
+    let member = root.join("crates/pricing");
+    std::fs::create_dir_all(&member)
+        .map_err(|error| format!("create {}: {error}", member.display()))?;
+    let fixture = Fixture(root);
+    let root = &fixture.0;
+    for relative in ["Cargo.toml", "src/lib.rs", "tests/pricing.rs"] {
+        copy_fixture_source(&member, relative)?;
+    }
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/pricing\"]\nresolver = \"2\"\n",
+    )
+    .map_err(|error| format!("write workspace manifest: {error}"))?;
+    fixture_git_ok(root, &["init"]).map_err(|error| format!("fixture git init: {error}"))?;
+    fixture_git_ok(root, &["config", "core.autocrlf", "false"])
+        .map_err(|error| format!("fixture git config: {error}"))?;
+    fixture_git_ok(root, &["add", "Cargo.toml", "crates"])
+        .map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "fixture")?;
+    let source = member.join("src/lib.rs");
+    let old = std::fs::read_to_string(&source)
+        .map_err(|error| format!("read {}: {error}", source.display()))?;
+    let changed = old.replace(
+        "amount >= discount_threshold",
+        "amount > discount_threshold",
+    );
+    if changed == old {
+        return Err("fixture change did not alter its predicate".to_string());
+    }
+    std::fs::write(&source, changed)
+        .map_err(|error| format!("write {}: {error}", source.display()))?;
+    fixture_git_ok(root, &["add", "crates"])
+        .map_err(|error| format!("fixture git add change: {error}"))?;
+    commit_fixture(root, "change the boundary predicate")?;
+    Ok(fixture)
+}
+
+/// Asserts one refused `gate check`: exit 2, the cause and the root to use on
+/// stderr, a `config_error` decision under `report_root`, and no guidance.
+fn assert_gate_check_refuses_the_root(
+    label: &str,
+    cwd: &Path,
+    args: &[&str],
+    report_root: &Path,
+) -> Result<(), String> {
+    let output = run_ripr(cwd, args)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() != Some(2) {
+        return Err(diagnose(label, &output));
+    }
+    if !stderr.contains("holds no Cargo.toml") || !stderr.contains("re-run with `--root ") {
+        return Err(format!(
+            "{label}: the refusal must name the cause and the root to use: {stderr}"
+        ));
+    }
+    let decision = read_json(&report_root.join(GATE_JSON))?;
+    if decision["status"] != "config_error" {
+        return Err(format!("{label}: decision is not config_error: {decision}"));
+    }
+    if report_root.join(COMMENTS_JSON).exists() {
+        return Err(format!("{label}: a refused run left a guidance document"));
+    }
+    std::fs::remove_dir_all(report_root.join("target"))
+        .map_err(|error| format!("{label}: clear {}: {error}", report_root.display()))
+}
+
+/// #21182: a root inside the Cargo package used to let `gate check` report
+/// `pass` (exit 0) for the change the package root blocks. `src` read the
+/// changed `src/lib.rs` as a loose `lib.rs`; `tests` and a directory with no
+/// Rust at all (`docs`) did not see the file. The control proves the fixture
+/// blocks from the package root.
 #[test]
 fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Result<(), String> {
     let fixture = build_changed_repo("subdir-root")?;
@@ -1789,45 +1860,69 @@ fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Resul
         return Err(diagnose("control gate check at the package root", &control));
     }
 
-    let src = root.join("src");
-    for (label, cwd, args) in [
+    let docs = root.join("docs");
+    std::fs::create_dir_all(&docs).map_err(|error| format!("create docs: {error}"))?;
+    let check = ["gate", "check", "--base", "HEAD~1"];
+    for directory in ["src", "tests", "docs"] {
+        let inside = root.join(directory);
+        assert_gate_check_refuses_the_root(
+            &format!("run from {directory}"),
+            &inside,
+            &check,
+            &inside,
+        )?;
+    }
+    assert_gate_check_refuses_the_root(
+        "--root src",
+        root,
+        &["gate", "check", "--root", "src", "--base", "HEAD~1"],
+        &root.join("src"),
+    )
+}
+
+/// #21182 control: a root that holds the changed package below it is the
+/// caller's chosen scope, not a root inside the package. `--root crates` in a
+/// workspace still analyzes the member and blocks; only a root inside the
+/// member is refused.
+#[test]
+fn gate_check_root_holding_the_changed_package_still_blocks() -> Result<(), String> {
+    let fixture = build_changed_workspace_repo("container-root")?;
+    let root = &fixture.0;
+    for (label, args) in [
+        ("workspace root", vec!["gate", "check", "--base", "HEAD~1"]),
         (
-            "run from src",
-            src.as_path(),
-            vec!["gate", "check", "--base", "HEAD~1"],
+            "--root crates",
+            vec!["gate", "check", "--root", "crates", "--base", "HEAD~1"],
         ),
         (
-            "--root src",
-            root.as_path(),
-            vec!["gate", "check", "--root", "src", "--base", "HEAD~1"],
+            "--root crates/pricing",
+            vec![
+                "gate",
+                "check",
+                "--root",
+                "crates/pricing",
+                "--base",
+                "HEAD~1",
+            ],
         ),
     ] {
-        let output = run_ripr(cwd, &args)?;
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if output.status.code() != Some(2) {
+        let output = run_ripr(root, &args)?;
+        if output.status.code() != Some(3) {
             return Err(diagnose(label, &output));
         }
-        if !stderr.contains("has no Cargo.toml") || !stderr.contains("re-run with `--root ") {
-            return Err(format!(
-                "{label}: the refusal must name the cause and the root to use: {stderr}"
-            ));
-        }
-        let decision = read_json(&src.join(GATE_JSON))?;
-        if decision["status"] != "config_error" {
-            return Err(format!("{label}: decision is not config_error: {decision}"));
-        }
-        if src.join(COMMENTS_JSON).exists() {
-            return Err(format!("{label}: a refused run left a guidance document"));
-        }
-        std::fs::remove_dir_all(src.join("target"))
-            .map_err(|error| format!("{label}: clear src/target: {error}"))?;
     }
-    Ok(())
+    let inside = root.join("crates/pricing/src");
+    assert_gate_check_refuses_the_root(
+        "run from the member's src",
+        &inside,
+        &["gate", "check", "--base", "HEAD~1"],
+        &inside,
+    )
 }
 
 /// #21182: `review-comments` is the producer the gate reads, so the two-step
 /// route (`review-comments`, then `gate evaluate`) is refused at the same
-/// place and writes no guidance a later `gate evaluate` could pass on.
+/// place: a run from a clean `src` writes no guidance document.
 #[test]
 fn review_comments_from_inside_the_package_writes_no_guidance() -> Result<(), String> {
     let fixture = build_changed_repo("subdir-review")?;
@@ -1837,7 +1932,7 @@ fn review_comments_from_inside_the_package_writes_no_guidance() -> Result<(), St
         &["review-comments", "--base", "HEAD~1", "--head", "HEAD"],
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if output.status.success() || !stderr.contains("sits inside the Cargo package") {
+    if output.status.success() || !stderr.contains("sits inside the Cargo project") {
         return Err(diagnose("review-comments from src", &output));
     }
     if src.join(COMMENTS_JSON).exists() {
@@ -1856,31 +1951,29 @@ fn review_comments_root_without_an_enclosing_package_is_not_refused() -> Result<
         .map_err(|error| format!("create {}: {error}", root.display()))?;
     let fixture = Fixture(root);
     let root = &fixture.0;
-    std::fs::write(
-        root.join("src/loose.rs"),
-        "pub fn one() -> u8 {\n    1\n}\n",
-    )
-    .map_err(|error| format!("write loose.rs: {error}"))?;
+    let loose = root.join("src/loose.rs");
+    std::fs::write(&loose, "pub fn one() -> u8 {\n    1\n}\n")
+        .map_err(|error| format!("write loose.rs: {error}"))?;
     fixture_git_ok(root, &["init"]).map_err(|error| format!("fixture git init: {error}"))?;
     fixture_git_ok(root, &["add", "-A"]).map_err(|error| format!("fixture git add: {error}"))?;
     commit_fixture(root, "base")?;
-    std::fs::write(
-        root.join("src/loose.rs"),
-        "pub fn one() -> u8 {\n    2\n}\n",
-    )
-    .map_err(|error| format!("write loose.rs: {error}"))?;
+    std::fs::write(&loose, "pub fn one() -> u8 {\n    2\n}\n")
+        .map_err(|error| format!("write loose.rs: {error}"))?;
     fixture_git_ok(root, &["add", "-A"]).map_err(|error| format!("fixture git add: {error}"))?;
     commit_fixture(root, "edit")?;
+    let src = root.join("src");
     let output = run_ripr(
-        &root.join("src"),
+        &src,
         &["review-comments", "--base", "HEAD~1", "--head", "HEAD"],
     )?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.contains("sits inside the Cargo package") {
+    if !output.status.success() {
         return Err(diagnose(
             "review-comments in a repository with no package",
             &output,
         ));
+    }
+    if !src.join(COMMENTS_JSON).is_file() {
+        return Err("the unrefused run wrote no guidance document".to_string());
     }
     Ok(())
 }

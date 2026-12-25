@@ -128,6 +128,21 @@ pub(super) fn enclosing_cargo_package_above(root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The nearest directory at or above `start`, up to `package`, that holds a
+/// `Cargo.toml`: the manifest directory that owns a Rust file in `start`.
+/// `package` holds one, so the walk ends there at the latest.
+pub(super) fn owning_manifest_dir<'a>(start: &'a Path, package: &'a Path) -> &'a Path {
+    for dir in start.ancestors() {
+        if dir == package || dir.join("Cargo.toml").is_file() {
+            return dir;
+        }
+        if !dir.starts_with(package) {
+            break;
+        }
+    }
+    package
+}
+
 fn implicit_git_boundary(dir: &Path) -> Result<Option<WorkTreeRootProbe>, String> {
     let marker = dir.join(".git");
     if std::fs::symlink_metadata(&marker).is_err() {

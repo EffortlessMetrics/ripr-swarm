@@ -23,7 +23,7 @@ after writing its report. Bare `ripr gate` prints help and exits `0`. With
 evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
 the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. That includes a root inside the changed Rust files' own Cargo package (`cd src`, or `--root src`): review-comments refuses it and names the directory to pass as `--root`, because such a root reads no production code (#21182). In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. That includes a root inside the Cargo project the changed Rust files belong to (`cd src`, `--root src`, `cd docs`): review-comments refuses it and names the directory to pass as `--root`, because from such a root those files are not read as a package's code. A root that holds the changed package below it (`--root crates`) is not refused (#21182). In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 ## Why codes 2 and 3?

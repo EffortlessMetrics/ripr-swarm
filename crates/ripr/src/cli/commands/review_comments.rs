@@ -865,6 +865,22 @@ fn review_comments_with_admission(
     if let Some(warning) = &worktree_head_warning {
         eprintln!("ripr: warning: {warning}");
     }
+    // #21182: a root inside a Cargo package (`repo/src`, `repo/docs`, or a
+    // run from there) reads that package's changed Rust files as loose files
+    // no package owns, or does not see them at all. No production file is
+    // considered, so the guidance would be empty and a gate over it would
+    // read `pass` for a change that blocks from the package root.
+    if let Some(refusal) = root_inside_changed_package_refusal(&input.root, &diff_text, |package| {
+        load_diff(package, &options.base, &options.head).ok()
+    }) {
+        return Err(record_review_comments_error(
+            &mut receipt,
+            &receipt_path,
+            "diff_discovery",
+            refusal,
+        )
+        .into());
+    }
     enforce_review_comments_deadline(
         &mut receipt,
         &receipt_path,
@@ -882,31 +898,6 @@ fn review_comments_with_admission(
     // The annotation working set contains added lines only. A removal or a
     // pure rename still needs a language disclosure in the human report.
     let parsed = analysis::parse_unified_diff_with_metadata(&diff_text);
-    // #21182: a root inside a Cargo package (`repo/src`, or a run from there)
-    // sees the changed Rust files as loose files no package owns. No
-    // production file is considered, so the guidance would be empty and a
-    // gate over it would read `pass` for a change that blocks from the
-    // package root. Refuse instead of writing that guidance.
-    let rust_changed = parsed
-        .changed_files
-        .iter()
-        .map(|file| &file.path)
-        .chain(&parsed.deleted_paths)
-        .any(|path| path.extension().is_some_and(|extension| extension == "rs"));
-    if rust_changed && let Some(package) = super::check::enclosing_cargo_package_above(&input.root)
-    {
-        let package = crate::output::path::human_path(&package);
-        return Err(record_review_comments_error(
-            &mut receipt,
-            &receipt_path,
-            "diff_discovery",
-            format!(
-                "review-comments root {} has no Cargo.toml, but it sits inside the Cargo package at {package}, so the changed Rust files would not be read as that package's code and the guidance would be empty: re-run with `--root {package}`, or from that directory",
-                crate::output::path::human_path(&input.root)
-            ),
-        )
-        .into());
-    }
     let python_changed = parsed
         .changed_files
         .iter()
@@ -1335,6 +1326,90 @@ fn preview_language_changed_files(
         })
         .map(|path| path.display().to_string().replace('\\', "/"))
         .collect()
+}
+
+/// Changed or deleted Rust paths of a diff, relative to the root the diff
+/// was loaded for. A deleted path counts only while its directory still
+/// exists: a wholly removed crate takes its manifest with it, and reading
+/// its files as another package's would refuse a legitimate root.
+fn changed_rust_paths(root: &Path, diff_text: &str) -> Vec<PathBuf> {
+    let parsed = analysis::parse_unified_diff_with_metadata(diff_text);
+    let is_rust = |path: &PathBuf| path.extension().is_some_and(|extension| extension == "rs");
+    let deleted = parsed
+        .deleted_paths
+        .into_iter()
+        .filter(|path| root.join(path).parent().is_some_and(Path::is_dir));
+    parsed
+        .changed_files
+        .into_iter()
+        .map(|file| file.path)
+        .chain(deleted)
+        .filter(is_rust)
+        .collect()
+}
+
+/// The refusal for a root that sits inside the Cargo package owning the
+/// change's Rust files (#21182), or `None` when the root can see them.
+///
+/// The root holds no `Cargo.toml` and a directory above it, up to the Git top
+/// level, does (the enclosing package). Two shapes then hide the change:
+///
+/// - a changed Rust file under the root whose nearest manifest is the
+///   enclosing one (`--root src`): it is read as a loose file;
+/// - a root that holds no tracked manifest at all (`--root docs`), when the
+///   enclosing project's own diff changes a Rust file: the root-relative diff
+///   does not list it, or (under the root) the first shape already caught it.
+///
+/// A root that holds packages below it (`--root crates`) keeps working: files
+/// owned by a manifest at or below the root are that root's to analyze, and
+/// changes elsewhere are out of the scope the caller chose.
+fn root_inside_changed_package_refusal(
+    root: &Path,
+    diff_text: &str,
+    load_package_diff: impl FnOnce(&Path) -> Option<String>,
+) -> Option<String> {
+    let package = super::check::enclosing_cargo_package_above(root)?;
+    let root_abs = std::fs::canonicalize(root).ok()?;
+    let owned_by_package = |base: &Path, paths: Vec<PathBuf>| {
+        paths.into_iter().find(|path| {
+            base.join(path).parent().is_some_and(|dir| {
+                super::check::owning_manifest_dir(dir, &package) == package.as_path()
+            })
+        })
+    };
+    let hidden = match owned_by_package(&root_abs, changed_rust_paths(&root_abs, diff_text)) {
+        Some(path) => Some(root_abs.join(path)),
+        None if root_holds_tracked_manifest(root) => None,
+        None => load_package_diff(&package).and_then(|package_diff| {
+            changed_rust_paths(&package, &package_diff)
+                .into_iter()
+                .next()
+                .map(|path| package.join(path))
+        }),
+    }?;
+    let example = hidden
+        .strip_prefix(&package)
+        .map_or_else(|_| hidden.clone(), Path::to_path_buf);
+    let package_text = crate::output::path::human_path(&package);
+    Some(format!(
+        "review-comments root {} holds no Cargo.toml and sits inside the Cargo project at {package_text}, where this change touches the Rust file {}; from this root that file is not read as a package's code, so the guidance would be empty: re-run with `--root {}`, or from that directory",
+        crate::output::path::human_path(root),
+        crate::output::path::human_path(&example),
+        crate::agent::loop_commands::shell_arg(&package_text),
+    ))
+}
+
+/// Whether Git tracks a `Cargo.toml` anywhere under `root`. A probe that
+/// cannot run answers `true`, which keeps the pre-#21182 behavior.
+fn root_holds_tracked_manifest(root: &Path) -> bool {
+    crate::git::run_git_output_with_deadline(
+        root,
+        &["ls-files", "--", "Cargo.toml", "*/Cargo.toml"],
+        None,
+    )
+    .map_or(true, |output| {
+        !output.status.success() || !output.stdout.is_empty()
+    })
 }
 
 fn parse_review_comments_options(args: &[String]) -> Result<ReviewCommentsOptions, String> {

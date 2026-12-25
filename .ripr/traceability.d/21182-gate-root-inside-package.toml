@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0435"
 tests = [
   "crates/ripr/tests/check_to_gate_chain.rs::gate_check_from_inside_the_package_fails_closed_instead_of_passing",
+  "crates/ripr/tests/check_to_gate_chain.rs::gate_check_root_holding_the_changed_package_still_blocks",
   "crates/ripr/tests/check_to_gate_chain.rs::review_comments_from_inside_the_package_writes_no_guidance",
   "crates/ripr/tests/check_to_gate_chain.rs::review_comments_root_without_an_enclosing_package_is_not_refused",
 ]
