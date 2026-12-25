@@ -5,7 +5,7 @@
   "authority_issue": 2766,
   "stage": "scope_pending",
   "observed_main": {
-    "sha": "c1ccd9e6ce5687ad22ee578af000f385712c007b"
+    "sha": "8d5c37e6c1cd933155fe9131fa9eea93bdae2e0c"
   },
   "claims": [
     {
@@ -487,7 +487,11 @@
         "https://github.com/EffortlessMetrics/ripr-swarm/issues/4519",
         "https://github.com/EffortlessMetrics/ripr-swarm/issues/2769"
       ],
-      "non_claim": "Not claimed before the immutable candidate exists: literal installed TypeScript repair journey is executed on it."
+      "non_claim": "Not claimed before the immutable candidate exists: literal installed TypeScript repair journey is executed on it.",
+      "related_issues": [
+        17346,
+        17529
+      ]
     },
     {
       "claim_id": "candidate-exec-4621",
@@ -535,7 +539,10 @@
         "https://github.com/EffortlessMetrics/ripr-swarm/issues/4624",
         "https://github.com/EffortlessMetrics/ripr-swarm/issues/2769"
       ],
-      "non_claim": "Not claimed before the immutable candidate exists: same-target payload identity across archive, wheel and npm is qualified on it."
+      "non_claim": "Not claimed before the immutable candidate exists: same-target payload identity across archive, wheel and npm is qualified on it.",
+      "related_issues": [
+        4489
+      ]
     },
     {
       "claim_id": "candidate-exec-4627",
@@ -632,7 +639,10 @@
         15601,
         16036,
         16322,
-        16323
+        16323,
+        17840,
+        19603,
+        19665
       ],
       "materiality": "release_required",
       "resolution": "final_candidate_execution_only",
@@ -652,7 +662,8 @@
       "owner_issue": 3807,
       "related_issues": [
         9305,
-        11475
+        11475,
+        18293
       ],
       "materiality": "release_required",
       "resolution": "final_candidate_execution_only",
@@ -668,7 +679,9 @@
       "related_issues": [
         15839,
         15842,
-        15860
+        15860,
+        17426,
+        17458
       ],
       "materiality": "release_required",
       "resolution": "pending",
@@ -683,7 +696,11 @@
         12862,
         15576,
         15578,
-        15606
+        15606,
+        17334,
+        17363,
+        17490,
+        17773
       ],
       "materiality": "release_required",
       "resolution": "pending",
@@ -695,7 +712,10 @@
       "owner_issue": 7490,
       "related_issues": [
         8979,
-        9430
+        9430,
+        17503,
+        17743,
+        18976
       ],
       "materiality": "release_required",
       "resolution": "final_candidate_execution_only",
@@ -854,7 +874,8 @@
         14198,
         14792,
         15204,
-        15216
+        15216,
+        16567
       ],
       "materiality": "release_required",
       "resolution": "final_candidate_execution_only",
@@ -1190,6 +1211,101 @@
       "issue": 12830,
       "reason": "downstream_release_control",
       "note": "Release-candidate checklist for 0.11.0; a downstream control that consumes this packet's terminal state."
+    },
+    {
+      "issue": 5519,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 5521,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 5539,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 5544,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 5548,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 5556,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 5557,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 5774,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6227,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6229,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6230,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6233,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6240,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6243,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6245,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6425,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6437,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6534,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
+    },
+    {
+      "issue": 6592,
+      "reason": "later_release_candidate",
+      "note": "Go support is targeted at 0.13 (target/0.13 or conditional label); 0.11.0 ships no Go adapter, so this is not a 0.11.0 cut claim."
     }
   ],
   "open_prs": {
@@ -1197,16 +1313,14 @@
     "rows": []
   },
   "census": {
-    "captured_on": "2026-11-27",
+    "captured_on": "2026-12-21",
     "open_release_check_issues": [
       1579,
       1609,
       1614,
-      1896,
       1926,
       1928,
       1995,
-      2021,
       2048,
       2379,
       2766,
@@ -1226,14 +1340,11 @@
       3420,
       3750,
       3785,
-      3793,
       3796,
       3797,
       3804,
-      3805,
       3806,
       3807,
-      3811,
       3824,
       3862,
       3920,
@@ -1244,9 +1355,8 @@
       3937,
       3948,
       3999,
-      4001,
-      4003,
       4006,
+      4489,
       4493,
       4505,
       4506,
@@ -1265,7 +1375,6 @@
       4628,
       4629,
       4633,
-      4781,
       4782,
       4841,
       4850,
@@ -1275,15 +1384,32 @@
       5116,
       5391,
       5409,
-      5497,
+      5519,
+      5521,
+      5539,
+      5544,
+      5548,
+      5556,
+      5557,
+      5774,
+      6227,
+      6229,
+      6230,
+      6233,
       6234,
       6237,
       6238,
+      6240,
+      6243,
+      6245,
       6246,
       6402,
       6422,
+      6425,
+      6437,
+      6534,
       6550,
-      7454,
+      6592,
       7490,
       8198,
       9271,
@@ -1291,33 +1417,36 @@
       9305,
       9333,
       9430,
-      9601,
-      10731,
       10732,
-      10865,
       11243,
-      11299,
-      11475,
       11501,
-      11567,
       12092,
       12129,
-      12338,
       12437,
       12794,
       12830,
       12862,
       12909,
       14198,
-      14269,
       14633,
       14776,
       14777,
-      15216,
-      15601,
-      15842,
-      16322,
-      16323
+      16567,
+      17334,
+      17346,
+      17363,
+      17426,
+      17458,
+      17490,
+      17503,
+      17529,
+      17743,
+      17773,
+      17840,
+      18293,
+      18976,
+      19603,
+      19665
     ]
   },
   "non_claims": [

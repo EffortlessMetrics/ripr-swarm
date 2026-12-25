@@ -36,6 +36,24 @@ where
 }
 ";
 
+/// #17432: git aligns the old `scaled` header with the new helper when the
+/// helper is inserted above the original function.
+const EXTRACTED_ABOVE: &str = "pub fn scaled_by<T>(value: T, factor: u64) -> u64
+where
+    T: Into<u64>,
+{
+    let v: u64 = value.into();
+    v * factor
+}
+
+pub fn scaled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{
+    scaled_by(value, 2)
+}
+";
+
 const EXTRACTED: &str = "pub fn scaled<T>(value: T) -> u64
 where
     T: Into<u64>,
@@ -61,7 +79,7 @@ type Report = (String, String, Vec<(u64, String)>);
 impl Scratch {
     /// A crate whose committed `src/lib.rs` is `BASE` and whose worktree
     /// holds `after`, both followed by the same test module.
-    fn create(after: &str) -> Result<Self, String> {
+    fn create_with_base(base: &str, after: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-extracted-helper-header-{}-{}",
@@ -73,8 +91,6 @@ impl Scratch {
             common::fixture_git::fixture_git_ok(&root, args)
                 .map_err(|error| format!("fixture git {args:?}: {error}"))
         };
-        // CI sets TMPDIR inside the checkout; its own repository keeps the
-        // scratch an exact Git top-level (#10683).
         git(&["init", "-q"])?;
         std::fs::write(
             root.join("Cargo.toml"),
@@ -82,7 +98,7 @@ impl Scratch {
         )
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join(".gitignore"), "/target/\n").map_err(|error| error.to_string())?;
-        std::fs::write(root.join("src/lib.rs"), format!("{BASE}{TESTS}"))
+        std::fs::write(root.join("src/lib.rs"), format!("{base}{TESTS}"))
             .map_err(|error| error.to_string())?;
         git(&["add", "-A"])?;
         git(&[
@@ -98,6 +114,10 @@ impl Scratch {
         std::fs::write(root.join("src/lib.rs"), format!("{after}{TESTS}"))
             .map_err(|error| error.to_string())?;
         Ok(Self(root))
+    }
+
+    fn create(after: &str) -> Result<Self, String> {
+        Self::create_with_base(BASE, after)
     }
 
     fn check(&self) -> Result<Report, String> {
@@ -146,6 +166,15 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn extracting_a_helper_above_the_original_fn_reaches_verify_complete() -> Result<(), String> {
+    let (header, verify, unknown) = Scratch::create(EXTRACTED_ABOVE)?.check()?;
+    assert_eq!(unknown, Vec::new(), "{header}");
+    assert!(header.contains("findings=2 gaps=0 exposed=2"), "{header}");
+    assert!(verify.starts_with("verify=complete|"), "{verify}");
+    Ok(())
+}
+
+#[test]
 fn extracting_a_helper_from_a_generic_fn_reaches_verify_complete() -> Result<(), String> {
     let (header, verify, unknown) = Scratch::create(EXTRACTED)?.check()?;
     assert_eq!(unknown, Vec::new(), "{header}");
@@ -183,6 +212,91 @@ fn a_changed_signature_of_a_function_that_exists_at_base_keeps_its_probe() -> Re
 }
 
 #[test]
+fn a_callee_argument_that_only_substring_matches_the_removed_literal_keeps_its_probe()
+-> Result<(), String> {
+    let after = EXTRACTED_ABOVE.replace("scaled_by(value, 2)", "scaled_by(value, 20)");
+    let (header, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert!(
+        unknown.iter().any(|(_, text)| text.contains("v * 2")),
+        "{unknown:?}"
+    );
+    assert!(header.contains("static_unknown=1"), "{header}");
+    assert!(
+        !verify.starts_with("verify=complete|"),
+        "substring-matched callee arguments must not clear verify: {verify}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_genuinely_deleted_literal_not_passed_to_the_helper_keeps_its_probe() -> Result<(), String> {
+    let after = EXTRACTED_ABOVE.replace("scaled_by(value, 2)", "scaled_by(value, factor)");
+    let (_, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert!(
+        unknown.iter().any(|(_, text)| text.contains("v * 2")),
+        "{unknown:?}"
+    );
+    assert!(verify.starts_with("verify=refused|"), "{verify}");
+    Ok(())
+}
+
+#[test]
+fn ambiguous_duplicate_function_names_keep_header_probes() -> Result<(), String> {
+    let after = format!(
+        "{EXTRACTED_ABOVE}
+pub fn scaled_by<T>(value: T, factor: u64) -> u64
+where
+    T: Into<u64>,
+{{
+    value.into().saturating_mul(factor)
+}}
+"
+    );
+    let (_, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert!(
+        unknown
+            .iter()
+            .any(|(line, text)| *line == 1 && text.contains("scaled_by")),
+        "{unknown:?}"
+    );
+    assert!(verify.starts_with("verify=refused|"), "{verify}");
+    Ok(())
+}
+
+#[test]
+fn a_removed_inner_block_closer_is_not_treated_as_a_relocated_function_closer() -> Result<(), String>
+{
+    const WITH_IF: &str = "pub fn scaled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{
+    let v: u64 = value.into();
+    if v > 0 {
+        v * 2
+    } else {
+        0
+    }
+}
+";
+    const CONSTANT_ZERO: &str = "pub fn scaled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{
+    let v: u64 = value.into();
+    0
+}
+";
+    let scratch = Scratch::create_with_base(WITH_IF, CONSTANT_ZERO)?;
+    let (_, verify, unknown) = scratch.check()?;
+    assert!(
+        unknown.iter().any(|(_, text)| text.contains("v * 2")),
+        "{unknown:?}"
+    );
+    assert!(verify.starts_with("verify=refused|"), "{verify}");
+    Ok(())
+}
+
+#[test]
 fn a_renamed_function_keeps_its_signature_probe() -> Result<(), String> {
     // `rescaled` does not exist at base, but the removed `fn scaled` line
     // beside its header shows a rename, not a new function.
@@ -205,5 +319,35 @@ fn a_renamed_function_keeps_its_signature_probe() -> Result<(), String> {
             .any(|(line, text)| *line == 1 && text.contains("rescaled")),
         "{unknown:?}"
     );
+    Ok(())
+}
+
+/// #17431: a brand-new generic function's `where` clause has no base bound
+/// to differ from, so once a test observes its body the loop is done.
+#[test]
+fn a_new_generic_function_with_an_observing_test_reaches_verify_complete() -> Result<(), String> {
+    let after = format!(
+        "{BASE}
+pub fn tripled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{{
+    value.into() * 3
+}}
+
+#[cfg(test)]
+mod tripled_tests {{
+    use super::*;
+    #[test]
+    fn triples() {{
+        assert_eq!(tripled(3u32), 9);
+    }}
+}}
+"
+    );
+    let (header, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert_eq!(unknown, Vec::new(), "{header}");
+    assert!(header.contains("findings=1 gaps=0 exposed=1"), "{header}");
+    assert!(verify.starts_with("verify=complete|"), "{verify}");
     Ok(())
 }

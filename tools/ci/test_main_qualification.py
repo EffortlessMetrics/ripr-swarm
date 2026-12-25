@@ -31,7 +31,7 @@ RUN_PATH = f"actions/runs/{RUN}"
 MAIN = "git/ref/heads/main"
 
 
-def fixture(docs=False, extension=False, legacy=False, failure_stops=False):
+def fixture(docs=False, extension=False, legacy=False, failure_stops=False, admission_policy=None, refusal_hygiene=None):
     branch = f"gh-readonly-queue/main/pr-7-{OTHER}"
     run = dict(id=RUN, run_attempt=ATTEMPT, run_number=99, check_suite_id=456,
                workflow_id=279777287, path=".github/workflows/routed-rust.yml",
@@ -50,6 +50,10 @@ def fixture(docs=False, extension=False, legacy=False, failure_stops=False):
     if failure_stops:
         outcomes.update({"Stop the merge group after a hosted gate failure": "skipped",
                          "Stop the merge group after a hosted test failure": "skipped"})
+    if admission_policy:
+        outcomes["Repository policy preflight for the admitted head"] = admission_policy
+    if refusal_hygiene:
+        outcomes["Remove merge-ready after an admission refusal"] = refusal_hygiene
     if legacy:
         outcomes.update({"Route Ripr Rust Small": "success", "Ripr Rust Small on CX43": "skipped",
                          "Ripr Rust Small on CPX42": "skipped", "Ripr Rust Small on CX53": "skipped"})
@@ -191,6 +195,58 @@ class MainQualificationTests(unittest.TestCase):
             jobs["jobs"].remove(job(facts, name))
             jobs["total_count"] -= 1
             self.unknown(facts)
+
+    def test_superseded_sweep_is_optional_housekeeping_not_proof(self):
+        sweep = "Cancel superseded merge-group runs"
+        for conclusion in ("success", "failure", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep, conclusion=conclusion,
+                                                html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                                check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+                facts[JOBS]["total_count"] += 1
+                self.assertEqual("green", self.observe(facts)["verdict"])
+        for status, conclusion in (("in_progress", None), ("completed", "cancelled")):
+            with self.subTest(status=status, conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep, status=status,
+                                                conclusion=conclusion,
+                                                html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                                check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+                facts[JOBS]["total_count"] += 1
+                self.unknown(facts)
+        # The housekeeping job never makes a failed producer or an extra job acceptable.
+        facts = fixture(failure_stops=True)
+        job(facts, f"{PREFIX} / Rust tests shard 2 of 2")["conclusion"] = "failure"
+        facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep,
+                                        html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                        check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+        facts[JOBS]["total_count"] += 1
+        self.unknown(facts)
+        facts = fixture(legacy=True)
+        facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep,
+                                        html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                        check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+        facts[JOBS]["total_count"] += 1
+        self.unknown(facts)
+
+    def test_admission_policy_row_is_skipped_housekeeping_never_proof(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.assertEqual(self.observe(fixture(docs=docs, failure_stops=True, admission_policy="skipped"))["verdict"], "green")
+        for conclusion in ("success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.unknown(fixture(failure_stops=True, admission_policy=conclusion))
+        self.unknown(fixture(legacy=True, admission_policy="skipped"))
+
+    def test_refusal_hygiene_row_is_skipped_housekeeping_never_proof(self):
+        for docs in (False, True):
+            with self.subTest(docs=docs):
+                self.assertEqual(self.observe(fixture(docs=docs, failure_stops=True, refusal_hygiene="skipped"))["verdict"], "green")
+        for conclusion in ("success", "failure", "cancelled"):
+            with self.subTest(conclusion=conclusion):
+                self.unknown(fixture(failure_stops=True, refusal_hygiene=conclusion))
+        self.unknown(fixture(legacy=True, refusal_hygiene="skipped"))
 
     def test_skipped_stops_do_not_admit_other_roster_changes(self):
         for replacement in ("Unexpected skipped job", "Stop the merge group after a hosted test failure"):

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::super::super::diff::ChangedLine;
 use super::super::super::rust_index::{
     FileFacts, FunctionFact, ProbeShapeFact, ProbeShapeKind, RustIndex,
@@ -1741,6 +1742,242 @@ fn whitespace_only_line_edits_seed_no_probe() {
     );
 }
 
+/// #16960: token-preserving Rust whitespace formatting (`&mut*self.value` ->
+/// `&mut *self.value`, operator/delimiter spacing, rewrap) seeds no probes;
+/// token joins, literal whitespace, token/position macros, and real edits keep theirs.
+#[test]
+fn token_preserving_whitespace_formatting_seeds_no_probe() {
+    for (added, removed) in [
+        ("    &mut *self.value", "    &mut*self.value"),
+        ("    & *self.value", "    &*self.value"),
+        ("    let y = a + b;", "    let y = a+b;"),
+        ("    f(x, y);", "    f( x,y );"),
+    ] {
+        assert!(
+            is_whitespace_or_comment_spacing_only_change(added, removed),
+            "{added} vs {removed}"
+        );
+    }
+    for (added, removed) in [
+        ("    let x = a && b;", "    let x = a & & b;"),
+        ("    let x = 1..=5;", "    let x = 1.. =5;"),
+        (r#"    let x = "a b";"#, r#"    let x = "a  b";"#),
+        (
+            r##"    let x = r#"foo"#;"##,
+            r##"    let x = r # "foo" #;"##,
+        ),
+        (
+            "    let s = stringify!(&mut *self.value);",
+            "    let s = stringify!(&mut*self.value);",
+        ),
+        ("    &*self.value", "    &mut*self.value"),
+    ] {
+        assert!(
+            !is_whitespace_or_comment_spacing_only_change(added, removed),
+            "must fail closed: {added} vs {removed}"
+        );
+    }
+
+    let deref_source = "impl<T> Guard<T> {\n    fn deref_mut(&mut self) -> &mut T {\n        &mut *self.value\n    }\n}\n";
+    let deref_probes = block_probes(
+        deref_source,
+        &[(3, "        &mut *self.value")],
+        &[(3, 3, "        &mut*self.value")],
+    );
+    assert!(
+        deref_probes.is_empty(),
+        "formatting-only `&mut*self.value` -> `&mut *self.value` must seed no probe: {deref_probes:?}"
+    );
+
+    let reindented_deref = block_probes(
+        deref_source,
+        &[(3, "        &mut *self.value")],
+        &[(3, 3, "    &mut*self.value")],
+    );
+    assert!(
+        reindented_deref.is_empty(),
+        "reindented token-preserving formatting must seed no probe: {reindented_deref:?}"
+    );
+
+    let rewrapped_source = "fn deref_mut(&mut self) -> &mut T {\n    &mut *self.value\n}\n";
+    let rewrapped_probes = block_probes(
+        rewrapped_source,
+        &[
+            (1, "fn deref_mut(&mut self) -> &mut T {"),
+            (2, "    &mut *self.value"),
+            (3, "}"),
+        ],
+        &[(
+            1,
+            1,
+            "fn deref_mut(&mut self) -> &mut T { &mut*self.value }",
+        )],
+    );
+    assert!(
+        rewrapped_probes.is_empty(),
+        "rewrapped token-preserving formatting must seed no probe: {rewrapped_probes:?}"
+    );
+
+    let stringify_probes = block_probes(
+        "fn f() -> &'static str {\n    stringify!(&mut *self.value)\n}\n",
+        &[(2, "    stringify!(&mut *self.value)")],
+        &[(2, 2, "    stringify!(&mut*self.value)")],
+    );
+    assert!(
+        !stringify_probes.is_empty(),
+        "stringify! observes spacing and must keep its probe: {stringify_probes:?}"
+    );
+
+    let real_edit_probes = block_probes(
+        "fn f(x: u32) -> u32 {\n    x + 2\n}\n",
+        &[(2, "    x + 2")],
+        &[(2, 2, "    x+1")],
+    );
+    assert!(
+        !real_edit_probes.is_empty(),
+        "token change beside spacing change must keep its probe: {real_edit_probes:?}"
+    );
+}
+
+/// #16960 review: a continuation line inside a custom macro invocation
+/// carries no `!` itself, but the macro receives its input as a token tree
+/// whose punctuation jointness spacing can change, so a spacing-only edit
+/// there must keep its probe. Known spacing-neutral macros keep the
+/// formatting-only filter.
+#[test]
+fn custom_macro_continuation_spacing_change_keeps_its_probe() {
+    let source = "macro_rules! custom_macro { () => {}; }\nfn f() {\n    custom_macro!(\n        a + +b\n    );\n}\n";
+    let probes = block_probes(source, &[(4, "        a ++b")], &[(4, 4, "        a + +b")]);
+    assert!(
+        !probes.is_empty(),
+        "custom macro continuation spacing change keeps its probe: {probes:?}"
+    );
+
+    let vec_source = "fn f() -> Vec<u32> {\n    vec![\n        1 + 2,\n    ]\n}\n";
+    let vec_probes = block_probes(
+        vec_source,
+        &[(3, "        1+2,")],
+        &[(3, 3, "        1 + 2,")],
+    );
+    assert!(
+        vec_probes.is_empty(),
+        "vec! formatting stays formatting-only: {vec_probes:?}"
+    );
+}
+
+#[test]
+fn uneven_rewrap_inside_custom_macro_keeps_its_probes() {
+    let source = "macro_rules! custom_macro { () => {}; }\nfn f() {\n    custom_macro!(\n        a ++b, c);\n}\n";
+    let probes = block_probes(
+        source,
+        &[(4, "        a ++b, c);")],
+        &[(4, 4, "        a + +b,"), (5, 4, "        c);")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "uneven rewrap inside a custom macro keeps its probes: {probes:?}"
+    );
+}
+
+#[test]
+fn locally_defined_macro_shadowing_a_neutral_name_keeps_its_probes() {
+    let source =
+        "macro_rules! vec { () => {}; }\nfn f() {\n    vec![\n        1 + +2,\n    ];\n}\n";
+    let probes = block_probes(
+        source,
+        &[(4, "        1 ++2,")],
+        &[(4, 4, "        1 + +2,")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "a locally defined vec! is a custom macro and keeps its probes: {probes:?}"
+    );
+}
+
+/// #16960 review: `if !(` is a unary negation, not a macro named `if`, so a
+/// formatting-only respacing inside the condition stays formatting-only; a
+/// real custom macro beside it keeps its probe.
+#[test]
+fn negated_condition_is_not_a_custom_macro_invocation() {
+    let source =
+        "fn f(x: i32) -> bool {\n    if !(x > 0) {\n        return true;\n    }\n    false\n}\n";
+    let probes = block_probes(
+        source,
+        &[(2, "    if !(x > 0) {")],
+        &[(2, 2, "    if !(x  > 0) {")],
+    );
+    assert!(
+        probes.is_empty(),
+        "formatting-only negated condition seeds no probe: {probes:?}"
+    );
+    assert!(custom_macro_lines(source).is_empty());
+    let returned = "fn f(x: i32) -> bool {\n    return !(x > 0);\n}\n";
+    assert!(custom_macro_lines(returned).is_empty());
+    let control = "macro_rules! custom_macro { () => {}; }\nfn f() {\n    if !(true) {}\n    custom_macro!(\n        a + +b\n    );\n}\n";
+    assert_eq!(
+        custom_macro_lines(control).into_iter().collect::<Vec<_>>(),
+        vec![4, 5, 6]
+    );
+}
+
+/// #16960 review: Rust reports `column!()` from the start of its full path,
+/// so respacing a `std::` qualifier on the line above moves the value and
+/// keeps its probe.
+#[test]
+fn respaced_qualifier_line_of_a_split_column_invocation_keeps_its_probe() {
+    let source = "fn f() -> u32 {\n    let c = std::\n    column!();\n    c\n}\n";
+    assert_eq!(
+        position_macro_lines(source).into_iter().collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    let probes = block_probes(
+        source,
+        &[(2, "    let c = std::")],
+        &[(2, 2, "    let c=std::")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "respaced qualifier of a split column! keeps its probe: {probes:?}"
+    );
+}
+
+/// #16960 review: a familiar spacing-neutral name bound to another macro
+/// (`logging::format!`, or an import/alias of that name) may observe token
+/// spelling, so its input fails closed; `std::format!` and bare `format!`
+/// stay spacing-neutral.
+#[test]
+fn rebound_spacing_neutral_macro_name_fails_closed() {
+    let qualified =
+        "fn f(x: &mut u8) -> String {\n    logging::format!(\n        &mut *x\n    )\n}\n";
+    let probes = block_probes(
+        qualified,
+        &[(3, "        &mut *x")],
+        &[(3, 3, "        &mut*x")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "qualified non-std format! keeps its probe: {probes:?}"
+    );
+    let imported = "use logging::stringify_alias as format;\nfn f(x: &mut u8) -> String {\n    format!(\n        \"{}\", &mut *x\n    )\n}\n";
+    assert!(
+        !custom_macro_lines(imported).is_empty(),
+        "an alias bound to `format` makes format! custom"
+    );
+    let std_qualified = "fn f() -> Vec<u32> {\n    std::vec![\n        1 + 2,\n    ]\n}\n";
+    assert!(custom_macro_lines(std_qualified).is_empty());
+    let bare = "fn f() -> Vec<u32> {\n    vec![\n        1 + 2,\n    ]\n}\n";
+    assert!(custom_macro_lines(bare).is_empty());
+    let std_probes = block_probes(
+        std_qualified,
+        &[(3, "        1+2,")],
+        &[(3, 3, "        1 + 2,")],
+    );
+    assert!(
+        std_probes.is_empty(),
+        "std::vec! formatting stays formatting-only: {std_probes:?}"
+    );
+}
+
 /// #14175: a trailing line comment added, removed or reworded beside
 /// unchanged code seeds no probe; a changed token beside it, and a `//`
 /// that is string or block-comment content, keep theirs.
@@ -3318,6 +3555,11 @@ fn probes_for_file_preserves_wildcard_discard_head() -> Result<(), String> {
     if probe.expression != changed_text {
         return Err(format!("wildcard discard context was erased: {probe:?}"));
     }
+    if probe.family != ProbeFamily::CallDeletion {
+        return Err(format!(
+            "wildcard-discard call must reach infection stage via call_deletion, got {probe:?}"
+        ));
+    }
     Ok(())
 }
 
@@ -3409,6 +3651,7 @@ fn ownerless_fields_consume_only_resolved_test_context() -> Result<(), String> {
             declaration: "mod support;".to_string(),
             line: 2,
             requires_test: true,
+            block_level: false,
         }],
         earliest_unresolved_reason: None,
         ..Default::default()
@@ -3453,6 +3696,7 @@ fn ownerless_fields_consume_only_resolved_test_context() -> Result<(), String> {
                 declaration: "mod support;".to_string(),
                 line: 2,
                 requires_test: true,
+                block_level: false,
             }],
             earliest_unresolved_reason: Some("rust_module_context_conflict".to_string()),
             ..Default::default()
@@ -3465,6 +3709,7 @@ fn ownerless_fields_consume_only_resolved_test_context() -> Result<(), String> {
                 declaration: "mod support;".to_string(),
                 line: 2,
                 requires_test: false,
+                block_level: false,
             }],
             earliest_unresolved_reason: None,
             ..Default::default()
@@ -3659,10 +3904,11 @@ fn wrapped_signature_change(
 
 /// #8999: a new function whose signature wraps over several physical
 /// lines (params, return type, body-opening brace) seeds no probe on those
-/// lines, exactly like the one-line form; the `where` clause and its bound
-/// keep their declaration probes (bound contract) and the body its own.
+/// lines, exactly like the one-line form. #17431: base source holds no
+/// function of that name, so its `where` clause and bound are not a changed
+/// bound either; the body keeps its own probe.
 #[test]
-fn probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound() {
+fn probes_for_file_skips_wrapped_signature_and_bound_lines_of_new_function() {
     let (index, changed) = wrapped_signature_change(&(1..=13).collect::<Vec<_>>(), &[]);
 
     let probes = probes_for_file(Path::new("workspace"), &changed, &index);
@@ -3671,6 +3917,22 @@ fn probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound
         probes.iter().any(|probe| probe.location.line == 8),
         "premise: the body predicate is probed: {probes:?}"
     );
+    let signature = probes
+        .iter()
+        .filter(|probe| probe.location.line <= 7)
+        .map(|probe| (probe.location.line, probe.expression.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(signature, Vec::new(), "{probes:?}");
+}
+
+/// #17431 control: the same bound lines added to a function that exists at
+/// base keep their declaration probes (bound contract, #8999).
+#[test]
+fn probes_for_file_keeps_bound_added_to_existing_wrapped_function() {
+    let (index, changed) = wrapped_signature_change(&[5, 6], &[]);
+
+    let probes = probes_for_file(Path::new("workspace"), &changed, &index);
+
     let signature = probes
         .iter()
         .filter(|probe| probe.location.line <= 7)
@@ -3745,25 +4007,76 @@ fn all_added_probes(source: &str) -> Vec<Probe> {
 }
 
 /// #8999 review: a bound that shares a line with parameters or the body
-/// opener is not grouped away from a new wrapped function.
+/// opener is not grouped away from a wrapped function that exists at base.
+/// #17431: in a function base source does not hold, the same lines seed no
+/// probe, since nothing in its header changed from an earlier version.
 #[test]
-fn probes_for_file_keeps_bound_sharing_a_header_line_in_new_wrapped_function() {
+fn probes_for_file_keeps_bound_sharing_a_header_line_only_in_existing_function() {
     let generic = all_added_probes("fn f<T: Clone>(\n    a: T,\n) -> T {\n    a.clone()\n}\n");
     assert!(
-        generic.iter().any(|probe| probe.location.line == 1),
-        "inline generic bound lost: {generic:?}"
+        generic.iter().all(|probe| probe.location.line > 3),
+        "new function header probed: {generic:?}"
     );
     let opener =
         all_added_probes("fn f<T>(\n    a: T,\n) -> T\nwhere T: Clone {\n    a.clone()\n}\n");
     assert!(
-        opener.iter().any(|probe| probe.location.line == 4),
-        "where bound sharing the body opener lost: {opener:?}"
+        opener.iter().all(|probe| probe.location.line > 4),
+        "new function header probed: {opener:?}"
     );
-    // Control: the plain parameter and return lines are still grouped away.
+    // Control: the same bound lines changed in a function that exists at
+    // base keep their probes.
+    let existing = added_lines_probes(
+        "fn f<T: Clone>(\n    a: T,\n) -> T {\n    a.clone()\n}\n",
+        &[1],
+        &[(1, "fn f<T>(")],
+    );
     assert!(
-        generic.iter().all(|probe| probe.location.line != 2),
-        "{generic:?}"
+        existing.iter().any(|probe| probe.location.line == 1),
+        "inline generic bound lost: {existing:?}"
     );
+    let existing = added_lines_probes(
+        "fn f<T>(\n    a: T,\n) -> T\nwhere T: Clone {\n    a.clone()\n}\n",
+        &[4],
+        &[(4, "where T: Copy {")],
+    );
+    assert!(
+        existing.iter().any(|probe| probe.location.line == 4),
+        "where bound sharing the body opener lost: {existing:?}"
+    );
+}
+
+fn added_lines_probes(source: &str, lines: &[usize], removed: &[(usize, &str)]) -> Vec<Probe> {
+    let path = PathBuf::from("src/lib.rs");
+    let mut index = RustIndex::default();
+    index.insert_file_only(
+        path.clone(),
+        crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
+    );
+    let text = source.lines().collect::<Vec<_>>();
+    let added_lines = lines
+        .iter()
+        .filter_map(|&line| {
+            Some(ChangedLine {
+                line,
+                new_side_line: line,
+                text: (*text.get(line - 1)?).to_string(),
+            })
+        })
+        .collect();
+    let removed_lines = removed
+        .iter()
+        .map(|&(line, text)| ChangedLine {
+            line,
+            new_side_line: line,
+            text: text.to_string(),
+        })
+        .collect();
+    let changed = ChangedFile {
+        path,
+        added_lines,
+        removed_lines,
+    };
+    probes_for_file(Path::new("workspace"), &changed, &index)
 }
 
 /// #8999 negative: grouping stops at the signature. A changed body line

@@ -1,0 +1,70 @@
+schema_version = "2.0"
+id = "ripr.slice.ts-labeled-guard.v1"
+generation = 1
+
+source_issue = "issue:20152"
+design_reference = "RIPR-SPEC-0243"
+change_class = "behavior_change"
+
+claim_boundary = """
+Case 4 of #20152 only: a TypeScript changed line inside a labeled `if`
+arm (`out: if (vip) { return "vip"; }`) read `exposed` although every
+related test row passes a falsy guard input, because
+`block_conditions` in
+crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs did not
+recognise a block header that starts with a statement label. The reader
+now strips one `label:` before a control head (`if`, `for`, `while`,
+`do`, `switch`, `try`) in the block-condition, control-block and switch
+readers, so a line inside the labeled arm reads like its unlabeled twin:
+no entering call reads `reachable_unrevealed`, an entering call keeps
+`exposed`. Graduates the pinned scenario into the evidence-promotion
+honesty corpus as `ts_labeled_if_guard_unentered` backed by
+`fixtures/typescript_labeled_if_guard_unentered`. Cases 1-3 of #20152
+(non-activating input, const-bound empty array, braceless-if loop) are
+not in this slice. No gate, schema, output-shape, or support-tier
+changes; no existing golden drift expected.
+"""
+
+non_goals = [
+  "#20152 case 1 (non-activating input such as sum([0]) for x * 2 to x * 3)",
+  "#20152 case 2 (a const bound to an empty array literal in the test body)",
+  "#20152 case 3 (a braced loop as the one statement of a braceless if)",
+  "labeled early exits, braced or braceless, in PriorExits: break label leaves the arm for the next statement",
+  "labels on plain blocks or expressions (they name no guard and stay unread)",
+  "support-tier promotion for typescript (stays preview/advisory)",
+]
+
+return_conditions = [
+  "Return to root if any existing golden drifts under the new reader.",
+  "Return to root if the guard flips any finding to repair_packet_ready: true.",
+  "Return to root if the corpus case cannot graduate without weakening an existing charter assertion.",
+]
+
+owned_seams = [
+  "seam:ripr:analysis:language-typescript-guard-entry",
+  "seam:ripr:fixtures:typescript-labeled-if-guard-unentered",
+]
+
+shared_seams = [
+  "seam:ripr:fixtures:evidence-promotion-honesty-corpus",
+  "seam:ripr:output:golden-fixture-outputs",
+]
+
+forbidden_seams = [
+  "seam:ripr:xtask:honesty-gate-implementation",
+  "seam:ripr:analysis:language-python-adapter",
+  "seam:ripr:output:schema-shape",
+]
+
+[[requirement_delta]]
+requirement_id = "RIPR-SPEC-0243"
+requirement_generation = 1
+
+[implementation_claim]
+status = "implemented"
+
+[evidence]
+state = "outstanding"
+
+[support_claim]
+state = "unchanged"

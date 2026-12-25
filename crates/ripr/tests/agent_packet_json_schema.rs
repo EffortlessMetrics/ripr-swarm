@@ -137,6 +137,15 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
+/// Record the fixture checkout's `HEAD` as the delta's head commit: the
+/// consumers apply a canonical delta only to the head it compared (#18061).
+fn bind_delta_to_head(root: &Path, delta: &Value) -> Result<Value, String> {
+    let head = common::fixture_git::fixture_git_output(root, &["rev-parse", "HEAD"])?;
+    let mut delta = delta.clone();
+    delta["head"] = json!({"revision": "HEAD", "commit": head.trim()});
+    Ok(delta)
+}
+
 fn fixture_repo(root: &Path) -> Result<(), String> {
     fixture_repo_with(root, LIB, TESTS)
 }
@@ -618,6 +627,7 @@ fn seam_packets_with_delta(
         let dir = root.join("target/ripr/pr");
         std::fs::create_dir_all(&dir)
             .map_err(|error| format!("create {}: {error}", dir.display()))?;
+        let delta = bind_delta_to_head(&root, delta)?;
         write(&dir.join("canonical-delta.json"), &delta.to_string())?;
     }
     let root_arg = root.display().to_string();
@@ -1113,6 +1123,7 @@ fn gap_packet_documents() -> Result<[(&'static str, Value); 5], String> {
     let delta_dir = work.join("ripr/pr");
     std::fs::create_dir_all(&delta_dir).map_err(|error| format!("create pr dir: {error}"))?;
     let delta_path = delta_dir.join("canonical-delta.json");
+    let delta = bind_delta_to_head(&root, &delta)?;
     write(&delta_path, &delta.to_string())?;
     let (code, causal) = gap_packet(&root, &ledger, &repairable)?;
     std::fs::remove_file(&delta_path).map_err(|error| format!("remove delta: {error}"))?;
@@ -1575,19 +1586,24 @@ fn agent_brief_json_conforms_for_each_working_set_selector() -> Result<(), Strin
     Ok(())
 }
 
+/// The brief's `next` commands, null together when no seam is selected (#17072).
+const BRIEF_NEXT: [&str; 4] = [
+    "inspect_packet",
+    "before_snapshot_command",
+    "after_snapshot_command",
+    "verify_after_edit",
+];
+
 /// With no seam selected (here a committed Python preview change, which the
 /// Rust-only seam inventory cannot name), the brief prints no packet,
 /// snapshot or verify command: each `next` field is null and `warnings`
-/// names the diff-first check instead. A brief that selects a seam keeps
-/// every command (#17072).
+/// names the diff-first check instead (#17072).
+///
+/// The fixture is a Python project, so this needs a Python-enabled binary: a
+/// Rust-only build refuses it as `analysis_failed` before any seam selection.
+#[cfg(feature = "lang-python")]
 #[test]
 fn agent_brief_next_commands_are_null_when_no_seam_is_selected() -> Result<(), String> {
-    const NEXT: [&str; 4] = [
-        "inspect_packet",
-        "before_snapshot_command",
-        "after_snapshot_command",
-        "verify_after_edit",
-    ];
     let schema = published_schema::read(BRIEF_SCHEMA)?;
 
     let root = unique("brief-empty");
@@ -1629,7 +1645,7 @@ fn agent_brief_next_commands_are_null_when_no_seam_is_selected() -> Result<(), S
     if empty["working_set"]["changed_lines"] == json!([]) {
         return Err(format!("the fixture change was not read: {empty}"));
     }
-    for field in NEXT {
+    for field in BRIEF_NEXT {
         if !empty["next"][field].is_null() {
             return Err(format!("empty brief still prints next.{field}: {empty}"));
         }
@@ -1643,10 +1659,16 @@ fn agent_brief_next_commands_are_null_when_no_seam_is_selected() -> Result<(), S
         return Err(format!("empty brief names no check route: {empty}"));
     }
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
 
+/// A brief that selects a seam keeps every `next` command (#17072). This half
+/// needs no Python support, so it runs in every feature lane.
+#[test]
+fn agent_brief_next_commands_are_strings_when_a_seam_is_selected() -> Result<(), String> {
     let documents = brief_documents()?;
     for (label, document) in &documents {
-        for field in NEXT {
+        for field in BRIEF_NEXT {
             if !document["next"][field].is_string() {
                 return Err(format!("the {label} brief lost next.{field}: {document}"));
             }

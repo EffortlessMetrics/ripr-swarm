@@ -1,0 +1,25 @@
+{
+  "id": "rust_free_vector_rebound_side_effect",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/collection_argument_free_vector_rebound",
+  "vector": "free_vector_out_parameter_contents",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    }
+  ]
+}

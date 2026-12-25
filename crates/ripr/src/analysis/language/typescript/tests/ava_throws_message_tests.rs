@@ -151,8 +151,12 @@ fn other_ava_error_expectations_stay_broad() -> Result<(), String> {
             "t.throws(() => parse(\"\"), { ...base, message: \"blank\" })",
         ),
         (
-            "literal-and-class",
-            "t.throws(() => parse(\"\"), { message: \"blank\", instanceOf: TypeError })",
+            "lowercase-class",
+            "t.throws(() => parse(\"\"), { message: \"blank\", instanceOf: errorClass })",
+        ),
+        (
+            "duplicate-class",
+            "t.throws(() => parse(\"\"), { message: \"blank\", instanceOf: TypeError, instanceOf: Error })",
         ),
         (
             "duplicate-message",
