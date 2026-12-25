@@ -1630,7 +1630,8 @@ fn a_throw_assertion_that_both_versions_meet_is_left_alone() {
 fn the_finding_says_which_version_throws() -> Result<(), String> {
     let row = throws::CREDITED.first().ok_or("no row")?;
     let finding = finding(row)?.to_string().replace('\\', "");
-    let wanted = "tells the two versions of `f` apart: an error with the old line and `0` with the new one.";
+    let wanted =
+        "tells the two versions of `f` apart: an error with the old line and `0` with the new one.";
     if finding.contains(wanted) {
         Ok(())
     } else {
