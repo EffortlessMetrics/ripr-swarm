@@ -4671,6 +4671,7 @@ fn analyze_related_assertions(
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
     collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealAssertionAnalysis {
+    let changed_default = untaken_default::ChangedDefault::read(probe);
     let probe_tokens = if let Some(fields) = changed_literal_fields(probe) {
         // The diff changed some initializers of a struct literal and left the
         // rest: only the changed fields' text names the behavior, so an
@@ -5595,8 +5596,13 @@ fn analyze_related_assertions(
             // #17875: the owner's name on a value of another type is that
             // type's method. Its result says nothing about the owner, so the
             // shared name neither matches nor confirms.
+            // Nor does a read of the changed field that expects a value neither
+            // version's `unwrap_or` default gives: both versions return it.
             let matched = matched
-                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
+                && !(return_admission.assertion_reads_other_receiver_method)(test, assertion)
+                && !changed_default
+                    .as_ref()
+                    .is_some_and(|default| default.is_not_taken_in(&assertion.text));
             has_token_match &= matched;
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
@@ -7226,6 +7232,9 @@ mod owner_selected_expected;
 mod kani_proofs;
 
 mod tuple_operand_read;
+
+/// A changed `unwrap_or` default the asserted value shows was not taken.
+mod untaken_default;
 
 mod owner_independent_operands;
 
