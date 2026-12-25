@@ -1090,6 +1090,9 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 /// for every sink-alignment read of that line (finding, rows, row misses).
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::analysis::language::python) struct ChangedLineFacts {
+    /// The changed line returns an object whose changed fields its `==`
+    /// leaves out (#20314, [`equality_blind`]).
+    pub(in crate::analysis::language::python) equality_blind: bool,
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run.
     pub(in crate::analysis::language::python) guard_entered: bool,
@@ -1551,6 +1554,7 @@ pub(super) fn sink_alignment_and_rows(
         membership_pins,
     } = change;
     let ChangedLineFacts {
+        equality_blind,
         guard_entered,
         result_unread_effect,
         changed_local_unread,
@@ -2163,6 +2167,12 @@ pub(super) fn sink_alignment_and_rows(
                 edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
+            && !(equality_blind
+                && equality_blind::compares_whole_objects(
+                    &unit.text,
+                    &coarse_owner_names(unit),
+                    line_text,
+                ))
     };
     let gates_ok = |unit: &AlignmentUnit<'_>| {
         field_construction_credit_ok(unit) && gates_except_changed_element_ok(unit)
@@ -2922,6 +2932,8 @@ fn dedent_python(source: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;
