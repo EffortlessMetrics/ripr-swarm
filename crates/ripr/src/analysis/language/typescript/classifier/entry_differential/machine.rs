@@ -406,7 +406,11 @@ fn binary_value(operator: BinaryOperator, left: Value, right: Value) -> Option<V
     if matches!(operator, Op::StrictEquality | Op::StrictInequality) {
         let equal = match (&left, &right) {
             (Value::Object(_), _) | (_, Value::Object(_)) => return None,
-            (Value::Number(a), Value::Number(b)) => a == b,
+            // IEEE equality, as `===`: `NaN` differs from itself, `-0` from
+            // nothing.
+            (Value::Number(a), Value::Number(b)) => {
+                a.partial_cmp(b) == Some(std::cmp::Ordering::Equal)
+            }
             _ => left == right,
         };
         return Some(Value::Flag(equal == (operator == Op::StrictEquality)));
@@ -567,11 +571,7 @@ impl<'p, 'a> Machine<'_, 'p, 'a> {
         value
     }
 
-    fn block(
-        &mut self,
-        statements: &[Statement<'a>],
-        scopes: &mut Vec<Scope>,
-    ) -> Option<Flow> {
+    fn block(&mut self, statements: &[Statement<'a>], scopes: &mut Vec<Scope>) -> Option<Flow> {
         // Every name the block declares shadows outer ones from its start.
         let mut scope = Scope::new();
         for statement in statements {
@@ -612,10 +612,12 @@ impl<'p, 'a> Machine<'_, 'p, 'a> {
         match statement {
             Statement::EmptyStatement(_) => Some(Flow::Next),
             Statement::BlockStatement(block) => self.block(&block.body, scopes),
-            Statement::ReturnStatement(statement) => Some(Flow::Return(match &statement.argument {
-                Some(argument) => self.expression(argument, scopes)?,
-                None => Value::Undefined,
-            })),
+            Statement::ReturnStatement(statement) => {
+                Some(Flow::Return(match &statement.argument {
+                    Some(argument) => self.expression(argument, scopes)?,
+                    None => Value::Undefined,
+                }))
+            }
             Statement::IfStatement(statement) => {
                 if self.expression(&statement.test, scopes)?.truthy() {
                     self.statement(&statement.consequent, scopes)
@@ -742,9 +744,7 @@ impl<'p, 'a> Machine<'_, 'p, 'a> {
                 let take_left = match logical.operator {
                     LogicalOperator::And => !left.truthy(),
                     LogicalOperator::Or => left.truthy(),
-                    LogicalOperator::Coalesce => {
-                        !matches!(left, Value::Null | Value::Undefined)
-                    }
+                    LogicalOperator::Coalesce => !matches!(left, Value::Null | Value::Undefined),
                 };
                 if take_left {
                     Some(left)

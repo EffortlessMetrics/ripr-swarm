@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/tests/typescript_entry_differential.rs::a_replaced_line_is_credited_only_where_the_old_line_differs",
   "crates/ripr/tests/typescript_entry_differential.rs::a_test_that_does_not_discriminate_the_edit_earns_nothing",
   "crates/ripr/tests/typescript_entry_differential.rs::a_module_the_evaluator_does_not_fully_read_earns_nothing",
+  "crates/ripr/tests/typescript_entry_differential.rs::a_moved_statement_is_not_credited_for_its_presence",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::every_modeled_result_is_the_javascript_result",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::unmodeled_constructs_give_no_value",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::a_module_with_unmodeled_load_effects_is_not_read",

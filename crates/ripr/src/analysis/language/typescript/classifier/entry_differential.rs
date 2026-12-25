@@ -76,6 +76,13 @@ struct Case {
     line: usize,
 }
 
+/// The related tests of one test file, as `(line, name)`.
+struct TestFile {
+    path: PathBuf,
+    tests: Vec<(usize, String)>,
+    mocked: bool,
+}
+
 /// One altered module and what to call it in the finding.
 struct Alteration {
     source: String,
@@ -124,25 +131,29 @@ pub(crate) fn entry_differential_witness(
     let alterations = alterations(&owner.file, &source, line, &edit, family)?;
 
     // Test files that could hold a case, with the lines of their related tests.
-    let mut test_files: Vec<(PathBuf, Vec<(usize, String)>, bool)> = Vec::new();
+    let mut test_files: Vec<TestFile> = Vec::new();
     for candidate in candidates {
         let test = candidate.test;
-        let index = match test_files.iter().position(|(file, ..)| *file == test.file) {
+        let index = match test_files.iter().position(|file| file.path == test.file) {
             Some(index) => index,
             None => {
-                test_files.push((test.file.clone(), Vec::new(), false));
+                test_files.push(TestFile {
+                    path: test.file.clone(),
+                    tests: Vec::new(),
+                    mocked: false,
+                });
                 test_files.len() - 1
             }
         };
-        test_files[index].1.push((test.line, test.name.clone()));
-        test_files[index].2 |= !test.mocks_in_file.is_empty();
+        test_files[index].tests.push((test.line, test.name.clone()));
+        test_files[index].mocked |= !test.mocks_in_file.is_empty();
     }
     let mut cases = Vec::new();
-    for (file, tests, mocked) in &test_files {
-        if *mocked {
+    for file in &test_files {
+        if file.mocked {
             return None;
         }
-        cases.extend(test_file_cases(root, file, tests, &owner.file));
+        cases.extend(test_file_cases(root, &file.path, &file.tests, &owner.file));
     }
     cases.truncate(MAX_CASES);
     if cases.is_empty() {
@@ -280,10 +291,7 @@ impl<'a> Visit<'a> for FindTarget<'_> {
                     (
                         flip,
                         flip.is_some()
-                            || matches!(
-                                binary.operator,
-                                Op::StrictEquality | Op::StrictInequality
-                            ),
+                            || matches!(binary.operator, Op::StrictEquality | Op::StrictInequality),
                     )
                 }
                 Expression::Identifier(_)
@@ -492,7 +500,6 @@ fn rebinds_nothing(program: &oxc_ast::ast::Program<'_>) -> bool {
             }
             walk::walk_simple_assignment_target(self, target);
         }
-
     }
     let mut writes = Writes::default();
     writes.visit_program(program);
@@ -747,9 +754,7 @@ fn test_file_cases(
                 .body
                 .iter()
                 .filter_map(|statement| match statement {
-                    Statement::ImportDeclaration(import) => {
-                        Some(import.source.value.to_string())
-                    }
+                    Statement::ImportDeclaration(import) => Some(import.source.value.to_string()),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -902,8 +907,7 @@ impl CaseReader<'_> {
                     object = &inner.object;
                 }
                 match object {
-                    Expression::CallExpression(subject)
-                        if matches!(&subject.callee, Expression::Identifier(id) if id.name == "expect") =>
+                    Expression::CallExpression(subject) if matches!(&subject.callee, Expression::Identifier(id) if id.name == "expect") =>
                     {
                         if direct
                             && matches!(
@@ -936,13 +940,7 @@ impl CaseReader<'_> {
         }
     }
 
-    fn record(
-        &mut self,
-        offset: u32,
-        actual: &Argument<'_>,
-        expected: &Argument<'_>,
-        name: &str,
-    ) {
+    fn record(&mut self, offset: u32, actual: &Argument<'_>, expected: &Argument<'_>, name: &str) {
         let Some(Expression::CallExpression(call)) = actual.as_expression() else {
             return;
         };

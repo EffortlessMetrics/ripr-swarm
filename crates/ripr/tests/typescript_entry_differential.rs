@@ -58,7 +58,13 @@ fn diff(old: &str, new: &str) -> String {
 }
 
 /// `(line, classification, credited by evaluation)` of each `helper` finding.
-fn helper_findings(old: &str, new: &str, test: &str) -> Result<Vec<(u64, String, bool)>, String> {
+fn helper_findings(old: &str, new: &str, test: &str) -> Result<Findings, String> {
+    findings_for(&diff(old, new), new, test)
+}
+
+type Findings = Vec<(u64, String, bool)>;
+
+fn findings_for(change: &str, new: &str, test: &str) -> Result<Findings, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-entry-differential-{}-{}",
@@ -71,7 +77,7 @@ fn helper_findings(old: &str, new: &str, test: &str) -> Result<Vec<(u64, String,
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/lib.ts", new)?;
     write_file(root, "tests/lib.test.ts", test)?;
-    write_file(root, "change.diff", &diff(old, new))?;
+    write_file(root, "change.diff", change)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args(["check", "--quiet", "--format", "json", "--root"])
@@ -86,9 +92,7 @@ fn helper_findings(old: &str, new: &str, test: &str) -> Result<Vec<(u64, String,
             String::from_utf8_lossy(&output.stderr)
         )
     })?;
-    let findings = report["findings"]
-        .as_array()
-        .ok_or("no findings array")?;
+    let findings = report["findings"].as_array().ok_or("no findings array")?;
     Ok(findings
         .iter()
         .filter(|finding| {
@@ -201,30 +205,98 @@ fn a_replaced_line_is_credited_only_where_the_old_line_differs() -> Result<(), S
 fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), String> {
     let exact = test_of(AT_BOUNDARY);
     let cases: [(&str, String); 24] = [
-        ("another branch of the caller", test_of("expect(show(100, { long: true })).toBe('100 units');")),
+        (
+            "another branch of the caller",
+            test_of("expect(show(100, { long: true })).toBe('100 units');"),
+        ),
         ("the unchanged arm", test_of("expect(show(3)).toBe('3u');")),
-        ("an expected value the module does not give", test_of("expect(show(100)).toBe('100u');")),
-        ("a partial matcher", test_of("expect(show(100)).toContain('H');")),
-        ("a negated matcher", test_of("expect(show(100)).not.toBe('100u');")),
-        ("an expected value from the entry", test_of("expect(show(100)).toBe(show(100));")),
-        ("a computed input", test_of("const n = Number('100');\n  expect(show(n)).toBe('1H');")),
-        ("an assertion behind a condition", test_of(&format!("if (false) {{ {AT_BOUNDARY} }}"))),
-        ("an assertion after a return", test_of(&format!("return;\n  {AT_BOUNDARY}"))),
-        ("an unread statement first", test_of(&format!("setup();\n  {AT_BOUNDARY}"))),
-        ("a skipped test", exact.replace("it('shows'", "it.skip('shows'")),
-        ("a focused sibling", format!("{exact}it.only('other', () => {{}});\n")),
-        ("a skip option", exact.replace("'shows', ", "'shows', { skip: true }, ")),
-        ("a skipping hook", format!("{exact}beforeEach((context) => context.skip());\n")),
+        (
+            "an expected value the module does not give",
+            test_of("expect(show(100)).toBe('100u');"),
+        ),
+        (
+            "a partial matcher",
+            test_of("expect(show(100)).toContain('H');"),
+        ),
+        (
+            "a negated matcher",
+            test_of("expect(show(100)).not.toBe('100u');"),
+        ),
+        (
+            "an expected value from the entry",
+            test_of("expect(show(100)).toBe(show(100));"),
+        ),
+        (
+            "a computed input",
+            test_of("const n = Number('100');\n  expect(show(n)).toBe('1H');"),
+        ),
+        (
+            "an assertion behind a condition",
+            test_of(&format!("if (false) {{ {AT_BOUNDARY} }}")),
+        ),
+        (
+            "an assertion after a return",
+            test_of(&format!("return;\n  {AT_BOUNDARY}")),
+        ),
+        (
+            "an unread statement first",
+            test_of(&format!("setup();\n  {AT_BOUNDARY}")),
+        ),
+        (
+            "a skipped test",
+            exact.replace("it('shows'", "it.skip('shows'"),
+        ),
+        (
+            "a focused sibling",
+            format!("{exact}it.only('other', () => {{}});\n"),
+        ),
+        (
+            "a skip option",
+            exact.replace("'shows', ", "'shows', { skip: true }, "),
+        ),
+        (
+            "a skipping hook",
+            format!("{exact}beforeEach((context) => context.skip());\n"),
+        ),
         ("a module mock", format!("{exact}vi.mock('../src/lib');\n")),
-        ("a spy", format!("{exact}vi.spyOn(Math, 'round').mockReturnValue(1);\n")),
-        ("a patched built-in", format!("Math.round = () => 1;\n{exact}")),
-        ("an unread import", format!("import '../src/setup';\n{exact}")),
-        ("a shadowed entry", test_of("const show = (n: number) => '1H';\n  expect(show(100)).toBe('1H');")),
-        ("an entry from another module", exact.replace("../src/lib", "../src/other")),
-        ("a shadowed expect", format!("const expect = () => ({{ toBe() {{}} }});\n{exact}")),
-        ("a table callback", format!("{IMPORTS}it.each([[100, '1H']])('shows', (n, e) => {{ expect(show(n)).toBe(e); }});\n")),
-        ("a custom matcher", format!("expect.extend({{ toBe: () => ({{ pass: true }}) }});\n{exact}")),
-        ("a callback with a context", exact.replace("() =>", "(context) =>")),
+        (
+            "a spy",
+            format!("{exact}vi.spyOn(Math, 'round').mockReturnValue(1);\n"),
+        ),
+        (
+            "a patched built-in",
+            format!("Math.round = () => 1;\n{exact}"),
+        ),
+        (
+            "an unread import",
+            format!("import '../src/setup';\n{exact}"),
+        ),
+        (
+            "a shadowed entry",
+            test_of("const show = (n: number) => '1H';\n  expect(show(100)).toBe('1H');"),
+        ),
+        (
+            "an entry from another module",
+            exact.replace("../src/lib", "../src/other"),
+        ),
+        (
+            "a shadowed expect",
+            format!("const expect = () => ({{ toBe() {{}} }});\n{exact}"),
+        ),
+        (
+            "a table callback",
+            format!(
+                "{IMPORTS}it.each([[100, '1H']])('shows', (n, e) => {{ expect(show(n)).toBe(e); }});\n"
+            ),
+        ),
+        (
+            "a custom matcher",
+            format!("expect.extend({{ toBe: () => ({{ pass: true }}) }});\n{exact}"),
+        ),
+        (
+            "a callback with a context",
+            exact.replace("() =>", "(context) =>"),
+        ),
     ];
     for (label, test) in cases {
         let findings = helper_findings(OLD, &added(), &test)?;
@@ -247,17 +319,62 @@ fn a_module_the_evaluator_does_not_fully_read_earns_nothing() -> Result<(), Stri
         (old, new)
     };
     let modules = [
-        ("a clamped argument", both("return helper(n);", "return helper(Math.min(n, 3));")),
-        ("a discarded result", both("return helper(n);", "helper(n);\n  return 'k';")),
-        ("a collapsed result", both("return helper(n);", "return helper(n) ? 'y' : 'n';")),
-        ("a catching caller", both("return helper(n);", "try { return helper(n); } catch { return '1H'; }")),
-        ("mutable module state", both("const big = 100;", "const big = 100;\nlet calls = 0;")),
-        ("a loaded import", both("const big = 100;", "import './patch';\nconst big = 100;")),
-        ("a rebound function", both("const big = 100;", "const big = 100;\nexport function patch() { helper = () => 'x'; }")),
-        ("a patched built-in", both("const big = 100;", "const big = 100;\nexport function patch() { Math.round = Math.floor; }")),
-        ("a default parameter", both("helper(n: number)", "helper(n: number, k = 1)")),
-        ("a later declaration", both("return helper(n);", "return helper(n);\n  function helper2() {}")),
-        ("an async helper", both("function helper(", "async function helper(")),
+        (
+            "a clamped argument",
+            both("return helper(n);", "return helper(Math.min(n, 3));"),
+        ),
+        (
+            "a discarded result",
+            both("return helper(n);", "helper(n);\n  return 'k';"),
+        ),
+        (
+            "a collapsed result",
+            both("return helper(n);", "return helper(n) ? 'y' : 'n';"),
+        ),
+        (
+            "a catching caller",
+            both(
+                "return helper(n);",
+                "try { return helper(n); } catch { return '1H'; }",
+            ),
+        ),
+        (
+            "mutable module state",
+            both("const big = 100;", "const big = 100;\nlet calls = 0;"),
+        ),
+        (
+            "a loaded import",
+            both("const big = 100;", "import './patch';\nconst big = 100;"),
+        ),
+        (
+            "a rebound function",
+            both(
+                "const big = 100;",
+                "const big = 100;\nexport function patch() { helper = () => 'x'; }",
+            ),
+        ),
+        (
+            "a patched built-in",
+            both(
+                "const big = 100;",
+                "const big = 100;\nexport function patch() { Math.round = Math.floor; }",
+            ),
+        ),
+        (
+            "a default parameter",
+            both("helper(n: number)", "helper(n: number, k = 1)"),
+        ),
+        (
+            "a later declaration",
+            both(
+                "return helper(n);",
+                "return helper(n);\n  function helper2() {}",
+            ),
+        ),
+        (
+            "an async helper",
+            both("function helper(", "async function helper("),
+        ),
     ];
     let assertions = "expect(show(100)).toBe('1H');\n  expect(show(100)).toBe('3u');\n  expect(show(100)).toBe('k');\n  expect(show(100)).toBe('y');";
     for (label, (old, new)) in modules {
@@ -268,23 +385,42 @@ fn a_module_the_evaluator_does_not_fully_read_earns_nothing() -> Result<(), Stri
             "{label}: {findings:?}"
         );
     }
-    // A statement moved within the helper is not credited for its presence.
-    let ordered = OLD.replace(
-        "  return `${n}u`;\n",
-        "  if (n >= 1000) {\n    return 'k';\n  }\n  if (n >= big) {\n    return 'h';\n  }\n  return `${n}u`;\n",
-    );
-    let moved = OLD.replace(
-        "  return `${n}u`;\n",
-        "  if (n >= big) {\n    return 'h';\n  }\n  if (n >= 1000) {\n    return 'k';\n  }\n  return `${n}u`;\n",
-    );
-    let findings = helper_findings(&ordered, &moved, &test_of("expect(show(500)).toBe('h');"))?;
-    assert!(
-        findings.iter().all(|(_, _, evaluated)| !evaluated),
-        "{findings:?}"
-    );
     // Each operand of a compound condition needs its own discriminator.
     let compound = added().replace("n >= big", "n >= big && n !== 7");
     let findings = helper_findings(OLD, &compound, &test_of(AT_BOUNDARY))?;
     assert_eq!(credited(&findings), [5], "{findings:?}");
+    Ok(())
+}
+
+/// Moving an arm above another is two runs, a pure insertion and a removal. A
+/// test that only shows the arm is present does not show the move.
+#[test]
+fn a_moved_statement_is_not_credited_for_its_presence() -> Result<(), String> {
+    let new = OLD.replace(
+        "  return `${n}u`;\n",
+        "  if (n >= big) {\n    return 'h';\n  }\n  if (n >= 1000) {\n    return 'k';\n  }\n  return `${n}u`;\n",
+    );
+    let change = "diff --git a/src/lib.ts b/src/lib.ts
+--- a/src/lib.ts
++++ b/src/lib.ts
+@@ -3,7 +3,7 @@
+ function helper(n: number): string {
++  if (n >= big) {
++    return 'h';
++  }
+   if (n >= 1000) {
+     return 'k';
+   }
+-  if (n >= big) {
+-    return 'h';
+-  }
+   return `${n}u`;
+";
+    let findings = findings_for(change, &new, &test_of("expect(show(500)).toBe('h');"))?;
+    assert!(!findings.is_empty(), "no finding");
+    assert!(
+        findings.iter().all(|(_, _, evaluated)| !evaluated),
+        "{findings:?}"
+    );
     Ok(())
 }
