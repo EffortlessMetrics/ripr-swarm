@@ -2782,6 +2782,18 @@ fn scan_store(workspace_root: &Path) -> Arc<ScanStore> {
     }))
 }
 
+/// The module-tree scans of `texts` in order, read on the worker pool from
+/// the store the walk uses, so a text the last run scanned is not parsed.
+pub(crate) fn stored_module_tree_scans(
+    workspace_root: &Path,
+    texts: &[std::borrow::Cow<'_, str>],
+) -> Vec<RustModuleTreeScan> {
+    let store = scan_store(workspace_root);
+    let scans = texts.par_iter().map(|text| store.scan(text)).collect();
+    store.flush();
+    scans
+}
+
 impl ScanStore {
     fn state(&self) -> std::sync::MutexGuard<'_, ScanStoreState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)

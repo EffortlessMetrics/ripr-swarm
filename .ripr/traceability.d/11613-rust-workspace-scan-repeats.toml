@@ -1,0 +1,13 @@
+# Whole-workspace Rust scans are not repeated per run or per name (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/language/rust/tests.rs::mentioned_module_scans_are_kept_for_the_next_run",
+  "crates/ripr/src/analysis/syntax/owner_pin/scan_per_name_work_tests.rs::a_file_without_binding_sites_is_scanned_once_for_all_names",
+  "crates/ripr/src/analysis/syntax/owner_pin/scan_per_name_work_tests.rs::a_per_name_scan_finds_nothing_where_the_scan_for_all_names_does",
+]
+code = [
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+]

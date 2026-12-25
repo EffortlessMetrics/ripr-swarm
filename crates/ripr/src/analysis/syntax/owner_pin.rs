@@ -1434,6 +1434,17 @@ fn macro_binding_ambiguity_sets(
         )
     };
     let union = scan(trusted, trusted, &BoundNames::default());
+    // #11613: a per-name query of a trusted name reads the file as the union
+    // scan does and reports a subset of its sites, so a file where the union
+    // finds none (most files) needs no per-name scan.
+    if union.is_empty()
+        && singleton_names
+            .into_iter()
+            .flatten()
+            .all(|name| trusted.contains(name))
+    {
+        return (union, Vec::new());
+    }
     // #14115: a per-name query reads the other trusted macros as the union
     // scan does. A call to one is opaque only when that macro has a binding
     // site of its own in this file; otherwise `assert!(.. assert_eq!(..) ..)`
@@ -1576,6 +1587,12 @@ fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
         })
 }
 
+// Whole-tree scans `macro_binding_sites_in_tree` did on this thread.
+#[cfg(test)]
+thread_local! {
+    static BINDING_SITE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn macro_binding_sites_in_tree(
     source: &str,
     packages: &BTreeSet<String>,
@@ -1585,6 +1602,8 @@ fn macro_binding_sites_in_tree(
     drop_in_verified: &dyn Fn(&str) -> bool,
     binding_free: &BindingFreeFileIndex,
 ) -> NamedMacroSites {
+    #[cfg(test)]
+    BINDING_SITE_SCANS.with(|scans| scans.set(scans.get() + 1));
     let (trusted, known, known_bound) = (names.trusted, names.known, names.known_bound);
     let mut ambiguous = Vec::new();
     // #14116: argument mentions an audited pass-through call confines. They
