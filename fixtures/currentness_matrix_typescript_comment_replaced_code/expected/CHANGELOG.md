@@ -77,3 +77,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — currentness_matrix_typescript_comment_replaced_code (8)
+
+Reason:
+RIPR-SPEC-0027: a changed boundary on a local the function sets itself names the local, and RIPR-SPEC-0087 refuses its repair packet (#20482)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_typescript_comment_replaced_code --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

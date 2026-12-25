@@ -35,11 +35,13 @@ Language
 
 Preview actionability
   authority: preview_advisory_only
-  gap state: actionable
-  category: complete_repair_packet
-  repair packet ready: true
-  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `o.ms == 3600000` in the related test, shaped like `expect(formatShort(3_600_000, 5)).toBe(expected)`
+  gap state: unknown
+  category: incomplete_repair_packet
+  repair packet ready: false
+  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input where `o.ms == 3600000` holds before this repair can be handed to an agent: boundary operand `o` is not bound to a concrete value by the observed call input `formatShort(3_600_000, 5)`, so that input is not shown to hit it
+  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
   raw evidence: src/format.ts:3 (typescript_preview_probe) source=probe:src_format.ts:typescript_preview:5f43a6c0 owner=formatShort
 
 Static exposure
@@ -55,7 +57,7 @@ Evidence
   - related test test/format.test.ts:3 format uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Related tests reach `formatShort` with a strong oracle, but no strong assertion observes a `formatShort(...)` call at the changed predicate boundary `o.ms == 3600000`; inputs on one side of the boundary do not discriminate the changed comparison
+  - Related tests reach `formatShort` with a strong oracle, but the changed predicate boundary `o.ms == 3600000` reads `o`, which `formatShort` sets itself; ripr does not follow it back to a call argument, so it cannot say whether a test reaches that boundary
   - missing discriminator o.ms == 3600000: changed TypeScript equality-boundary at line 3 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
@@ -69,33 +71,22 @@ TypeScript preview card (advisory)
   missing discriminator: o.ms == 3600000
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   verify: npx --no-install jest --coverage=false test/format.test.ts
-  repair packet ready: true
-  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `o.ms == 3600000` in the related test, shaped like `expect(formatShort(3_600_000, 5)).toBe(expected)`
+  repair packet ready: false
+  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input where `o.ms == 3600000` holds before this repair can be handed to an agent: boundary operand `o` is not bound to a concrete value by the observed call input `formatShort(3_600_000, 5)`, so that input is not shown to hit it
+  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
-    - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
+    - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
-  canonical gap: gap:typescript:typescript_preview:5f43a6c0
-  source: formatShort at src/format.ts:3
-  related test: test/format.test.ts::format
-  oracle: expect(formatShort(3_600_000, 5)).toBe(expected)
-  edit surface: test/format.test.ts
-  verify: npx --no-install jest --coverage=false test/format.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:5f43a6c0 --verify-command 'npx --no-install jest --coverage=false test/format.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A5f43a6c0.json'
-  must not change:
-    - Do not edit production code unless the focused proof exposes a real product defect.
-    - Do not broaden the change beyond this GapRecord and its repair route.
-    - Do not treat static evidence as runtime mutation, coverage, or correctness proof.
-    - Do not generate tests or call external providers from this packet.
-    - Do not treat preview-language evidence as gate authority.
-  why actionable: complete-contract TypeScript finding — package root, runner, owner, oracle all resolved; no blocking limitation
-  authority: preview_advisory_only
+  status: not actionable
+  limitation: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  target shape (not delegatable): expect(formatShort(/* boundary input for o.ms == 3600000 */)).toBe(expected)
+  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `o.ms == 3600000`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  TypeScript preview advisory: `formatShort` sets `o` itself, so ripr cannot tell which input makes `o.ms == 3600000` true at the changed line. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_boundary_operand_field/input --diff <cwd>/fixtures/typescript_boundary_operand_field/diff.patch --mode fast probe:src_format.ts:typescript_preview:5f43a6c0

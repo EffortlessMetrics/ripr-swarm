@@ -9,35 +9,6 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `test/format.test.ts`, add a focused assertion for the missing check `時 == 3600000`, shaped like `expect(formatShort(5, 3_600_000)).toBe(expected)`; run `npx --no-install jest --coverage=false test/format.test.ts`, then rerun `ripr check`
-  File: src/format.ts:3
-  Language: typescript
-  Language status: preview
-  Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Changed behavior: if (時 >= 3600000) {
-  Missing check (1 of 2): Related tests reach `formatShort` with a strong oracle, but no strong
-    assertion observes a `formatShort(...)` call at the changed predicate boundary `時 == 3600000`;
-    inputs on one side of the boundary do not discriminate the changed comparison
-  Related test: test/format.test.ts:3 format (the preview adapter could not confirm that this assertion observes the changed behavior)
-  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
-    check `時 == 3600000`; the repair packet is complete (advisory: `ripr context --at <finding-id>`
-    prints it; `ripr repair` covers Rust files only)
-  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 1 related test(s) found for owner `formatShort`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_boundary_operand_unicode_local/input --diff <cwd>/fixtures/typescript_boundary_operand_unicode_local/diff.patch --mode fast probe:src_format.ts:typescript_preview:0e5f2be6
-  ripr context --root <cwd>/fixtures/typescript_boundary_operand_unicode_local/input --diff <cwd>/fixtures/typescript_boundary_operand_unicode_local/diff.patch --mode fast --at probe:src_format.ts:typescript_preview:0e5f2be6
-  no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this TypeScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -50,6 +21,36 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: this TypeScript preview finding's repair packet is not ready (derive an input where `時 == 3600000` holds before this repair can be handed to an agent: boundary operand `時` is not bound to a concrete value by the observed call input…); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  File: src/format.ts:3
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Changed behavior: if (時 >= 3600000) {
+  Missing check (1 of 2): Related tests reach `formatShort` with a strong oracle, but the changed
+    predicate boundary `時 == 3600000` reads `時`, which `formatShort` sets itself; ripr does not
+    follow it back to a call argument, so it cannot say whether a test reaches that boundary
+  Related test: test/format.test.ts:3 format (the preview adapter could not confirm that this assertion observes the changed behavior)
+  Next step — TypeScript preview advisory: `formatShort` sets `時` itself, so ripr cannot tell which
+    input makes `時 == 3600000` true at the changed line. Check whether an existing test already uses
+    such an input; if none does, add one with an exact assertion on the result. Confirm it by
+    running the test against the old and the new code: ripr may keep reporting this change after
+    that test is added. No repair packet is emitted
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    - reach yes: 1 related test(s) found for owner `formatShort`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_boundary_operand_unicode_local/input --diff <cwd>/fixtures/typescript_boundary_operand_unicode_local/diff.patch --mode fast probe:src_format.ts:typescript_preview:0e5f2be6
+  ripr context --root <cwd>/fixtures/typescript_boundary_operand_unicode_local/input --diff <cwd>/fixtures/typescript_boundary_operand_unicode_local/diff.patch --mode fast --at probe:src_format.ts:typescript_preview:0e5f2be6
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
