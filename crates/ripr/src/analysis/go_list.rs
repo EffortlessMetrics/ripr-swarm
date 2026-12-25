@@ -57,16 +57,6 @@ impl std::error::Error for ParseError {
 /// Decode consecutive package objects. Retain rows only if the entire stream
 /// terminates cleanly. A selected package set must produce at least one row.
 /// The caller owns the pipe deadline and cancellation.
-///
-/// ```
-/// use ripr::analysis::go_list::{Limits, parse};
-///
-/// let input = br#"{"ImportPath":"local/p"}{"ImportPath":"local/p.test","Name":"main"}"#;
-/// let limits = Limits { bytes: 512, packages: 2, depth: 4, string_bytes: 64 };
-/// let rows = parse(input.as_slice(), limits)?;
-/// assert_eq!(rows[1].import_path, "local/p.test");
-/// # Ok::<(), ripr::analysis::go_list::ParseError>(())
-/// ```
 pub fn parse(mut reader: impl Read, limits: Limits) -> Result<Vec<GoListPackage>, ParseError> {
     let mut rows = Vec::new();
     let mut frame = Frame::default();

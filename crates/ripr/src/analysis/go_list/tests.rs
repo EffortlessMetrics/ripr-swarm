@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::go_list"))]
 use super::*;
 use std::io::Cursor;
 

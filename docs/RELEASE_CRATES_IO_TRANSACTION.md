@@ -1,8 +1,9 @@
 # crates.io release transaction
 
 Owner: [ripr#1649](https://github.com/EffortlessMetrics/ripr/issues/1649).
-Status: retained-package preparation, decision core, read-only observer, driver
-and offline rehearsal. Nothing here uploads to crates.io.
+Status: retained-package preparation, decision core, read-only observer, driver,
+offline rehearsal and the live transport. Only `release-authority
+publish-crates-io`, inside an admitted and started workflow run, uploads.
 
 crates.io publication is not atomic across packages, and a published version
 can never be replaced. The transaction therefore uploads one package at a
@@ -32,11 +33,8 @@ and prints the decision. It exits nonzero for a stop.
 <published>]` drives the whole transaction against an in-memory registry and
 prints the receipt. It touches nothing outside the process.
 
-Not built yet: the transport that uploads and keeps the durable attempt
-record. It waits for the release authorization verifier
-([ripr#1651](https://github.com/EffortlessMetrics/ripr/issues/1651)): until an
-authorization is a verified receipt rather than a supplied file, nothing here
-is allowed to upload.
+`cargo xtask release-authority publish-crates-io` is the live transport. See
+[Live transport](#live-transport).
 
 ## Retained-package preparation
 
@@ -135,7 +133,8 @@ read-only consumer; it grants no write or credential authority.
 
 | API | Index | Reported as |
 | --- | --- | --- |
-| The registry's own not-found answer | No file, or no line for the version | `absent` |
+| 404 naming this exact crate as nonexistent | 404 for this crate’s index file | `absent` |
+| 404 naming the exact missing version of this crate | Nonempty index for this crate with no line for the version | `absent` |
 | Version listed | Version listed, same checksum | `present`, with the archive downloaded |
 | Version listed | Not listed, or the reverse | `unavailable` |
 | Version listed | Listed with another checksum | `unavailable` |
@@ -325,3 +324,51 @@ published version as present with a downloaded hash equal to the registry's
 checksum, and an unpublished crate as absent. Not observed: a version in
 propagation, a yanked version, and whether the attempt record survives an
 interrupted upload, which belongs to the upload slice.
+
+## Live transport
+
+`release-authority publish-crates-io` takes the same arguments as
+`record-publication-start` and runs in the admitted `crates-io-publish`
+environment job after that command. It writes
+`<out>/crates-io-publication-receipt.json` and exits zero only when a fresh
+read shows every package public with the exact bytes.
+
+The command revalidates the live workflow event, the authenticated ship
+inputs, the retained archive bytes and the reviewed crates.io route. The
+transport then requires `StartedCratesIoExecution`. Its only constructor
+takes the admitted event whose exact run has a durable execution start that
+reports no channel activity. The authorization the decision core consumes is
+derived from that packet; a supplied authorization file cannot reach an
+upload. The credential named by the route, `CARGO_REGISTRY_TOKEN`, is read
+after every refusal that needs none.
+
+Each step is decided by `plan::decide` from a fresh registry read. Before an
+upload starts, the transport appends an intent line to its attempt record and
+syncs it. The record is `ripr-crates-io-attempts-<key>.jsonl` in
+`RUNNER_TEMP`. Its key is the SHA-256 of the authorization ID and the
+transaction request ID. Every read carries the recorded attempts, so the
+decision core never proposes a package twice under one authorization. A
+record that cannot be read, is torn, belongs to another authorization or
+request, or reports an upload it never started refuses the run. It is never
+treated as empty. A workflow rerun that cannot see the record is refused,
+because earlier uploads cannot be established on a fresh runner. Moving the
+record between runners is part of the
+[#1646 controller](https://github.com/EffortlessMetrics/ripr/issues/1646).
+
+The upload sends the captured metadata-and-archive frame on stdin with one
+`curl` PUT to `https://crates.io/api/v1/crates/new`. The child environment is
+cleared and holds only the credential. curl's `--variable` and
+`--expand-header` place it in the `Authorization` header, so it never appears
+in argv or a file. Config, redirects, proxy, retry and netrc are disabled.
+HTTP 200 is the only reported success. Any other answer, or no answer, ends
+the run as `write_outcome_unknown`. It is never retried here.
+
+After a reported upload, the transport rereads that package up to 30 times,
+10 seconds apart, until the API, the index and the downloaded archive agree.
+The next decision still comes from a full fresh read. A package that is not
+readable after that wait stops the run as unavailable. It is not uploaded
+again under this authorization.
+
+Not established here: a live upload to crates.io, the workflow wiring,
+recording channel results in the consumption record, and a clean
+registry-only install after publication.

@@ -208,7 +208,7 @@ fn valid_required_names(value: &Value) -> bool {
 }
 
 /// Once another arm covers every old instance, this sibling only has to be a
-/// well-formed predicate. Keep references, combinators and unknown keywords
+/// well-formed predicate. Keep references, branching combinators and unknown keywords
 /// outside this proof; their evaluation may depend on the surrounding schema.
 fn supported_additive_arm(schema: &Value, remaining_depth: usize) -> bool {
     let Some(depth) = remaining_depth.checked_sub(1) else {
@@ -222,7 +222,7 @@ fn supported_additive_arm(schema: &Value, remaining_depth: usize) -> bool {
             "additionalProperties" => value.is_boolean(),
             "required" => valid_required_names(value),
             "minItems" | "maxItems" => value.as_u64().is_some(),
-            "items" => supported_additive_arm(value, depth),
+            "items" | "not" => supported_additive_arm(value, depth),
             "properties" => value.as_object().is_some_and(|properties| {
                 properties
                     .values()
@@ -759,6 +759,8 @@ mod tests {
             json!({"properties":{"details":{"items":[]}}}),
             json!({"properties":[]}),
             json!({"additionalProperties":"false"}),
+            json!({"not":{"$ref":"#/$defs/missing"}}),
+            json!({"not":[]}),
             json!({"maxItems":-1}),
             json!({"minItems":1.5}),
             json!({"description":false}),

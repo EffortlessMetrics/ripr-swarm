@@ -144,6 +144,7 @@
       "changed_sink": "KeyError, empty",
       "oracle_alignment": "unknown",
       "alignment_reason": "no_family_relevant_assertion",
+      "superseded_alignment_reason": "strong_oracle_observes_different_sink",
       "source_currentness": "candidate_current"
     }
   ],

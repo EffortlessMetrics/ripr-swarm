@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[path = "common/mod.rs"]
 mod common;
 
-use common::fixture_git::fixture_git_ok;
+use common::fixture_git::{fixture_git_ok, fixture_git_output};
 
 static FIXTURE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -958,6 +958,7 @@ fn snapshot_readers_accept_powershell_encodings() -> Result<(), String> {
 fn report_and_record_readers_accept_powershell_encodings() -> Result<(), String> {
     let guard = fixture()?;
     let root = guard.root.clone();
+    let head = fixture_git_output(&root, &["rev-parse", "--verify", "HEAD"])?;
     let gap = first_gap(&root)?;
     ripr_ok(
         &root,
@@ -1075,7 +1076,7 @@ fn report_and_record_readers_accept_powershell_encodings() -> Result<(), String>
                 "--pull-request",
                 "7",
                 "--head-sha",
-                "0123456789abcdef0123456789abcdef01234567",
+                head.trim(),
                 "--pr-guidance",
                 "{in}",
                 "--output-dir",

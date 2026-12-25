@@ -1,0 +1,13 @@
+# Registers the #17046 Python check/agent-repair refusal agreement proof under RIPR-SPEC-0311.
+[[extend]]
+id = "RIPR-SPEC-0311"
+tests = [
+  "crates/ripr/tests/python_preview_refusal_circle.rs::python_static_limit_check_and_agent_repair_agree",
+  "crates/ripr/tests/python_preview_refusal_circle.rs::python_no_card_finding_check_and_agent_repair_agree",
+]
+code = [
+  "crates/ripr/src/app/navigation.rs",
+  "crates/ripr/src/app/task_first.rs",
+  "crates/ripr/src/output/human.rs",
+  "crates/ripr/src/output/human/triage.rs",
+]

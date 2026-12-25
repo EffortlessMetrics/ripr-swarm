@@ -1,0 +1,11 @@
+# Registers the files the #19606 string-`as` repair touches and the unit test
+# of the closed-fragment mask. The end-to-end rows live in the #19523
+# literal-row honesty tests already registered under this spec.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/extract/mask/tests.rs::a_closed_fragment_masks_and_an_open_one_is_left_to_the_caller",
+]
+code = [
+  "crates/ripr/src/analysis/extract/mask.rs",
+]

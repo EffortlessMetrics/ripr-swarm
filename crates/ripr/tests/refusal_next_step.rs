@@ -398,23 +398,25 @@ fn lex_at(bytes: &[u8], at: usize) -> (Lexeme, usize) {
 
 /// The string literals inside the call whose opening paren ends just before
 /// `start`, one entry per literal (the baseline key joins them with spaces;
-/// the cue check reads each as its own phrase). The walk stops at the matching close paren, so
-/// a message in expression position (`Err("..".to_string())` as a match arm or
-/// tail expression) is judged on its own text and cannot borrow a cue from the
-/// next statement. `window` bounds a call that never closes.
-fn literal_parts(source: &str, start: usize, window: usize) -> Vec<String> {
+/// the cue check reads each as its own phrase). The walk stops at the matching
+/// close paren, so a message in expression position (`Err("..".to_string())` as
+/// a match arm or tail expression) is judged on its own text and cannot borrow
+/// a cue from the next statement. For an incomplete call, `end` caps the walk;
+/// a literal that closes at or before `end` is kept, one that would cross it is
+/// not used because it could be partial.
+fn literal_parts(source: &str, start: usize, end: usize) -> Vec<String> {
     let bytes = source.as_bytes();
-    let end = (start + window).min(bytes.len());
+    let end = end.min(bytes.len());
     let mut out = Vec::new();
     let mut depth = 1usize;
     let mut at = start;
     while at < end {
         let (lexeme, next) = lex_at(bytes, at);
         match lexeme {
-            Lexeme::Str(from, to) => {
+            Lexeme::Str(from, to) if next <= end => {
                 out.push(String::from_utf8_lossy(&bytes[from..to.min(bytes.len())]).to_string());
             }
-            Lexeme::Skip => {}
+            Lexeme::Str(..) | Lexeme::Skip => {}
             Lexeme::Code(b'(') => depth += 1,
             Lexeme::Code(b')') => {
                 depth -= 1;
@@ -429,20 +431,44 @@ fn literal_parts(source: &str, start: usize, window: usize) -> Vec<String> {
     out
 }
 
-/// For each byte of `source`, whether it is code (not inside a string, char
-/// literal or comment).
-fn code_positions(source: &str) -> Vec<bool> {
+/// Discover code positions and balanced call ends in the same lexical pass.
+/// Delimiters in strings, chars and comments never participate.
+fn lexical_layout(source: &str) -> (Vec<bool>, BTreeMap<usize, usize>) {
     let bytes = source.as_bytes();
     let mut in_code = vec![false; bytes.len()];
+    let mut delimiters = Vec::new();
+    let mut call_ends = BTreeMap::new();
     let mut at = 0;
     while at < bytes.len() {
         let (lexeme, next) = lex_at(bytes, at);
-        if matches!(lexeme, Lexeme::Code(_)) {
+        if let Lexeme::Code(byte) = lexeme {
             in_code[at] = true;
+            match byte {
+                b'(' => delimiters.push((b')', at)),
+                b'[' => delimiters.push((b']', at)),
+                b'{' => delimiters.push((b'}', at)),
+                b')' | b']' | b'}' => {
+                    if let Some((close, open)) = delimiters.pop()
+                        && close == byte
+                    {
+                        if byte == b')'
+                            && TRIGGERS
+                                .iter()
+                                .any(|trigger| bytes[..=open].ends_with(trigger.as_bytes()))
+                        {
+                            call_ends.insert(open, next);
+                        }
+                    } else {
+                        // No unmatched opening delimiter can cross this error.
+                        delimiters.clear();
+                    }
+                }
+                _ => {}
+            }
         }
         at = next;
     }
-    in_code
+    (in_code, call_ends)
 }
 
 const TEST_ATTRIBUTE: &str = "#[cfg(test)]";
@@ -561,7 +587,8 @@ fn offenders_in(relative: &str, source: &str) -> BTreeSet<String> {
 }
 
 fn offenders_in_production(relative: &str, body: &str) -> BTreeSet<String> {
-    let in_code = code_positions(body);
+    const INCOMPLETE_CALL_LIMIT: usize = 2_000;
+    let (in_code, call_ends) = lexical_layout(body);
     let mut keys = BTreeSet::new();
     for trigger in TRIGGERS {
         let mut from = 0;
@@ -576,7 +603,11 @@ fn offenders_in_production(relative: &str, body: &str) -> BTreeSet<String> {
             if !message_follows(trigger, &body[from..]) {
                 continue;
             }
-            let parts = literal_parts(body, from, 2000);
+            let end = call_ends
+                .get(&(from - 1))
+                .copied()
+                .unwrap_or_else(|| (from + INCOMPLETE_CALL_LIMIT).min(body.len()));
+            let parts = literal_parts(body, from, end);
             let text = parts.join(" ");
             if text.chars().count() < 12 {
                 continue;
@@ -1222,6 +1253,70 @@ fn scan_distinguishes_uncued_messages_after_character_110() {
         keys.difference(&accepted).collect::<Vec<_>>(),
         vec![&format!("x.rs|{second}")]
     );
+}
+
+#[test]
+fn scan_distinguishes_uncued_arguments_after_byte_2000() {
+    let prefix = format!("widget is missing {}", "é".repeat(1_050));
+    let call = |label: &str| format!(r#"Err(format!("{prefix} {{}}", "{label}"))"#);
+    let first = call("alpha");
+    let second = call("beta");
+    assert!(first.find("alpha").is_some_and(|at| at > 2_000));
+    let fixture = |calls: &str| format!("fn live() -> Result<(), String> {{ {calls} }}");
+    let keys = offenders_in(
+        "x.rs",
+        &fixture(&format!("let _: Result<(), String> = {first}; {second}")),
+    );
+    let baselined = offenders_in("x.rs", &fixture(&first));
+    assert_eq!(keys.intersection(&baselined).count(), 1);
+    let full_prefix = format!("x.rs|{prefix} {{}} ");
+    let not_baselined: Vec<_> = keys
+        .difference(&baselined)
+        .map(|key| key.strip_prefix(&full_prefix))
+        .collect();
+    assert_eq!(not_baselined, [Some("beta")]);
+}
+
+#[test]
+fn scan_does_not_borrow_literals_from_the_next_statement() {
+    let source = r##"
+fn live() -> Result<(), String> {
+    let _: Result<(), String> =
+        Err(format!("widget is missing {}", /* ) */ [r#"widget (alpha)"#][0]));
+    let _ = "install the widget";
+    Ok(())
+}
+"##;
+    assert_eq!(
+        offender_messages(source),
+        ["widget is missing {} widget (alpha)"]
+    );
+}
+
+#[test]
+fn scan_bounds_an_incomplete_call_without_truncating_the_next_call() {
+    let long = format!("{}; install the widget", "é".repeat(1_050));
+    let source = format!(
+        r#"
+fn incomplete() {{ let _ = Err("widget is missing", "{long}"; }}
+fn following() -> Result<(), &'static str> {{ Err("other widget is missing") }}
+"#
+    );
+    assert_eq!(
+        offender_messages(&source),
+        ["other widget is missing", "widget is missing"]
+    );
+}
+
+#[test]
+fn scan_keeps_a_literal_that_closes_exactly_at_the_fallback_cut() {
+    // The literal spans exactly the 2,000 fallback bytes after the open paren.
+    let body = format!(
+        "widget is missing {}",
+        "x".repeat(1_998 - "widget is missing ".len())
+    );
+    let source = format!(r#"fn incomplete() {{ let _ = Err("{body}"; }} fn after() {{}}"#);
+    assert_eq!(offender_messages(&source), [body]);
 }
 
 #[test]

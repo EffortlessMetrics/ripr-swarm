@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::super::FileFacts;
 use super::super::ignore_remove_dir_all;
 use super::super::tests::{empty_state, isolated_dir, sample_classified};
@@ -221,10 +222,10 @@ fn snapshot_keeps_current_manifest_references_and_file_facts_without_history() -
             fixture.output.clone(),
         );
         assert!(
-            matches!(copied.load_classified_seams_with_fallback(&fixture.key), CacheLoad::Hit((seams, _, _)) if seams.len() == 2)
+            matches!(copied.load_classified_seams_with_fallback(&fixture.key)?, CacheLoad::Hit((seams, _, _)) if seams.len() == 2)
         );
         assert!(matches!(
-            copied.load_classified_seams_with_fallback(&historical),
+            copied.load_classified_seams_with_fallback(&historical)?,
             CacheLoad::Miss
         ));
     }

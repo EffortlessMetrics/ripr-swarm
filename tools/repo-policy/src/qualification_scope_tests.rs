@@ -4,6 +4,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 type TestResult = Result<(), String>;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// A path no whitespace split may treat as two: a control character where the
+/// file system has one, and a non-ASCII space on Windows, which refuses a tab
+/// in a file name (`os error 123`) (#17055).
+#[cfg(not(windows))]
+const AWKWARD: &str = "docs/specs/new\tname.md";
+#[cfg(windows)]
+const AWKWARD: &str = "docs/specs/new\u{a0}name.md";
+
 struct Fixture {
     root: PathBuf,
 }
@@ -133,14 +141,13 @@ fn each_entry_survives_edit_revert_rename_and_delete() -> TestResult {
     fixture.write("docs/specs/old name.md", "Old contract\n")?;
     let accepted = fixture.commit("accepted specification")?;
     fixture.write("source.rs", "fn temporary_change() {}\n")?;
-    fixture.write("docs/specs/new\tname.md", "Temporary contract\n")?;
+    fixture.write(AWKWARD, "Temporary contract\n")?;
     std::fs::remove_file(fixture.root.join("docs/specs/old name.md"))
         .map_err(|error| error.to_string())?;
     let first = fixture.commit("first provisional entry")?;
     fixture.write("source.rs", "fn original() {}\n")?;
     fixture.write("docs/specs/old name.md", "Old contract\n")?;
-    std::fs::remove_file(fixture.root.join("docs/specs/new\tname.md"))
-        .map_err(|error| error.to_string())?;
+    std::fs::remove_file(fixture.root.join(AWKWARD)).map_err(|error| error.to_string())?;
     let base = fixture.commit("second entry reverts the prefix")?;
     fixture.write("tip.md", "Tip\n")?;
     let head = fixture.commit("docs tip")?;
@@ -154,12 +161,7 @@ fn each_entry_survives_edit_revert_rename_and_delete() -> TestResult {
     );
     assert_eq!(
         scope.paths(),
-        [
-            "docs/specs/new\tname.md",
-            "docs/specs/old name.md",
-            "source.rs",
-            "tip.md"
-        ]
+        [AWKWARD, "docs/specs/old name.md", "source.rs", "tip.md"]
     );
     assert!(
         scope.entries[0]
@@ -171,7 +173,7 @@ fn each_entry_survives_edit_revert_rename_and_delete() -> TestResult {
         scope.entries[1]
             .changes
             .iter()
-            .any(|change| { change.status == "D" && change.path == "docs/specs/new\tname.md" })
+            .any(|change| { change.status == "D" && change.path == AWKWARD })
     );
     Ok(())
 }
