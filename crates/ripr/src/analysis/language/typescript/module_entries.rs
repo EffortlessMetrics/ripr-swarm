@@ -48,6 +48,20 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// Maximum call edges followed from an exported entry to the owner. Matches
+/// the Rust helper-owner graph bound (`HELPER_OWNER_CALL_GRAPH_MAX_HOPS`).
+pub(crate) const MODULE_ENTRY_MAX_HOPS: usize = 3;
+
+/// Maximum edges followed from an exported entry to the owner when the path
+/// passes at least one closure edge (#13592). Combinator-built code is deep:
+/// unjs/pathe `matchGlob` reaches `int2alpha` only through `compileGlob`,
+/// the `Grammar` constant, `Range`, `RangeValue`, `RangeAlphaUpper` and
+/// `makeRangeAlpha`. Reach along such a path is never more than unknown.
+pub(crate) const MODULE_CLOSURE_MAX_HOPS: usize = 8;
+
+/// Closure entries kept per owner; an owner past it keeps none (#13592).
+pub(crate) const MAX_CLOSURE_ENTRIES_PER_OWNER: usize = 32;
+
 /// The stable local factory and how its product can consume a callback (#18334).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CallbackFactory {
@@ -72,20 +86,6 @@ pub(crate) enum CallbackProductKind {
     Callback,
     MatcherObject,
 }
-
-/// Maximum call edges followed from an exported entry to the owner. Matches
-/// the Rust helper-owner graph bound (`HELPER_OWNER_CALL_GRAPH_MAX_HOPS`).
-pub(crate) const MODULE_ENTRY_MAX_HOPS: usize = 3;
-
-/// Maximum edges followed from an exported entry to the owner when the path
-/// passes at least one closure edge (#13592). Combinator-built code is deep:
-/// unjs/pathe `matchGlob` reaches `int2alpha` only through `compileGlob`,
-/// the `Grammar` constant, `Range`, `RangeValue`, `RangeAlphaUpper` and
-/// `makeRangeAlpha`. Reach along such a path is never more than unknown.
-pub(crate) const MODULE_CLOSURE_MAX_HOPS: usize = 8;
-
-/// Closure entries kept per owner; an owner past it keeps none (#13592).
-pub(crate) const MAX_CLOSURE_ENTRIES_PER_OWNER: usize = 32;
 
 /// An exported name of the owner's module whose code reaches the owner.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
