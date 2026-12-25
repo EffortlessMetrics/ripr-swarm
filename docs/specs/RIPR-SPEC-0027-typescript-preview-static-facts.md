@@ -461,7 +461,7 @@ the entry must pass every identity gate a direct or imported owner call does.
 The relation is `helper_owner_call` with `medium` confidence and is admitted
 only when no owner-call, import-call, receiver, class-method, module-observer,
 or re-export relation exists, so it never mixes with a relation that calls the
-owner. Reach only through entries is never `exposed`. When the strongest
+owner. Reach only through entries is never `exposed`, with one exception below. When the strongest
 related oracle is exact, the entry's own code may or may not carry the owner's
 effect to the assertion, so the finding is `static_unknown` (reach `yes`,
 stop reason `propagation_evidence_unknown`, no repair packet) rather than an
@@ -471,6 +471,18 @@ names the entries the related tests call (#9290). An entry exported as
 default is recorded under the name `default` only, so the line names it by the
 file that exports it ("the default export of `src/v3.ts`"), or as the module's default
 export when it is in the owner's own module (#18993).
+
+The exception (#20531) is an edit of the literal in `const NAME = <literal>;`
+read by an exported synchronous function or arrow of the same module whose body
+is one returned expression over plain required parameters and `NAME`. That
+expression is evaluated on the literal call arguments with the old and with the
+new value. When an exact assertion on the whole result holds for exactly one of
+the two, the finding is `exposed`. When every strong assertion of every related
+test is evaluated this way and none tells the values apart, the finding is
+`weakly_exposed` and asks for an input that does. A mock in the test file, a
+default or destructured parameter, another module value in the expression, a
+non-literal argument or expected value, or a shadowed import keeps
+`static_unknown`.
 
 A test is related to an owner only when the test references the owner. When
 no owner-call, import-call, receiver, class-method, module-observer, or
