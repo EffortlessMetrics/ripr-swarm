@@ -4237,7 +4237,11 @@ passes on exactly one of the two versions:
 - the assertion runs whenever its test runs: it is a statement of a `test` or
   `it` callback, inside suites that are not skipped, with no branch, `try`,
   other callback or earlier `return` around it. `skip`, `fails` and options
-  that are not written down grant nothing.
+  that are not written down grant nothing;
+- neither the owner's module nor the test file may replace a built-in method:
+  neither writes `prototype` or `__proto__`, and neither loads a project file
+  only for its effect (`import "./patch"`). Style sheets and packages do not
+  count.
 
 `expect(f(" abc ")).toBe("short")` is such an assertion for `text.length <= 3`
 made `text.length < 3`; `expect(f(" ab ")).toBe("short")` is not. The finding

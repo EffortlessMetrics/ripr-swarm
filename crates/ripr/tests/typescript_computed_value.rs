@@ -69,6 +69,12 @@ fn finding(row: &Row) -> Result<Value, String> {
         "src/other.ts",
         "export const f = (s: string) => (s ? \"short\" : \"\");\n",
     )?;
+    write_file(
+        root,
+        "src/patch.ts",
+        "String.prototype.trim = () => \"abcd\";\n",
+    )?;
+    write_file(root, "src/m.css", "")?;
     write_file(root, "src/m.test.ts", row.test)?;
     write_file(
         root,
@@ -432,6 +438,46 @@ test(title, () => {
 import { f } from "./m";
 test("case", () => {
   expect(f(" abc ")).toBe(undefined);
+});
+"#,
+    },
+    Row {
+        name: "module loads a style sheet",
+        source: r#"import "./m.css";
+export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "test loads a package",
+        source: r#"export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import "vitest/globals";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
 });
 "#,
     },
@@ -1022,6 +1068,187 @@ import { f } from "./m";
 const want = () => "abc";
 test("case", () => {
   expect(f(" abc ")).toBe(want());
+});
+"#,
+    },
+    Row {
+        name: "module assigns a built-in method",
+        source: r#"String.prototype.trim = () => "abcd";
+export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "module assigns it through strings",
+        source: r#"(String as any)["prototype"]["trim"] = () => "abcd";
+export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "module defines it through strings",
+        source: r#"Object.defineProperty(String["prototype"], "trim", { value: () => "abcd" });
+export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "module reaches it from a value",
+        source: r#"(Object.getPrototypeOf("") as any).trim = () => "abcd";
+export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "module loads a patch",
+        source: r#"import "./patch";
+export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "module loads a patch with no names",
+        source: r#"import {} from "./patch";
+export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "test loads a patch",
+        source: r#"export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import "./patch";
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "test awaits a patch",
+        source: r#"export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+await import("./patch");
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
+});
+"#,
+    },
+    Row {
+        name: "test loads a patch in a hook",
+        source: r#"export function f(value: string): string {
+  const text = value.trim();
+  if (@@) {
+    return "short";
+  }
+  return text;
+}
+"#,
+        old: r#"text.length <= 3"#,
+        new: r#"text.length < 3"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { beforeAll } from "vitest";
+beforeAll(() => import("./patch"));
+import { f } from "./m";
+test("case", () => {
+  expect(f(" abc ")).toBe("short");
 });
 "#,
     },
