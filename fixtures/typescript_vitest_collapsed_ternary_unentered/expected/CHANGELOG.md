@@ -15,7 +15,7 @@ Updated:
 ## Pending — typescript_vitest_collapsed_ternary_unentered (2)
 
 Reason:
-RIPR-SPEC-0243: no repair packet from a call that cannot show the change (#20858)
+RIPR-SPEC-0243: #20257 a withheld collapse names no target check and speaks only about its line
 
 Command:
 `cargo xtask goldens bless typescript_vitest_collapsed_ternary_unentered --reason "..."`
