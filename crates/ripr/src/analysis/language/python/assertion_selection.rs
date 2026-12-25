@@ -56,6 +56,7 @@
 
 use super::caplog_text::is_message_only_log_call_edit;
 use super::later_raise::no_raise_can_follow;
+use super::raised_local::feeds_only_a_raise;
 use super::sink_alignment::{
     dict_changed_keys_and_values, oracle_is_pure_len_aggregate,
     oracle_observes_changed_dict_element, oracle_text_observes_token,
@@ -81,6 +82,10 @@ pub(super) struct PythonAssertionFocus {
     /// raise (`later_raise::no_raise_can_follow`, #17974), so an exception
     /// observer pins a raise that ends the call before the changed line.
     no_raise_follows: bool,
+    /// The changed line gives a local a value that leaves the function only
+    /// inside a raised exception (`raised_local::feeds_only_a_raise`, #20284),
+    /// so it is observed by what observes the raise, not by a value assertion.
+    feeds_only_a_raise: bool,
 }
 
 /// The field a `FieldConstruction` change writes, when the changed line names
@@ -118,16 +123,25 @@ impl PythonAssertionFocus {
             error_handler_line,
             message_only_log_call,
             no_raise_follows: false,
+            feeds_only_a_raise: false,
         }
     }
 
     /// Reads the owner source around the changed `line`: when no raise can
     /// follow the changed statement inside its function, an exception
-    /// observer is not applicable to this change (#17974). Without a source
-    /// the focus is unchanged.
-    pub(super) fn with_owner_source(mut self, owner_source: Option<&str>, line: usize) -> Self {
+    /// observer is not applicable to this change (#17974); when the changed
+    /// value can only leave inside a raised exception, only the observers of a
+    /// raise are (#20284). Without a source the focus is unchanged.
+    pub(super) fn with_owner_source(
+        mut self,
+        owner_source: Option<&str>,
+        line: usize,
+        old_line_text: Option<&str>,
+    ) -> Self {
         self.no_raise_follows = !self.error_handler_line
             && owner_source.is_some_and(|source| no_raise_can_follow(source, line));
+        self.feeds_only_a_raise = !matches!(self.family, ProbeFamily::ErrorPath)
+            && owner_source.is_some_and(|source| feeds_only_a_raise(source, line, old_line_text));
         self
     }
 
@@ -139,11 +153,29 @@ impl PythonAssertionFocus {
             error_handler_line: false,
             message_only_log_call: false,
             no_raise_follows: false,
+            feeds_only_a_raise: false,
         }
     }
 
     pub(super) fn family(&self) -> &ProbeFamily {
         &self.family
+    }
+
+    /// Whether the changed value leaves its function only inside a raised
+    /// exception (#20284).
+    pub(super) fn feeds_only_a_raise(&self) -> bool {
+        self.feeds_only_a_raise
+    }
+
+    /// The family whose assertions observe this change, and whose assertion
+    /// the finding asks for. It is the probe family, except that a value only
+    /// a raise reads is observed as the raise is (#20284).
+    pub(super) fn observed_family(&self) -> &ProbeFamily {
+        if self.feeds_only_a_raise {
+            &ProbeFamily::ErrorPath
+        } else {
+            &self.family
+        }
     }
 
     /// Whether `assertion` can observe this change at all (the family
@@ -169,7 +201,8 @@ impl PythonAssertionFocus {
         {
             return false;
         }
-        self.error_handler_line || shape_matches_family(assertion.oracle_shape, &self.family)
+        self.error_handler_line
+            || shape_matches_family(assertion.oracle_shape, self.observed_family())
     }
 
     /// Whether this change only adds or rewrites a logging call, so a pin on

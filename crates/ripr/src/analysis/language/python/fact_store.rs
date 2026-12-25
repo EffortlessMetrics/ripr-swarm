@@ -547,7 +547,7 @@ impl PythonFileFactStore {
             };
         }
         let path = self.dir.join(key.filename());
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
