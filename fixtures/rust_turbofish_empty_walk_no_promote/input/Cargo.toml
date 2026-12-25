@@ -1,0 +1,8 @@
+[package]
+name = "rust_turbofish_empty_walk_no_promote_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "rust_turbofish_empty_walk_no_promote_fixture"
+path = "src/lib.rs"
