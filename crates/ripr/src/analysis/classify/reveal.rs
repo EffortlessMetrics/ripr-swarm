@@ -554,6 +554,9 @@ pub(in crate::analysis) struct RevealOutcome {
     pub(in crate::analysis) observe_attribution: Vec<StageAttributedTestRef>,
     /// Producer-backed rows for the final discriminate reading (#13453).
     pub(in crate::analysis) discriminate_attribution: Vec<StageAttributedTestRef>,
+    /// Confirmed rows at the strength discriminate reports. Any of them may
+    /// pass on both versions, so none is attributed until one is read on both.
+    pub(in crate::analysis) discriminate_candidates: Vec<RelatedTestRowIdentity>,
 }
 
 /// Summaries of the `no` observe/discriminate stages when no related test
@@ -603,6 +606,7 @@ pub(in crate::analysis) fn reveal_outcome(
             removed_variant_pin_credited: false,
             observe_attribution: Vec::new(),
             discriminate_attribution: Vec::new(),
+            discriminate_candidates: Vec::new(),
         };
     }
 
@@ -710,6 +714,7 @@ pub(in crate::analysis) fn reveal_outcome(
         removed_variant_pin_credited: analysis.removed_variant_pin_credited,
         observe_attribution,
         discriminate_attribution,
+        discriminate_candidates: analysis.discriminate_candidates,
     }
 }
 
@@ -736,9 +741,11 @@ struct RevealAssertionAnalysis {
     related: Vec<RelatedTest>,
     strongest: OracleStrength,
     strongest_kind: OracleKind,
-    /// The assertion row known to have established discriminate, when one is
-    /// settled (`discriminate_row`); None leaves the stage unattributed.
+    /// The assertion row a both-versions rule found to notice the change
+    /// (`discriminate_row`).
     discriminate_establishing: Option<RelatedTestRowIdentity>,
+    /// Confirmed rows at the winning strength, not yet read on both versions.
+    discriminate_candidates: Vec<RelatedTestRowIdentity>,
     /// Assertion rows that confirmed observation for this probe.
     observe_establishing: Vec<RelatedTestRowIdentity>,
     /// The assertion supplying `strongest_kind` sits in a test related only by
@@ -6402,12 +6409,14 @@ fn analyze_related_assertions(
         }
     }
 
-    let discriminate_establishing = discriminate_row.established(strongest.rank());
+    let (discriminate_establishing, discriminate_candidates) =
+        discriminate_row.at(strongest.rank());
     RevealAssertionAnalysis {
         related,
         strongest,
         strongest_kind,
         discriminate_establishing,
+        discriminate_candidates,
         observe_establishing,
         strongest_proximity_only,
         strongest_observation_confirmed,

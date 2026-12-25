@@ -45,6 +45,7 @@ use std::sync::Arc;
 /// a function tests call (#12900).
 const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a file or name token with this function, and a production caller that tests call leads to it; their missing assertion does not show the change goes unnoticed";
 
+mod noticing_row;
 mod side_flip;
 mod tuple_match;
 mod wrapper_operand;
@@ -2686,6 +2687,24 @@ impl ClassifiedProbeEvidence {
         );
         let mut observe_attribution = reveal.observe_attribution;
         let mut discriminate_attribution = reveal.discriminate_attribution;
+        if discriminate_attribution.is_empty()
+            && discriminate.state == StageState::Yes
+            && let Some((owner, before)) = context.owner_fn.zip(context.probe.before.as_deref())
+        {
+            discriminate_attribution.extend(noticing_row::noticing_row(
+                owner,
+                (before, &context.probe.expression),
+                &test_summaries,
+                context.index,
+                &reveal.discriminate_candidates,
+                |test, assertion| {
+                    standard_equality(test, assertion)
+                        && sibling_exclusion_admitted(test, assertion)
+                        && !import_defeats(test, &owner.name)
+                        && !cross_package_defeats(test, &owner.name)
+                },
+            ));
+        }
         // #9766: only the fixture-specific owner gate reads the nonempty
         // literal tuples and their numeric projection through the returned
         // sum. Reveal's credited bit retains all assertion/relation/name

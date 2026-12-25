@@ -29,6 +29,7 @@
 
 use crate::analysis::classify::oracle_owner_call_is_shadowed;
 use crate::analysis::extract::{equality_assertion_arguments, outer_assertion_condition};
+use crate::analysis::facts::OracleFact;
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionSummary, SourceText};
 use crate::analysis::rust_index::RustIndex;
@@ -1767,6 +1768,43 @@ pub(in crate::analysis) fn owner_change_visibility(
     )
 }
 
+/// The first assertion among `tests` that `eligible` accepts and that pins the
+/// owner's exact current value at an input where the baseline returns another
+/// one (#13453). That assertion passes on the change and fails on the
+/// baseline. `None` when no accepted assertion is read that way, which does
+/// not say that none of them notices the change.
+pub(in crate::analysis) fn exact_separating_assertion<'t>(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&'t TestSummary],
+    index: Option<&RustIndex>,
+    mut eligible: impl FnMut(&TestSummary, &OracleFact) -> bool,
+) -> Option<(&'t TestSummary, &'t OracleFact)> {
+    let current = owner.body.as_str();
+    if before == after || current.matches(after).count() != 1 {
+        return None;
+    }
+    let baseline = current.replacen(after, before, 1);
+    let mut found = None;
+    change_visibility_where(
+        owner,
+        &baseline,
+        tests,
+        true,
+        None,
+        index,
+        &mut |test, oracle| {
+            let accepted = eligible(test, oracle);
+            if accepted {
+                found = Some((test, oracle));
+            }
+            accepted
+        },
+    );
+    found
+}
+
 /// [`owner_change_visibility`], also reading a method call on a receiver one
 /// of the self type's own `constructors` builds from literals (#18865). A
 /// receiver call is only ever read as agreeing, so the wider reading can
@@ -1778,6 +1816,28 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     owner_has_other_callers: bool,
     constructors: Option<&ReceiverConstructors>,
     index: Option<&RustIndex>,
+) -> RangeChangeVisibility {
+    change_visibility_where(
+        owner,
+        baseline,
+        tests,
+        owner_has_other_callers,
+        constructors,
+        index,
+        &mut |_, _| true,
+    )
+}
+
+/// [`owner_change_visibility_at_receiver`], where `settles` may pass over an
+/// exact assertion that separates the versions and let the reading go on.
+fn change_visibility_where<'t>(
+    owner: &FunctionSummary,
+    baseline: &str,
+    tests: &[&'t TestSummary],
+    owner_has_other_callers: bool,
+    constructors: Option<&ReceiverConstructors>,
+    index: Option<&RustIndex>,
+    settles: &mut dyn FnMut(&'t TestSummary, &'t OracleFact) -> bool,
 ) -> RangeChangeVisibility {
     let current = owner.body.as_str();
     if current == baseline {
@@ -1848,7 +1908,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     let mut inexact = None;
     let mut agreeing = None;
     let mut every_mention_agrees = true;
-    for test in tests {
+    for &test in tests {
         let mentions = count_name_tokens(test.body.as_str(), &owner.name);
         if mentions == 0 {
             continue;
@@ -1954,7 +2014,9 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                     } else {
                         reading.pinned_to(expected)
                     };
-                    if let Some(call) = note(reading, !asserts_inequality) {
+                    if let Some(call) = note(reading, !asserts_inequality)
+                        && settles(test, oracle)
+                    {
                         return RangeChangeVisibility::ExactInputSeparates(call);
                     }
                 }
@@ -1968,6 +2030,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                     read_call(&condition).pinned_to(Some(Value::Bool(!negated))),
                     true,
                 )
+                && settles(test, oracle)
             {
                 return RangeChangeVisibility::ExactInputSeparates(call);
             }

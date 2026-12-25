@@ -179,7 +179,7 @@ fn write_and_check(
 }
 
 /// Two strong exact assertions tie, and only one of them notices the change.
-/// The stage never names the other one, whichever comes first in the file.
+/// The stage names that one, whichever comes first in the file.
 #[test]
 fn a_test_that_passes_on_both_versions_is_never_named_for_discriminate() -> Result<(), String> {
     let boundary = "pub fn d(a: u32) -> u32 {\n    if a >= 50 { 5 } else { 0 }\n}\n";
@@ -211,13 +211,39 @@ fn a_test_that_passes_on_both_versions_is_never_named_for_discriminate() -> Resu
             ("notices-first", [notices, same]),
         ] {
             let named = discriminate_names(&format!("{case}-{order}"), owner, change, &tests)?;
-            assert!(
-                !named.iter().any(|name| name == "same"),
-                "{case} {order}: {named:?}"
-            );
+            assert_eq!(named, ["notices"], "{case} {order}");
         }
         let alone = discriminate_names(&format!("{case}-alone"), owner, change, &[notices])?;
-        assert_eq!(alone, ["notices"], "{case}: the only strong row is named");
+        assert_eq!(alone, ["notices"], "{case}: the row that notices is named");
+    }
+    Ok(())
+}
+
+/// Being the only strong confirmed assertion does not show that it notices the
+/// change. In each shape `d(2)` is 4 before and after, and the test that does
+/// fail on the old code, if any, is one ripr does not evaluate.
+#[test]
+fn the_only_strong_assertion_is_not_named_when_it_passes_on_both_versions() -> Result<(), String> {
+    let owner = "pub fn d(a: i32) -> i32 {\n    a + 2\n}\n";
+    let change = ("    a * 2", "    a + 2");
+    let same = ("same", "assert_eq!(d(2), 4);");
+    let shapes: [(&str, &[(&str, &str)]); 3] = [
+        ("only", &[same]),
+        ("beside-relational", &[("less", "assert!(d(3) < 6);"), same]),
+        (
+            "beside-helper",
+            &[
+                same,
+                (
+                    "helper",
+                    "fn h(x: i32) -> i32 { d(x) }\n    assert_eq!(h(3), 5);",
+                ),
+            ],
+        ),
+    ];
+    for (case, tests) in shapes {
+        let named = discriminate_names(&format!("agrees-{case}"), owner, change, tests)?;
+        assert!(named.is_empty(), "{case}: {named:?}");
     }
     Ok(())
 }

@@ -1,30 +1,23 @@
-//! Which assertion row, if any, established a `yes` on discriminate (#13453).
+//! Which assertion rows may have established a `yes` on discriminate (#13453).
 //!
 //! The stage reads the strongest oracle strength among the related
-//! assertions. That strength often has several holders, and only one of them
-//! may notice the change: under `a * 2` to `a + 2`, `d(2) == 4` passes on both
-//! versions and `d(3) == 5` does not, yet both are strong exact assertions.
-//! Naming the first holder would name a test that cannot notice the change.
+//! assertions. An assertion at that strength can still pass on both versions:
+//! under `a * 2` to `a + 2`, `d(2) == 4` holds before and after, and `d(3) == 5`
+//! does not. Neither its strength nor being the only such assertion shows that
+//! it notices the change.
 //!
-//! A row is therefore recorded only when the choice is settled:
-//!
-//! - a rule that evaluated the assertion on both versions found they differ;
-//!   or
-//! - it is the only row at the winning strength whose observation of the
-//!   change is confirmed.
-//!
-//! In every other case no row is recorded, and the stage carries no `tests`.
+//! So a row a rule already compared on both versions is settled here, and the
+//! other confirmed rows are only candidates. The caller names one after it has
+//! evaluated the owner on both versions, and names none otherwise.
 
 use crate::domain::RelatedTestRowIdentity;
 
-/// The confirmed or separating rows at the highest such strength seen so far,
-/// reduced to what the final choice needs.
+/// The confirmed or separating rows at the highest such strength seen so far.
 #[derive(Default)]
 pub(super) struct DiscriminateRow {
     rank: u8,
     separating: Option<RelatedTestRowIdentity>,
-    only: Option<RelatedTestRowIdentity>,
-    tied: bool,
+    candidates: Vec<RelatedTestRowIdentity>,
 }
 
 impl DiscriminateRow {
@@ -47,23 +40,23 @@ impl DiscriminateRow {
                 ..Self::default()
             };
         }
-        let identity = identity();
-        if separates && self.separating.is_none() {
-            self.separating = Some(identity.clone());
-        }
-        match &self.only {
-            None => self.only = Some(identity),
-            // The same assertion can be read through two relations.
-            Some(only) => self.tied |= *only != identity,
+        if separates {
+            self.separating.get_or_insert_with(identity);
+        } else {
+            self.candidates.push(identity());
         }
     }
 
-    /// The row that established the stage at `winning_rank`, when settled.
-    pub(super) fn established(self, winning_rank: u8) -> Option<RelatedTestRowIdentity> {
-        if self.rank != winning_rank {
-            return None;
+    /// The settled row and the candidates at `winning_rank`.
+    pub(super) fn at(
+        self,
+        winning_rank: u8,
+    ) -> (Option<RelatedTestRowIdentity>, Vec<RelatedTestRowIdentity>) {
+        if self.rank == winning_rank {
+            (self.separating, self.candidates)
+        } else {
+            (None, Vec::new())
         }
-        self.separating.or(self.only.filter(|_| !self.tied))
     }
 }
 
