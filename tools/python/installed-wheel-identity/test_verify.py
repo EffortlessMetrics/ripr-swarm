@@ -51,10 +51,10 @@ class InstalledWheelIdentity(unittest.TestCase):
         package = {"download_info": self.download, "metadata": self.metadata}
         (self.root / "pip-report.json").write_text(json.dumps({"install": [package]}), encoding="utf-8")
 
-    def verify(self, *, identity_bytes=None, native_version="0.11.0"):
+    def verify(self, *, identity_bytes=None, native_version="0.11.0", tree="b" * 40, lock_sha256="f" * 64):
         self.write_inputs(identity_bytes)
         return verify(self.root, self.root, "x86_64-pc-windows-msvc", native_version, "a" * 40, "win_amd64",
-                      tree="b" * 40, lock_sha256="f" * 64)
+                      tree=tree, lock_sha256=lock_sha256)
 
     def set_versions(self, native, python):
         self.identity["version"] = self.producer["version"] = native
@@ -182,6 +182,22 @@ class InstalledWheelIdentity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cargo.lock differs"):
             self.verify()
         self.assertFalse((self.root / "installed-wheel-identity.json").exists())
+
+    def test_matching_empty_or_malformed_source_values_refused(self):
+        # An absent job output becomes an empty string in the smoke environment.
+        for tree, lock, reason in (
+            ("", "f" * 64, "source tree differs"),
+            ("g" * 40, "f" * 64, "source tree differs"),
+            ("b" * 40, "", "Cargo.lock differs"),
+            ("b" * 40, "g" * 64, "Cargo.lock differs"),
+        ):
+            with self.subTest(tree=tree, lock=lock):
+                self.producer["source_tree"] = self.identity["source"]["tree_sha"] = tree
+                self.identity["cargo_lock_sha256"] = lock
+                self.producer["payload_identity_sha256"] = hashlib.sha256(json.dumps(self.identity).encode()).hexdigest()
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.verify(tree=tree, lock_sha256=lock)
+                self.assertFalse((self.root / "installed-wheel-identity.json").exists())
 
     def test_payload_identity_digest_binds_raw_bytes_not_reserialized_json(self):
         pretty = (json.dumps(self.identity, indent=2) + "\n").encode()
