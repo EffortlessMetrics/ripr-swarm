@@ -5937,6 +5937,8 @@ The reading only downgrades, and it is off when:
 - a related test does not name the owner while another function calls it, since
   that test may run it unseen;
 - a related test is `#[should_panic]`;
+- no test is seen calling the owner, so a call of that name may be another
+  type's (`Some(x).is_some()` beside a changed `is_some` method);
 - the replaced line is no constant, or sits in a closure, a nested function,
   or an `async`, `const` or `unsafe` block.
 

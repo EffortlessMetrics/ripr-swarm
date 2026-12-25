@@ -898,6 +898,13 @@ impl ClassifiedProbeEvidence {
         // assert the owner only where it and its base side return the same
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
+            // A pin of the removed constant is matched by the owner's name
+            // alone, so a test must be seen calling the owner first.
+            (Some(_), Some(crate::analysis::classify::OwnerBaseline::RemovedConstant(_)))
+                if reach.state != StageState::Yes =>
+            {
+                infect
+            }
             (Some(owner), Some(baseline))
                 if (matches!(infect.state, StageState::Yes)
                     && (!assertion_rebinding.after_module_resolution
