@@ -750,20 +750,20 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             // (`const result = owner(..); expect(result)`) observes the
             // owner's return value exactly as `expect(owner(..))` does, which
             // the owner-name check above already reads as another sink. It is
-            // not a side channel for the changed effect.
+            // not a side channel for the changed effect. #18404: neither is a
+            // local bound to a method call's result or a chain continued past
+            // it (`const r = c.apply(..)`, `match(x).with(..).exhaustive()`),
+            // nor a test-local wrapper call returning one (`f(1)`).
             // #17882: the same holds for any value the test builds only from
             // the owner call (a copied local, an assignment after the
             // declaration, a type assertion, a wrapper literal, arithmetic).
             if !observes_owner_alias
-                && (ts_effect_local_holds_owner_result(
-                    observed,
-                    &effect_owner_names,
-                    candidate.test,
-                ) || super::effect_owner_result::observed_reads_only_owner_result(
-                    observed,
-                    &effect_owner_names,
-                    candidate.test,
-                ))
+                && (ts_effect_observes_owner_result(observed, &effect_owner_names, candidate.test)
+                    || super::effect_owner_result::observed_reads_only_owner_result(
+                        observed,
+                        &effect_owner_names,
+                        candidate.test,
+                    ))
             {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
@@ -929,7 +929,7 @@ fn ts_effect_observed_is_affirmatively_foreign(
 ) -> bool {
     // A bare local observes through its single-declaration initializer: only
     // a foreign-call initializer is affirmative evidence. An owner-call
-    // initializer never reaches here (`ts_effect_local_holds_owner_result`
+    // initializer never reaches here (`ts_effect_observes_owner_result`
     // reads it as the owner's return, #17392); an unresolvable one keeps the
     // channel-candidate confirmation.
     if ts_effect_is_bare_identifier(observed)
@@ -1722,30 +1722,394 @@ fn ts_effect_single_declaration_initializer(test: &TypeScriptTest, ident: &str) 
     Some(declaration.initializer)
 }
 
-/// `true` when `observed` is a bare local the test declares exactly once,
-/// never rewrites, and initializes from a whole-expression call to the owner
-/// or an admitted owner alias, optionally awaited (`const result =
-/// owner(..)` or `const result = await owner(..)`). Such a local holds the
-/// owner's return value, not a side channel for a changed effect (#17392).
-/// Every other shape (member reads, compound initializers, an undeclared or
-/// mutated local) keeps the existing reading.
-fn ts_effect_local_holds_owner_result(
+/// `true` when `observed` reads the owner's return value, or a value derived
+/// from it, rather than a side channel for a changed effect.
+///
+/// #17392: a bare local the test declares exactly once, never rewrites, and
+/// initializes from a whole-expression call to the owner or an admitted owner
+/// alias, optionally awaited (`const result = owner(..)` or `const result =
+/// await owner(..)`).
+///
+/// #18404: the same holds for a method call's result on any receiver and for
+/// a chain continued past it, bound to a local or reached through a
+/// test-local wrapper function ([`ts_effect_code_derives_from_owner_result`]).
+/// Every other shape (an undeclared or mutated local, a read of an object the
+/// owner only wrote, an owner call nested in an argument or callback) keeps
+/// the existing reading.
+fn ts_effect_observes_owner_result(
     observed: &str,
     owner_names: &[&str],
     test: &TypeScriptTest,
 ) -> bool {
-    if !ts_effect_is_bare_identifier(observed) {
+    if ts_effect_is_bare_identifier(observed) {
+        let ident = observed.trim();
+        if let Some(initializer) = ts_effect_single_declaration_initializer(test, ident) {
+            let initializer = initializer.trim();
+            let call = ts_effect_strip_await(initializer);
+            if ts_effect_bare_call_callee(call).is_some_and(|callee| owner_names.contains(&callee))
+            {
+                return true;
+            }
+        }
+        return ts_effect_local_derives_from_owner_result(ident, owner_names, test, 0);
+    }
+    let code = ts_mask_literals_and_comments(observed);
+    ts_effect_code_derives_from_owner_result(&code, None, owner_names, test, 0)
+}
+
+/// How many local-to-local hops [`ts_effect_code_derives_from_owner_result`]
+/// follows before it stops looking (a cycle or a long alias chain).
+const TS_EFFECT_OWNER_RESULT_HOPS: usize = 4;
+
+/// `text` without one leading `await` keyword.
+fn ts_effect_strip_await(text: &str) -> &str {
+    text.strip_prefix("await")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(text, str::trim_start)
+}
+
+/// `true` when the local `ident`, declared once in the test body, is
+/// initialized from the owner's return value or a value derived from it
+/// (#18404). The whole declaration statement is read, not just its first line
+/// ([`ts_effect_single_declaration_statement`]), so a chain continued on later
+/// lines (`match(x)\n  .with(..)\n  .exhaustive()`) counts.
+fn ts_effect_local_derives_from_owner_result(
+    ident: &str,
+    owner_names: &[&str],
+    test: &TypeScriptTest,
+    hops: usize,
+) -> bool {
+    ts_effect_single_declaration_statement(test, ident, hops).is_some_and(|statement| {
+        ts_effect_code_derives_from_owner_result(&statement, Some(ident), owner_names, test, hops)
+    })
+}
+
+/// `true` when masked expression `code` (after an optional `await`) reads the
+/// owner's return value or a value derived from it at its top level (#18404):
+///
+/// - it calls a member named as the owner outside every bracket
+///   (`c.apply(..)`, `new Cart().apply(..)`, `makeCart().apply(..)`,
+///   `match(x).with(..).with(..).exhaustive()`), whatever the receiver and
+///   whatever the chain continues with: no link is established as another
+///   class's method, so the result is read as the owner's;
+/// - or its leading identifier is the owner itself, called
+///   (`owner(..).toFixed()`);
+/// - or its leading identifier is a test-body local that qualifies in turn,
+///   read or called through (`const m = c.with(..); m.exhaustive()`);
+/// - or its leading identifier is a test-body local wrapper function, called,
+///   whose arrow body returns such a value (`const f = (x) =>
+///   match(x).with(..).exhaustive(); f(1)`, ts-pattern's house style).
+///
+/// A field or index read off that value (`r.log`, `r[0]`, `owner(..).log`)
+/// keeps the side-channel reading: the owner may return the very object the
+/// changed effect writes (#17882).
+///
+/// A call nested inside an argument or a callback
+/// (`capture(() => c.apply(..))`) is not at the top level and keeps the
+/// side-channel reading, as does an arrow-function value. Withholding is the
+/// fail-closed direction: a top-level owner call never lends the side channel
+/// a confirmation.
+fn ts_effect_code_derives_from_owner_result(
+    code: &str,
+    self_ident: Option<&str>,
+    owner_names: &[&str],
+    test: &TypeScriptTest,
+    hops: usize,
+) -> bool {
+    let code = ts_effect_strip_await(code.trim());
+    if code.is_empty() || ts_effect_top_level_arrow(code) {
         return false;
     }
-    let Some(initializer) = ts_effect_single_declaration_initializer(test, observed.trim()) else {
+    if let Some(tail) = owner_names
+        .iter()
+        .find_map(|name| ts_effect_after_top_level_member_call(code, name))
+    {
+        return !ts_effect_reads_a_field(tail);
+    }
+    let root_end = code
+        .bytes()
+        .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'))
+        .unwrap_or(code.len());
+    let root = &code[..root_end];
+    if !ts_effect_is_bare_identifier(root) {
+        return false;
+    }
+    let rest = code[root_end..].trim_start();
+    if ts_effect_reads_a_field(rest) {
+        return false;
+    }
+    let called = rest.starts_with('(') || rest.starts_with("?.(");
+    if owner_names.contains(&root) {
+        // The owner called, then continued: `owner(..).toFixed()`.
+        return called || rest.starts_with('<');
+    }
+    if root == "this" || self_ident == Some(root) || hops >= TS_EFFECT_OWNER_RESULT_HOPS {
+        return false;
+    }
+    if called {
+        return ts_effect_local_wrapper_returns_owner_result(root, owner_names, test, hops + 1);
+    }
+    // Only a method call continued from the root (or the bare root) carries
+    // the root's value forward; `root + x` does not.
+    let continues = rest.is_empty()
+        || rest.starts_with('.')
+        || rest.starts_with("?.")
+        || rest.starts_with("!.");
+    continues && ts_effect_local_derives_from_owner_result(root, owner_names, test, hops + 1)
+}
+
+/// `true` when the test-body local `ident` is an arrow function whose body is
+/// one returned expression that reads the owner's result
+/// ([`ts_effect_code_derives_from_owner_result`]): a concise body
+/// (`(x) => match(x).with(..).run()`) or a block holding only that return
+/// (`(x) => { return match(x).with(..).exhaustive(); }`). Any other block,
+/// which could return something else on another path, is not read.
+fn ts_effect_local_wrapper_returns_owner_result(
+    ident: &str,
+    owner_names: &[&str],
+    test: &TypeScriptTest,
+    hops: usize,
+) -> bool {
+    let Some(statement) = ts_effect_single_declaration_statement(test, ident, hops) else {
         return false;
     };
-    let initializer = initializer.trim();
-    let call = initializer
-        .strip_prefix("await")
-        .filter(|rest| rest.starts_with(char::is_whitespace))
-        .map_or(initializer, str::trim_start);
-    ts_effect_bare_call_callee(call).is_some_and(|callee| owner_names.contains(&callee))
+    let Some(body) = ts_effect_arrow_body(&statement) else {
+        return false;
+    };
+    let expression = match body.strip_prefix('{') {
+        Some(block) => {
+            let Some(close) = ts_effect_matching_close(block) else {
+                return false;
+            };
+            if !block[close + 1..].trim().is_empty() {
+                return false;
+            }
+            let inner = block[..close].trim();
+            let Some(returned) = inner
+                .strip_prefix("return")
+                .filter(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+            else {
+                return false;
+            };
+            let returned = returned.trim();
+            let returned = returned.strip_suffix(';').unwrap_or(returned);
+            if ts_effect_has_top_level_byte(returned, b';') {
+                return false;
+            }
+            returned.to_string()
+        }
+        None => body.to_string(),
+    };
+    ts_effect_code_derives_from_owner_result(&expression, Some(ident), owner_names, test, hops)
+}
+
+/// The body after the parameter list of a masked arrow-function initializer
+/// (`(a, b) => body`, `async (a) => body`, `a => body`, `(a): T => body`,
+/// `<T>(xs: T[]) => body`), or
+/// `None` when the initializer is not an arrow function. A concise body
+/// wrapped in one pair of parentheses is unwrapped.
+fn ts_effect_arrow_body(statement: &str) -> Option<&str> {
+    let text = statement.trim();
+    let text = text
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+        .map_or(text, str::trim_start);
+    // Type parameters (`<T>(xs: T[]) => ..`, `<A, B extends () => void>(..)`).
+    let text = match text.strip_prefix('<') {
+        Some(generics) => generics[ts_effect_type_parameters_close(generics)? + 1..].trim_start(),
+        None => text,
+    };
+    let after_params = if let Some(params) = text.strip_prefix('(') {
+        &params[ts_effect_matching_close(params)? + 1..]
+    } else {
+        let end = text
+            .bytes()
+            .position(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'))?;
+        if !ts_effect_is_bare_identifier(&text[..end]) {
+            return None;
+        }
+        &text[end..]
+    };
+    let arrow = after_params.find("=>")?;
+    // Only a return-type annotation may sit between the parameters and `=>`.
+    let between = after_params[..arrow].trim();
+    if !(between.is_empty() || between.starts_with(':')) {
+        return None;
+    }
+    let body = after_params[arrow + 2..].trim();
+    if let Some(inner) = body.strip_prefix('(')
+        && let Some(close) = ts_effect_matching_close(inner)
+        && inner[close + 1..].trim().is_empty()
+    {
+        return Some(inner[..close].trim());
+    }
+    Some(body)
+}
+
+/// Byte offset of the `>` closing a type-parameter list within masked
+/// `inner` (the text after its `<`), skipping the `>` of a nested `=>`, or
+/// `None` when it never closes.
+fn ts_effect_type_parameters_close(inner: &str) -> Option<usize> {
+    let bytes = inner.as_bytes();
+    let mut depth = 0usize;
+    for (offset, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'<' => depth += 1,
+            b'>' if offset > 0 && bytes[offset - 1] == b'=' => {}
+            b'>' => {
+                if depth == 0 {
+                    return Some(offset);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Byte offset, within masked `inner` (the text after an opening bracket), of
+/// the closer that brings the depth below zero, or `None` when unbalanced.
+fn ts_effect_matching_close(inner: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, byte) in inner.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    return Some(offset);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `true` when masked `code` holds `needle` outside every bracket.
+fn ts_effect_has_top_level_byte(code: &str, needle: u8) -> bool {
+    let mut depth = 0usize;
+    for byte in code.bytes() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ if byte == needle && depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The masked text (literals and comments blanked) of `ident`'s whole
+/// initializer, when the test declares it exactly once and never reassigns it
+/// ([`single_local_initializer`]).
+///
+/// The observed local itself must also never be written through or handed
+/// to a call ([`ts_test_local_is_mutated`], as #17392 requires). A chain
+/// root (`hops > 0`) is only read through (`m.exhaustive()` calls a method
+/// on it, which that scan counts as a possible write), so it needs just the
+/// single declaration.
+fn ts_effect_single_declaration_statement(
+    test: &TypeScriptTest,
+    ident: &str,
+    hops: usize,
+) -> Option<String> {
+    let declaration = single_local_initializer(test, ident)?;
+    if hops == 0 && ts_test_local_is_mutated(test, ident) {
+        return None;
+    }
+    Some(ts_mask_literals_and_comments(&declaration.initializer))
+}
+
+/// `true` when masked `code` has an `=>` outside every bracket, so the
+/// expression is (or ends in) a function value rather than a call result.
+fn ts_effect_top_level_arrow(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut depth = 0usize;
+    for (index, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'=' if depth == 0 && bytes.get(index + 1) == Some(&b'>') => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The text after the first call of a member named `name` outside every
+/// bracket of masked `code`, from the call's own `(` or `<` on: `.name(`,
+/// `?.name(`, `.name?.(` or `.name<T>(` (whitespace and line breaks allowed
+/// between the parts), with `name` a whole identifier.
+fn ts_effect_after_top_level_member_call<'a>(code: &'a str, name: &str) -> Option<&'a str> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (index, byte) in code.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'.' if depth == 0 => {
+                let Some(tail) = code[index + 1..].trim_start().strip_prefix(name) else {
+                    continue;
+                };
+                if tail.starts_with(super::related_tests::is_javascript_identifier_char) {
+                    continue;
+                }
+                if let Some(call) = ts_effect_call_after_name(tail) {
+                    return Some(call);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `tail` from its `(` or `<` when the member name before it is called:
+/// `(..)`, `?.(..)` or `<T>(..)`.
+fn ts_effect_call_after_name(tail: &str) -> Option<&str> {
+    let tail = tail.trim_start();
+    let tail = tail.strip_prefix("?.").map_or(tail, str::trim_start);
+    (tail.starts_with('(') || tail.starts_with('<')).then_some(tail)
+}
+
+/// `true` when masked `code`, the text that follows a value, reads a field or
+/// an index off it (or off anything else) outside every bracket: `.log`,
+/// `?.log`, `[0]`. A called member (`.done()`, `.map<T>(..)`) is not a field
+/// read, and type arguments are skipped.
+fn ts_effect_reads_a_field(code: &str) -> bool {
+    let mut at = 0;
+    while let Some(byte) = code.as_bytes().get(at) {
+        let rest = &code[at + 1..];
+        match byte {
+            b'(' | b'{' => match ts_effect_matching_close(rest) {
+                Some(close) => at += close + 1,
+                None => return true,
+            },
+            b'<' => at += ts_effect_type_parameters_close(rest).map_or(0, |close| close + 1),
+            b'[' => return true,
+            b'.' => {
+                let name = rest.trim_start();
+                let tail =
+                    name.trim_start_matches(super::related_tests::is_javascript_identifier_char);
+                let named = name.starts_with(|ch: char| {
+                    super::related_tests::is_javascript_identifier_char(ch) && !ch.is_ascii_digit()
+                });
+                if named && ts_effect_call_after_name(tail).is_none() {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+        while !code.is_char_boundary(at) {
+            at += 1;
+        }
+    }
+    false
 }
 
 /// #18059: initializer spellings that make a spy or mock, whose recorded
