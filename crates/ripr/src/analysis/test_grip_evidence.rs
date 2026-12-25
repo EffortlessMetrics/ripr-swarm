@@ -1670,6 +1670,12 @@ fn evidence_for_seam_with_context<'a>(
     ) {
         missing_discriminators.push(fact);
     }
+    if reach.state == StageState::No
+        && missing_discriminators.is_empty()
+        && let Some(fact) = uncalled_owner_value_discriminator(seam, owner_fn, context.index)
+    {
+        missing_discriminators.push(fact);
+    }
 
     let mut evidence = TestGripEvidence {
         seam_id: seam.id().clone(),
@@ -1783,6 +1789,109 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// arm only for a started repair (`agent_seam_packets`).
 pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
+
+const UNCALLED_OWNER_START_REASON: &str =
+    "nothing in the workspace calls the changed function, so no test asserts this changed value";
+
+/// Words that end the function without a value wherever they stand in a tail.
+/// Matched as whole words, whatever path, macro spelling or block they sit in,
+/// so a tail that only names one (a field called `exit`) loses its start
+/// rather than an unpinnable tail gaining one.
+const NO_VALUE_WORDS: &[&str] = &[
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "unreachable_unchecked",
+    "panic_any",
+    "exit",
+    "abort",
+];
+
+/// Whether the changed return expression hands back a value a new test can
+/// pin. A bare `return`, or a tail that can panic or exit on purpose, may
+/// return none, and a tail that builds an `Err` is an error-variant change,
+/// which `check` refuses for an uncalled function. An enum's own `Err` variant
+/// (`Reply::Err(..)`) is read the same way and withheld too.
+fn returns_a_pinnable_value(expression: &str) -> bool {
+    let mut words = expression
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    if words.peek() == Some(&"return") {
+        words.next();
+    }
+    words.peek().is_some() && words.all(|word| word != "Err" && !NO_VALUE_WORDS.contains(&word))
+}
+
+/// Whether a new test can call `owner` by name and read back a value: written
+/// at item level, with a declared return value.
+fn is_item_level_and_returns_a_value(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    super::rust_index::find_file_facts(index, &owner.file).is_some_and(|facts| {
+        crate::analysis::syntax::item_level_fn_returns_a_value(
+            &facts.source,
+            &owner.body,
+            owner.start_line,
+            &owner.name,
+        )
+    })
+}
+
+/// The value fact for a changed return value of a function nothing in the
+/// workspace names (#20755). No test can call such an owner, so the repair is
+/// a new test that pins the value, the same start a changed boundary of such
+/// an owner already gets. Fail-closed on
+/// [`crate::analysis::classify::owner_unreferenced_in_workspace`]: an owner
+/// something names (a caller, an alias, a doc) or that carries a non-inert
+/// attribute emits nothing, and the caller's reach `No` already excludes a
+/// std trait method the language dispatches. A function in a build script or
+/// under `bin/` is left out, as `check` leaves it out of its unreferenced
+/// reading. Return values only: a match
+/// arm or an error variant of such an owner is refused later for its own
+/// reasons, so a fact for them would claim a start that never comes.
+fn uncalled_owner_value_discriminator(
+    seam: &RepoSeam,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<MissingDiscriminatorFact> {
+    let owner_fn = owner_fn?;
+    let super::seams::RequiredDiscriminator::ReturnValue { description } =
+        seam.required_discriminator()
+    else {
+        return None;
+    };
+    if seam.kind() != SeamKind::ReturnValue
+        || description.trim().is_empty()
+        || !returns_a_pinnable_value(seam.expression())
+        || crate::analysis::classify::file_is_a_program_entry(seam.file())
+        || is_struct_literal_expression(seam.expression())
+        || names_non_plain_drop_type(owner_fn, seam.expression(), index)
+        // A few-file index cannot rule out a caller elsewhere: its caller's
+        // workspace-wide reading must agree.
+        || index.uncalled_owner_vouch == Some(false)
+        || !crate::analysis::classify::owner_unreferenced_in_workspace(owner_fn, index)
+        || !is_item_level_and_returns_a_value(owner_fn, index)
+    {
+        return None;
+    }
+    Some(MissingDiscriminatorFact {
+        value: description.clone(),
+        reason: UNCALLED_OWNER_START_REASON.to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Other,
+        drafted_boundary: None,
+    })
+}
+
+impl TestGripEvidence {
+    /// Whether this seam carries the fact above: over the index it was read
+    /// from, nothing calls the changed function.
+    pub(crate) fn owner_is_uncalled_value(&self) -> bool {
+        self.missing_discriminators
+            .iter()
+            .any(|fact| fact.reason == UNCALLED_OWNER_START_REASON)
+    }
+}
 
 /// The related tests of one seam, aligned by position: each test's grip, its
 /// summary, and whether it passes the changed arm's literal as the matched

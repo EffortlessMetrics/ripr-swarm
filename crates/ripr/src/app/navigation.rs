@@ -653,7 +653,7 @@ impl RepairRouteRefusal {
                  `{full_gate_command}` may print the underlying error"
             ),
             Self::LookupBudgetSpent => format!(
-                "no repair start offered: looking it up in this finding's file ran out of the \
+                "no repair start offered: looking it up ran out of the \
                  check time budget (`--timeout`), so it was stopped; the finding above is \
                  complete, and `{full_gate_command}` looks the start up without that budget"
             ),
