@@ -845,14 +845,14 @@ fn classify_with_owner(
     };
     #[cfg(feature = "lang-rust")]
     let class = context
-        .tier_flow
-        .as_ref()
-        .map_or(class, |flow| evidence.apply_tier_flow(flow));
-    #[cfg(feature = "lang-rust")]
-    let class = context
         .arm_value_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_arm_value_flow(flow));
+    #[cfg(feature = "lang-rust")]
+    let class = context
+        .tier_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_tier_flow(flow));
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence
