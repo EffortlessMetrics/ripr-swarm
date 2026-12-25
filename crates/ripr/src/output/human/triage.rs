@@ -857,6 +857,7 @@ pub(crate) fn render_human_triage(
                 ));
             } else if let Some(base) = output.base.as_deref()
                 && !output.unanalyzed_working_tree
+                && output.untracked_working_tree_source_paths.is_empty()
             {
                 // A new branch without a commit yet (#20297). A plain rerun
                 // reads uncommitted tracked edits, so it needs no flag.
