@@ -394,6 +394,71 @@ pub(super) fn parametrize_argnames(
     names
 }
 
+/// `(argname, callee)` for every directly passed argname some runnable row
+/// builds with a plain call: `("start, delta", [(date(2000, 1, 1),
+/// Duration(years=1))])` gives `(start, date)` and `(delta, Duration)`. The
+/// table may be a module list. Rows differ, so this says only that the test
+/// may run with such an object; a row that cannot be read is passed over, and
+/// a name the body rebinds is dropped.
+pub(super) fn parametrized_constructions(
+    decorators: &[Expr],
+    body: &[ast::Stmt],
+    scope: ParametrizeScope<'_>,
+) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for decorator in decorators {
+        let Some((call, MarkKind::Pytest)) = scope.parametrize_call(decorator) else {
+            continue;
+        };
+        let argument = |position: usize, keyword: &str| {
+            call.keywords
+                .iter()
+                .find(|kw| kw.arg.as_deref() == Some(keyword))
+                .map(|kw| &kw.value)
+                .or_else(|| call.args.get(position))
+        };
+        let Some((names, bare_single)) =
+            argument(0, "argnames").and_then(|expr| argnames_list(scope.resolve_value(expr)))
+        else {
+            continue;
+        };
+        let rows = match argument(1, "argvalues").map(|expr| scope.resolve(expr)) {
+            Some(Expr::List(list)) => &list.elts,
+            Some(Expr::Tuple(tuple)) => &tuple.elts,
+            _ => continue,
+        };
+        for row in rows {
+            let Some(RowRead::Values(values)) = row_values(row, names.len(), bare_single, scope)
+            else {
+                continue;
+            };
+            for (name, value) in names.iter().zip(values) {
+                let Expr::Call(built) = scope.resolve(value) else {
+                    continue;
+                };
+                if let Some(callee) = super::oracles::plain_dotted_name(&built.func)
+                    && !found.iter().any(|(n, c)| n == name && *c == callee)
+                {
+                    found.push((name.clone(), callee));
+                }
+            }
+        }
+    }
+    if found.is_empty() {
+        return found;
+    }
+    let Some(rebound) = body_bound_names(body) else {
+        return Vec::new();
+    };
+    let direct: BTreeSet<String> = argname_routings(decorators, scope)
+        .into_iter()
+        .filter(|(_, routing)| *routing == Routing::Direct)
+        .map(|(name, _)| name)
+        .collect();
+    found.retain(|(name, _)| direct.contains(name) && !rebound.contains(name));
+    found
+}
+
 /// Whether any name repeats.
 pub(super) fn has_duplicate<'n>(names: impl IntoIterator<Item = &'n str>) -> bool {
     let mut seen = BTreeSet::new();

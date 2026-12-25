@@ -313,6 +313,7 @@ mod call_chain;
 mod call_failure;
 mod caller_rows;
 mod caplog_text;
+mod class_ancestry;
 mod class_attr_pin;
 mod class_attr_reader;
 mod classify;
@@ -1007,6 +1008,12 @@ struct PythonTest {
     /// Every argname the test's and its classes' pytest parametrize marks
     /// name, repeats kept: a repeat is a collection error (#10867).
     parametrize_argnames: Vec<String>,
+    /// `(argname, callee)` for each argname pytest hands the test directly
+    /// and some row of its parametrize table builds with a plain call
+    /// (`Duration(years=1)`), unless the body rebinds it. Read only as
+    /// reach, never as an oracle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parametrized_constructions: Vec<(String, String)>,
     /// Literal `@pytest.mark.parametrize` cases, when statically certain (#4559).
     parametrize: Option<parametrize::PythonParametrizeCases>,
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.

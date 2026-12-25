@@ -67,6 +67,25 @@ pub(super) fn same_class_callees_from_body(
     callees
 }
 
+/// Sorted names the body calls as `super().name(...)` or
+/// `super(Class, self).name(...)` (#21252). A call in a nested function counts,
+/// as the reading feeds a reach-only relation.
+pub(super) fn super_callees_from_body(body: &[Stmt]) -> Vec<String> {
+    let mut callees = Vec::new();
+    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Attribute(attribute) = call.func.as_ref()
+            && let Expr::Call(parent) = attribute.value.as_ref()
+            && matches!(parent.func.as_ref(), Expr::Name(name) if name.id.as_str() == "super")
+        {
+            callees.push(attribute.attr.to_string());
+        }
+    });
+    callees.sort();
+    callees.dedup();
+    callees
+}
+
 /// Local names a top-level statement binds to the receiver's class:
 /// `name = type(receiver)` or `name = receiver.__class__` (#17472).
 fn class_receiver_aliases(body: &[Stmt], receiver: &str) -> Vec<String> {

@@ -1,0 +1,10 @@
+# RIPR-SPEC-0201: an object a parametrize table hands to an operator (#21231).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_parametrize_table_builds_the_class_when_dunder_reaches_helper_then_weak_link_exists",
+  "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs::given_table_object_never_reaches_the_operator_when_dunder_calls_helper_then_no_link_exists",
+]
+fixtures = [
+  "fixtures/python_parametrized_operator_operand",
+]

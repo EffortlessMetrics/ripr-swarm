@@ -89,6 +89,120 @@ fn given_no_caller_test_when_the_private_helper_changes_then_it_stays_no_static_
     Ok(())
 }
 
+/// `helper` and its caller `run`, below `header`.
+fn module_with(header: &str, footer: &str) -> String {
+    format!(
+        "{header}def helper(name):\n    return name == 'x'\n\n\ndef run(name):\n    return helper(name)\n{footer}"
+    )
+}
+
+const RUN_TEST: &str =
+    "from src.version import run\n\n\ndef test_run():\n    assert run('x') is True\n";
+
+#[test]
+fn given_a_file_that_spells_a_dynamic_writer_when_a_helper_changes_then_its_callers_test_relates()
+-> Result<(), String> {
+    for header in [
+        "_SET = object.__setattr__\n\n\n",
+        "def store(target, value):\n    setattr(target, 'value', value)\n\n\n",
+        "def fields(target):\n    return target.__dict__\n\n\n",
+        "import sys\n\n\ndef loaded(name):\n    return name in sys.modules\n\n\n",
+        "from os.path import *\n\n\n",
+    ] {
+        assert_eq!(
+            helper_relations(&module_with(header, ""), RUN_TEST, "helper")?,
+            ["test_run via run as helper_owner_call"],
+            "{header}"
+        );
+    }
+    Ok(())
+}
+
+/// `h` and its forwarder `f`, with the boundary edit `>` to `>=` in `h`.
+fn forwarded_boundary_class(footer: &str) -> Result<ExposureClass, String> {
+    let source = format!(
+        "def h(x):\n    if x >= 10:\n        return 'big'\n    return 'small'\n\n\ndef f(x):\n    return h(x)\n{footer}"
+    );
+    let tests = "from src.version import f, h\n\n\ndef test_h():\n    assert h(3) == 'small'\n\n\ndef test_f():\n    assert f(10) == 'big'\n";
+    let owners = extract_owners(Path::new("src/version.py"), &source);
+    let tests = extract_tests(Path::new("tests/test_version.py"), tests);
+    classify_change_with_source(
+        Path::new("src/version.py"),
+        2,
+        "    if x >= 10:",
+        Some("    if x > 10:"),
+        &owners,
+        &tests,
+        Some(&source),
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "expected a finding for the changed helper line".to_string())
+}
+
+/// A forwarder passes its test's input on only while both names are known to
+/// stay bound (#21238): `from other import *` may replace `h`.
+#[test]
+fn given_a_forwarder_in_a_file_whose_bindings_are_not_known_then_its_input_gives_no_credit()
+-> Result<(), String> {
+    assert_eq!(forwarded_boundary_class("")?, ExposureClass::Exposed);
+    for footer in [
+        "from other import *\n",
+        "import sys\nsetattr(sys.modules[__name__], 'h', lambda x: 'big')\n",
+        "globals()['f'] = lambda x: 'big'\n",
+    ] {
+        assert_ne!(
+            forwarded_boundary_class(footer)?,
+            ExposureClass::Exposed,
+            "{footer}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_file_that_spells_a_dynamic_writer_when_the_helper_is_rebound_then_no_relation_exists()
+-> Result<(), String> {
+    let header = "_SET = object.__setattr__\n\n\n";
+    for footer in [
+        "\n\nhelper = str.isupper\n",
+        "\n\ndef helper(name):\n    return False\n",
+        "\n\ndef swap():\n    global helper\n    helper = str.isupper\n",
+        "\n\nimport src.version\nsrc.version.helper = str.isupper\n",
+    ] {
+        let relations = helper_relations(&module_with(header, footer), RUN_TEST, "helper")?;
+        assert!(relations.is_empty(), "{footer}: {relations:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_function_nested_in_a_helper_when_a_test_calls_the_helpers_caller_then_it_relates()
+-> Result<(), String> {
+    let function = "def _kept(names):\n    def inner(name):\n        return name == 'x'\n    return [n for n in names if not inner(n)]\n\n\ndef kept(names):\n    return _kept(names)\n";
+    let test = "from src.version import kept\n\n\ndef test_kept():\n    assert kept(['a', 'x']) == ['a']\n";
+    assert_eq!(
+        helper_relations(function, test, "_kept.inner")?,
+        ["test_kept via kept as helper_owner_call"]
+    );
+    let method = "class Names:\n    def _kept(self, names):\n        def inner(name):\n            return name == 'x'\n        return [n for n in names if not inner(n)]\n\n    def kept(self, names):\n        return self._kept(names)\n";
+    let test = "from src.version import Names\n\n\ndef test_kept():\n    assert Names().kept(['a', 'x']) == ['a']\n";
+    assert_eq!(
+        helper_relations(method, test, "Names._kept.inner")?,
+        ["test_kept via Names.kept as helper_owner_call"]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_nested_function_its_parent_never_calls_when_the_parents_caller_is_tested_then_no_relation()
+-> Result<(), String> {
+    let source = "def _kept(names):\n    def inner(name):\n        return name == 'x'\n    return list(names)\n\n\ndef kept(names):\n    return _kept(names)\n";
+    let test = "from src.version import kept\n\n\ndef test_kept():\n    assert kept(['a', 'x']) == ['a', 'x']\n";
+    let relations = helper_relations(source, test, "_kept.inner")?;
+    assert!(relations.is_empty(), "{relations:?}");
+    Ok(())
+}
+
 #[test]
 fn given_a_chain_of_top_level_callers_then_the_relation_follows_bounded_hops() -> Result<(), String>
 {

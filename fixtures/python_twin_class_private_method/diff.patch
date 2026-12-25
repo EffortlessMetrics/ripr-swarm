@@ -1,0 +1,12 @@
+diff --git a/pkg/client.py b/pkg/client.py
+--- a/pkg/client.py
++++ b/pkg/client.py
+@@ -9,7 +9,7 @@ class Client(BaseClient):
+         self.target = self._init_target(proxy)
+ 
+     def _init_target(self, proxy):
+-        if not proxy:
++        if proxy is None:
+             return "direct"
+         return proxy
+ 

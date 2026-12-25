@@ -1,0 +1,10 @@
+# RIPR-SPEC-0028: a function nested in a helper (#21240).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_function_nested_in_a_helper_when_a_test_calls_the_helpers_caller_then_it_relates",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_nested_function_its_parent_never_calls_when_the_parents_caller_is_tested_then_no_relation",
+]
+fixtures = [
+  "fixtures/python_function_nested_in_helper",
+]
