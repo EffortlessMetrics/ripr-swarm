@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- `ripr check` now leads its `Hidden:` block with the other possible test gaps: at most five rows, one per file and class, each naming every line. One more line counts what is left (changes `ripr` could not judge, changes the tests appear to notice, old code) and `ripr explain FILE:LINE` gives the reason for a row. The JSON, SARIF and `human-full` reports still hold every finding (#21212).

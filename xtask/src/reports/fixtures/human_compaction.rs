@@ -78,7 +78,8 @@ pub(super) fn compact(expected: &str) -> String {
                 .unwrap_or_else(|| line.to_string()),
         );
     }
-    out.join("\n")
+    let text = out.join("\n");
+    super::hidden_block::compact(&text).unwrap_or(text)
 }
 
 /// The `Next step` at the start of `lines` without its closing refusal, wrapped

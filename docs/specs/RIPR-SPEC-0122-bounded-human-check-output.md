@@ -232,6 +232,18 @@ remainder that does not exist:
   prints the count line here without rows and without `Hidden classes:`,
   because the rows would list the same lines again (#20589). When that block
   names only the first three lines, the rows and the class glosses print.
+- When any omitted finding is on current code, the block is compact (#21212).
+  The other possible gaps (`weak`, `unrevealed` or `no path` on current code)
+  print one row per file and class, with every line and no kind or reason:
+  `./src/set.rs:972, 999, 1001 (weak)`. At most five rows print, best first in
+  the shared check-JSON priority order. Below the rows, one line says that
+  `ripr explain FILE:LINE` gives the reason. The `Not listed:` line then counts
+  everything else by kind: possible gaps past the fifth row, changes ripr
+  could not judge, changes the tests appear to notice, old code, and changes
+  ripr could not tie to current code. The numbers on the rows and on this line
+  add up to the count line. A finding whose row carries a `Test id` keeps that
+  row, and an omitted set with nothing on current code keeps the rows described
+  below. `human-full`, JSON and SARIF keep every finding.
 - The remainder line (`… and N more omitted finding(s): …`) stands directly
   under the rows it continues, above the shared stub command and `Hidden
   classes:`.
@@ -1892,9 +1904,13 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/tests.rs::hidden_block_remainder_names_each_unlisted_class_by_position`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_groups_same_owner_class_and_reason_into_one_row`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_window_counts_grouped_rows_and_remainder_findings`
-- `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_stub_route_findings_one_row_each`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_names_gaps_in_one_file_on_one_row`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows`
 - `crates/ripr/src/output/human/tests.rs::hidden_block_window_ranks_a_group_by_its_best_member`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::possible_gaps_share_a_row_per_file_and_class_and_the_rest_is_counted`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::gaps_past_the_fifth_row_are_counted`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::old_code_alone_and_a_row_with_a_command_id_keep_their_rows`
+- `crates/ripr/src/output/human/triage/possible_gaps/tests.rs::a_row_with_many_separate_lines_gives_the_span_and_the_count`
 - `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
 - `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`

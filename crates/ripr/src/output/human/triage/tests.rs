@@ -167,6 +167,8 @@ fn limited_journey_hidden_rows_name_kind_and_reason() {
     hidden.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
     hidden.class = ExposureClass::InfectionUnknown;
     hidden.missing = vec!["No detected boundary input for the changed predicate".to_string()];
+    // With nothing omitted on current code, each row keeps its reason (#21212).
+    hidden.source_currentness = SourceCurrentness::UnresolvedSubject;
     let mut output = test_output(vec![top, hidden]);
     output.summary.probes = 2;
     output.summary.findings = 2;
@@ -1346,10 +1348,6 @@ fn hidden_bullets_label_currentness_when_categories_mix() {
     // its clause so a base-side row is not mistaken for an outranked
     // candidate.
     let top = super::super::tests::sample_finding();
-    let mut candidate = super::super::tests::sample_finding();
-    candidate.id = "finding:candidate".to_string();
-    candidate.probe.id = ProbeId("finding:candidate".to_string());
-    candidate.probe.location = SourceLocation::new("src/lib.rs", 21, 1);
     let mut base_side = super::super::tests::sample_finding();
     base_side.id = "finding:base".to_string();
     base_side.probe.id = ProbeId("finding:base".to_string());
@@ -1360,14 +1358,9 @@ fn hidden_bullets_label_currentness_when_categories_mix() {
     unresolved.probe.id = ProbeId("finding:unresolved".to_string());
     unresolved.probe.location = SourceLocation::new("src/lib.rs", 31, 1);
     unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
-    let output = super::super::tests::bounded_output_with_findings(vec![
-        top, candidate, base_side, unresolved,
-    ]);
+    let output =
+        super::super::tests::bounded_output_with_findings(vec![top, base_side, unresolved]);
     let rendered = super::super::render(&output);
-    assert!(
-        rendered.contains("    - src/sample.rs:7 (weak); kind:"),
-        "{rendered}"
-    );
     assert!(
         rendered.contains("    - src/lib.rs:26 (weak, base-side); kind:"),
         "{rendered}"
@@ -3053,16 +3046,14 @@ fn hidden_rows_name_the_old_line_of_removed_code() {
         finding.base_line = Some(old);
         finding
     };
-    let mut current = test_finding("finding:current");
-    current.probe.family = ProbeFamily::Predicate;
-    current.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
-    current.class = ExposureClass::InfectionUnknown;
-    current.missing = vec!["No detected boundary input for the changed predicate".to_string()];
+    let mut unresolved = test_finding("finding:unresolved");
+    unresolved.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
+    unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
     let mut output = test_output(vec![
         top,
         removed("finding:old-67", 67),
         removed("finding:old-74", 74),
-        current,
+        unresolved,
     ]);
     output.summary.probes = 4;
     output.summary.findings = 4;

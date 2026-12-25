@@ -195,7 +195,7 @@ fn assert_both_start(case: &str, old: &str, new: &str, test: &str) -> Result<(),
             ));
         }
         if check_args.is_empty()
-            && !(check.contains("(exposed); kind: call_deletion")
+            && !(check.contains(" the tests appear to notice")
                 && check.contains("--kind side_effect"))
         {
             return Err(format!(

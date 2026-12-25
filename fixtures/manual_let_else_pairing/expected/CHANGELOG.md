@@ -225,3 +225,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — manual_let_else_pairing (21)
+
+Reason:
+RIPR-SPEC-0122: the Hidden block names other possible gaps by file and class and counts the rest (#21212)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`

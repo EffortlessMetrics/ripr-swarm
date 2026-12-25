@@ -40,8 +40,17 @@ fn assert_locations(root: PathBuf, currentness: SourceCurrentness) {
     // #20589: the `Removed code` block names all three lines, so Hidden does
     // not list them again.
     for index in (usize::from(selected)..3).filter(|_| !removed) {
+        // Other gaps on current code name only the place and class (#21212).
+        let detail = if selected {
+            ""
+        } else {
+            "; kind: predicate; reason: missing strong oracle"
+        };
         assert!(
-            rendered.contains(&format!("    - ./src/f{index}.rs:{} (weak); kind: predicate; reason: missing strong oracle\n", 7 + index)),
+            rendered.contains(&format!(
+                "    - ./src/f{index}.rs:{} (weak){detail}\n",
+                7 + index
+            )),
             "{rendered}"
         );
     }

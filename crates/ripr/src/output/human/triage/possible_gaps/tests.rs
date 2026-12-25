@@ -1,0 +1,123 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
+use super::super::tests::test_finding;
+use super::{block, split};
+use crate::domain::{ExposureClass, Finding, SourceCurrentness};
+use std::path::{Path, PathBuf};
+
+fn finding(id: &str, file: &str, line: usize, class: ExposureClass) -> Finding {
+    let mut finding = test_finding(id);
+    finding.probe.location.file = PathBuf::from(file);
+    finding.probe.location.line = line;
+    finding.class = class;
+    finding.source_currentness = SourceCurrentness::CandidateCurrent;
+    finding
+}
+
+fn old(id: &str, line: usize) -> Finding {
+    let mut finding = finding(id, "src/c.rs", line, ExposureClass::WeaklyExposed);
+    finding.source_currentness = SourceCurrentness::BaseDeleted;
+    finding
+}
+
+fn text(findings: &[Finding]) -> String {
+    let findings: Vec<&Finding> = findings.iter().collect();
+    block(Path::new("."), &findings, true).text
+}
+
+#[test]
+fn possible_gaps_share_a_row_per_file_and_class_and_the_rest_is_counted() {
+    let findings = [
+        finding("u1", "src/a.rs", 3, ExposureClass::StaticUnknown),
+        finding("w1", "src/a.rs", 9, ExposureClass::WeaklyExposed),
+        finding("w2", "src/a.rs", 4, ExposureClass::WeaklyExposed),
+        finding("w3", "src/a.rs", 5, ExposureClass::WeaklyExposed),
+        finding("n1", "src/b.rs", 5, ExposureClass::NoStaticPath),
+        finding("r1", "src/b.rs", 6, ExposureClass::ReachableUnrevealed),
+        finding("u2", "src/a.rs", 9, ExposureClass::InfectionUnknown),
+        finding("e1", "src/c.rs", 7, ExposureClass::Exposed),
+        old("o1", 12),
+    ];
+    let text = text(&findings);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 5, "{text}");
+    assert!(lines[0].ends_with("src/b.rs:6 (unrevealed)"), "{text}");
+    assert!(lines[1].ends_with("src/a.rs:4-5, 9 (weak)"), "{text}");
+    assert!(lines[2].ends_with("src/b.rs:5 (no path)"), "{text}");
+    assert!(lines[3].contains("`ripr explain FILE:LINE`"), "{text}");
+    assert_eq!(
+        lines[4],
+        "  Not listed: 2 ripr could not judge, 1 the tests appear to notice, 1 in old code (not an edit target)"
+    );
+}
+
+/// The sixth file is not dropped silently, and a run with no other possible
+/// gap prints only the count.
+#[test]
+fn gaps_past_the_fifth_row_are_counted() {
+    let findings: Vec<Finding> = (1..=6)
+        .flat_map(|n| {
+            let file = format!("src/f{n}.rs");
+            [
+                finding(&format!("{n}a"), &file, 1, ExposureClass::WeaklyExposed),
+                finding(&format!("{n}b"), &file, 8, ExposureClass::WeaklyExposed),
+            ]
+        })
+        .collect();
+    let gaps = text(&findings);
+    assert_eq!(gaps.matches("    - ").count(), 5, "{gaps}");
+    assert!(
+        gaps.ends_with("  Not listed: 2 more possible gaps\n"),
+        "{gaps}"
+    );
+    assert_eq!(
+        text(&[finding("u", "src/a.rs", 3, ExposureClass::StaticUnknown)]),
+        "  Not listed: 1 ripr could not judge\n"
+    );
+}
+
+#[test]
+fn old_code_alone_and_a_row_with_a_command_id_keep_their_rows() {
+    let only_old = [old("o1", 3), old("o2", 4)];
+    let omitted: Vec<&Finding> = only_old.iter().collect();
+    let (kept, compact) = split(&omitted, |_| false);
+    assert_eq!((kept.len(), compact.len()), (2, 0));
+
+    let current = [
+        finding("routed", "src/a.rs", 3, ExposureClass::WeaklyExposed),
+        finding("other", "src/a.rs", 4, ExposureClass::WeaklyExposed),
+    ];
+    let omitted: Vec<&Finding> = only_old.iter().chain(&current).collect();
+    let (kept, compact) = split(&omitted, |finding| finding.id == "routed");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        kept.first().map(|finding| finding.id.as_str()),
+        Some("routed")
+    );
+    assert_eq!(compact.len(), 3);
+}
+
+/// Twelve separate line runs are all named; a thirteenth gives the covering
+/// span and how many lines it stands for.
+#[test]
+fn a_row_with_many_separate_lines_gives_the_span_and_the_count() {
+    let findings: Vec<Finding> = (1..=13)
+        .map(|n| {
+            finding(
+                &format!("w{n}"),
+                "src/a.rs",
+                n * 3,
+                ExposureClass::WeaklyExposed,
+            )
+        })
+        .collect();
+    let named = text(&findings[..12]);
+    assert!(
+        named.contains("src/a.rs:3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36 (weak)\n"),
+        "{named}"
+    );
+    let spanned = text(&findings);
+    assert!(
+        spanned.contains("src/a.rs:3-39 (13 distinct lines) (weak)\n"),
+        "{spanned}"
+    );
+}

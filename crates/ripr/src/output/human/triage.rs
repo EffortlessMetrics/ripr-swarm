@@ -24,6 +24,7 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod possible_gaps;
 mod removal_action;
 mod repeats;
 mod top_gap_action;
@@ -1104,11 +1105,27 @@ pub(crate) fn render_human_triage(
         } else {
             out.push_str(&selected_hidden_line(&triage.omitted));
         }
+        // #21212: omitted findings on current code print as a compact block;
+        // a finding whose row carries a test id keeps that row.
+        let (kept, compact) = possible_gaps::split(&triage.omitted, |finding| {
+            offers_test_stub(finding)
+                && matches!(
+                    drill_in,
+                    Some(FindingDrillIn::Commands(navigation))
+                        if matches!(
+                            navigation.stub_route_for(&finding.id),
+                            Some(
+                                StubRouteDecision::SeamStub { .. }
+                                    | StubRouteDecision::Ambiguous { .. }
+                            )
+                        )
+                )
+        });
         // Rows for lines the `Removed code` block already names are left out.
         let (rows, listed) = if removed_lines_listed {
-            (Vec::new(), triage.omitted.clone())
+            (Vec::new(), kept.clone())
         } else {
-            (hidden_rows(&triage.omitted), hidden_window(&triage.omitted))
+            (hidden_rows(&kept), hidden_window(&kept))
         };
         // #7643: when the omitted set mixes currentness categories, the
         // count line's clauses cannot be connected to individual bullets;
@@ -1119,7 +1136,7 @@ pub(crate) fn render_human_triage(
         // already names the one category that applies.
         let label_currentness = {
             let mut categories = std::collections::BTreeSet::new();
-            for finding in &triage.omitted {
+            for finding in &kept {
                 categories.insert(hidden_bullet_currentness(finding));
             }
             categories.len() > 1
@@ -1138,7 +1155,7 @@ pub(crate) fn render_human_triage(
             // share line and kind keep the legacy row and its repeat count.
             let members: Vec<&Finding> = row_members
                 .iter()
-                .filter_map(|index| triage.omitted.get(*index).copied())
+                .filter_map(|index| kept.get(*index).copied())
                 .collect();
             let Some(finding) = members.first().copied() else {
                 continue;
@@ -1204,16 +1221,22 @@ pub(crate) fn render_human_triage(
         }
         // #20589: the remainder continues the rows, so it stands under them
         // and not under the class glossary below.
-        let remaining = triage.omitted.len() - listed.len();
+        let remaining = kept.len() - listed.len();
         if remaining > 0 {
             // The window above holds the highest-priority omitted findings,
             // so the remainder names its own class mix: the reader can see
             // whether anything beyond the window is still a gap.
             out.push_str(&format!(
                 "    - … and {remaining} more omitted finding(s): {}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n",
-                unlisted_class_mix(&triage.omitted)
+                unlisted_class_mix(&kept)
             ));
         }
+        let compact = possible_gaps::block(
+            &output.root,
+            &compact,
+            matches!(drill_in, Some(FindingDrillIn::Commands(_))),
+        );
+        out.push_str(&compact.text);
         if let Some(command) = stub_template {
             out.push_str("  Write a test for a listed row, replacing TEST_ID with its Test id:\n");
             out.push_str(&format!("    {command}\n"));
@@ -1224,7 +1247,9 @@ pub(crate) fn render_human_triage(
         // rerun to read them.
         let mut listed_classes: Vec<&ExposureClass> = Vec::new();
         for class in ExposureClass::ALL.iter() {
-            if listed.iter().any(|finding| finding.class == *class) {
+            if compact.classes.contains(class)
+                || listed.iter().any(|finding| finding.class == *class)
+            {
                 listed_classes.push(class);
             }
         }
@@ -1409,6 +1434,11 @@ const GROUPED_LINE_RUNS_LISTED: usize = 3;
 /// span length:
 /// `1078-1241 (5 distinct lines)`.
 fn grouped_line_text(lines: impl Iterator<Item = usize>) -> String {
+    line_runs_text(lines, GROUPED_LINE_RUNS_LISTED)
+}
+
+/// [`grouped_line_text`] with the number of runs it may list.
+fn line_runs_text(lines: impl Iterator<Item = usize>, runs_listed: usize) -> String {
     let distinct: std::collections::BTreeSet<usize> = lines.collect();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for line in &distinct {
@@ -1424,7 +1454,7 @@ fn grouped_line_text(lines: impl Iterator<Item = usize>) -> String {
             format!("{start}-{end}")
         }
     };
-    if runs.len() <= GROUPED_LINE_RUNS_LISTED {
+    if runs.len() <= runs_listed {
         return runs.iter().map(run_text).collect::<Vec<_>>().join(", ");
     }
     match (distinct.first(), distinct.last()) {

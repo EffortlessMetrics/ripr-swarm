@@ -2574,13 +2574,11 @@ fn hidden_block_lists_omitted_findings_by_file_line_and_class() {
     let rendered = render(&bounded_output_with_findings(findings));
 
     assert!(
-        rendered
-            .contains("    - src/f1.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"),
+        rendered.contains("    - src/f1.rs:1 (weak)\n"),
         "{rendered}"
     );
     assert!(
-        rendered
-            .contains("    - src/f2.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"),
+        rendered.contains("    - src/f2.rs:1 (weak)\n"),
         "{rendered}"
     );
 }
@@ -2816,13 +2814,11 @@ fn hidden_block_selected_mixed_omitted_names_base_side_count() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("    - src/base.rs:1 (weak, base-side); kind: predicate; reason: missing strong oracle\n"),
+        rendered.contains("  Not listed: 1 in old code (not an edit target)\n"),
         "{rendered}"
     );
     assert!(
-        rendered.contains(
-            "    - src/lower.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"
-        ),
+        rendered.contains("    - src/lower.rs:1 (weak)\n"),
         "{rendered}"
     );
 }
@@ -2863,9 +2859,12 @@ fn summary_names_base_side_findings_and_hidden_total_matches_bullets() {
         ),
         "{with_base}"
     );
-    assert_eq!(with_base.matches("(weak, base-side)").count(), 2);
     assert!(
-        with_base.contains("src/selected.rs:1 (weak); kind"),
+        with_base.contains("  Not listed: 2 in old code (not an edit target)\n"),
+        "{with_base}"
+    );
+    assert!(
+        with_base.contains("src/selected.rs:1 (weak)\n"),
         "{with_base}"
     );
 
@@ -2934,7 +2933,7 @@ fn hidden_block_selected_all_lower_priority_omitted_keeps_legacy_line() {
 /// printing every identity, keeping the default surface bounded.
 #[test]
 fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'static str> {
-    let findings = (0..26)
+    let mut findings = (0..26)
         .map(|index| {
             let mut finding = sample_finding();
             finding.id = format!("finding-{index}");
@@ -2943,10 +2942,16 @@ fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'sta
         })
         .collect::<Vec<_>>();
 
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
+    }
+
     let rendered = render(&bounded_output_with_findings(findings));
 
     assert!(
-        rendered.contains("25 lower-priority finding(s) omitted"),
+        rendered.contains("All 25 omitted finding(s) have unresolved subject currentness"),
         "{rendered}"
     );
     assert_eq!(
@@ -3005,6 +3010,12 @@ fn hidden_block_window_names_gap_findings_before_already_noticed_ones() {
         finding.id = format!("late-gap-{index}");
         finding.probe.location = SourceLocation::new(format!("src/z{index}.rs"), 7, 1);
         findings.push(finding);
+    }
+
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
     }
 
     let rendered = render(&bounded_output_with_findings(findings));
@@ -3072,6 +3083,12 @@ fn hidden_block_groups_same_owner_class_and_reason_into_one_row() {
     other_class.probe.location = SourceLocation::new("src/lib.rs", 13, 1);
     findings.push(other_class);
 
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
+    }
+
     let rendered = render(&bounded_output_with_findings(findings));
 
     let rows: Vec<&str> = rendered
@@ -3092,7 +3109,7 @@ fn hidden_block_groups_same_owner_class_and_reason_into_one_row() {
     );
     assert!(rows[2].starts_with("    - src/lib.rs:13 ("), "{rendered}");
     assert!(
-        rendered.contains("  8 lower-priority finding(s) omitted"),
+        rendered.contains("  All 8 omitted finding(s) have unresolved subject currentness"),
         "{rendered}"
     );
     assert!(!rendered.contains("more omitted finding(s)"), "{rendered}");
@@ -3118,6 +3135,12 @@ fn hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows() {
         }
         finding.probe.location = SourceLocation::new("src/lib.rs", line, 1);
         findings.push(finding);
+    }
+
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
     }
 
     let rendered = render(&bounded_output_with_findings(findings));
@@ -3161,6 +3184,12 @@ fn hidden_block_window_counts_grouped_rows_and_remainder_findings() {
         finding.probe.owner = Some(SymbolId("python:src/z.py::shorten".to_string()));
         finding.probe.location = SourceLocation::new("src/z.py", line, 1);
         findings.push(finding);
+    }
+
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
     }
 
     let rendered = render(&bounded_output_with_findings(findings));
@@ -3222,6 +3251,12 @@ fn hidden_block_window_ranks_a_group_by_its_best_member() {
         findings.push(finding);
     }
 
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
+    }
+
     let rendered = render(&bounded_output_with_findings(findings));
 
     let rows: Vec<&str> = rendered
@@ -3243,10 +3278,10 @@ fn hidden_block_window_ranks_a_group_by_its_best_member() {
     );
 }
 
-/// #14299: a finding that offers its own test stub keeps its own row even
-/// when another finding shares its owner, class and reason.
+/// #21212: gaps in one file share a row that names every line. A finding whose
+/// row carries a command keeps its own row (see `possible_gaps::split`).
 #[test]
-fn hidden_block_keeps_stub_route_findings_one_row_each() {
+fn hidden_block_names_gaps_in_one_file_on_one_row() {
     let mut findings = Vec::new();
     let mut selected = sample_finding();
     selected.id = "selected-gap".to_string();
@@ -3254,8 +3289,8 @@ fn hidden_block_keeps_stub_route_findings_one_row_each() {
     findings.push(selected);
     for line in [7, 9] {
         let mut finding = sample_finding();
-        finding.id = format!("stub-{line}");
-        finding.probe.owner = Some(SymbolId("src/sample.rs::sample".to_string()));
+        finding.id = format!("gap-{line}");
+        finding.probe.owner = Some(SymbolId(format!("src/sample.rs::owner_{line}")));
         finding.probe.location = SourceLocation::new("src/sample.rs", line, 1);
         findings.push(finding);
     }
@@ -3263,14 +3298,10 @@ fn hidden_block_keeps_stub_route_findings_one_row_each() {
     let rendered = render(&bounded_output_with_findings(findings));
 
     assert!(
-        rendered.contains("    - src/sample.rs:7 (weak); kind: "),
+        rendered.contains("    - src/sample.rs:7, 9 (weak)\n"),
         "{rendered}"
     );
-    assert!(
-        rendered.contains("    - src/sample.rs:9 (weak); kind: "),
-        "{rendered}"
-    );
-    assert!(!rendered.contains("changed behaviors in"), "{rendered}");
+    assert_eq!(rendered.matches("\n    - src/").count(), 1, "{rendered}");
 }
 
 /// The remainder line counts every finding outside the window by class,
@@ -3304,6 +3335,12 @@ fn hidden_block_remainder_names_each_unlisted_class_by_position() {
         findings.push(finding);
     }
 
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
+    }
+
     let rendered = render(&bounded_output_with_findings(findings));
 
     let remainder = rendered
@@ -3335,6 +3372,8 @@ fn hidden_identity_completeness_requires_unbounded_json() -> Result<(), String> 
             finding.probe.id = ProbeId(format!("probe-{index}"));
             if index == 0 {
                 finding.probe.expression = "x".repeat(1_000_001);
+            } else {
+                finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
             }
             finding
         })
@@ -3358,7 +3397,7 @@ fn hidden_identity_completeness_requires_unbounded_json() -> Result<(), String> 
     assert_eq!(full["findings"][25]["id"], "finding-25");
     let human = render(&output);
     assert!(
-        human.contains("25 lower-priority finding(s) omitted"),
+        human.contains("All 25 omitted finding(s) have unresolved subject currentness"),
         "{human}"
     );
     assert!(human.contains("5 more omitted finding(s)"), "{human}");
@@ -3378,6 +3417,10 @@ fn hidden_identity_window_discloses_only_a_real_tail() {
                 finding.id = format!("finding-{index}");
                 finding.probe.id = ProbeId(format!("probe-{index}"));
                 finding.probe.location = SourceLocation::new("src/f.rs", index + 1, 1);
+                if index > 0 {
+                    finding.source_currentness =
+                        crate::domain::SourceCurrentness::UnresolvedSubject;
+                }
                 finding
             })
             .collect::<Vec<_>>();

@@ -1105,3 +1105,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_probe_facts (57)
+
+Reason:
+RIPR-SPEC-0122: the Hidden block names other possible gaps by file and class and counts the rest (#21212)
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/human.txt`
