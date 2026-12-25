@@ -401,6 +401,17 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
+        let owned_text_witness = context.owner_fn.and_then(|owner| {
+            crate::analysis::classify::owned_text_return_witness(
+                context.probe,
+                owner,
+                context.index,
+                &flow_sinks,
+            )
+        });
+        // The text's own words in an assertion say nothing about which exit the
+        // call took (`assert_eq!(f(3), "0sec")` beside a changed `f(0)`).
+        let owned_text_pin_required = owned_text_witness.is_some();
         let propagation_witness = current_path_witness_with_operators(
             context.probe,
             &flow_sinks,
@@ -423,6 +434,8 @@ impl ClassifiedProbeEvidence {
                 })
             },
         )
+        .filter(|_| !owned_text_pin_required)
+        .or(owned_text_witness)
         .or_else(|| {
             fallible_checks
                 .iter()
@@ -2186,6 +2199,9 @@ impl ClassifiedProbeEvidence {
                 )
             })
         };
+        // Only from here on: the chain entry's own pin above still counts for an
+        // owned text return, as it does for a literal one.
+        let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
