@@ -72,10 +72,26 @@ held the failed entry behind a still-running front. From 2026-12-07 22:00Z to
 finding ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
 The H request therefore runs the same `cargo run -p xtask -- ci-policy` on the
 admitted preview (`github.sha`, whose second parent must be the admitted head)
-in the separate `Repository policy preflight for the admitted head` job. It
-costs one hosted job of about 11 minutes per request. The Result requires it to
-succeed on H and to be skipped on every qualification. G still runs the full
-gates, so this job proves nothing about G and authorizes nothing.
+in the separate `Repository policy preflight for the admitted head` job, with
+`RIPR_CI_POLICY_COVERAGE=deferred-to-merge-queue`. Every path, declaration and
+architecture check runs; only `check-file-policy`'s test-valued `covered_by`
+build and listing is deferred to G, and the report discloses it as not
+enumerated. G keeps the existing rule (#13705): the Rust route's `ci-policy`
+enumerates in full, and the docs-only route's precommit skips the listing only
+when the change set touches no Rust source, manifest, workspace-wide Rust
+control file or `policy/` path and deletes or renames no path. Rust reads
+tracked documents at compile time (`include_str!`), so removing one can break a
+test binary without any Rust path changing; any deletion or rename therefore
+enumerates (#17698 review). `include_str!` also needs valid UTF-8, so a changed
+file that is not valid UTF-8 enumerates too. A change that only edits or adds
+valid UTF-8 text cannot alter any listing, so its listings are the already-landed base's, which an
+earlier G enumerated. This is a
+deliberate scope: a selector that is already broken on main is not re-detected
+by a docs-only entry. A cold H run without the deferral took
+about 20 minutes, about 12 of them those nested builds; the deferral removes
+them, and the remaining whole-job time is measured on #17438. The Result requires it to succeed on H and to be
+skipped on every qualification. G still runs the full gates, so this job proves
+nothing about G and authorizes nothing.
 
 The capability is an output of the existing hash-verified admission action,
 checked out from P's immutable first parent for PRs and G's base for queue runs.
@@ -192,6 +208,14 @@ required result.
   the updated branch, then rerun before labeling. Repeat after a rebase. The
   hosted PR and queue jobs still run the full honesty gate on their own trees.
 - Apply lane-selecting labels such as `full-ci` before `merge-ready`.
+- If `Admit PR Candidate` refuses a `merge-ready` request, the routed workflow
+  automatically removes the `merge-ready` label from that PR and posts the
+  first refusal line as a comment (at most one comment per distinct refusal,
+  keyed by head and refusal text). A refused PR therefore cannot keep
+  re-requesting qualification on the same refusal. Fix the named refusal,
+  then re-apply `merge-ready` for a fresh request. The automatic strip only
+  removes that one label; it never adds labels, closes or drafts the PR, and
+  does not enqueue it or change queue settings.
 - A push after a request needs affected review/proof refreshed. Inspect current
   request and run state before any new request, using the shared handoff. Preserve
   a current-subject in-flight run; reapplying the label cancels it.
@@ -241,8 +265,15 @@ gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-test
 ```
 
 `packages` is a space-separated list of workspace packages (default `ripr`), and
-`filter` is a nextest filterset (default `all()`). A filter that matches no test
-fails rather than passing. Read the run with
+`filter` is a nextest filterset (default `all()`). The run has two jobs: `lib`
+builds only the library unit tests and runs the filter's `kind(lib)` tests, and
+`other` builds every target and runs the rest. One job for both stopped fitting
+its time limit (#19693). When a filter can match on one side only, add
+`-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
+the `lib` job skips a named package that has no library target, such as
+`xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
+in any job fails the `Focused tests result` job rather than passing, and that
+job is the one verdict to cite. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
 `head_sha` is the head you will enqueue. The branch must contain the workflow
 file, so a branch cut before it landed merges main first. This run is
@@ -365,6 +396,26 @@ exact reviewed head immediately before issuing it:
    in the queue ahead and changes `crates/ripr/src/output` (#16468 on November
    28, 2026) is not on `main` yet, and the group composes it under yours: when
    one is queued, wait for it to land and compare again.
+
+   A wording PR avoids this for everyone else by adding an entry to the golden
+   wording migration table (`xtask/src/reports/fixtures/wording_migrations.rs`,
+   #19434) in the same commit as the wording change. `goldens check` then
+   accepts a human golden that still carries the entry's exact old text when
+   replacing it with the new text reproduces the output, so queued fixture PRs
+   with the old wording keep passing in either landing order. JSON surfaces
+   never migrate. Migration is `goldens check` equivalence only; bless
+   planning still sees the canonical-byte change so an explicit bless can drain
+   old wording. A later sweep PR re-blesses the remaining old-wording goldens
+   and deletes the entry. When the old line holds a per-fixture path, add a
+   line rule instead (`LINE_MIGRATIONS`, #17605): an old prefix, one path token
+   with no whitespace or backtick, an old suffix, and the list of accepted new
+   spans. It is checked line by line, and every other line must still match.
+   A variable one-to-two-line split neither form can express needs a dedicated
+   narrow split rule in the same module: name its issue, match the whole
+   retired shape, preserve its variable data exactly, restrict it to the
+   surfaces where that shape is valid, and prove it hides no unrelated drift.
+   `VERIFY_CONFIDENCE_SPLIT_MIGRATIONS` is the installed example (#17363); do
+   not widen one into a generic line rewriter without a second use.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
@@ -489,6 +540,29 @@ GH_TOKEN=$(gh auth token) python3 -I "$base_copy" \
 
 Exit status 0 means a readiness carrier admits. It does not distinguish the
 source-only marker from the final one; read the review itself for that.
+
+A merge of the base branch into an attested head does not need a new marker
+when it leaves the PR's own change unchanged (#18997). When the ordinary read
+refuses head H2, the script walks back at most five merges and admits H2 on an
+earlier head H1's attestation only if every hop holds: H2 has exactly two
+parents, H1 first and an ancestor of the live base branch second; no trusted
+review says anything at H2; H1's attestation is effective under the rules
+above, supersession included; and the per-file diff from the second parent to
+H2 equals H1's diff from its merge base with that parent, context lines
+included and `@@` hunk headers compared separately. Because the compare diff
+shows neither file modes nor where a hunk sits, the tree is checked too: every
+PR file has the same mode at H1 and H2; a file the base did not touch must be
+the same blob at both heads; and in a file the base did touch, the base must
+not change its mode and each PR hunk must sit exactly where the base's own
+change moved those lines, clear of the base's hunks. A conflict resolution, an
+extra edit in the merge, a mode flip, a hunk moved elsewhere, or a base edit
+next to one of the PR's hunks therefore needs a fresh marker. A diff the compare API cannot give in full (300 or more files,
+a file without a patch, or a patch whose `+`/`-` lines disagree with its
+counts) refuses. The log names the carried head, or the hop that refused. The
+merge group still judges the composition with the base on its own `base_sha`.
+Offline checks pass the same facts with `--commit-facts FILE`; the shape is in
+`CommitFacts` and the cases are in
+`tools/repo-policy/tests/review_disposition_admission/main_merge_carry.rs`.
 
 A refused label-request admission is repaired by fixing the review, then
 removing and reapplying `merge-ready` for a fresh PR Result on the exact
@@ -740,6 +814,57 @@ ref) to the same identities before it records anything: `G`'s parents must be
 the base tip then `H`, `B` must be in that base tip, `S` must be in `H`, and `S`
 must not already be in that base tip. A moved head, a base that already carries
 `S`, or any unreadable ancestry fails the job.
+
+The continuity witness (`history_sync_live.py`), read at admission and again
+before the terminal result, binds the admitted base, not the live tip. With
+`B0` the base this request carried, the live PR must still name head `H`, base
+`B0` and merge commit `G`; `G`'s parents must be exactly `[B0, H]`; and `B0`
+must be live `main` or an ancestor of it. `main` landing other work during the
+hosted run therefore does not refuse the run, because the tested tree is still
+`B0` merged with `H`. A `main` that no longer contains `B0` (rewritten,
+diverged, or unreadable), a moved head, or a recomposed merge commit refuses.
+What the result then proves is that exact composition: commits that landed on
+`main` after `B0` are not in the hosted-tested tree. The landing step binds the
+qualified `H`. The relaxation covers a clean move only. The Rust gates still
+refuse a moved `main` that conflicts with `H` ("Base moved and now conflicts",
+in `Prepare fresh base merge for goldens` and `Base still merges cleanly`),
+with no history-sync exemption, and GitHub refuses a conflicting merge at
+landing. The goldens gate also runs on `H` merged with the `main` it reads at
+that step. Apart from that, the hosted run does not re-test a clean textual
+merge with later landings.
+
+That gap is bounded before landing, not by the hosted run. With `M` the live
+`main` commit and both commits fetched, the operator runs:
+
+```bash
+python3 .github/actions/pr-candidate-admission/history_sync_landing.py --main <M> --head <H>
+```
+
+It builds the merge `[M, H]` in a scratch worktree, moving no ref, and runs
+`cargo check --workspace --all-targets`, `cargo xtask goldens check` and
+`cargo xtask check-architecture` there. A conflict, an unread commit or any
+failed gate refuses, and nothing may land. A pass names the exact `M` it
+judged. The check takes longer than the interval between landings on a busy
+`main`, so the read made immediately before the merge is the guard:
+
+```bash
+python3 .github/actions/pr-candidate-admission/history_sync_landing.py guard --main <M> --head <H>
+```
+
+It fetches live `main` and passes when that is still `M`, or when `M` is an
+ancestor of it, it is at most 10 commits past `M`, and it still merges with
+`H` without conflict (a local `git merge-tree`, not GitHub's mergeable flag).
+Otherwise it refuses and the check is repeated on the new tip. Up to 10
+commits can therefore land with `H` without having been compiled against it.
+A true-merge landing under a protection exception creates no merge-queue group
+of its own, so that tree gets its first hosted run only when a later
+merge-queue group builds on it, if one does. A gate that runs longer than one
+hour is stopped and counts as failed, and a scratch worktree that cannot be
+removed is not a pass. An interrupted check stops its running gate before it
+removes the worktree. The check runs on Linux or WSL only and refuses on
+native Windows. Both commands are local operator checks that no workflow
+invokes, not hosted proof and not a lease on `main`: a landing in the seconds
+between the guard and the merge is not covered.
 
 A validated subject is admitted as `history_sync_admitted`, past the size caps
 only. Claim identity, competing candidates, the hard-cut packet, unresolved

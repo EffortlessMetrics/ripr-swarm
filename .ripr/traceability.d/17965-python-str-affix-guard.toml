@@ -1,0 +1,17 @@
+# RIPR-SPEC-0260: `NAME.startswith(..)` / `NAME.endswith(..)` guards (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/str_affix_guard.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/str_affix_guard_tests.rs::affix_atoms_parse_only_the_closed_spellings",
+  "crates/ripr/src/analysis/language/python/str_affix_guard_tests.rs::an_atom_holds_as_the_str_method_does",
+  "crates/ripr/src/analysis/language/python/str_affix_guard_tests.rs::an_input_without_the_affix_does_not_credit",
+  "crates/ripr/src/analysis/language/python/str_affix_guard_tests.rs::an_input_with_the_affix_keeps_credit",
+  "crates/ripr/src/analysis/language/python/str_affix_guard_tests.rs::an_unreadable_receiver_argument_or_binding_keeps_credit",
+]
+fixtures = [
+  "fixtures/python_guard_str_affix_absent_weakly_exposed",
+  "fixtures/python_guard_str_affix_present_control",
+]

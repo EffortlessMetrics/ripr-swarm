@@ -130,8 +130,10 @@ settings`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, 
 into a single bucket named only when non-zero. "Partly noticed" and "reached
 but not noticed" both say a test gets to the change, so when a finding in
 either bucket has a reach stage that is not `yes` (or callee-only reach), the
-bucket says how many: `2 partly noticed (1 through a test link ripr could not
-confirm)`. The count uses the same rule as the per-finding reason `test reach
+bucket says how many and what that means for the bucket's word: `2 partly
+noticed (1 only through a test link ripr could not confirm, so no test is known
+to notice it)`, and `... so no test is known to reach it` for "reached but not
+noticed" (#18346). The count uses the same rule as the per-finding reason `test reach
 to this change is not established`, so the Summary and the finding under it
 cannot disagree (#15295); a bucket with no such finding is unchanged. A
 finding withheld by a suppression policy or an owner opt-out has left its
@@ -328,11 +330,15 @@ decisive stages behind a remainder count (#4324):
     Terms: rerun with `--legend` for the stage, state and summary definitions
 ```
 
-The digest keeps that one `Terms:` pointer beside the compact line on every run,
-so the finding, its missing evidence and its next step stay adjacent. On a
-first run the full legend prints once, after the top finding and its routes
-(`Next:` drill-down and any repair or stub start), under an `Evidence terms:`
-heading (#10481):
+The digest keeps that one `Terms:` pointer beside the compact line on runs that
+print no legend block, so the finding, its missing evidence and its next step
+stay adjacent. On a first run (and on `--legend`) the full legend prints once,
+under an `Evidence terms:` heading (#10481), and the `Terms:` pointer is
+omitted: telling the reader to rerun with `--legend` beside the legend the same
+output already shows is a doubled, circular line (#17342). The block closes the
+report header, above `Start here:`, so the last rows of the report are the
+finding's own routes (`Next:` drill-down and any repair or stub start) and an
+80x24 terminal ends on the next action, not on the glossary (#17835):
 
 ```text
   Evidence terms:
@@ -366,8 +372,9 @@ rendered; later runs omit the block and keep only the `Terms:` pointer to
 callers and an unwritable output tree always get the full legend (#10481).
 No legend block renders when there is no selected digest (empty, all-suppressed,
 base-side-only, or unresolved-currentness-only findings). The block adds a fixed
-twelve lines (the `Evidence terms:` heading and eleven legend lines) after the
-routes; it does not expand the per-stage detail window. Full human and
+twelve lines (the `Evidence terms:` heading and eleven legend lines) above
+`Start here:` and replaces the one `Terms:` pointer line, so a first run is eleven lines
+longer than a later run; it does not expand the per-stage detail window. Full human and
 machine formats retain their existing contracts. This addresses item 1 and #9244
 item 4 only; the shared class vocabulary and per-class discoverability in items 2
 and 3 are unchanged.
@@ -417,6 +424,34 @@ unchanged. The first-run Evidence legend, explicit `--legend` and the
 to a test, and say both can rest on a test link ripr could not confirm, with
 the reach stage saying which. Class, counts, JSON, SARIF, GitHub annotations,
 LSP diagnostics, `missed.txt` and gate decisions are unchanged.
+
+A TypeScript `weakly_exposed` finding whose related tests already hold a strong
+oracle the analyzer cannot tie to the changed line is also a possible gap
+(#19531). The producer marks exactly two readings with the evidence fact
+`untied_strong_oracle: line_shape_unrecognised` or `untied_strong_oracle:
+boundary_unwitnessed`, only when the finding's missing line is still the generic
+"cannot tie an assertion" text: no named static limit, no named or comparable
+boundary input, no spread-argument limitation, and no change-specific reason
+such as literal inputs that give both versions the same value. A finding whose
+related assertion compares against a dynamic expected value
+(`typescript_dynamic_assertion_unresolved`) is included on purpose: that subset
+covered 578 of the 877 corpus mutants in these two readings and was missed 12.1%
+of the time, the same no-signal level as the rest. On the retained Stryker
+corpus those readings were missed 8.4% and 14.2% of the time, against 7.2% for
+`exposed`, 17.1% for the corpus and 24-25% for weak readings that name a missing
+input or have no strong assertion. The shared effective severity shows a
+configured `warning` for them as `note` (human digest and full render, `ripr
+explain`, GitHub annotations, SARIF, LSP finding diagnostics), `Start here`
+ranks them behind every other `weakly_exposed` or `reachable_unrevealed` gap of
+the same file role and preview tier (those keys still lead, and a marked
+finding's own repair route does not lift it) and ahead of `no_static_path`, the
+unknown classes and `exposed`, and the check-JSON budget and the `Hidden:`
+window use the same order. They stay ahead of `no_static_path` and the unknowns
+because a TypeScript `no_static_path` reading often named a gap the tests did
+cover on the Stryker corpus, and an unknown names an analyzer limitation with no
+repair route. Class, counts, the JSON `severity` field and gate decisions are
+unchanged; the JSON `evidence` array gains the fact, and the canonical next
+action follows the new `Start here` choice.
 
 The digest states each fact once (#14308). A stage detail whose prose equals
 the digest's `Missing check` / `Analyzer limit` value (after collapsing
@@ -604,8 +639,16 @@ ordering comparison; equal and different compared values for an equality with
 no ordering operator; the true and false sides for a condition with no
 comparison. String literal contents are ignored, and an angle bracket left
 after removing `=>`, `->`, `<<` and `>>` (an ordering operator, a generic
-argument or a mixed predicate) keeps the limit wording (#14349). A refusal that already names the existing test to
-strengthen (the weak-assertion pointer) gets no such line. When several seams
+argument or a mixed predicate) keeps the limit wording (#14349). When test
+reach to the change is not confirmed (reach is not `yes`, or is callee-only),
+the line instead opens `Check the existing tests first: ripr could not confirm
+that any test reaches this change, ... If none checks it, write this test by
+hand: ...`, so it agrees with the Next step above it; real mutation runs caught
+most changes read this way (#2379). A refusal that already names the existing test to
+strengthen (the weak-assertion pointer) gets no such line. When the proposed
+boundary input has the same known return value under both comparison operators,
+the guidance asks the reader to inspect the intended behavior and look for a
+distinguishing input or observable side effect before adding a test. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
 others, so every printed `ripr agent stub` command produces a stub. When the
@@ -653,6 +696,19 @@ for a spec with no alignment and the arm would never run (#17744). The arm
 must have no guard or attribute, every earlier arm must be `None` or another
 alignment written the same way, and the formatter parameter must not be `mut`
 or rebound before the match. Any other arm keeps the plain spec.
+
+A stub owner that takes a `&mut fmt::Formatter` parameter and is not the `fmt`
+method of a trait impl refuses as `formatter_parameter` (#18827): a test cannot
+build a `Formatter`, so the stub would hold a `todo!()` nobody can fill in. The
+reason names the way out, which is to call the owner from a small type's
+`Display::fmt` in the test and assert on the formatted string, and the
+hand-written test step of `ripr check` says the same. The parameter is matched
+by spelling (`Formatter`, `fmt::Formatter`, or the path through `std`, `core`
+or `alloc`), so a file's own type of that name is refused too and an aliased
+import is not. A trait impl's `fmt` method is left as it was: a `std::fmt`
+trait's `fmt` that the formatted-string rule recognises keeps that stub
+(#15802), and any other trait impl method named `fmt` keeps its direct-call
+stub, which is a remaining limit.
 
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
@@ -892,7 +948,7 @@ literal the owner does not return are refused by name.
 | State | Meaning |
 | --- | --- |
 | `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line points at the instruction the digest prints (#14173): `Safe next action: follow the Next step below; this is static advisory evidence only` when the digest carries a `Next step` line, and `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only` when it carries none. |
-| `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, which is never an edit target`; see Removed-code-only runs) and the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
+| `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, so ripr suggests no new test`; see Removed-code-only runs, whose action line asks the user to check the removal instead); when some finding left is not a removed line, the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
 | `preview_limited` | The selected finding is from a preview-language adapter; evidence is advisory until the preview contract explicitly promotes it. |
 | `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |
 | `missing_scope` | The run produced no findings because no analysis scope was provided. This empty output is not an all-clear. |
@@ -905,8 +961,14 @@ completeness, with the shared repair-packet validator as the only authority:
   verified independently before acting.
 - When the packet is blocked but no actionability fields are missing and the
   finding carries a structured static-limit kind, the action names the real
-  blocker: the named static limitation holds the packet, and the operator
-  must resolve the limitation and rerun preview evidence before acting.
+  blocker: a named analysis limit, not a missing field, holds the packet, and
+  the operator follows the Next step by hand, then reruns `ripr check`
+  (#17401). For TypeScript and JavaScript limits raised from the changed
+  production code (`dynamic_dispatch`, `metaprogramming`,
+  `decorator_indirection`, `missing_import_graph`) the line instead says a
+  test change will not clear the limit (#17693), and the Next step is the
+  limit's `next_step_for_language` guidance; other limits use their shared
+  user-facing guidance.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
 - When that limit is `dynamic_dispatch`, `metaprogramming`,
@@ -934,7 +996,13 @@ completeness, with the shared repair-packet validator as the only authority:
   `infection_unknown`, `propagation_unknown`, for example a Bun-bridge
   visibility limit); otherwise add or strengthen a test by hand. The routing
   and manual-step parts are never truncated. The renderer only reads
-  readiness; it never decides it.
+  readiness; it never decides it. When the Next step of a TypeScript or JavaScript
+  `no_static_path` finding asks for inspection of existing test calls first,
+  the `no repair start offered` line under it names that same step (and a new
+  test only when none observes the change) instead of summarising it as adding
+  or strengthening a test. A `no_static_path` finding whose Next step names
+  another action, such as a method or module-initializer owner, keeps the
+  general line (#18347).
 - A preview finding with no projected actionability (for example Perl, whose
   production findings do not yet carry the projected actionability evidence)
   keeps the generic line directing the operator to complete the missing
@@ -1260,6 +1328,16 @@ lowering any gate:
    has no complete repair packet for this <language> finding (<cause>); ...`
    instead of the missing-seam sentence. A TypeScript or JavaScript finding with
    any other cause keeps the existing advisory.
+4. The sentence ends with the recovery its `Next step` names. A finding that
+   reads `static_unknown` with no structured static limit has a `Next step`
+   asking for a hand check (reach through a caller, an unresolved callback, a
+   test registered under a condition or loop that may never run), so the line
+   says whether a test notices the change is not established and asks for that
+   hand check before a test is added or strengthened (#19440). A
+   production-side limit keeps its own ending (#17693), a finding whose calls
+   skip the changed input still asks for that missing input, and every other
+   TypeScript or JavaScript finding keeps `add or strengthen the test by hand
+   as the Next step above says`.
 
 The wording reads existing evidence only. Readiness, `actionability_category`,
 `repair_packet_ready`, the shared validator and every eligibility guard are
@@ -1269,13 +1347,16 @@ unchanged, and the lines claim no runtime outcome.
 
 When no finding is selected and every omitted finding is a removed line
 (`source_currentness: base_deleted`), the `State:` line reads `every finding
-left is on removed code, which is never an edit target` instead of `no gap
+left is on removed code, so ripr suggests no new test` instead of `no gap
 selected for repair`. It describes the findings left after suppression, not
 the whole diff: a policy-suppressed finding on added code is not counted, so
 the line does not claim the diff only removes code.
 
-The `Safe next action` line says that the diff removes code, that removed code is never an edit target, and so
-nothing is selected for repair. It then gives the static evidence on the
+The `Safe next action` line says that the diff removes code, so ripr
+suggests no new test, and what the user can still check: a test that appears
+to check removed behavior may need updating, and removed behavior no test
+checks deserves a manual look (#17401: the earlier wording read as "nothing to
+check" on a deletion-only diff). It then gives the static evidence on the
 removed code as class counts in the Summary line's plain words and order
 (`appear noticed by tests`, `partly noticed`, `reached but not noticed`,
 `no test path`, `unclear`), leaving out zero counts, and points to
@@ -1504,8 +1585,11 @@ already be tested, so reading it as a gap would be a wrong actionable signal.
 most one `limit=` line, `owner=` and `before=` lines when the producer recorded
 them (plus a `seen=` line of observed test inputs when `next=` is omitted), exactly one terminal line, and a scope-bound `next=ripr context ...`
 command. `next=` is omitted only for an `open=` test-side gap that names no
-concrete missing discriminator and has at most one related test, because the
-packet then restates the record (#14298). The terminal states are:
+concrete missing discriminator and has at most four related tests, all
+retained by the producer. Those tests are then all listed as `tK=` rows, so
+the packet restates the record (#14298, #18836). Past four tests, or when the
+producer's display limit cut any, only the headline test is listed and
+`next=` stays. The terminal states are:
 
 - `open=` only for a candidate-current, unsuppressed test-side gap (or a
   reach-only limit that still carries a weak related test), using the same
@@ -1533,6 +1617,24 @@ was applied, these drill-ins retain the existing human command: the projection
 does not distinguish live from artifact navigation, and artifact replay cannot
 apply that policy. Context and other commands do not inherit the option (#13157).
 
+### Explicit `--suppression-policy` on `check --format agent` (#13185)
+
+The compact agent format admits explicit policy through the same check
+application path as human, JSON and GitHub. Without a policy the bytes are
+unchanged. When `CheckOutput.suppression` is present, one `policy=PATH|original=O|considered=C|suppressed=S` line follows the header and
+reconciles counts: `original` is `findings.len()`, `suppressed` is the policy
+match count, and `considered` is the unsuppressed/unwithheld finding count.
+Optional `opt_out=W` names owner opt-out withholding that is not also
+policy-suppressed. Up to five `suppressed=FINDING_ID|selector=SELECTOR`
+preview lines and three `policy_warning=TEXT` lines may follow; additional
+entries keep exact `+K more …` lines pointing at `--format json`. All-suppressed
+output is always `stop=all findings are suppressed by policy` (or the mixed
+opt-out wording), never `done=` or a clean no-analysis result. Incomplete,
+empty and partial analysis outcomes keep their independent `analysis=` and
+`stop=` semantics; a policy cannot upgrade them. Malformed or missing policy
+files keep the existing native refusal envelope; saved-artifact replay with
+`--from` and `--suppression-policy` stays refused for explain agent.
+
 `--format json` is refused toward `ripr context`, which remains the JSON packet.
 The format adds no verdict and claims no runtime outcome.
 
@@ -1548,9 +1650,13 @@ Human output prints a Python preview finding's producer repair placement
 (suggested test file, name, pytest node and verify command) and its first
 `missing` line as `Missing check`, and JSON carries the same facts in
 `repair_placement` and `missing[]`, whether or not the finding has a
-`python_repair_card`. The agent, GitHub and SARIF formats project them from
-one shared route (`output::python_repair_card::python_repair_route`), defined
-for a candidate-current, not base-side, Python preview `weakly_exposed` or
+`python_repair_card`. When human output prints the pytest route as a Bash
+command, the command line contains only executable Bash; the verify confidence
+prints on its own adjacent labelled line, so copying the command verbatim does
+not copy display metadata (#17363). The agent, GitHub and SARIF formats
+project them from one shared route
+(`output::python_repair_card::python_repair_route`), defined for a
+candidate-current, not base-side, Python preview `weakly_exposed` or
 `reachable_unrevealed` finding with no `static_limit_kind`, not heuristic-only
 (the Python no-action `heuristic_only` state), whose evidence names a
 suggested test file, name, verify command and confidence. Everything else
@@ -1564,9 +1670,9 @@ gets no route on any format.
   `run_unverified=COMMAND` replaces it when only the producer's unconfirmed
   command is available, and neither prints when no command is available or
   the command holds a `|`. `check --format agent` prints it after each limited
-  record's `stages=` row; limited records still need a concrete discriminator
-  (#13594), so a card-less finding prints no record there and reaches the
-  route through the `next=ripr explain ... --format agent` drill-in.
+  record's `stages=` row (and its `owner=` line, when printed); a card-less
+  finding prints a record without `missing=` (#18397), so its route prints
+  there as well as in the `next=ripr explain ... --format agent` drill-in.
   `explain --format agent` prints it after the `tK=` row of an `open=`
   record, followed by `advice=TEXT` (the producer's missing-check guidance)
   when no discriminator is named. Python findings never take the confirmed
@@ -1592,35 +1698,72 @@ receipt or gap count, and changes no class, severity or `verify=` record.
 ### Zero-gap limited records in `check --format agent` (#13594)
 
 When `check --format agent` stops with no test-side gap and no open-limited
-finding, it prints a record only for a limited finding that carries a concrete
-next step: preview-limited evidence with a producer-established discriminator
-that is not also static-limited. Records are capped at five, with the rest
-counted. A static-limited finding would print `missing=-`, so it gets no record;
-it stays counted in `limits=`. The `next=ripr explain` drill-in targets the
-first printed record, or the first limited finding when none is printed, so a
-report with zero records still carries its route.
+finding, it prints one record per limited finding, capped at five with the rest
+counted, so an agent learns every limited finding exists rather than only a
+`limits=` count. `missing=` stays limited to a concrete producer discriminator
+on preview-limited evidence that is not also static-limited (#13594). Every
+other limited record replaces `missing=` with `limit=KIND` (the producer's
+static-limit kind in its serde spelling; the field is omitted when the
+producer named none) and is followed by its `stages=` row and, when it
+differs from the previous printed row's, an `owner=NAME` line, the function the
+changed line belongs to (the explain grammar's `owner=`), so the row is
+identified without the JSON document. `stop=` rows without `missing=` are
+analyzer limits, not gaps. Records that carry a discriminator print
+first, so the cap drops the least actionable rows. The `next=ripr explain`
+drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
+names what ripr could not establish, never a runtime outcome or a value to
+assert.
+
+### Owner Lines On Every Agent Record
+
+Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
+alike, with or without `missing=`) is followed after its `stages=` row by an
+`owner=NAME` line when its owner differs from the directly preceding record's,
+compared by the producer's full owner id so a same-named function in another
+file still gets its own line (#19717). A row whose `missing=` already names the check needs no `ripr
+explain`, so without this line an agent reading only the find output could not
+tell which function its test must call. The line names the producer's probe
+owner and nothing else; it adds no verdict.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human/triage/removal_action.rs::tests::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
-- `crates/ripr/src/output/human/triage/removal_action.rs::tests::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
-- `crates/ripr/src/output/human/triage/removal_action.rs::tests::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
+- `crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
+- `crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
+- `crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
 - `crates/ripr/src/output/human/agent_tests.rs::agent_explain_navigation_preserves_scope_format_and_policy_compatibility` — three branches, source scopes, quoting and explicit-policy fallback.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::no_explicit_policy_leaves_bytes_unchanged` — default agent bytes omit `policy=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::empty_policy_match_still_discloses_policy_presence` — zero matches still print `policy=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::mixed_suppression_keeps_unsuppressed_gap_and_discloses_policy` — one suppressed, one gap retained.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::all_suppressed_is_a_policy_stop_not_done_or_clean` — explicit policy stop, not `done=`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::policy_warnings_are_bounded_with_exact_omitted_count` — bounded `policy_warning=` plus `+K more`.
+- `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::incomplete_analysis_survives_explicit_policy` — `analysis=incomplete` independent of policy.
+- `crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::suppression_policy_is_not_refused_on_agent` — CLI admission for `agent`.
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_empty_policy_discloses_exact_counts_from_foreign_cwd` — foreign-cwd CLI count reconciliation (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_all_suppressed_is_policy_stop_from_foreign_cwd` — all-suppressed policy stop (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_malformed_policy_fails_closed_from_foreign_cwd` — malformed policy refusal (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_live_explain_from_next_preserves_scope_and_policy` — live explain preserves scope and policy (#13185).
 - `crates/ripr/tests/agent_compact_navigation.rs::compact_check_explain_context_journey_preserves_the_selected_subject` — literal built-binary check, explain and context journeys.
-- `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594 negative: no `missing=-` record, `limits=` and drill-in kept.
+- `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594: the limited finding is named by a row with neither `missing=` nor `limit=`; `limits=` and drill-in kept.
 - `crates/ripr/src/output/human/agent_tests.rs::preview_limited_records_with_discriminators_cap_and_count_the_rest` — #13594 positive: discriminator records capped and counted.
-- `crates/ripr/src/output/human/agent_tests.rs::mixed_limited_run_drills_into_the_printed_record` — #13594: `next=` follows the printed record.
+- `crates/ripr/src/output/human/agent_tests.rs::mixed_limited_run_orders_discriminator_rows_first` — #13594: `next=` follows the printed record.
 - `crates/ripr/tests/weak_reach_hint.rs::producer_evidence_and_public_renderers_agree_about_reach` — real shadow and direct-owner findings: digest hint agrees with JSON and full human reach (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::unestablished_reach_never_takes_the_weak_discriminator_shortcut` — every non-`yes` reach state withholds the reaching-test hint (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::guard_refusal_does_not_override_unestablished_reach` — guard refusal positive and unestablished-reach controls (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::unrevealed_weak_reach_why_line_does_not_contradict_summary` — real proximity-only unrevealed finding names the file/name link; reach `yes` keeps the reaching-test hint (#15336).
-- `crates/ripr/src/output/human/sections.rs::unrevealed_weak_reach_names_the_link_only_for_proximity_summaries` — marker gate: non-marker weak, `No` and callee-only reach keep their hints (#15336).
-- `crates/ripr/src/output/human.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
-- `crates/ripr/src/output/human.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
+- `crates/ripr/src/output/human/sections/classification_hint_tests.rs::unrevealed_weak_reach_names_the_link_only_for_proximity_summaries` — marker gate: non-marker weak, `No` and callee-only reach keep their hints (#15336).
+- `crates/ripr/src/output/human/tests.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
+- `crates/ripr/src/output/human/tests.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
+- `crates/ripr/src/output/human/tests.rs::untied_strong_oracle_finding_renders_at_note_severity` — a marked weak finding renders `note`; the marker on another class is ignored; configured `off` passes through (#19531).
+- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
+- `crates/ripr/src/output/json/findings_priority.rs::untied_strong_oracle_ranks_behind_other_weak_findings` — budget and `Hidden:` order (#19531).
+- `crates/ripr/src/analysis/language/typescript/tests.rs::untied_strong_oracle_marker_only_on_the_two_untied_readings` — the producer marks the unrecognised-shape and unwitnessed-boundary readings only; a named boundary input, same-value literal inputs and `exposed` stay unmarked (#19531).
+- `fixtures/typescript_vitest_ternary_boundary_off_input` and `fixtures/javascript_boundary_flip_returns_compared_operand` — negative controls: same-value literal inputs and a named comparable boundary keep `warning` and carry no marker; `fixtures/typescript_boundary_operand_arithmetic` and `fixtures/ts_field_update_getter_backed` — positive: `note` with the marker (#19531).
 
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_context_pointer_when_the_packet_holds_more`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_lists_every_retained_related_test_in_place_of_the_context_pointer`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_the_context_pointer_past_the_related_test_cap_or_display_limit`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_prints_observed_inputs_only_when_it_drops_the_context_pointer`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_before_line_is_omitted_when_it_repeats_the_expression`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_exposed_finding_is_done_not_open`
@@ -1635,32 +1778,32 @@ report with zero records still carries its route.
 - `crates/ripr/tests/cli_smoke.rs::explain_format_agent_prints_compact_lines_and_json_is_refused`
 - `crates/ripr/tests/cli_smoke.rs::explain_format_agent_from_artifact_replays_the_context_next_command`
 
-- `crates/ripr/src/output/human.rs::tests::plain_language_default_and_glossed_human_full` (#10691: the default view carries none of probe, canonical gap, observable sink, unsuppressed, Missing discriminator; `human-full` keeps the glossed tokens)
-- `crates/ripr/src/output/human.rs::tests::bounded_adapter_unavailable_limitation_is_one_plain_pointer` (#10691)
-- `crates/ripr/src/output/human.rs::tests::render_finding_marks_a_match_arm_head_only_after_row`
-- `crates/ripr/src/output/human.rs::tests::render_finding_adds_no_arm_note_when_the_after_row_is_complete`
-- `crates/ripr/src/output/human.rs::tests::render_finding_arm_note_ignores_arrows_in_literals_and_comments`
+- `crates/ripr/src/output/human/tests.rs::plain_language_default_and_glossed_human_full` (#10691: the default view carries none of probe, canonical gap, observable sink, unsuppressed, Missing discriminator; `human-full` keeps the glossed tokens)
+- `crates/ripr/src/output/human/tests.rs::bounded_adapter_unavailable_limitation_is_one_plain_pointer` (#10691)
+- `crates/ripr/src/output/human/tests.rs::render_finding_marks_a_match_arm_head_only_after_row`
+- `crates/ripr/src/output/human/tests.rs::render_finding_adds_no_arm_note_when_the_after_row_is_complete`
+- `crates/ripr/src/output/human/tests.rs::render_finding_arm_note_ignores_arrows_in_literals_and_comments`
 - `crates/ripr/tests/cli_smoke.rs::check_human_full_marks_head_only_match_arm_after_row`
-- `crates/ripr/src/output/human.rs::tests::render_finding_arm_note_preserves_literal_body_presence`
+- `crates/ripr/src/output/human/tests.rs::render_finding_arm_note_preserves_literal_body_presence`
 - `crates/ripr/tests/cli_smoke.rs::check_human_full_keeps_a_final_literal_arm_body_note_without_a_comma`
-- `crates/ripr/src/analysis/classify/decision.rs::tests::infection_unknown_next_step_names_a_concrete_action`
-- `crates/ripr/src/analysis/classify/decision.rs::tests::infection_unknown_next_step_only_names_condition_sides_for_predicates`
-- `crates/ripr/src/output/human.rs::tests::human_evidence_spells_the_unconfirmed_observation_in_words`
-- `crates/ripr/src/output/human.rs::tests::plain_observation_wording_handles_each_producer_form`
-- `crates/ripr/src/output/human.rs::tests::shared_evidence_rows_spell_the_unconfirmed_observation_in_words`
-- `crates/ripr/src/output/human.rs::tests::weakness_list_drops_producer_marker_but_keeps_embedded_token_and_json`
+- `crates/ripr/src/analysis/classify/decision/tests.rs::infection_unknown_next_step_names_a_concrete_action`
+- `crates/ripr/src/analysis/classify/decision/tests.rs::infection_unknown_next_step_only_names_condition_sides_for_predicates`
+- `crates/ripr/src/output/human/tests.rs::human_evidence_spells_the_unconfirmed_observation_in_words`
+- `crates/ripr/src/output/human/tests.rs::plain_observation_wording_handles_each_producer_form`
+- `crates/ripr/src/output/human/tests.rs::shared_evidence_rows_spell_the_unconfirmed_observation_in_words`
+- `crates/ripr/src/output/human/tests.rs::weakness_list_drops_producer_marker_but_keeps_embedded_token_and_json`
 - `crates/ripr/src/lsp/tests.rs::finding_hover_spells_the_unconfirmed_observation_in_words`
 - `crates/ripr/src/lsp/tests.rs::finding_hover_with_named_missing_discriminator_spells_markers_in_words`
-- `crates/ripr/src/lsp/hover.rs::seam_hover_tests::seam_hover_spells_the_unconfirmed_observation_in_words`
-- `crates/ripr/src/output/human.rs::tests::plain_wording_leaves_backticked_source_literals_alone`
-- `crates/ripr/src/output/human.rs::tests::evidence_path_keeps_the_assertion_not_credited_reason_beside_flow_rows`
-- `crates/ripr/src/output/human.rs::tests::plain_observation_wording_never_modifies_embedded_source_text`
+- `crates/ripr/src/lsp/hover/seam_hover_tests.rs::seam_hover_spells_the_unconfirmed_observation_in_words`
+- `crates/ripr/src/output/human/tests.rs::plain_wording_leaves_backticked_source_literals_alone`
+- `crates/ripr/src/output/human/tests.rs::evidence_path_keeps_the_assertion_not_credited_reason_beside_flow_rows`
+- `crates/ripr/src/output/human/tests.rs::plain_observation_wording_never_modifies_embedded_source_text`
 - `crates/ripr/tests/observation_wording_python_literals.rs::single_backtick_before_the_token_prints_as_written`
 - `crates/ripr/tests/observation_wording_python_literals.rs::bare_token_message_prints_as_written`
 - `crates/ripr/tests/observation_wording_source_literals.rs::renamed_parameter_equal_to_the_token_prints_as_written`
 - `crates/ripr/tests/observation_wording_source_literals.rs::renamed_parameter_containing_the_token_prints_as_written`
 - `crates/ripr/tests/observation_wording_source_literals.rs::ordinary_parameter_keeps_the_prose_free_of_the_raw_marker`
-- `crates/ripr/src/output/human.rs::tests::no_static_path_weakness_list_drops_restated_evidence` (a `no_static_path` finding's Weakness list and digest pointer omit the three generic entries its Evidence block already states as `no`; distinct entries and other classes are unchanged)
+- `crates/ripr/src/output/human/tests.rs::no_static_path_weakness_list_drops_restated_evidence` (a `no_static_path` finding's Weakness list and digest pointer omit the three generic entries its Evidence block already states as `no`; distinct entries and other classes are unchanged)
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::non_rust_paths_refuse_before_rust_analysis_and_never_write`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::python_marker_without_config_keeps_feature_admission`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::malformed_config_precedes_non_rust_stub_refusal`
@@ -1669,66 +1812,66 @@ report with zero records still carries its route.
 - `crates/ripr/tests/agent_stub_compiles.rs::kind_nearest_hint_filters_before_the_cap_and_recovers_the_error_stub`
 - `crates/ripr/tests/agent_stub_compiles.rs::kind_not_found_without_a_matching_family_suggests_no_other_seams`
 - `crates/ripr/tests/agent_stub_compiles.rs::kind_suffix_refusal_does_not_claim_filtered_family_is_absent`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_caps_many_findings_and_reports_omitted_count`
-- `crates/ripr/src/output/human.rs::tests::terminal_safe_escapes_controls_and_bidi_but_keeps_lines_and_tabs`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_caps_many_findings_and_reports_omitted_count`
+- `crates/ripr/src/output/human/tests.rs::terminal_safe_escapes_controls_and_bidi_but_keeps_lines_and_tabs`
 - `crates/ripr/tests/hostile_repos.rs::terminal_control_bytes_in_repo_text_never_reach_the_terminal`
 - `crates/ripr/tests/hostile_repos.rs::control_bytes_in_names_and_config_never_reach_github_output_stderr_or_commands`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_does_not_select_exposed_over_non_exposed_repair`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_reports_missing_scope_as_start_here_state`
-- `crates/ripr/src/output/human.rs::tests::start_here_prefers_a_python_finding_with_a_repair_card`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_keeps_preview_language_in_preview_limited_state`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_prefers_stable_gap_over_preview_with_route`
-- `crates/ripr/src/output/human.rs::tests::bounded_human_output_reports_no_actionable_gap_when_all_findings_suppressed`
-- `crates/ripr/src/output/human.rs::tests::digest_labels_observation_rationale_as_observed_advisory_for_exposed`
-- `crates/ripr/src/output/human.rs::tests::digest_keeps_missing_discriminator_label_for_non_exposed_classes`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_terminal_manual_step_for_closed_packet`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_says_no_repair_for_exposed_typescript`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_does_not_select_exposed_over_non_exposed_repair`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_reports_missing_scope_as_start_here_state`
+- `crates/ripr/src/output/human/tests.rs::start_here_prefers_a_python_finding_with_a_repair_card`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_keeps_preview_language_in_preview_limited_state`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_prefers_stable_gap_over_preview_with_route`
+- `crates/ripr/src/output/human/tests.rs::bounded_human_output_reports_no_actionable_gap_when_all_findings_suppressed`
+- `crates/ripr/src/output/human/tests.rs::digest_labels_observation_rationale_as_observed_advisory_for_exposed`
+- `crates/ripr/src/output/human/tests.rs::digest_keeps_missing_discriminator_label_for_non_exposed_classes`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_names_terminal_manual_step_for_closed_packet`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_says_no_repair_for_exposed_typescript`
 - `crates/ripr/src/output/human.rs::tests::preview_limited_closed_packet_unknown_class_asks_for_manual_check`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_closed_packet_shows_validator_cause_over_preamble`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_complete_but_advisory_packet`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_names_limitation_block_when_no_fields_missing`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind`
-- `crates/ripr/src/output/human.rs::tests::preview_limited_python_no_static_path_names_untested_code`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_closed_packet_shows_validator_cause_over_preamble`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_names_complete_but_advisory_packet`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_names_limitation_block_when_no_fields_missing`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind`
+- `crates/ripr/src/output/human/tests.rs::preview_limited_python_no_static_path_names_untested_code`
 - `crates/ripr/tests/cli_smoke.rs::check_python_finding_without_repair_card_names_the_terminal_manual_step`
 - `crates/ripr/tests/cli_smoke.rs::check_python_finding_with_repair_card_points_at_the_card`
-- `crates/ripr/src/output/human.rs::tests::human_full_preserves_legacy_all_findings_output`
-- `crates/ripr/src/output/format.rs::tests::parses_human_full_aliases`
-- `crates/ripr/src/output/format.rs::tests::human_full_is_not_repo_scope`
+- `crates/ripr/src/output/human/tests.rs::human_full_preserves_legacy_all_findings_output`
+- `crates/ripr/src/output/format/tests.rs::parses_human_full_aliases`
+- `crates/ripr/src/output/format/tests.rs::human_full_is_not_repo_scope`
 - `crates/ripr/src/cli/commands.rs::tests::repo_scope_format_with_base_emits_scope_warning`
 - `crates/ripr/src/cli/commands.rs::tests::repo_scope_format_with_diff_emits_scope_warning`
 - `crates/ripr/src/cli/commands.rs::tests::diff_json_with_base_does_not_emit_repo_scope_warning`
-- `crates/ripr/src/output/first_pr.rs::tests::first_pr_check_missing_packet_error_explains_validate_only_mode`
-- `crates/ripr/src/output/first_pr.rs::tests::first_pr_write_command_preserves_explicit_gap_ledger_only`
-- `crates/ripr/src/output/first_pr.rs::tests::first_pr_write_command_renders_only_an_explicit_base`
+- `crates/ripr/src/output/first_pr/tests.rs::first_pr_check_missing_packet_error_explains_validate_only_mode`
+- `crates/ripr/src/output/first_pr/tests.rs::first_pr_write_command_preserves_explicit_gap_ledger_only`
+- `crates/ripr/src/output/first_pr/tests.rs::first_pr_write_command_renders_only_an_explicit_base`
 - `crates/ripr/tests/cli_smoke.rs::first_pr_check_missing_packet_suggests_rooted_out_dir`
 - `crates/ripr/tests/cli_smoke.rs::first_pr_check_missing_packet_recovers_without_a_resolvable_base`
 - `crates/ripr/tests/cli_smoke.rs::first_pr_check_recovery_write_resolves_the_default_base`
-- `crates/ripr/src/output/human.rs::tests::evidence_window_discloses_related_tests_cap`
-- `crates/ripr/src/output/human.rs::tests::evidence_window_discloses_observed_values_cap`
-- `crates/ripr/src/output/human.rs::tests::evidence_window_observed_values_pointer_names_json_cap_beyond_it`
-- `crates/ripr/src/output/human.rs::tests::digest_related_test_line_carries_the_total`
-- `crates/ripr/src/output/human.rs::tests::digest_missing_discriminator_discloses_one_of_n_window`
+- `crates/ripr/src/output/human/tests.rs::evidence_window_discloses_related_tests_cap`
+- `crates/ripr/src/output/human/tests.rs::evidence_window_discloses_observed_values_cap`
+- `crates/ripr/src/output/human/tests.rs::evidence_window_observed_values_pointer_names_json_cap_beyond_it`
+- `crates/ripr/src/output/human/tests.rs::digest_related_test_line_carries_the_total`
+- `crates/ripr/src/output/human/tests.rs::digest_missing_discriminator_discloses_one_of_n_window`
 - `crates/ripr/tests/cli_smoke/discarded_matches.rs::bounded_legend_capture_projection_is_exact_and_preserves_evidence`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_lists_omitted_findings_by_file_line_and_class`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_all_base_side_run_names_base_side_evidence`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_unresolved_subject_run_names_the_unknown_not_base_side`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_mixed_currentness_run_names_base_side_and_unresolved_counts`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_list_discloses_remainder_beyond_its_window`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_window_names_gap_findings_before_already_noticed_ones`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_remainder_names_each_unlisted_class_by_position`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_groups_same_owner_class_and_reason_into_one_row`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_window_counts_grouped_rows_and_remainder_findings`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_keeps_stub_route_findings_one_row_each`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows`
-- `crates/ripr/src/output/human.rs::tests::hidden_block_window_ranks_a_group_by_its_best_member`
-- `crates/ripr/src/output/human/triage.rs::tests::check_adapter_alternates_follow_the_shared_priority_not_report_order`
-- `crates/ripr/src/output/human/triage.rs::tests::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
-- `crates/ripr/src/output/human/triage.rs::tests::start_here_orders_static_limited_findings_by_evidence_not_class`
-- `crates/ripr/src/output/human.rs::tests::hidden_identity_completeness_requires_unbounded_json`
-- `crates/ripr/src/output/human.rs::tests::hidden_identity_window_discloses_only_a_real_tail`
-- `crates/ripr/src/output/json/mod.rs::tests::check_findings_completeness_at_byte_boundary`
-- `crates/ripr/src/output/human.rs::tests::long_gap_id_is_capped_in_the_default_view_and_short_ids_are_whole`
-- `crates/ripr/src/output/github.rs::tests::render_caps_a_huge_canonical_gap_id_in_the_annotation`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_lists_omitted_findings_by_file_line_and_class`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_all_base_side_run_names_base_side_evidence`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_unresolved_subject_run_names_the_unknown_not_base_side`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_mixed_currentness_run_names_base_side_and_unresolved_counts`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_list_discloses_remainder_beyond_its_window`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_window_names_gap_findings_before_already_noticed_ones`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_remainder_names_each_unlisted_class_by_position`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_groups_same_owner_class_and_reason_into_one_row`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_window_counts_grouped_rows_and_remainder_findings`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_stub_route_findings_one_row_each`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows`
+- `crates/ripr/src/output/human/tests.rs::hidden_block_window_ranks_a_group_by_its_best_member`
+- `crates/ripr/src/output/human/triage/tests.rs::check_adapter_alternates_follow_the_shared_priority_not_report_order`
+- `crates/ripr/src/output/human/triage/tests.rs::start_here_does_not_rank_an_unprintable_route_as_a_repair_route`
+- `crates/ripr/src/output/human/triage/tests.rs::start_here_orders_static_limited_findings_by_evidence_not_class`
+- `crates/ripr/src/output/human/tests.rs::hidden_identity_completeness_requires_unbounded_json`
+- `crates/ripr/src/output/human/tests.rs::hidden_identity_window_discloses_only_a_real_tail`
+- `crates/ripr/src/output/json/tests.rs::check_findings_completeness_at_byte_boundary`
+- `crates/ripr/src/output/human/tests.rs::long_gap_id_is_capped_in_the_default_view_and_short_ids_are_whole`
+- `crates/ripr/src/output/github/tests.rs::render_caps_a_huge_canonical_gap_id_in_the_annotation`
 - `cargo xtask goldens check`
 
 ## Implementation Mapping

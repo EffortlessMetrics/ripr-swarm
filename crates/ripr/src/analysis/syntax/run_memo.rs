@@ -10,7 +10,7 @@
 //!
 //! The memo is thread-local: a caller opts in on its own thread with
 //! [`enter`]. The analysis thread enters one, and each parallel classification
-//! worker enters its own (rayon `map_init` in the Rust language analysis), so
+//! worker holds its own for the whole pass (the Rust language analysis), so
 //! workers memoize independently and never share entries. A thread without a
 //! scope (tests, other analyses) computes every product directly, exactly as
 //! before. Nothing outlives the outermost scope, so no product can be served
@@ -55,6 +55,9 @@ pub(crate) enum Product {
     ExitRecordTypes,
     ScalarReturnExits,
     ReturnsLeaveTheFunction,
+    /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
+    /// the workspace root (#18102).
+    CargoMetadataProbe,
 }
 
 impl Product {
@@ -89,6 +92,7 @@ impl Product {
             Self::ExitRecordTypes => "exit_record_types",
             Self::ScalarReturnExits => "scalar_return_exits",
             Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
+            Self::CargoMetadataProbe => "cargo_metadata_probe",
         }
     }
 }

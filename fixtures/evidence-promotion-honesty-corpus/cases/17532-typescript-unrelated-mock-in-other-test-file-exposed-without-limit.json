@@ -1,0 +1,28 @@
+{
+  "id": "typescript_unrelated_mock_in_other_test_file_exposed_without_limit",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_unrelated_mock_in_other_test_file_exposed_without_limit",
+  "vector": "an_unrelated_module_mock_in_another_related_test_file_does_not_limit_an_unmocked_exact_pin",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_emit_limitation"
+    }
+  ]
+}

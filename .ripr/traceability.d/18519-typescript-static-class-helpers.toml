@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/static_class_imported_helpers.rs::named_static_method_reaches_its_bound_import_through_a_barrel",
+  "crates/ripr/src/analysis/language/typescript/tests/static_class_imported_helpers.rs::static_method_helper_requires_the_unchanged_class_method_and_import",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/static_method_imports.rs",
+  "crates/ripr/src/analysis/language/typescript/static_class_receivers.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]

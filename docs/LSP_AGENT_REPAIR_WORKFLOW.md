@@ -103,8 +103,12 @@ An absent, null, empty or blank `gap_id` selects the top packet.
 The server looks in `target/ripr/reports/actionable-gaps.json`, then in
 `target/ripr/reports/gap-decision-ledger.json`. If neither supplies a
 packet, the response explains why. Running `ripr check` writes neither file.
-To work on the current change through the CLI, run `ripr check --root .`
-and follow the repair command it prints, if any.
+To work on the current change through the CLI, run the
+`ripr check --root <workspace>` command the response names and follow the
+repair command it prints, if any. `<workspace>` is the server's workspace
+root, shell-quoted so the command works from any terminal. When that root
+cannot be copied safely, the response says to run from the workspace root
+instead.
 
 ---
 

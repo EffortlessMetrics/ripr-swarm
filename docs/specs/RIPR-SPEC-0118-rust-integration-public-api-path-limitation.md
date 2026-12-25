@@ -62,7 +62,11 @@ that path with enough identity/reach/oracle proof to promote the finding.
 After direct related-test classification returns `no_static_path` with no
 related tests, and after the RIPR-SPEC-0114 bounded transitive witness check
 returns a witness, the Rust adapter chooses the limitation kind from the
-witnessing test path:
+witnessing test path. A test that relates through a same-file assertion
+helper's receiver call to an inherent method entry (RIPR-SPEC-0159, #19010)
+is a related test, so classification is not `no_static_path` and this
+limitation is not emitted for it; a helper whose receiver is not established
+as the entry's impl type still reads `no_static_path` with this limitation:
 
 1. If `TransitiveWitness.test_file` is an integration test path
    (`tests/...` or contains `/tests/` after path normalization), set
@@ -194,6 +198,11 @@ origin witnesses.
    changed owner `matches_greater`. Result: `no_static_path` plus
    `static_limit_kind: rust_integration_public_api_path_unresolved`.
    Fixture: `fixtures/rust_transitive_reach_test_helper_chain/`.
+   Since #19010 (RIPR-SPEC-0159) a helper whose plain `assert!` checks a
+   receiver call on a parameter declared as the entry method's own type
+   relates the test instead: the verdict-corpus row
+   `spec0118-semver-shaped-greater` now reads `infection_unknown`, not this
+   limitation. It still abstains, because no boundary input is established.
 3. [abstain] **Pinned external semver launch point**: the semver boundary patch emits
    `rust_integration_public_api_path_unresolved`, discloses the exact witness
    and limitation detail, and stays non-actionable.
@@ -225,10 +234,10 @@ origin witnesses.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::transitive_reach_limit_kind_names_integration_test_path`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_describe_is_present_and_distinct`
-- `crates/ripr/src/lsp/gap_artifacts.rs::tests::validation_accepts_rust_integration_public_api_static_limit_kind`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::transitive_reach_limit_kind_names_integration_test_path`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_describe_is_present_and_distinct`
+- `crates/ripr/src/lsp/gap_artifacts/tests.rs::validation_accepts_rust_integration_public_api_static_limit_kind`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::facade_reexport_with_a_test_naming_the_facade_names_the_limit_and_keeps_the_class`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::reexports_that_cover_the_owner_fire`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::reexports_that_do_not_provably_cover_the_owner_are_unchanged`
@@ -237,8 +246,8 @@ origin witnesses.
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::private_or_restricted_owner_never_fires`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::limited_graph_keeps_the_definite_result`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::test_in_the_owners_own_package_naming_the_facade_does_not_count`
-- `crates/ripr/src/analysis/classify/facade_reach.rs::tests::paths_must_be_a_prefix_of_the_owners_path`
-- `crates/ripr/src/analysis/classify/facade_reach.rs::tests::only_crate_root_unconditional_public_uses_count`
+- `crates/ripr/src/analysis/classify/facade_reach/tests.rs::paths_must_be_a_prefix_of_the_owners_path`
+- `crates/ripr/src/analysis/classify/facade_reach/tests.rs::only_crate_root_unconditional_public_uses_count`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::baseline_without_a_tying_facade_test_keeps_the_repair_gap`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::narrowed_index_scopes_still_name_the_limit`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::facade_tests_tie_to_the_owner_by_glob_or_type`
@@ -249,9 +258,9 @@ origin witnesses.
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::doctest_of_another_module_sharing_a_name_token_is_not_related`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::doctest_in_the_owners_own_file_stays_related`
 - `crates/ripr/src/analysis/language/rust/facade_reach_tests.rs::doctest_of_another_module_that_calls_the_owner_stays_related`
-- `crates/ripr/src/analysis/classify/facade_reach.rs::tests::whole_crate_reexports_cover_any_owner`
-- `crates/ripr/src/analysis/classify/facade_reach.rs::tests::facade_tests_tie_by_owner_name_type_or_glob`
-- `crates/ripr/src/analysis/classify/facade_reach.rs::tests::pub_items_need_pub_attribute_free_declarations`
+- `crates/ripr/src/analysis/classify/facade_reach/tests.rs::whole_crate_reexports_cover_any_owner`
+- `crates/ripr/src/analysis/classify/facade_reach/tests.rs::facade_tests_tie_by_owner_name_type_or_glob`
+- `crates/ripr/src/analysis/classify/facade_reach/tests.rs::pub_items_need_pub_attribute_free_declarations`
 - `fixtures/rust_transitive_reach_positive/expected/check.json`
 - `fixtures/rust_transitive_reach_test_helper_chain/expected/check.json`
 - `cargo xtask check-evidence-promotion-honesty`
