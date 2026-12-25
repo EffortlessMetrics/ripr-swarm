@@ -192,7 +192,7 @@ fn a_same_file_constant_boundary_reads_weak_and_is_baselined() -> Result<(), Str
     assert_eq!(state, "weak", "{summary}");
     assert_eq!(
         summary,
-        "Tests have input literals [9999, 10001], but no detected value matches changed boundary DISCOUNT_THRESHOLD [10000]"
+        "Related tests pass `subtotal` the values [9_999, 10_001], and none is the changed boundary DISCOUNT_THRESHOLD [10000]"
     );
     assert_eq!(repo.baseline_entries("whole.json")?, "Entries: 1");
     Ok(())
@@ -249,10 +249,11 @@ fn a_constant_ripr_cannot_value_stays_unknown() -> Result<(), String> {
     Ok(())
 }
 
-/// The boundary value passed as another parameter is not an input on the
-/// boundary, and it is not evidence that none exists either.
+/// Only the guarded parameter's inputs are read: the constant's value passed
+/// as another parameter is not an input on the boundary, and an input on the
+/// boundary is not hidden by other arguments.
 #[test]
-fn the_constant_value_passed_as_another_parameter_stays_unknown() -> Result<(), String> {
+fn only_the_guarded_parameter_is_compared_with_the_constant() -> Result<(), String> {
     let lib = format!(
         "{CONSTANT}pub fn discounted_total(subtotal: u32, shipping: u32) -> u32 {{
     if subtotal >= DISCOUNT_THRESHOLD {{
@@ -263,14 +264,69 @@ fn the_constant_value_passed_as_another_parameter_stays_unknown() -> Result<(), 
 }}
 "
     );
-    let tests = tests_with(&[
+    let off = tests_with(&[
         ("discounted_total(9_999, 0)", "9_999"),
         ("discounted_total(20_000, 10_000)", "29_500"),
     ]);
-    let repo = Repo::new(&lib, &tests)?;
+    let repo = Repo::new(&lib, &off)?;
+    let (class, _, summary) = predicate(&repo.whole_tree("whole.json")?)?;
+    assert_eq!(class, "weakly_exposed", "{summary}");
+    assert_eq!(
+        summary,
+        "Related tests pass `subtotal` the values [9_999, 20_000], and none is the changed boundary DISCOUNT_THRESHOLD [10000]"
+    );
+
+    let on = tests_with(&[
+        ("discounted_total(9_999, 0)", "9_999"),
+        ("discounted_total(10_000, 7)", "9_507"),
+    ]);
+    let repo = Repo::new(&lib, &on)?;
     let (class, state, summary) = predicate(&repo.whole_tree("whole.json")?)?;
-    assert_eq!(class, "infection_unknown", "{summary}");
-    assert_eq!(state, "unknown", "{summary}");
+    assert_ne!(class, "weakly_exposed", "{summary}");
+    assert_ne!(state, "weak", "{summary}");
+    Ok(())
+}
+
+/// A related test that may put the boundary value into the owner in a form
+/// ripr does not read as a direct literal argument is not evidence that no
+/// input sits on the boundary: the finding must not read as an actionable
+/// weak gap.
+#[test]
+fn a_boundary_input_ripr_does_not_read_is_never_a_weak_gap() -> Result<(), String> {
+    let lib = format!("{CONSTANT}{}", owner("DISCOUNT_THRESHOLD"));
+    let each_side = tests_with(EACH_SIDE);
+    let extras = [
+        (
+            "local macro",
+            "\nmacro_rules! check {\n    ($i:expr) => {\n        assert!(discounted_total($i) <= $i)\n    };\n}\n\n#[test]\nfn zz_at() {\n    check!(10_000);\n}\n",
+        ),
+        (
+            "test constant",
+            "\nconst AT: u32 = 10_000;\n\n#[test]\nfn zz_at() {\n    assert_eq!(discounted_total(AT), 9_500);\n}\n",
+        ),
+        (
+            "helper",
+            "\nfn check(input: u32, expected: u32) {\n    assert_eq!(discounted_total(input), expected);\n}\n\n#[test]\nfn zz_at() {\n    check(10_000, 9_500);\n}\n",
+        ),
+        (
+            "computed argument",
+            "\n#[test]\nfn zz_at() {\n    assert_eq!(discounted_total(9_999 + 1), 9_500);\n}\n",
+        ),
+        (
+            "hex spelling",
+            "\n#[test]\nfn zz_at() {\n    assert_eq!(discounted_total(0x2710), 9_500);\n}\n",
+        ),
+        (
+            "let-bound value",
+            "\n#[test]\nfn zz_at() {\n    let at = 10_000;\n    assert_eq!(discounted_total(at), 9_500);\n}\n",
+        ),
+    ];
+    for (name, extra) in extras {
+        let repo = Repo::new(&lib, &format!("{each_side}{extra}"))?;
+        let (class, state, summary) = predicate(&repo.whole_tree("whole.json")?)?;
+        assert_ne!(class, "weakly_exposed", "{name}: {summary}");
+        assert_ne!(state, "weak", "{name}: {summary}");
+    }
     Ok(())
 }
 
@@ -281,6 +337,8 @@ fn the_diff_route_and_the_whole_tree_route_name_the_same_gap() -> Result<(), Str
     let lib = format!("{CONSTANT}{}", owner("DISCOUNT_THRESHOLD"));
     let repo = Repo::new(&lib, &tests_with(EACH_SIDE))?;
     let whole = repo.whole_tree("whole.json")?;
+    let (whole_class, _, summary) = predicate(&whole)?;
+    assert_eq!(whole_class, "weakly_exposed", "{summary}");
     repo.git(&["checkout", "-q", "-b", "change"])?;
     fs::write(
         repo.root.join("src/lib.rs"),

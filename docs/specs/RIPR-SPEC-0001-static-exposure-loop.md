@@ -1101,18 +1101,22 @@ propagation only. A test that passes only an original arm's literal still
 leaves infection short of `yes`.
 
 Entered inserted guard with a constant bound (#20535): a pure insertion
-whose line is `if <parameter> <op> <CONSTANT>` (every such line of a
-whole-tree check) takes the inserted-guard reading (#12414), which needs the
-constant's integer value from the owner's file to say whether a test input
-enters the guard. When some related test input enters it, no missing input
-is named. The boundary then reads as the same guard does with the literal
-spelled: infection is `weak` ("no detected value matches changed boundary
-<CONSTANT> [<value>]") when the related tests pass integer owner inputs and
-none equals the constant's value. It stays `unknown` when the constant has
-no single readable value (another file, two declarations), when a numeric
-owner input does not read as an integer, and when some owner input equals
-the value without the boundary reading having credited it (the value passed
-as another parameter).
+whose line is `if <parameter> <op> <CONSTANT>` (in a diff, and every such
+line of a whole-tree check) takes the inserted-guard reading (#12414), which
+needs the constant's integer value from the owner's file to say whether a
+test input enters the guard. When some related test input enters it, no
+missing input is named. Infection is then `weak` ("Related tests pass
+`<parameter>` the values [...], and none is the changed boundary <CONSTANT>
+[<value>]") only when every mention of the owner in every related test is a
+direct call that passes the guarded parameter an integer literal of its type
+(or a name the test binds once to one and uses nowhere else), and none of
+those values is the constant's value. Anything else keeps `unknown`: a
+constant with no single readable value (another file, two declarations), and
+a related test that reaches the owner through a macro, a helper, a fixture,
+a test constant or a computed argument, since such a test may sit on the
+boundary unseen. Only the guarded parameter's argument is compared, so the
+constant's value passed as another parameter does not count as a boundary
+input. A test that is not a related test of the owner is not read.
 
 Guarded boundary rule (#13037): a changed comparison joined by top-level
 `&&` to guards that are each a bare owner parameter or its negation
@@ -1242,8 +1246,9 @@ Fixture coverage:
 
 - `crates/ripr/tests/whole_tree_constant_boundary.rs` (entered inserted
   guard with a constant bound: weak and baselined like the literal; an input
-  on the value stays exposed; an unreadable constant and the value passed as
-  another parameter stay unknown; the diff route names the same gap)
+  on the value is not weak; an unreadable constant and a boundary input in a
+  form ripr does not read stay unknown; only the guarded parameter is
+  compared; the diff route names the same gap)
 
 - `crates/ripr/tests/guarded_boundary_13037.rs` (guarded boundary rule: a
   guard-holding boundary pin is exposed; guard-missing rows, no boundary

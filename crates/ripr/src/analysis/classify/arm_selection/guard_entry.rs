@@ -673,6 +673,60 @@ impl GuardEntry {
         }
     }
 
+    /// Every value the test passes the guarded parameter, with its spelling,
+    /// when each mention of the owner in the test is a direct call whose
+    /// argument for that parameter is an integer literal of the parameter's
+    /// type (or a name the test binds once to one and uses nowhere else).
+    /// `None` for a float guard, a test that does not name the owner, and
+    /// any mention or argument outside that shape: the same reading as
+    /// [`GuardEntry::evidence_for`], kept for every call instead of stopping
+    /// at the first that enters (#20535).
+    pub(in crate::analysis) fn integer_inputs(
+        &self,
+        test: &TestSummary,
+    ) -> Option<Vec<(i128, String)>> {
+        let Domain::Integer { range, .. } = self.domain else {
+            return None;
+        };
+        let masked = mask_comments_and_strings(&test.body);
+        let mentions = whole_word_offsets(&masked, &self.owner);
+        if mentions.is_empty() {
+            return None;
+        }
+        let mut inputs = Vec::new();
+        let mut named_arguments = std::collections::BTreeMap::<&str, usize>::new();
+        for line_start in line_starts_of(&test.body, &mentions) {
+            let line_end = test.body[line_start..]
+                .find('\n')
+                .map_or(test.body.len(), |offset| line_start + offset);
+            let line = &test.body[line_start..line_end];
+            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots, None);
+            let line_mentions = mentions
+                .iter()
+                .filter(|offset| (line_start..line_end).contains(*offset))
+                .count();
+            if calls.len() != line_mentions {
+                return None;
+            }
+            for call in calls {
+                let input = call.arguments.get(self.index)?.trim();
+                let in_type = |text: &str| integer_value(text).filter(|value| fits(*value, range));
+                match in_type(input) {
+                    Some(value) => inputs.push((value, input.to_string())),
+                    None => {
+                        let literal = let_bound_literal(test, &masked, input)?;
+                        inputs.push((in_type(literal)?, format!("{input} = {literal}")));
+                        *named_arguments.entry(input).or_default() += 1;
+                    }
+                }
+            }
+        }
+        named_arguments
+            .into_iter()
+            .all(|(name, arguments)| whole_word_offsets(&masked, name).len() == arguments + 1)
+            .then_some(inputs)
+    }
+
     /// The guarded parameter's name.
     pub(in crate::analysis) fn parameter(&self) -> &str {
         &self.parameter

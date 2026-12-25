@@ -5,7 +5,8 @@ tests = [
   "crates/ripr/tests/whole_tree_constant_boundary.rs::the_constant_reads_as_the_same_guard_with_the_literal_spelled",
   "crates/ripr/tests/whole_tree_constant_boundary.rs::an_input_on_the_constant_value_keeps_the_exposed_reading",
   "crates/ripr/tests/whole_tree_constant_boundary.rs::a_constant_ripr_cannot_value_stays_unknown",
-  "crates/ripr/tests/whole_tree_constant_boundary.rs::the_constant_value_passed_as_another_parameter_stays_unknown",
+  "crates/ripr/tests/whole_tree_constant_boundary.rs::only_the_guarded_parameter_is_compared_with_the_constant",
+  "crates/ripr/tests/whole_tree_constant_boundary.rs::a_boundary_input_ripr_does_not_read_is_never_a_weak_gap",
   "crates/ripr/tests/whole_tree_constant_boundary.rs::the_diff_route_and_the_whole_tree_route_name_the_same_gap",
 ]
 code = [
