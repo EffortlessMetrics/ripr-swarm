@@ -5,6 +5,8 @@
 //! of a line, and never touches repository-derived text, which the escape
 //! layer has already neutralized. Machine formats never pass through here.
 
+use std::io::IsTerminal as _;
+
 /// The user's explicit styling choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ColorChoice {
@@ -39,6 +41,57 @@ impl ColorChoice {
             Self::Auto => stdout_is_terminal && !no_color_set,
         }
     }
+
+    /// [`Self::enabled`] for this process's stdout and environment. Call it
+    /// just before writing the styled report: on Windows it also switches the
+    /// console to interpret the styling.
+    pub(crate) fn enabled_for_stdout(self) -> bool {
+        self.enabled_on(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").is_some(),
+            console_interprets_styling,
+        )
+    }
+
+    /// `auto` styles a terminal only when its console interprets styling.
+    /// `always` keeps its promise either way. The console is asked only when
+    /// styled text is about to reach it.
+    fn enabled_on(
+        self,
+        stdout_is_terminal: bool,
+        no_color_set: bool,
+        console_interprets_styling: impl FnOnce() -> bool,
+    ) -> bool {
+        self.enabled(stdout_is_terminal, no_color_set)
+            && (!stdout_is_terminal || console_interprets_styling() || self == Self::Always)
+    }
+}
+
+/// Terminals outside Windows interpret ANSI styling as it is written.
+#[cfg(not(windows))]
+fn console_interprets_styling() -> bool {
+    true
+}
+
+/// The classic Windows console prints escape sequences as text until a program
+/// asks for virtual terminal processing (#20661). Windows Terminal and VS Code
+/// accept the request too. `false` only when a console refuses it: a terminal
+/// that is not a console, such as Git Bash's, has no mode to set and
+/// interprets styling itself.
+#[cfg(windows)]
+fn console_interprets_styling() -> bool {
+    use winsafe::{HSTD, co};
+    let Ok(mut guard) = HSTD::GetStdHandle(co::STD_HANDLE::OUTPUT) else {
+        return true;
+    };
+    // The guard would close the process's stdout when dropped.
+    let stdout = guard.leak();
+    let Ok(mode) = stdout.GetConsoleMode() else {
+        return true;
+    };
+    stdout
+        .SetConsoleMode(mode | co::CONSOLE::ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+        .is_ok()
 }
 
 /// One trusted structural style. Codes are constants owned here; callers
