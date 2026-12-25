@@ -38736,3 +38736,109 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
 }
+
+/// The repair-instructions action is built from the diagnostic the real
+/// producer publishes: git workspace, saved-workspace analysis, code actions.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn typescript_repair_instructions_follow_the_producer_packet_readiness() -> Result<(), String> {
+    // `input_is_candidate`: whether the fixture's checked-in sources already
+    // carry the change, or the base the patch applies to.
+    for (fixture_name, packet_ready, input_is_candidate) in [
+        ("ts_repair_packet_complete", true, true),
+        ("ts_repair_packet_boundary_unreachable", false, false),
+    ] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(fixture_name);
+        let root = unique_lsp_test_root(fixture_name)?;
+        copy_fixture_tree(&fixture.join("input"), root.path())?;
+        let patch = fixture.join("diff.patch");
+        let patch = patch.to_str().ok_or("fixture patch path is not UTF-8")?;
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
+        if input_is_candidate {
+            run_lsp_scope_git(root.path(), &["apply", "-R", patch])?;
+        }
+        run_lsp_scope_git(root.path(), &["add", "-A"])?;
+        run_lsp_scope_git(
+            root.path(),
+            &[
+                "-c",
+                "user.email=ripr-test@example.com",
+                "-c",
+                "user.name=ripr-test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "fixture baseline",
+            ],
+        )?;
+        run_lsp_scope_git(root.path(), &["apply", patch])?;
+
+        let config = boundary_gap_lsp_config(crate::config::load_for_root(root.path())?);
+        let diagnostics = workspace_diagnostics_with_config(root.path(), &config, true)?;
+        let (batch, diagnostic) = diagnostics
+            .batches
+            .iter()
+            .flat_map(|batch| batch.diagnostics.iter().map(move |d| (batch, d)))
+            .find(|(_, diagnostic)| {
+                diagnostic.data.as_ref().is_some_and(|data| {
+                    data["language"] == "typescript" && data["classification"] == "weakly_exposed"
+                })
+            })
+            .ok_or_else(|| format!("{fixture_name}: no TypeScript finding diagnostic"))?;
+        let data = diagnostic.data.as_ref().ok_or("diagnostic data missing")?;
+        assert_eq!(
+            data["preview_actionability"]["repair_packet_ready"].as_bool(),
+            Some(packet_ready),
+            "{fixture_name}: producer readiness"
+        );
+        assert_eq!(
+            data.get("typescript_repair_packet").is_some(),
+            packet_ready,
+            "{fixture_name}: packet is published exactly when it is ready"
+        );
+
+        // What a client echoes is not trusted for the packet: only the
+        // identity of the cited finding is read from it.
+        let mut echoed = diagnostic.clone();
+        if let Some(data) = echoed.data.as_mut().and_then(|data| data.as_object_mut()) {
+            data.remove("typescript_repair_packet");
+        }
+        let actions = code_action_response(
+            &code_action_params_for(batch.uri.clone(), diagnostic.range.start.line, vec![echoed])?,
+            Some(&diagnostics.snapshot),
+            &vscode_client_features()?,
+        );
+        let commands = code_action_commands(&actions)?;
+        let instructions = commands.iter().find(|(title, _, _)| {
+            title == "Copy TypeScript repair instructions for an AI agent (advisory)"
+        });
+        if !packet_ready {
+            assert!(
+                instructions.is_none(),
+                "{fixture_name}: a finding without a ready packet offers no instructions"
+            );
+            continue;
+        }
+        let (_, command, arguments) =
+            instructions.ok_or_else(|| format!("{fixture_name}: action missing: {commands:?}"))?;
+        assert_eq!(command, COPY_CONTEXT_COMMAND);
+        assert_eq!(arguments[0]["label"], "typescript_repair_packet");
+        let text = arguments[0]["packet"]
+            .as_str()
+            .ok_or("instructions text missing")?;
+        for key in ["verify_command", "receipt_command", "assertion_shape"] {
+            let value = data["typescript_repair_packet"][key]
+                .as_str()
+                .ok_or_else(|| format!("{fixture_name}: packet lacks {key}"))?;
+            assert!(text.contains(value), "{fixture_name}: {key} in {text}");
+        }
+        assert!(
+            text.contains("Edit only: tests/discount.test.ts"),
+            "{fixture_name}: edit surface in {text}"
+        );
+    }
+    Ok(())
+}

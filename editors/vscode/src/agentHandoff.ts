@@ -688,6 +688,12 @@ function startRepairActionPriority(title: string, command: vscode.Command): numb
   ) {
     return 2;
   }
+  if (
+    command.command === 'ripr.copyContext' &&
+    firstArgumentLabelIs(command, 'typescript_repair_packet')
+  ) {
+    return 2;
+  }
   if (command.command === 'ripr.openRelatedTest') {
     return 3;
   }
@@ -859,7 +865,9 @@ export class AgentHandoffController {
         ? 'gap repair packet'
         : target?.label === 'repair_card'
           ? 'repair card'
-          : undefined;
+          : target?.label === 'typescript_repair_packet'
+            ? 'repair instructions'
+            : undefined;
     if (directPacketLabel && target && typeof target.packet === 'string') {
       const packet = target.packet.trim();
       if (!packet) {
@@ -1063,6 +1071,11 @@ export class AgentHandoffController {
       // the server withholds (for example after a save that ran the quick
       // analysis, which skips repair spots). Ask before saying there is nothing here.
       const finding = nearestFindingDiagnostic(editor);
+      // A TypeScript finding with a ready packet has no gap or seam record;
+      // its start is the instructions action the server offers on it.
+      if (finding && await this.tryCopyFindingRepairInstructions(editor.document.uri, finding.range)) {
+        return;
+      }
       if (finding) {
         const generation = this.host.getStartGeneration();
         // Send only this finding: the server answers for the first finding
@@ -1160,6 +1173,37 @@ export class AgentHandoffController {
       // refused open has already said why, so it gets no note.
       this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
     }
+  }
+
+  /**
+   * Run the TypeScript repair-instructions action the server offers on the
+   * finding at `range`. `false` when it offers none or cannot be asked, so
+   * the caller goes on to say why there is no repair to start.
+   */
+  private async tryCopyFindingRepairInstructions(uri: vscode.Uri, range: vscode.Range): Promise<boolean> {
+    let actions: Array<vscode.CodeAction | vscode.Command> | undefined;
+    try {
+      actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+        'vscode.executeCodeActionProvider',
+        uri,
+        range
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.host.output.appendLine(`ripr start current repair failed to collect code actions: ${message}`);
+      return false;
+    }
+    const instructions = startRepairActions(actions ?? []).find((candidate) =>
+      firstArgumentLabelIs(candidate.command, 'typescript_repair_packet')
+    );
+    if (!instructions) {
+      return false;
+    }
+    await vscode.commands.executeCommand(
+      instructions.command.command,
+      ...(instructions.command.arguments ?? [])
+    );
+    return true;
   }
 
   /**

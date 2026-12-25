@@ -4744,6 +4744,11 @@ fn diagnostic_for_finding_with_causal(
                 preview_actionability_json_value(&actionability),
             );
         }
+        // RIPR-SPEC-0088: the repair-instructions code action is built from
+        // this packet. Present only when the shared validator accepts it.
+        if let Some(packet) = crate::output::json::typescript_repair_packet_value(finding) {
+            obj.insert("typescript_repair_packet".to_string(), packet);
+        }
         if let Some(witness) = DiagnosticWitness::from_finding(finding)
             && let Ok(value) = serde_json::to_value(&witness)
         {

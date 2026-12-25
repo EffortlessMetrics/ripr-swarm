@@ -1184,17 +1184,9 @@ fn finding_json_with_config_and_counts(
     // §PR8 (RIPR-SPEC-0088): emit the full work-packet JSON when
     // repair_packet_ready: true. Absent when not actionable (invariant: never
     // emit a partial or implied packet).
-    if let Some(record) = typescript_gap_record_for(finding) {
-        use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
-        if validate_agent_gap_record_packet(&record).is_ok() {
-            json_value_field(
-                out,
-                indent + 1,
-                "typescript_repair_packet",
-                &typescript_repair_packet_json(&record),
-            );
-            out.push_str(",\n");
-        }
+    if let Some(packet) = typescript_repair_packet_value(finding) {
+        json_value_field(out, indent + 1, "typescript_repair_packet", &packet);
+        out.push_str(",\n");
     }
     if let Some(card) = perl_preview_projection_json(finding) {
         json_value_field(out, indent + 1, "perl_preview_card", &card);
@@ -1887,6 +1879,15 @@ fn stage_json(out: &mut String, indent: usize, name: &str, stage: &StageEvidence
         escape(&stage.summary),
         if trailing { "," } else { "" }
     ));
+}
+
+/// The `typescript_repair_packet` of one finding, or `None` unless the shared
+/// validator accepts its `GapRecord`. Check JSON and the LSP diagnostic both
+/// publish this value, so the editor never offers a packet `check` withholds.
+pub(crate) fn typescript_repair_packet_value(finding: &Finding) -> Option<Value> {
+    let record = typescript_gap_record_for(finding)?;
+    crate::output::agent_seam_packets::validate_agent_gap_record_packet(&record).ok()?;
+    Some(typescript_repair_packet_json(&record))
 }
 
 /// Build the `typescript_repair_packet` JSON value for an actionable TypeScript
