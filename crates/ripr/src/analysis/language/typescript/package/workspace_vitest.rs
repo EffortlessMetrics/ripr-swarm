@@ -48,7 +48,7 @@ impl WorkspaceVitest {
             || has_config(root)
             || scripts
                 .iter()
-                .any(|(name, script)| name != "test" && configures_test_run(script))
+                .any(|(name, script)| name != "test" && changes_root_test_setup(script))
             || has_config_above(root)
         {
             return None;
@@ -71,7 +71,9 @@ impl WorkspaceVitest {
     ) -> Option<&PackageDiscovery> {
         let member = local.package_root.as_deref()?;
         if local.workspace_root.as_deref() != Some(Path::new("."))
-            || local.framework_hint.is_some()
+            // Typings such as `@types/node` set `framework_hint` but are
+            // not a runner of the member's own.
+            || local.own_manifest_framework.is_some()
             || local.own_config_framework.is_some()
             || local.own_test_script_runs_file
             || !file.starts_with(member)
@@ -93,7 +95,7 @@ impl WorkspaceVitest {
         if manifest.get("scripts").is_some_and(|scripts| {
             scripts.as_object().is_none_or(|scripts| {
                 scripts.iter().any(|(name, script)| {
-                    name == "test" || name.starts_with("test:") || configures_test_run(script)
+                    name == "test" || name.starts_with("test:") || may_run_tests(script)
                 })
             })
         }) || manifest.contains_key("packageManager")
@@ -113,9 +115,8 @@ fn manifest_at(root: &Path, dir: &Path) -> Option<serde_json::Map<String, serde_
     serde_json::from_str(&text).ok()
 }
 
-/// Words that start a test run of the script's own, or point a tool at a
-/// configuration file.
-const TEST_RUN_WORDS: &[&str] = &[
+/// Command names that run tests. A name ending in `-runner` also counts.
+const TEST_RUNNERS: &[&str] = &[
     "vitest",
     "jest",
     "mocha",
@@ -129,23 +130,110 @@ const TEST_RUN_WORDS: &[&str] = &[
     "cypress",
     "wdio",
     "wtr",
-    "web-test-runner",
     "ng",
     "bun",
     "deno",
-    "--test",
-    "-c",
-    "--config",
 ];
 
-/// Whether a `package.json` script, under any name, may be a custom test run.
-/// Words are split at every shell or path mark, so a quoted or nested command
-/// still counts. A value that is not a string is not understood.
-fn configures_test_run(script: &serde_json::Value) -> bool {
+/// The commands of a shell script, each as its words. Surrounding quotes are
+/// dropped, so a quoted or nested command still shows its words.
+fn script_commands_words(script: &str) -> impl Iterator<Item = Vec<&str>> {
+    script.split(['&', '|', ';', '\n']).map(|command| {
+        command
+            .split(|c: char| c.is_whitespace() || matches!(c, '=' | '<' | '>'))
+            .map(|word| word.trim_matches(['\'', '"', '`', '(', ')', '$']))
+            .filter(|word| !word.is_empty())
+            .collect()
+    })
+}
+
+/// Whether one whole word names a test runner. A file name that merely
+/// contains one, such as `tsconfig.vitest.json`, does not.
+fn names_test_runner(word: &str) -> bool {
+    if word == "--test" {
+        return true;
+    }
+    if word.starts_with('-') {
+        return false;
+    }
+    if word.ends_with("-runner") {
+        return true;
+    }
+    // `node_modules/.bin/jest` and `node_modules/jest/bin/jest.js`.
+    let name = match word.rsplit_once("node_modules/") {
+        Some((_, installed)) => installed
+            .strip_prefix(".bin/")
+            .unwrap_or(installed)
+            .split('/')
+            .next()
+            .unwrap_or(installed)
+            .trim_start_matches('@'),
+        None => word,
+    };
+    // `npx jest@29`.
+    TEST_RUNNERS.contains(&name.split('@').next().unwrap_or(name))
+}
+
+/// Whether one command names a test runner anywhere, so that wrappers such as
+/// `concurrently 'mocha'` count. The command word may also be a path.
+fn runs_tests(words: &[&str]) -> bool {
+    words.iter().any(|word| names_test_runner(word))
+        || words
+            .first()
+            .and_then(|command| command.rsplit('/').next())
+            .is_some_and(names_test_runner)
+}
+
+/// Vitest itself with arguments that leave its configuration alone.
+fn is_plain_vitest(mut words: &[&str]) -> bool {
+    let launchers: [&[&str]; 7] = [
+        &["npx", "--no-install"],
+        &["npx"],
+        &["npm", "exec", "--"],
+        &["npm", "exec"],
+        &["pnpm", "exec"],
+        &["pnpm"],
+        &["yarn"],
+    ];
+    if let Some(rest) = launchers
+        .iter()
+        .find_map(|launcher| words.strip_prefix(*launcher))
+    {
+        words = rest;
+    }
+    let Some((command, args)) = words.split_first() else {
+        return false;
+    };
+    if !matches!(
+        command.strip_prefix("./").unwrap_or(command),
+        "vitest" | "node_modules/.bin/vitest"
+    ) {
+        return false;
+    }
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "run" | "watch" | "--run" | "--watch" | "--coverage" | "--ui" => {}
+            "--reporter" if args.next().is_some_and(|v| !v.starts_with('-')) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Whether a member script, under any name, may run tests. A value that is not
+/// a string is not understood.
+fn may_run_tests(script: &serde_json::Value) -> bool {
+    script
+        .as_str()
+        .is_none_or(|script| script_commands_words(script).any(|words| runs_tests(&words)))
+}
+
+/// Whether a root script may run tests some other way than the stock Vitest
+/// setup. A value that is not a string is not understood.
+fn changes_root_test_setup(script: &serde_json::Value) -> bool {
     script.as_str().is_none_or(|script| {
-        script
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
-            .any(|word| TEST_RUN_WORDS.contains(&word))
+        script_commands_words(script).any(|words| runs_tests(&words) && !is_plain_vitest(&words))
     })
 }
 

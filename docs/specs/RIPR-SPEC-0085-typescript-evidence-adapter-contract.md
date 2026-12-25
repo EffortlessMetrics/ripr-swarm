@@ -192,11 +192,21 @@ command separator prevents the package-script file fallback (#17146).
 
 For a private npm workspace with a package lock, an explicit member can use
 the root Vitest runner for its own changes (#17529). The root must declare
-Vitest and run `vitest` or `vitest run` directly. The member has no local
-runner and no `test` or `test:*` script. No other root script and no member
-script may name a known test runner or `--test`, or pass `-c` or `--config`.
-No Vitest, Vite or Jest config file may sit at the root, in the member, or in
-a directory above the root up to the repository top.
+Vitest and run `vitest` or `vitest run` directly, with no `pretest`, `posttest`
+or `jest` entry. The command is withheld in each of these cases:
+
+- The member has a runner dependency, lockfile, `packageManager` or `jest`
+  entry, a `test` or `test:*` script, or any script that names a test runner
+  or `--test`. Typings such as `@types/node` are not a runner.
+- Another root script runs tests in a custom way: it names a runner other than
+  plain Vitest, or runs Vitest with anything besides `run`, `watch`, `--run`,
+  `--watch`, `--coverage`, `--ui` or `--reporter <name>`.
+- A Vitest, Vite or Jest config file sits at the root, in the member, or in a
+  directory above the root up to the repository top.
+
+A runner is a whole script word, such as `jest` or `node_modules/.bin/jest`,
+or a word ending in `-runner`; a file name such as `tsconfig.vitest.json` is
+not one. A `-c` or `--config` flag on another tool does not count.
 The rule accepts literal members and single-level trailing `/*` patterns.
 The related test must be a call to an imported Vitest `it` or `test` at top
 level, outside `describe`, in a `.test` or `.spec` JavaScript or TypeScript

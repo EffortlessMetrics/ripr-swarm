@@ -384,7 +384,7 @@ fn assert_no_root_command(
     label: &str,
     test: &str,
     arrange: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     let subject = npm_workspace(test, r#"["packages/*"]"#)?;
     arrange(&subject.0)?;
     let output = subject.check_json()?;
@@ -393,7 +393,7 @@ fn assert_no_root_command(
         !output.contains("npx --no-install vitest run"),
         "{label} {output}"
     );
-    Ok(())
+    Ok(output)
 }
 
 fn member_manifest(root: &std::path::Path, extra: &str) -> std::io::Result<()> {
@@ -428,6 +428,18 @@ fn member_or_root_script_that_runs_tests_preserves_the_missing_command()
     assert_no_root_command("member test:unit", MEMBER_TEST, |root| {
         member_manifest(root, r#""scripts":{"test:unit":"node scripts/unit.js"}"#)
     })?;
+    for (name, script) in [
+        ("test:e2e", "vitest run --config vitest.e2e.ts"),
+        ("unit", "jest"),
+    ] {
+        assert_no_root_command(script, MEMBER_TEST, |root| {
+            edit_root_manifest(
+                root,
+                r#""scripts":{"#,
+                &format!(r#""scripts":{{"{name}":"{script}","#),
+            )
+        })?;
+    }
     assert_no_root_command("root unit script", MEMBER_TEST, |root| {
         edit_root_manifest(
             root,
@@ -444,12 +456,45 @@ fn member_or_root_script_that_runs_tests_preserves_the_missing_command()
 }
 
 #[test]
+fn ordinary_tool_scripts_and_plain_root_vitest_keep_the_root_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let subject = npm_workspace(MEMBER_TEST, r#"["packages/*"]"#)?;
+    edit_root_manifest(
+        &subject.0,
+        r#""scripts":{"#,
+        r#""scripts":{"test:watch":"vitest","coverage":"vitest run --coverage","build":"rollup -c","format:check":"prettier -c .","typecheck":"tsc -p tsconfig.vitest.json","contest":"echo latest jesting","#,
+    )?;
+    member_manifest(&subject.0, r#""scripts":{"lint":"prettier -c ."}"#)?;
+    let output = subject.check_json()?;
+    assert!(
+        output.contains("npx --no-install vitest run packages/a/test/size.test.js"),
+        "{output}"
+    );
+    assert_eq!(subject.readiness()?["verify_command_count"], 1);
+    Ok(())
+}
+
+#[test]
+fn member_node_typings_keep_the_root_command() -> Result<(), Box<dyn std::error::Error>> {
+    let subject = npm_workspace(MEMBER_TEST, r#"["packages/*"]"#)?;
+    member_manifest(&subject.0, r#""devDependencies":{"@types/node":"20.0.0"}"#)?;
+    let output = subject.check_json()?;
+    assert!(
+        output.contains("npx --no-install vitest run packages/a/test/size.test.js"),
+        "{output}"
+    );
+    assert_eq!(subject.readiness()?["verify_command_count"], 1);
+    Ok(())
+}
+
+#[test]
 fn another_direct_registration_cannot_opt_in_the_related_test()
 -> Result<(), Box<dyn std::error::Error>> {
     let nested = "import { describe, test, expect } from 'vitest';\nimport { pad } from '../src/size.js';\ndescribe('suite', () => {\n  test('pads', () => {\n    expect(pad(30)).toBe(true);\n  });\n});\ntest('other', () => {});\n";
     assert_no_root_command("only an unrelated top-level test", nested, |_| Ok(()))?;
     let focused_sibling = format!("{MEMBER_TEST}test.only('other', () => {{}});\n");
-    assert_no_root_command("focused sibling", &focused_sibling, |_| Ok(()))
+    assert_no_root_command("focused sibling", &focused_sibling, |_| Ok(()))?;
+    Ok(())
 }
 
 #[test]
@@ -470,7 +515,24 @@ fn workspace_shape_outside_the_stock_npm_route_preserves_the_missing_command()
     })?;
     assert_no_root_command("nested workspace", MEMBER_TEST, |root| {
         member_manifest(root, r#""workspaces":["sub/*"]"#)
-    })
+    })?;
+    assert_no_root_command("root pretest", MEMBER_TEST, |root| {
+        edit_root_manifest(
+            root,
+            r#""scripts":{"#,
+            r#""scripts":{"pretest":"node build.js","#,
+        )
+    })?;
+    assert_no_root_command("root jest key", MEMBER_TEST, |root| {
+        edit_root_manifest(root, r#""private":true"#, r#""private":true,"jest":{}"#)
+    })?;
+    assert_no_root_command("member lockfile", MEMBER_TEST, |root| {
+        std::fs::write(root.join("packages/a/package-lock.json"), "{}")
+    })?;
+    assert_no_root_command("member packageManager", MEMBER_TEST, |root| {
+        member_manifest(root, r#""packageManager":"npm@10.0.0""#)
+    })?;
+    Ok(())
 }
 
 #[test]
@@ -478,7 +540,7 @@ fn member_test_under_cypress_preserves_the_missing_command()
 -> Result<(), Box<dyn std::error::Error>> {
     // No `dist` row: ripr's own file walk already skips `dist`, so such a
     // row would pass without the guard.
-    assert_no_root_command("cypress", MEMBER_TEST, |root| {
+    let output = assert_no_root_command("cypress", MEMBER_TEST, |root| {
         let test_dir = root.join("packages/a/test");
         let moved = test_dir.join("cypress");
         std::fs::create_dir_all(&moved)?;
@@ -487,7 +549,12 @@ fn member_test_under_cypress_preserves_the_missing_command()
             MEMBER_TEST.replace("'../src/", "'../../src/"),
         )?;
         std::fs::remove_file(test_dir.join("size.test.js"))
-    })
+    })?;
+    assert!(
+        output.contains("test/cypress/size.test.js"),
+        "premise: the moved test is still related: {output}"
+    );
+    Ok(())
 }
 
 #[test]
