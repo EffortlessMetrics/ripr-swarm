@@ -97,6 +97,11 @@ fn is_reach_limitation(kind: &crate::domain::StaticLimitKind) -> bool {
     )
 }
 
+/// Printed under a related test whose assertion ripr could not tie to the
+/// change: neither a gap nor coverage is established, and one run decides.
+/// A pass decides nothing, so the line does not say what a pass means.
+const SETTLE_STEP: &str = "  To settle it: undo this change and run that test; if its assertion fails, the test already covers the change\n";
+
 fn next_step_prefix(step: &str) -> &'static str {
     const NEXT_STEP_PREFIX: &str = "  Next step: ";
     const NEXT_STEP_NESTED_PREFIX: &str = "  Next step — ";
@@ -537,6 +542,10 @@ fn render_finding_digest_block(
             test.line,
             test.name
         ));
+        // #21212: an unknown the reader can settle with one test run.
+        if test.miss == Some(RelatedTestMiss::ObservationUnconfirmed) {
+            out.push_str(SETTLE_STEP);
+        }
     } else if !finding.related_tests.is_empty() {
         out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
     }
@@ -2250,3 +2259,6 @@ mod next_step_prefix_tests;
 
 #[cfg(test)]
 mod one_line_tests;
+
+#[cfg(test)]
+mod settle_step_tests;

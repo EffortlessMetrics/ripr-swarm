@@ -63,6 +63,28 @@ fn the_test_heading_follows_the_state_line() {
     assert_eq!(compact(gap), gap);
 }
 
+#[test]
+fn an_unconfirmed_related_test_gains_the_settling_step_once() {
+    for (who, label) in [
+        ("ripr", "Related test"),
+        ("the preview adapter", "Related test (1 of 3 matched rows)"),
+    ] {
+        let row = format!(
+            "  {label}: a.rs:4 pays ({who} could not confirm that this assertion observes the changed behavior)"
+        );
+        let new = compact(&format!("{row}\n  Next step: look"));
+        assert_eq!(
+            new,
+            format!(
+                "{row}\n  To settle it: undo this change and run that test; if its assertion fails, the test already covers the change\n  Next step: look"
+            )
+        );
+        assert_eq!(compact(&new), new);
+    }
+    let miss = "  Related test: a.rs:4 pays (no test input reaches `a == 3`)";
+    assert_eq!(compact(miss), miss);
+}
+
 const ACTION: &str = "  Safe next action: this TypeScript preview finding's repair packet is not ready (reason A); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand, then rerun `ripr check`";
 
 fn refusal(reason: &str) -> String {

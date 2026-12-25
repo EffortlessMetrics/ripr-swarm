@@ -11,4 +11,5 @@ tests = [
   "crates/ripr/src/output/human/sections/changed_statement/tests.rs::other_lines_are_never_joined",
   "crates/ripr/src/output/human/sections/named_test/tests.rs::the_row_holding_the_named_assertion_is_shown",
   "crates/ripr/src/output/human/sections/named_test/tests.rs::no_row_is_named_without_a_matching_location",
+  "crates/ripr/src/output/human/sections/settle_step_tests.rs::only_an_unconfirmed_observation_prints_the_settling_step",
 ]

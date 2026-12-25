@@ -21,6 +21,8 @@
 //! - The heading `Write a test for it:` says `If no existing test covers it,
 //!   start one:` when the screen's own `State:` line says ripr cannot tell or
 //!   could not confirm that a test reaches the code (#21212).
+//! - A `Related test` line whose assertion ripr could not tie to the change is
+//!   followed by the step that settles it (#21212).
 //!
 //! Every rewritten number is checked against the numbers on the same line, so
 //! a line with an unexpected shape is left as written and still reads as
@@ -50,6 +52,8 @@ const LOOK_FIRST: [&str; 2] = [
 ];
 const TEST_HEADING: &str = "Write a test for it:";
 const LOOK_FIRST_HEADING: &str = "If no existing test covers it, start one:";
+const UNCONFIRMED: &str = " could not confirm that this assertion observes the changed behavior)";
+const SETTLE_STEP: &str = "  To settle it: undo this change and run that test; if its assertion fails, the test already covers the change";
 const LOWER_PRIORITY: &str = ", lower-priority candidate)";
 
 /// `expected` in the compact wording. A golden that already has it comes back
@@ -93,6 +97,12 @@ pub(super) fn compact(expected: &str) -> String {
                 .or_else(|| compact_hidden_row(line))
                 .unwrap_or_else(|| line.to_string()),
         );
+        if line.starts_with("  Related test")
+            && line.ends_with(UNCONFIRMED)
+            && lines.get(index) != Some(&SETTLE_STEP)
+        {
+            out.push(SETTLE_STEP.to_string());
+        }
     }
     let text = out.join("\n");
     super::hidden_block::compact(&text).unwrap_or(text)

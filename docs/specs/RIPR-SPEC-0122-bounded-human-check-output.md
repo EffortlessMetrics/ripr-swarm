@@ -134,6 +134,11 @@ When the action line says ripr cannot tell whether the test at one location
 covers the change, `Related test` shows the row holding that location, so both
 lines name one test (#21212).
 
+When ripr could not confirm that the related test's assertion observes the
+change (`observation_unconfirmed`), the next line gives the one run that can
+settle it: `To settle it: undo this change and run that test; if its assertion
+fails, the test already covers the change`. No other miss prints it (#21212).
+
 The `Counts:` line gives the size of the diff ripr read: `Counts: 1 changed
 file, 2 changed lines`. It adds `, N candidate lines` when no behavior was
 checked or when there are more candidate lines than behaviors. The behavior
