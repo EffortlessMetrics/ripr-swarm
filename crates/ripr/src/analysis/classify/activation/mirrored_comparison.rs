@@ -13,8 +13,12 @@ use super::{clean_operand, moved_threshold::plain_integer};
 /// `expression` with a plain integer literal moved from the left operand to
 /// the right (`10 < input` -> `input > 10`, `0 == n` -> `n == 0`). Any other
 /// text, including a comparison with literals on both sides, comes back
-/// unchanged.
+/// unchanged, and so does any text with a shift operator (`1 << n`), whose
+/// `<` or `>` is not a comparison.
 pub(super) fn literal_on_the_right(expression: &str) -> String {
+    if expression.contains("<<") || expression.contains(">>") {
+        return expression.to_string();
+    }
     for (operator, mirrored) in [
         (">=", "<="),
         ("<=", ">="),
@@ -38,27 +42,4 @@ pub(super) fn literal_on_the_right(expression: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::literal_on_the_right;
-
-    #[test]
-    fn a_literal_on_the_left_moves_to_the_right() {
-        for (text, expected) in [
-            ("10 < input", "input > 10"),
-            ("10 <= input", "input >= 10"),
-            ("10 > input", "input < 10"),
-            ("10 >= input", "input <= 10"),
-            ("0 == n", "n == 0"),
-            ("-5 != n", "n != -5"),
-        ] {
-            assert_eq!(literal_on_the_right(text), expected, "{text}");
-        }
-    }
-
-    #[test]
-    fn other_comparisons_stay_as_written() {
-        for text in ["input > 10", "10 < 20", "a < b", "limit() < input", "x"] {
-            assert_eq!(literal_on_the_right(text), text, "{text}");
-        }
-    }
-}
+mod tests;
