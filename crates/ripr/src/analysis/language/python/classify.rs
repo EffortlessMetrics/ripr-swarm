@@ -59,7 +59,7 @@ use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
     SinkAlignmentChange, classify_sink_alignment_prepared, enclosing_literal_pair,
-    owner_global_names, sink_alignment_and_rows,
+    owner_global_names, same_class_raise_argument_edit, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
@@ -1681,14 +1681,27 @@ fn classify_change_for_owner_inner<'a>(
     // The credited assertion can read a stand-in its own test assigned over
     // the owner (#17969).
     let static_limit = static_limit.or_else(|| {
-        if strongest_strength < OracleStrength::Strong.rank() || !alignment.observes() {
+        if strongest_strength < OracleStrength::Strong.rank() {
             return None;
         }
-        super::owner_substitution::stand_in_limit(
-            alignment.credited.as_ref(),
-            &related_candidates,
-            owner,
-        )
+        if alignment.observes() {
+            return super::owner_substitution::stand_in_limit(
+                alignment.credited.as_ref(),
+                &related_candidates,
+                owner,
+            );
+        }
+        // An edit inside a raise's arguments earns no credit from the class
+        // name a test spells (#20640). When every strong test replaces the
+        // owner, none of them runs the raise, so none is a test to strengthen.
+        old_line_text
+            .filter(|old| same_class_raise_argument_edit(old, line_text))
+            .and_then(|_| {
+                super::owner_substitution::every_strong_test_stand_in_limit(
+                    &related_candidates,
+                    owner,
+                )
+            })
     });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as

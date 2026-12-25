@@ -1548,6 +1548,14 @@ changed raise (#14267). Text this reader hides is only text: the replacement
 field of an f-string is code, so the body reader sees a call spelled in
 `f"{levels.parse('')}"`, and a `def ` or `class ` spelled inside a body string
 defines nothing and defers no call (#14267 review).
+An edit confined to the arguments of a one-line `raise Cls(...)` that keeps
+`Cls` and its cause changes what the exception carries, not whether it is
+raised or with which class. The changed-sink-token branch's fallback to every
+token of a control-flow line therefore yields no token for it, for a method
+and a free-function owner alike: `pytest.raises(TypeError)` spelling the
+unchanged class, or a test local named like an owner parameter, does not
+credit the edit (#20640). A test whose own call makes the owner raise is
+credited through the owner-name branches as before.
 With no crediting branch, a strong oracle
 is `orthogonal`; without an admitted strong oracle alignment stays `unknown`.
 This reverses the legacy no-token observing exception (#7526), which could
