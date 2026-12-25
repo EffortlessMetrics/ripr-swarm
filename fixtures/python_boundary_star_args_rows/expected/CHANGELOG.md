@@ -90,3 +90,16 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_boundary_star_args_rows (8)
+
+Reason:
+RIPR-SPEC-0028: a table row passed as f(*args) binds the owner's parameters, so the missing boundary input is named (#20516)
+
+Command:
+`cargo xtask goldens bless python_boundary_star_args_rows --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

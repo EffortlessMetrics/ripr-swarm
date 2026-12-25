@@ -162,7 +162,9 @@ pub(super) enum BoundaryActivation {
     /// the boundary (#15287). Unlike `Unresolved`, the activating input is
     /// test-side text the analysis failed to read, not owner-internal state,
     /// so the finding fails closed; no repair target is named because the
-    /// unread input may already sit on the boundary.
+    /// unread input may already sit on the boundary. Table rows passed as
+    /// `f(*args)` read the same way when their items are known but the owner
+    /// keeps them from placing the boundary (#20516).
     UnreadInput,
     /// A starred pytest table cannot settle the selected return.
     UnplacedSplat,
@@ -349,7 +351,29 @@ pub(super) fn python_boundary_evidence(
             owner.qualified_name, condition
         );
     }
+    // Reading a table row passed as `f(*args)` (#20516) places inputs; it is
+    // no reason to trust an oracle when no input could be placed after all.
+    if evidence.activation == BoundaryActivation::Unresolved
+        && passes_table_rows(owner, related_candidates, focus)
+    {
+        evidence.activation = BoundaryActivation::UnreadInput;
+        evidence.discriminator = None;
+    }
     Some(evidence)
+}
+
+/// Whether a strong related test calls the owner with a parametrize row as
+/// its whole argument list.
+fn passes_table_rows(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
+    let constants = unrebound_constants(owner, related_candidates);
+    strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false)
+        .rows
+        .iter()
+        .any(|row| row.expansion.is_some_and(|case| case.whole_argument_list))
 }
 
 fn boundary_evidence_from_test_calls(
@@ -2367,6 +2391,8 @@ pub(super) struct Binding {
 pub(super) struct CaseExpansion {
     first: bool,
     statement_len: usize,
+    /// The case spells the call's whole argument list (`f(*args)`, #20516).
+    whole_argument_list: bool,
 }
 
 /// One analyzable call to the owner from a strong related test.
@@ -2617,6 +2643,53 @@ fn candidate_call_rows(
                 }) {
                     continue;
                 }
+                // `f(*row)` over a table of argument lists is one written-out
+                // call per case (#20516).
+                if let Some(cases) = splat_case_arguments(candidate.test, arglist) {
+                    candidate_rows += 1;
+                    let line = first_line + text[..offset].matches('\n').count();
+                    let arglist_end =
+                        arglist.as_ptr().addr() - text.as_ptr().addr() + arglist.len();
+                    let text = call_line_text(text, offset, arglist_end + 1 - offset);
+                    for (index, (shown, arguments)) in cases.into_iter().enumerate() {
+                        // An item of the row is module-scope text, so no test
+                        // local or argname gives it a value.
+                        let bound = arguments.and_then(|arguments| {
+                            bind_call_arguments(
+                                owner,
+                                constants,
+                                candidate.test,
+                                skip,
+                                arguments,
+                                None,
+                                false,
+                            )
+                        });
+                        let Some((bindings, _, elements, dict_keys, unread_name, _, lengths)) =
+                            bound.filter(|(_, items, ..)| items.is_empty())
+                        else {
+                            gaps = true;
+                            unbound = true;
+                            continue;
+                        };
+                        unbound |= unread_name;
+                        rows.push(CallRow {
+                            expansion: Some(CaseExpansion {
+                                first: index == 0,
+                                statement_len: text.len(),
+                                whole_argument_list: true,
+                            }),
+                            file: candidate.test.file.clone(),
+                            line,
+                            text: format!("{text}{PARAMETRIZE_ROW_MARKER}{shown}]"),
+                            bindings,
+                            elements,
+                            dict_keys,
+                            lengths,
+                        });
+                    }
+                    continue;
+                }
                 let Some((
                     bindings,
                     case_arguments,
@@ -2709,6 +2782,38 @@ fn candidate_call_rows(
     }
     gaps |= candidate_rows == 0;
     (rows, gaps, unbound)
+}
+
+/// Each parametrize case of a call whose whole argument list is `*NAME`, as
+/// the text to show and the arguments the case's list or tuple display spells
+/// out (`None` for a case with any other value). `None` when `NAME` is no
+/// argname of every case, or the test names it anywhere else and so may change
+/// the list before the call.
+fn splat_case_arguments<'t>(
+    test: &'t PythonTest,
+    arglist: &str,
+) -> Option<Vec<(String, Option<&'t str>)>> {
+    let name = arglist
+        .trim()
+        .trim_end_matches(',')
+        .strip_prefix('*')?
+        .trim();
+    let parametrize = test.parametrize.as_ref()?;
+    if !is_bare_name(name)
+        || !parametrize.binds(name)
+        || test_body_binds_local(test, name)
+        || case_name_may_be_rebound(&test.body_text, name)
+        || !length_boundary::named_once(&test.body_text, name)
+    {
+        return None;
+    }
+    let cases = parametrize.cases.iter().filter_map(|case| {
+        let value = case.get(name)?.trim();
+        let items = length_boundary::display_length(value)
+            .and_then(|_| value.get(1..value.len().checked_sub(1)?));
+        Some((format!("{name}={value}"), items))
+    });
+    Some(cases.collect())
 }
 
 /// The most call rows one call expands to across loop-driven arguments.
@@ -3096,6 +3201,7 @@ fn parametrize_case_row(
         expansion: Some(CaseExpansion {
             first: index == 0,
             statement_len: text.len(),
+            whole_argument_list: false,
         }),
         file: file.to_path_buf(),
         line,
