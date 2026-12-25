@@ -3970,6 +3970,51 @@ fn gate_markdown_projects_complete_repair_route_for_ci_summary() -> Result<(), S
     )
 }
 
+/// #21180: `agent verify` reads two snapshots that nothing else in a route
+/// without a repair start takes, and the redirects need their directory.
+#[test]
+fn gate_markdown_prints_the_snapshots_a_route_without_a_repair_start_needs() -> Result<(), String> {
+    const NOTE: &str = "Create that directory first if this checkout does not have it.";
+    let (_fixture_input, input) = fixture_input(GateMode::Acknowledgeable)?;
+    let mut report = build_gate_decision_report(&input)?;
+    let started = render_gate_decision_markdown(&report);
+    require_contains(&started, NOTE, "directory note with a repair start")?;
+    require_not_contains(&started, "Snapshot before", "a repair start takes them")?;
+
+    for decision in &mut report.decisions {
+        decision.repair_route.repair_command = None;
+    }
+    let rendered = render_gate_decision_markdown(&report);
+    let position = |needle: &str| {
+        rendered
+            .find(needle)
+            .ok_or_else(|| format!("{needle} missing from {rendered}"))
+    };
+    let before = position(
+        "  - Snapshot before the test edit: `ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/before.repo-exposure.json`\n",
+    )?;
+    let after = position(
+        "  - Snapshot after the test edit: `ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/after.repo-exposure.json`\n",
+    )?;
+    let verify = position("  - Verify after the test edit: `ripr agent verify --root . ")?;
+    if !(position(NOTE)? < before && before < after && after < verify) {
+        return Err(format!("steps out of order: {rendered}"));
+    }
+
+    // A verify command of another shape gets no invented snapshots, and a
+    // report without redirects gets no directory note.
+    for decision in &mut report.decisions {
+        let route = &mut decision.repair_route;
+        route.verify_command = Some("cargo test pricing".to_string());
+        route.analysis_outcome_command = None;
+        route.receipt_command = None;
+        route.inspection_command = None;
+    }
+    let other = render_gate_decision_markdown(&report);
+    require_not_contains(&other, "Snapshot before", "another verify command")?;
+    require_not_contains(&other, NOTE, "no command writes there")
+}
+
 #[test]
 fn gate_markdown_projects_incomplete_route_limitation_without_fabricated_command()
 -> Result<(), String> {

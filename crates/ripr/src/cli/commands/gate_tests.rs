@@ -1284,6 +1284,8 @@ fn gate_check_blocks_a_weak_boundary_test_and_passes_waived_or_fixed() -> Result
         matches!(&weak, Err(CommandError::Decision(message)) if message.contains(GATE_STATUS_BLOCKED)),
         "a weak boundary test must block with exit 3: {weak:?}"
     );
+    // #21180: the printed commands redirect into this directory.
+    assert!(root.join("target/ripr/workflow").is_dir());
     let waived = run(&["--label", "ripr-waive"]);
     assert_eq!(waived, Ok(()), "the waiver label must acknowledge the gap");
     let advisory = run(&["--mode", "visible-only"]);

@@ -15,7 +15,7 @@ use input::baseline_index_from_value;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode};
 pub(crate) use presentation::{
-    gate_decision_inline_detail, gate_decision_should_fail, gate_decision_status,
+    gate_decision_inline_detail, gate_decision_prints_workflow_commands, gate_decision_should_fail, gate_decision_status,
     gate_decision_unavailable_inputs, markdown_path_for, render_gate_decision_json,
     render_gate_decision_markdown,
 };

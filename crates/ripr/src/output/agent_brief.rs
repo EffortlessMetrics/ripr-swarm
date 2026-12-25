@@ -21,7 +21,6 @@ mod line_ranges;
 
 pub(crate) const AGENT_BRIEF_SCHEMA_VERSION: &str = "0.2";
 
-const WORKFLOW_DIR: &str = "target/ripr/workflow";
 
 /// Says which side of the diff the seam values describe. In a real-agent
 /// trial an agent read `arm_result: "450"`, doubted the change and pinned the

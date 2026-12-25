@@ -117,6 +117,17 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
     write_text_file(&options.out_md, &rendered_md)?;
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
+    if output::gate::gate_decision_prints_workflow_commands(&report) {
+        // The printed commands redirect into this directory (#21180). The
+        // decision stands without it, and the report's note says to create
+        // it, so a failure here does not change the run.
+        let _created = std::fs::create_dir_all(
+            options
+                .input
+                .root
+                .join(crate::agent::loop_commands::WORKFLOW_DIR),
+        );
+    }
     if output::gate::gate_decision_should_fail(&report) {
         let detail = output::gate::gate_decision_inline_detail(&report);
         let message = format!(

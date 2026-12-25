@@ -13273,6 +13273,10 @@ Field contract:
   same structured route into gap/seam identity, gap state, classification,
   changed owner/behavior, missing discriminator, tagged target, test intent,
   verify/receipt/inspection commands, and the static authority boundary.
+  When the route has no repair start and its verify command reads the standard
+  before and after snapshots, the two commands that write them come first. One
+  line above the decisions names `target/ripr/workflow`, which the commands
+  write into and which `ripr gate` creates.
   Incomplete routes print their named limitation and missing fields without a
   fabricated inspection command; suppressed and not-applicable decisions do
   not present an actionable route.

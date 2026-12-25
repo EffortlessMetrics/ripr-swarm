@@ -1,0 +1,6 @@
+# #21180: commands a gate report prints run as written.
+[[extend]]
+id = "RIPR-SPEC-0435"
+tests = [
+  "crates/ripr/src/output/gate/tests.rs::gate_markdown_prints_the_snapshots_a_route_without_a_repair_start_needs",
+]
