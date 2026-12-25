@@ -161,6 +161,28 @@ fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String
         (KIND, "import pkg\n\npkg.utils = None\n"),
         // The owner leaves its file.
         (imported, "import sqlite3\n\nsqlite3.connect = print\n"),
+        // What imports, runs or reports the test.
+        (KIND, "import sys\n\nsys.meta_path = []\n"),
+        (KIND, "import builtins\n\nbuiltins.__import__ = None\n"),
+        (
+            KIND,
+            "import pytest\n\npytest.Function.runtest = lambda self: None\n",
+        ),
+        (
+            KIND,
+            "from unittest.case import _Outcome\n\n_Outcome.testPartExecutor = None\n",
+        ),
+        (KIND, "import pluggy\n\npluggy.HookCaller = None\n"),
+        (KIND, "import requests\n\nrequests.get = None\n"),
+        (KIND, "import utils\n\nutils.__class__ = type(utils)\n"),
+        (KIND, "import db\n\ndb.sys.meta_path = []\n"),
+        (KIND, "from db import sys\n\nsys.meta_path = []\n"),
+        (KIND, "import db\n\ndb.pytest_pyfunc_call = bool\n"),
+        (KIND, "from db import Database\n\nDatabase.runtest = bool\n"),
+        (
+            KIND,
+            "import sqlite3\nimport sys as sqlite3\n\nsqlite3.meta_path = []\n",
+        ),
         // Another substitution beside the store.
         (
             KIND,

@@ -123,8 +123,9 @@ const FUNCTION_INTERNALS: &[&str] = &["__builtins__", "__code__", "__defaults__"
 /// Whether no attribute stored around `test` (`attribute_store.rs`) is one the
 /// owner or the test's own check can reach (#20401). The owner must run only
 /// code of its own file on literals ([`own_file`]). A store then matters only
-/// when its attribute is a name that file binds, a builtin, part of the
-/// owner's import path, a function's internals, or a name the test mentions.
+/// when it may change what runs the test, or when its attribute is a name that
+/// file binds, a builtin, part of the owner's import path, a function's
+/// internals, or a name the test mentions.
 pub(super) fn attribute_stores_miss_owner(
     test: &PythonTest,
     owner: &PythonOwner,
@@ -153,7 +154,8 @@ pub(super) fn attribute_stores_miss_owner(
     }
     stores.iter().all(|(_, store)| {
         let attribute = store.target.rsplit('.').next().unwrap_or_default();
-        !FUNCTION_INTERNALS.contains(&attribute)
+        store.harmless
+            && !FUNCTION_INTERNALS.contains(&attribute)
             && !path_names.contains(attribute)
             && !mentions_identifier(&test.body_text, attribute)
             && !own_file::names(owner, owner_source, attribute)

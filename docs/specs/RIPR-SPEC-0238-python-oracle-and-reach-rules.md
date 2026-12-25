@@ -1467,7 +1467,12 @@ This order is the existing behavior and is normative:
      and methods of builtin values, called with literals. No stored attribute
      may be a name that file binds, a builtin, a part of the owner's import
      path, `__code__` or another function internal, or a name the test
-     mentions. When the limit stays because of a store, it names the file and
+     mentions. A store must also leave alone what imports, runs and reports
+     the test: its object is a workspace module, a class such a module defines
+     (for a test function outside a class), or a listed standard library
+     module such as `sqlite3`. `sys.meta_path`, `builtins.__import__`,
+     `pytest.Function.runtest`, a third-party module and a dunder other than
+     `__init__` keep the limit. When the limit stays because of a store, it names the file and
      line of the store.
 
 ### Sink alignment

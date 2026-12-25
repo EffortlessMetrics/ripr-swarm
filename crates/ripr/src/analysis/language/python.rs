@@ -2178,6 +2178,7 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
+        attribute_store::mark_harmless_stores(&mut all_tests, &all_owners);
         bool_oracle::mark_repair_blocked_by_runtime_rewrite(&mut all_owners, &|file| {
             workspace_read.sources.get(file).map(String::as_str)
         });
