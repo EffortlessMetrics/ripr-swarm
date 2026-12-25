@@ -263,3 +263,18 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_class_getter_factory_read (22)
+
+Reason:
+RIPR-SPEC-0027: a changed boundary on a local the function sets itself names the local, and RIPR-SPEC-0087 refuses its repair packet (#20482)
+
+Command:
+`cargo xtask goldens bless ts_class_getter_factory_read --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
