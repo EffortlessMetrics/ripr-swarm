@@ -366,3 +366,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_pairing_compound_assigned_binding (30)
+
+Reason:
+RIPR-SPEC-0197: a test that one version fails is credited
+
+Command:
+`cargo xtask goldens bless predicate_pairing_compound_assigned_binding --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

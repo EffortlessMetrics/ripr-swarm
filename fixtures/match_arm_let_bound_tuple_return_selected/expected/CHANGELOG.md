@@ -23,3 +23,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_let_bound_tuple_return_selected (3)
+
+Reason:
+RIPR-SPEC-0197: a test that one version fails is credited
+
+Command:
+`cargo xtask goldens bless match_arm_let_bound_tuple_return_selected --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

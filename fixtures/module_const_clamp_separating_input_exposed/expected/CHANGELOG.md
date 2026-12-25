@@ -48,3 +48,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — module_const_clamp_separating_input_exposed (5)
+
+Reason:
+RIPR-SPEC-0197: a test that one version fails is credited
+
+Command:
+`cargo xtask goldens bless module_const_clamp_separating_input_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -2,30 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/module_const_clamp_separating_input_exposed/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 1 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings (1 base-side evidence, not candidate edit targets)
+Summary: 2 changed behaviors checked on 1 candidate line: 2 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path. No test gap: 2 listed, 0 suppressed by your settings (1 base-side evidence, not candidate edit targets)
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
-
-Start here:
-  State: no gap selected for repair
-  Safe next action: none for this change; a test appears to notice it. 1 other finding did not read as noticed; see below. This is a static reading of the code, not a test run
-  File: ./src/lib.rs:4
-  Static exposure: exposed (severity: info, confidence 1.00)
-  Gap ID (for scripts): gap:rust:src/lib.rs:delay_ms:return_value:return_value:base_ms*2u64.pow_attempt_.min_5_000
-  Changed behavior: (BASE_MS * 2u64.pow(attempt)).min(5_000)
-  Related test (1 of 2 matched rows): tests/backoff.rs:2 the_delay_is_capped
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach delay_ms: the_delay_is_capped
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 10 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/module_const_clamp_separating_input_exposed/input --diff <cwd>/fixtures/module_const_clamp_separating_input_exposed/diff.patch --mode fast probe:src_lib.rs:return_value:423ffab2
-  ripr context --root <cwd>/fixtures/module_const_clamp_separating_input_exposed/input --diff <cwd>/fixtures/module_const_clamp_separating_input_exposed/diff.patch --mode fast --at probe:src_lib.rs:return_value:423ffab2
-  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -39,10 +19,29 @@ Next: drill into the top finding:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: no test gap found
+  Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run
+  File: ./src/lib.rs:4
+  Static exposure: exposed (severity: info, confidence 1.00)
+  Gap ID (for scripts): gap:rust:src/lib.rs:delay_ms:return_value:return_value:base_ms*2u64.pow_attempt_.min_5_000
+  Changed behavior: (BASE_MS * 2u64.pow(attempt)).min(5_000)
+  Related test (1 of 2 matched rows): tests/backoff.rs:2 the_delay_is_capped
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
+    - reach yes: Related tests appear to reach delay_ms: the_delay_is_capped
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 10 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/module_const_clamp_separating_input_exposed/input --diff <cwd>/fixtures/module_const_clamp_separating_input_exposed/diff.patch --mode fast probe:src_lib.rs:return_value:423ffab2
+  ripr context --root <cwd>/fixtures/module_const_clamp_separating_input_exposed/input --diff <cwd>/fixtures/module_const_clamp_separating_input_exposed/diff.patch --mode fast --at probe:src_lib.rs:return_value:423ffab2
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
+
 Hidden:
   All 1 omitted finding(s) are base-side evidence, not candidate edit targets.
-    - ./src/lib.rs (old line 4) (weak); kind: call_deletion; reason: No assertion was tied to the changed value
+    - ./src/lib.rs (old line 4) (exposed); kind: call_deletion; reason: `assert_eq!(module_const_clamp_separating_input_exposed::delay_ms(6), 5_000);` holds on one version of `delay_ms` and not on the other
   Hidden classes:
-    weak = linked to a test, with only weak evidence of a check
+    exposed = tests appear to notice the change
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json

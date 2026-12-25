@@ -37,20 +37,18 @@ Evidence
   - observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
   - discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
   - local flow reaches returned value: x * 4 (line 2)
-  - related test tests/positions.rs:14 in_condition uses no oracle; misses: assertion inert: this test's assertion is inside the condition of an `if`
-  - related test tests/positions.rs:4 in_scrutinee uses no oracle; misses: assertion inert: this test's assertion is inside the scrutinee of a `match`
-  - source assertion argument value 12 at line 6
-  - source function argument value x = 4 at line 6
-  - source assertion argument value 12 at line 16
-  - source function argument value x = 4 at line 16
-  - assertion not credited: `assert_eq!` in in_condition at tests/positions.rs:16: the assertion is inside the condition of an `if`
+  - related test tests/positions.rs:18 in_condition uses no oracle; misses: assertion inert: this test's assertion is inside the condition of an `if`
+  - related test tests/positions.rs:8 in_scrutinee uses no oracle; misses: assertion inert: this test's assertion is inside the scrutinee of a `match`
+  - source assertion argument value 12 at line 10
+  - source assertion argument value 12 at line 20
+  - assertion not credited: `assert_eq!` in in_condition at tests/positions.rs:20: the assertion is inside the condition of an `if`
 
 Weakness
   - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
   - No strong discriminator was detected
 
 Next step
-  ripr did not credit the `assert_eq!` in in_condition at tests/positions.rs:16; the "not credited" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass
+  ripr did not credit the `assert_eq!` in in_condition at tests/positions.rs:20; the "not credited" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_assertion_inert_names_position/input --diff <cwd>/fixtures/rust_assertion_inert_names_position/diff.patch --mode fast probe:src_lib.rs:return_value:9610dd39

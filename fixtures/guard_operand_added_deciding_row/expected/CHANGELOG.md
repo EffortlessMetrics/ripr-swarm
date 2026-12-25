@@ -69,3 +69,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guard_operand_added_deciding_row (7)
+
+Reason:
+RIPR-SPEC-0197: a test that one version fails is credited
+
+Command:
+`cargo xtask goldens bless guard_operand_added_deciding_row --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

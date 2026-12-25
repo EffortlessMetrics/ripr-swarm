@@ -48,37 +48,27 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach weight: in_condition, in_scrutinee", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: x * 4", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches returned value: x * 4 (line 2)", "related test tests/positions.rs:14 in_condition uses no oracle", "related test tests/positions.rs:4 in_scrutinee uses no oracle", "source assertion argument value 12 at line 6", "source function argument value x = 4 at line 6", "source assertion argument value 12 at line 16", "source function argument value x = 4 at line 16"],
+      "evidence_path": ["reach yes: Related tests appear to reach weight: in_condition, in_scrutinee", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: x * 4", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches returned value: x * 4 (line 2)", "related test tests/positions.rs:18 in_condition uses no oracle", "related test tests/positions.rs:8 in_scrutinee uses no oracle", "source assertion argument value 12 at line 10", "source assertion argument value 12 at line 20"],
       "flow_sinks": [
         {"kind":"return_value","text":"x * 4","line":2}
       ],
-      "evidence": ["Complete propagation witness reaches returned value: x * 4", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach weight: in_condition, in_scrutinee", "assertion not credited: `assert_eq!` in in_condition at tests/positions.rs:16: the assertion is inside the condition of an `if`"],
+      "evidence": ["Complete propagation witness reaches returned value: x * 4", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach weight: in_condition, in_scrutinee", "assertion not credited: `assert_eq!` in in_condition at tests/positions.rs:20: the assertion is inside the condition of an `if`"],
       "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
       "assertion_texts": {
-        "6": "assert_eq!(weight(4), 12);",
-        "16": "assert_eq!(weight(4), 12);"
+        "10": "assert_eq!(weight(four()), 12);",
+        "20": "assert_eq!(weight(four()), 12);"
       },
       "activation": {
         "observed_values": [
           {
-            "line": 6,
+            "line": 10,
             "value": "12",
             "context": "assertion_argument"
           },
           {
-            "line": 6,
-            "value": "x = 4",
-            "context": "function_argument"
-          },
-          {
-            "line": 16,
+            "line": 20,
             "value": "12",
             "context": "assertion_argument"
-          },
-          {
-            "line": 16,
-            "value": "x = 4",
-            "context": "function_argument"
           }
         ],
         "missing_discriminators": [
@@ -86,24 +76,14 @@
       },
       "observed_values": [
         {
-          "line": 6,
+          "line": 10,
           "value": "12",
           "context": "assertion_argument"
         },
         {
-          "line": 6,
-          "value": "x = 4",
-          "context": "function_argument"
-        },
-        {
-          "line": 16,
+          "line": 20,
           "value": "12",
           "context": "assertion_argument"
-        },
-        {
-          "line": 16,
-          "value": "x = 4",
-          "context": "function_argument"
         }
       ],
       "missing_discriminators": [
@@ -113,7 +93,7 @@
         {
           "name": "in_condition",
           "file": "tests/positions.rs",
-          "line": 14,
+          "line": 18,
           "oracle_strength": "none",
           "oracle_kind": "unknown",
           "oracle": "",
@@ -125,7 +105,7 @@
         {
           "name": "in_scrutinee",
           "file": "tests/positions.rs",
-          "line": 4,
+          "line": 8,
           "oracle_strength": "none",
           "oracle_kind": "unknown",
           "oracle": "",
@@ -138,8 +118,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "ripr did not credit the `assert_eq!` in in_condition at tests/positions.rs:16; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass.",
-      "suggested_next_action": "ripr did not credit the `assert_eq!` in in_condition at tests/positions.rs:16; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass.",
+      "recommended_next_step": "ripr did not credit the `assert_eq!` in in_condition at tests/positions.rs:20; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass.",
+      "suggested_next_action": "ripr did not credit the `assert_eq!` in in_condition at tests/positions.rs:20; the \"not credited\" note says why. That shape can keep the assertion from checking the change, so this is not a static limit: make the check run on every default test run, as the standard `assert_eq!`, in a test expected to pass.",
       "language": "rust",
       "source_currentness": "candidate_current"
     }

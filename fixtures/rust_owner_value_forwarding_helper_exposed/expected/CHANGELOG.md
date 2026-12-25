@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_owner_value_forwarding_helper_exposed (2)
+
+Reason:
+RIPR-SPEC-0197: a test that one version fails is credited
+
+Command:
+`cargo xtask goldens bless rust_owner_value_forwarding_helper_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
