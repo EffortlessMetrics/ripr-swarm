@@ -5,17 +5,15 @@
 //! not model (a package, `this`, a class of the project, a write to module
 //! state) is `None`, and the caller keeps its verdict.
 
+use super::budget;
 use super::builtins;
 use super::collections;
 use super::pattern::Pattern;
-use super::values::{BARE, Func, Value, builtin, prototype_of, text};
+use super::values::{BARE, Func, TEXT_LIMIT, Value, builtin, prototype_of, text};
 use oxc_ast::ast::*;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-/// Work allowed for one version over every assertion, and again over every
-/// probe input.
-const STEP_LIMIT: usize = 1_000_000;
 /// Expressions inside one another, a recursive call included.
 const NESTING: usize = 200;
 
@@ -61,7 +59,6 @@ enum Flow<'a> {
 
 pub(super) struct Run<'a> {
     frames: Vec<Frame<'a>>,
-    steps: usize,
     nesting: usize,
     /// The owner's body; the arguments of each call made from outside it are
     /// recorded.
@@ -86,7 +83,6 @@ impl<'a> Run<'a> {
     pub(super) fn new() -> Self {
         Self {
             frames: Vec::new(),
-            steps: 0,
             nesting: 0,
             owner: None,
             in_owner: false,
@@ -138,7 +134,7 @@ impl<'a> Run<'a> {
 
     /// The value the module in `frame` exports as `name`.
     fn exported(&mut self, frame: usize, name: &str, depth: usize) -> Option<Value<'a>> {
-        self.step()?;
+        budget::spend(1)?;
         if depth > 8 {
             return None;
         }
@@ -174,9 +170,8 @@ impl<'a> Run<'a> {
         Some(owner)
     }
 
-    /// Gives the probe inputs a budget of their own.
+    /// Tells the probe inputs from the calls of the tests.
     pub(super) fn start_probes(&mut self) {
-        self.steps = 0;
         // The probes of one version get what calls in the other one made.
         self.outer_calls += 1 << 32;
     }
@@ -209,11 +204,6 @@ impl<'a> Run<'a> {
     ) -> Option<Value<'a>> {
         self.thrown = None;
         self.call(callee, args).or_else(|| self.thrown.take())
-    }
-
-    fn step(&mut self) -> Option<()> {
-        self.steps += 1;
-        (self.steps <= STEP_LIMIT).then_some(())
     }
 
     fn find(&self, name: &str, frame: usize) -> Option<(usize, usize)> {
@@ -293,7 +283,7 @@ impl<'a> Run<'a> {
     }
 
     pub(super) fn call(&mut self, callee: &Value<'a>, args: Vec<Value<'a>>) -> Option<Value<'a>> {
-        self.step()?;
+        budget::spend(1)?;
         let function = match callee {
             Value::Func(function) => function.clone(),
             Value::Builtin(path) => return builtins::call_builtin(self, path, &args),
@@ -326,6 +316,7 @@ impl<'a> Run<'a> {
         self.outer_call = around;
         // What the call leaves to a closure outlives it: a later call that
         // writes there (`get: () => i++`) depends on the calls before it.
+        budget::spend((self.frames.len() - first) / 16)?;
         for frame in self.frames.iter_mut().skip(first) {
             frame.lasting = true;
         }
@@ -358,7 +349,7 @@ impl<'a> Run<'a> {
             self.bind(&parameter.pattern, given, frame)?;
         }
         if let Some(rest) = &function.params.rest {
-            self.bind(&rest.rest.argument, Value::array(args.collect()), frame)?;
+            self.bind(&rest.rest.argument, Value::array(args.collect())?, frame)?;
         }
         if function.expression {
             let [Statement::ExpressionStatement(only)] = function.body.statements.as_slice() else {
@@ -380,7 +371,7 @@ impl<'a> Run<'a> {
         value: Value<'a>,
         frame: usize,
     ) -> Option<()> {
-        self.step()?;
+        budget::spend(1)?;
         match pattern {
             BindingPattern::BindingIdentifier(name) => {
                 let name = name.name.as_str();
@@ -413,7 +404,7 @@ impl<'a> Run<'a> {
                         .filter(|(name, _)| !taken.contains(name) && name != BARE)
                         .cloned()
                         .collect();
-                    self.bind(&rest.argument, Value::Obj(Rc::new(rest_of)), frame)?;
+                    self.bind(&rest.argument, Value::object(rest_of)?, frame)?;
                 }
             }
             BindingPattern::ArrayPattern(array) => {
@@ -428,7 +419,7 @@ impl<'a> Run<'a> {
                     let from = array.elements.len().min(items.len());
                     self.bind(
                         &rest.argument,
-                        Value::array(items.get(from..)?.to_vec()),
+                        Value::array(items.get(from..)?.to_vec())?,
                         frame,
                     )?;
                 }
@@ -457,7 +448,7 @@ impl<'a> Run<'a> {
     }
 
     fn statement(&mut self, statement: &'a Statement<'a>, frame: usize) -> Option<Flow<'a>> {
-        self.step()?;
+        budget::spend(1)?;
         match statement {
             Statement::ExpressionStatement(expression) => {
                 self.value(&expression.expression, frame)?;
@@ -519,19 +510,21 @@ impl<'a> Run<'a> {
                     }
                     None => {}
                 }
+                let mut round = self.round(head)?;
                 loop {
                     if let Some(test) = &counted.test
-                        && !self.value(test, head)?.truthy()
+                        && !self.value(test, round)?.truthy()
                     {
                         break;
                     }
-                    match self.statement(&counted.body, head)? {
+                    match self.statement(&counted.body, round)? {
                         Flow::Break => break,
                         Flow::Return(value) => return Some(Flow::Return(value)),
                         Flow::Next | Flow::Continue => {}
                     }
+                    round = self.round(round)?;
                     if let Some(update) = &counted.update {
-                        self.value(update, head)?;
+                        self.value(update, round)?;
                     }
                 }
             }
@@ -633,6 +626,15 @@ impl<'a> Run<'a> {
         self.block(&handler.body.body, inner)
     }
 
+    /// The next round of a `for` has variables of its own, so a function made
+    /// in one round keeps what that round had.
+    fn round(&mut self, before: usize) -> Option<usize> {
+        let scope = self.frames.get(before)?;
+        let (names, parent) = (scope.names.clone(), scope.parent);
+        budget::spend(names.len())?;
+        Some(self.frame(parent, false, names))
+    }
+
     fn declare(&mut self, declaration: &'a VariableDeclaration<'a>, frame: usize) -> Option<()> {
         if declaration.kind.is_var() {
             return None;
@@ -652,7 +654,7 @@ impl<'a> Run<'a> {
         expression: &'a Expression<'a>,
         frame: usize,
     ) -> Option<Value<'a>> {
-        self.step()?;
+        budget::spend(1)?;
         if self.nesting >= NESTING {
             return None;
         }
@@ -693,6 +695,9 @@ impl<'a> Run<'a> {
                     whole.push_str(quasi.value.cooked.as_ref()?.as_str());
                     if let Some(inserted) = template.expressions.get(at) {
                         whole.push_str(&self.value(inserted, frame)?.to_text()?);
+                        if whole.len() > TEXT_LIMIT {
+                            return None;
+                        }
                     }
                 }
                 text(whole)
@@ -721,7 +726,7 @@ impl<'a> Run<'a> {
                         element => items.push(self.value(element.as_expression()?, frame)?),
                     }
                 }
-                Some(Value::array(items))
+                Value::array(items)
             }
             Expression::ObjectExpression(object) => self.object(object, frame),
             Expression::ArrowFunctionExpression(arrow) => Some(Value::Func(Rc::new(Func {
@@ -899,6 +904,7 @@ impl<'a> Run<'a> {
         let position = || array_place(name);
         match object {
             Value::Obj(members) => {
+                budget::spend(members.len() / 16)?;
                 if let Some((_, value)) = members.iter().find(|(known, _)| known == name) {
                     return Some(value.clone());
                 }
@@ -997,7 +1003,7 @@ impl<'a> Run<'a> {
                 "fill" | "splice" if !makes_new_array(member.object()) => None,
                 "sort" if makes_new_array(member.object()) => builtins::sorted(self, items, &args),
                 "reverse" if makes_new_array(member.object()) => {
-                    Some(Value::array(items.iter().rev().cloned().collect()))
+                    Value::array(items.iter().rev().cloned().collect())
                 }
                 _ => builtins::array_method(self, items, name, &args),
             },
@@ -1079,6 +1085,7 @@ impl<'a> Run<'a> {
                     match self.value(&spread.argument, frame)? {
                         Value::Obj(more) => {
                             for (name, value) in more.iter().filter(|(name, _)| name != BARE) {
+                                budget::spend(1 + members.len() / 16)?;
                                 set(&mut members, name.clone(), value.clone());
                             }
                         }
@@ -1088,7 +1095,7 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        Some(Value::Obj(Rc::new(members)))
+        Value::object(members)
     }
 
     fn key(&mut self, key: &'a PropertyKey<'a>, computed: bool, frame: usize) -> Option<String> {
@@ -1168,6 +1175,7 @@ impl<'a> Run<'a> {
                     let right = self.value(&assignment.right, frame)?;
                     binary_value(operator, &before, &right)?
                 };
+                value.fits(1)?;
                 self.write_member(object.name.as_str(), name, value.clone(), frame)?;
                 Some(value)
             }
@@ -1203,6 +1211,7 @@ impl<'a> Run<'a> {
         match self.held(object, frame)? {
             Value::Obj(members) if !name.starts_with("__") => {
                 let members = Rc::get_mut(members)?;
+                budget::spend(members.len() / 16)?;
                 match members.iter_mut().find(|(known, _)| *known == name) {
                     Some(slot) => slot.1 = value,
                     None => members.push((name, value)),
@@ -1230,6 +1239,9 @@ impl<'a> Run<'a> {
         args: Vec<Value<'a>>,
         frame: usize,
     ) -> Option<Value<'a>> {
+        for value in &args {
+            value.fits(1)?;
+        }
         let Value::Arr(items) = self.held(name, frame)? else {
             return None;
         };
@@ -1237,6 +1249,7 @@ impl<'a> Run<'a> {
         if method == "push" {
             items.extend(args);
         } else {
+            budget::spend(items.len() / 16)?;
             items.splice(0..0, args);
         }
         Some(Value::Num(items.len() as f64))
@@ -1342,7 +1355,10 @@ fn binary_value<'a>(
     let numbers = || Some((left.to_number()?, right.to_number()?));
     let order = |by_text: fn(&str, &str) -> bool, by_number: fn(&f64, &f64) -> bool| {
         Some(Value::Bool(match (left, right) {
-            (Value::Str(a), Value::Str(b)) => by_text(a, b),
+            (Value::Str(a), Value::Str(b)) => {
+                budget::spend_letters(a.len().min(b.len()))?;
+                by_text(a, b)
+            }
             _ => {
                 let (a, b) = numbers()?;
                 by_number(&a, &b)

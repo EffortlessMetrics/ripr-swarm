@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text, whole};
 
+mod budget;
 mod builtins;
 mod collections;
 mod facts;
@@ -152,6 +153,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
     let path = owner.file.clone();
     let source = owner.new_source.clone();
     parse_on_worker(&path, &source, move |path, _, allocator| {
+        budget::start();
         let old = Version::read(
             path,
             &owner.old_source,
@@ -201,6 +203,9 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             return None;
         }
         let example = separating_call(&mut old, &mut new)?;
+        if !budget::is_left() {
+            return None;
+        }
         let globals = old.run.globals.union(&new.run.globals).copied().collect();
         Some(Unseen { example, globals })
     })
@@ -346,6 +351,7 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         }
     }
     let single = in_turns(single);
+    budget::start_probes();
     old.run.start_probes();
     new.run.start_probes();
     let mut unwritten = false;
@@ -477,10 +483,10 @@ fn other_types<'a>(value: &Value<'a>) -> Vec<Value<'a>> {
         Some(Value::Bool(true)),
         Some(Value::Null),
         Some(Value::Undefined),
-        Some(Value::array(Vec::new())),
-        Some(Value::array(vec![Value::Num(1.0)])),
-        Some(Value::Obj(std::rc::Rc::new(Vec::new()))),
-        Some(Value::Obj(std::rc::Rc::new(vec![member]))),
+        Value::array(Vec::new()),
+        Value::array(vec![Value::Num(1.0)]),
+        Value::object(Vec::new()),
+        Value::object(vec![member]),
     ]
     .into_iter()
     .flatten()
@@ -506,7 +512,7 @@ fn without_a_value<'a>(call: &[Value<'a>]) -> Vec<Vec<Value<'a>>> {
             for left_out in 0..members.len().min(6) {
                 let mut members = members.to_vec();
                 members.remove(left_out);
-                replaced.push(Value::Obj(std::rc::Rc::new(members)));
+                replaced.extend(Value::object(members));
             }
         }
         for value in replaced {
@@ -541,7 +547,7 @@ fn sharing_a_name<'a>(value: &Value<'a>, call: &[Value<'a>], at: usize) -> Optio
         .find(|moved| !moved.same(held))?;
     let mut members = members.to_vec();
     members.push((name.clone(), moved));
-    Some(Value::Obj(std::rc::Rc::new(members)))
+    Value::object(members)
 }
 
 /// Values of the same kind near `value`, drawing on the literals the
@@ -601,17 +607,16 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
             axis.into_iter().flatten().collect()
         }
         Value::Arr(items) => {
-            let mut axis = vec![
-                Value::array(items.iter().rev().cloned().collect()),
-                Value::array(Vec::new()),
-            ];
+            let mut axis = Vec::new();
+            axis.extend(Value::array(items.iter().rev().cloned().collect()));
+            axis.extend(Value::array(Vec::new()));
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, hints) {
                     let mut items = items.to_vec();
                     if let Some(slot) = items.get_mut(at) {
                         *slot = moved.clone();
                     }
-                    axis.push(Value::array(items));
+                    axis.extend(Value::array(items));
                 }
             }
             // One and two more items, the last one moved.
@@ -622,24 +627,22 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
             for moved in more.into_iter().take(12) {
                 let mut longer = items.to_vec();
                 longer.push(moved);
-                axis.push(Value::array(longer.clone()));
+                axis.extend(Value::array(longer.clone()));
                 longer.extend(items.iter().cloned());
-                axis.push(Value::array(longer));
+                axis.extend(Value::array(longer));
             }
             // One item three lists deep.
             if items.iter().any(|item| matches!(item, Value::Arr(_))) {
-                let nested =
-                    Value::array(vec![Value::array(vec![Value::array(vec![Value::Num(
-                        1.0,
-                    )])])]);
-                axis.push(nested);
+                let one = Value::array(vec![Value::Num(1.0)]);
+                let two = one.and_then(|one| Value::array(vec![one]));
+                axis.extend(two.and_then(|two| Value::array(vec![two])));
             }
             // A list just past each written length.
             for length in numbers
                 .iter()
                 .filter(|length| (1.0..=64.0).contains(*length))
             {
-                axis.push(Value::array(
+                axis.extend(Value::array(
                     items
                         .iter()
                         .cycle()
@@ -651,16 +654,15 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
             axis
         }
         Value::Obj(members) => {
-            let mut axis = vec![
-                Value::Obj(std::rc::Rc::new(members.iter().rev().cloned().collect())),
-                Value::Obj(std::rc::Rc::new(Vec::new())),
-            ];
+            let mut axis = Vec::new();
+            axis.extend(Value::object(members.iter().rev().cloned().collect()));
+            axis.extend(Value::object(Vec::new()));
             // A member the code names and the tested object lacks.
             for name in &hints.names {
                 if !members.iter().any(|(known, _)| known == name) {
                     let mut members = members.to_vec();
                     members.push((name.clone(), Value::Num(2.0)));
-                    axis.push(Value::Obj(std::rc::Rc::new(members)));
+                    axis.extend(Value::object(members));
                 }
             }
             for (at, (_, member)) in members.iter().enumerate().take(6) {
@@ -669,7 +671,7 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
                     if let Some(slot) = members.get_mut(at) {
                         slot.1 = moved;
                     }
-                    axis.push(Value::Obj(std::rc::Rc::new(members)));
+                    axis.extend(Value::object(members));
                 }
             }
             axis

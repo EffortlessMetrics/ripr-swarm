@@ -2,6 +2,7 @@
 //! JavaScript applies to them. A conversion that would need more than a
 //! primitive gives `None`, and the reader stops there.
 
+use super::budget;
 use super::collections::Collection;
 use super::pattern::Pattern;
 use std::cmp::Ordering;
@@ -224,16 +225,48 @@ pub(super) fn listed<'m, 'a>(members: &'m [(String, Value<'a>)]) -> Vec<&'m (Str
 }
 
 /// The longest string the reader builds.
-const TEXT_LIMIT: usize = 10_000;
+pub(super) const TEXT_LIMIT: usize = 10_000;
 
 pub(super) fn text<'a>(value: impl AsRef<str>) -> Option<Value<'a>> {
     let value = value.as_ref();
+    budget::spend_letters(value.len())?;
     (value.is_ascii() && value.len() <= TEXT_LIMIT).then(|| Value::Str(Rc::from(value)))
 }
 
 impl<'a> Value<'a> {
-    pub(super) fn array(items: Vec<Value<'a>>) -> Self {
-        Value::Arr(Rc::new(items))
+    /// `None` for a value nested too deeply, or past the budget.
+    pub(super) fn array(items: Vec<Value<'a>>) -> Option<Self> {
+        for item in &items {
+            item.fits(1)?;
+        }
+        Some(Value::Arr(Rc::new(items)))
+    }
+
+    /// As [`Value::array`], for the members of an object.
+    pub(super) fn object(members: Vec<(String, Value<'a>)>) -> Option<Self> {
+        for (_, member) in &members {
+            member.fits(1)?;
+        }
+        Some(Value::Obj(Rc::new(members)))
+    }
+
+    /// Whether the value may be held `depth` levels deep.
+    pub(super) fn fits(&self, depth: usize) -> Option<()> {
+        budget::spend(1)?;
+        if depth >= budget::DEPTH {
+            return None;
+        }
+        match self {
+            Value::Arr(items) | Value::Args(items) | Value::Iterated(items) => {
+                items.iter().try_for_each(|item| item.fits(depth + 1))
+            }
+            Value::Keyed(collection) => collection.fits(depth + 1),
+            Value::Obj(members) => members
+                .iter()
+                .try_for_each(|(_, member)| member.fits(depth + 1)),
+            Value::Promise(value) => value.fits(depth + 1),
+            _ => Some(()),
+        }
     }
 
     /// The value a read of an array's place gives.
@@ -248,12 +281,13 @@ impl<'a> Value<'a> {
     pub(super) fn iterated(&self) -> Option<Vec<Value<'a>>> {
         match self {
             Value::Arr(items) | Value::Args(items) => {
+                budget::spend(items.len())?;
                 Some(items.iter().cloned().map(Value::filled).collect())
             }
             // One that a name still holds could be run through again, and
             // would then be empty.
             Value::Iterated(items) if Rc::strong_count(items) == 1 => Some(items.to_vec()),
-            Value::Keyed(collection) => Some(collection.items()),
+            Value::Keyed(collection) => collection.items(),
             Value::Str(letters) => letters
                 .chars()
                 .map(|letter| text(letter.to_string()))
@@ -344,7 +378,10 @@ impl<'a> Value<'a> {
             Value::Null => "null".to_string(),
             Value::Bool(flag) => flag.to_string(),
             Value::Num(number) => number_text(*number)?,
-            Value::Str(text) => text.to_string(),
+            Value::Str(text) => {
+                budget::spend_letters(text.len())?;
+                text.to_string()
+            }
             Value::Big(number) => number.to_string(),
             Value::Arr(items) => {
                 let parts: Option<Vec<String>> = items
@@ -402,8 +439,11 @@ impl<'a> Value<'a> {
     }
 
     /// The same value for an equality matcher: `Object.is` on primitives and
-    /// member by member below that.
+    /// member by member below that. Past the budget the answer is no answer.
     pub(super) fn same(&self, other: &Self) -> bool {
+        if budget::spend(1).is_none() {
+            return false;
+        }
         match (self, other) {
             (Value::Undefined, Value::Undefined)
             | (Value::Null, Value::Null)
@@ -412,7 +452,10 @@ impl<'a> Value<'a> {
             (Value::Num(a), Value::Num(b)) => {
                 (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
             }
-            (Value::Str(a), Value::Str(b)) | (Value::Symbol(a), Value::Symbol(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) => {
+                a.len() == b.len() && budget::spend_letters(a.len()).is_some() && a == b
+            }
+            (Value::Symbol(a), Value::Symbol(b)) => a == b,
             (Value::Arr(a), Value::Arr(b)) | (Value::Args(a), Value::Args(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same(b))
             }
@@ -428,7 +471,9 @@ impl<'a> Value<'a> {
                     && a.1.iter().zip(&b.1).all(|(a, b)| a.same_content(b))
             }
             (Value::Keyed(a), Value::Keyed(b)) => {
-                let (left, right) = (a.entries(), b.entries());
+                let (Some(left), Some(right)) = (a.entries(), b.entries()) else {
+                    return false;
+                };
                 let alike = |((key, value), (other, held)): (&(Self, Self), &(Self, Self))| {
                     key.same(other) && value.same(held)
                 };
@@ -449,6 +494,9 @@ impl<'a> Value<'a> {
     /// The same value for a matcher that compares content: the order in
     /// which an object got its members does not count.
     pub(super) fn same_content(&self, other: &Self) -> bool {
+        if budget::spend(1).is_none() {
+            return false;
+        }
         match (self, other) {
             (Value::Arr(a), Value::Arr(b)) | (Value::Args(a), Value::Args(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same_content(b))
@@ -461,10 +509,12 @@ impl<'a> Value<'a> {
                     })
             }
             (Value::Keyed(a), Value::Keyed(b)) => {
-                let mut left = b.entries();
+                let (Some(entries), Some(mut left)) = (a.entries(), b.entries()) else {
+                    return false;
+                };
                 a.is_map == b.is_map
-                    && a.len() == left.len()
-                    && a.entries().iter().all(|(key, value)| {
+                    && entries.len() == left.len()
+                    && entries.iter().all(|(key, value)| {
                         let place = left.iter().position(|(other, held)| {
                             key.same_content(other) && value.same_content(held)
                         });
@@ -533,6 +583,7 @@ impl<'a> Value<'a> {
 
     /// The value as the test author would write it, when it is short.
     pub(super) fn written(&self) -> Option<String> {
+        budget::spend(1)?;
         Some(match self {
             Value::Str(text)
                 if text.len() <= 40 && !text.contains(['\\', '\n', '\r', '\t', '`']) =>

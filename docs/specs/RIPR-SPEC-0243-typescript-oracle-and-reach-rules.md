@@ -4241,13 +4241,18 @@ writes to, `this`, `new` of a class of the project, a clock or random number, mo
 written or exported, state that a returned function keeps between calls, a
 test file that mocks the module, rebinds the function
 or replaces a built-in the reading used, an expected side that ripr
-holds no text for, and more work than
-the step limit allows. An expected side that is code (`toEqual(array)`) is run on
+holds no text for. An expected side that is code (`toEqual(array)`) is run on
 both versions together with the observed value, and the pair must be the same.
 A built-in class that a test names in text (`"Date"`) or hands to the code it
 asserts on (`expect(isType(x, Date))`) is not replaced by that, unless the file
 also uses a way to replace globals, such as `globalThis`, `stubGlobal`,
-`spyOn` or `Object.defineProperty`. The rule only withdraws credit. Owners:
+`spyOn` or `Object.defineProperty`. One reading has
+one work budget for both versions and all assertions, and one for the nearby
+inputs. A step, an
+item copied, sixteen characters built or compared, and a step of a regular
+expression each spend from it, and calls and nested values have a depth limit
+of their own. A loop that never ends or a list that doubles in it spends the
+budget, ends the reading and leaves the class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 

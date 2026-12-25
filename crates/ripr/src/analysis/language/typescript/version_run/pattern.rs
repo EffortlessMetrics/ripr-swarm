@@ -5,6 +5,8 @@
 //! back-references, named groups and any flag besides `g` and `i` are not
 //! read: [`Pattern::parse`] gives `None` and the caller keeps its verdict.
 
+use super::budget;
+
 /// Work allowed for one search; a pattern that needs more is not read.
 const STEP_LIMIT: usize = 20_000;
 
@@ -103,7 +105,9 @@ impl Pattern {
             groups: vec![None; self.captures],
         };
         for start in from..=text.len() {
+            let before = run.steps;
             let end = run.any(&self.alternatives, start, &mut |_, end| Some(end));
+            budget::spend(run.steps - before + 1)?;
             if run.steps > STEP_LIMIT {
                 return None;
             }

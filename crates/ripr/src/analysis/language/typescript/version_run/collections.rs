@@ -2,6 +2,7 @@
 //! every name for it sees a write. Only the call from outside that made it
 //! may write to it, so no assertion depends on what an earlier one did.
 
+use super::budget;
 use super::interpreter::Run;
 use super::values::{Value, builtin};
 use std::cell::RefCell;
@@ -48,8 +49,17 @@ impl<'a> Collection<'a> {
         if self.is_map { "Map" } else { "Set" }
     }
 
-    pub(super) fn entries(&self) -> Vec<(Value<'a>, Value<'a>)> {
-        self.entries.borrow().clone()
+    pub(super) fn entries(&self) -> Option<Vec<(Value<'a>, Value<'a>)>> {
+        budget::spend(self.len())?;
+        Some(self.entries.borrow().clone())
+    }
+
+    /// As [`Value::fits`]. One that holds itself never fits.
+    pub(super) fn fits(&self, depth: usize) -> Option<()> {
+        self.entries.borrow().iter().try_for_each(|(key, value)| {
+            key.fits(depth)?;
+            value.fits(depth)
+        })
     }
 
     pub(super) fn len(&self) -> usize {
@@ -59,6 +69,7 @@ impl<'a> Collection<'a> {
     /// Where `key` is; the outer `None` when an identity is not known.
     fn place(&self, key: &Value<'a>) -> Option<Option<usize>> {
         for (at, (known, _)) in self.entries.borrow().iter().enumerate() {
+            budget::spend(1)?;
             let same_number =
                 matches!((known, key), (Value::Num(a), Value::Num(b)) if a.is_nan() && b.is_nan());
             if same_number || known.strictly_equals(key)? {
@@ -70,6 +81,8 @@ impl<'a> Collection<'a> {
 
     fn put(&self, key: Value<'a>, value: Value<'a>) -> Option<()> {
         let place = self.place(&key)?;
+        let put = value.clone();
+        key.fits(1)?;
         // `-0` is kept as `0`.
         let plain = |part: Value<'a>| match part {
             Value::Num(0.0) => Value::Num(0.0),
@@ -83,19 +96,20 @@ impl<'a> Collection<'a> {
             None if self.is_map => entries.push((plain(key), value)),
             None => entries.push((plain(key), plain(value))),
         }
-        Some(())
+        drop(entries);
+        put.fits(1)
     }
 
     /// What a `for (.. of ..)` over the collection runs through.
-    pub(super) fn items(&self) -> Vec<Value<'a>> {
+    pub(super) fn items(&self) -> Option<Vec<Value<'a>>> {
         let entry = |(key, value): (Value<'a>, Value<'a>)| {
             if self.is_map {
                 Value::array(vec![key, value])
             } else {
-                value
+                Some(value)
             }
         };
-        self.entries().into_iter().map(entry).collect()
+        self.entries()?.into_iter().map(entry).collect()
     }
 
     pub(super) fn member(&self, name: &str) -> Option<Value<'a>> {
@@ -147,7 +161,7 @@ pub(super) fn method<'a>(
             Some(Value::Undefined)
         }
         "forEach" if args.len() == 1 => {
-            let entries = collection.entries();
+            let entries = collection.entries()?;
             for (key, value) in &entries {
                 run.call(&first, vec![value.clone(), key.clone(), whole()])?;
                 // An entry added or removed on the way would change the rest.
@@ -159,12 +173,12 @@ pub(super) fn method<'a>(
         }
         "keys" | "values" | "entries" if args.is_empty() => {
             let part = |(key, value): (Value<'a>, Value<'a>)| match name {
-                "keys" => key,
-                "values" => value,
+                "keys" => Some(key),
+                "values" => Some(value),
                 _ => Value::array(vec![key, value]),
             };
-            let parts = collection.entries().into_iter().map(part).collect();
-            Some(Value::Iterated(Rc::new(parts)))
+            let parts: Option<Vec<_>> = collection.entries()?.into_iter().map(part).collect();
+            Some(Value::Iterated(Rc::new(parts?)))
         }
         _ => None,
     }

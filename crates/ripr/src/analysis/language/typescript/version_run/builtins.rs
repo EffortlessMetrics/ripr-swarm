@@ -2,11 +2,12 @@
 //! reader knows. Each follows JavaScript on the inputs it accepts and gives
 //! `None` for the rest.
 
+use super::budget;
 use super::collections::Collection;
 use super::interpreter::Run;
 use super::values::{
-    BARE, SOME_TIME, SYMBOL_KEY, Value, builtin, class_of, listed, parent_class, prototype_of,
-    text, whole,
+    BARE, SOME_TIME, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, class_of, listed, parent_class,
+    prototype_of, text, whole,
 };
 use std::rc::Rc;
 
@@ -65,6 +66,7 @@ pub(super) fn string_method<'a>(
     name: &str,
     args: &[Value<'a>],
 ) -> Option<Value<'a>> {
+    budget::spend_letters(value.len())?;
     let length = value.len();
     let needle = |at: usize| match args.get(at) {
         Some(Value::Str(needle)) => Some(needle.clone()),
@@ -128,6 +130,7 @@ pub(super) fn string_method<'a>(
             let mut whole = value.to_string();
             for argument in args {
                 whole.push_str(&argument.to_text()?);
+                short(&whole)?;
             }
             text(whole)
         }
@@ -202,7 +205,7 @@ pub(super) fn string_method<'a>(
                 return None;
             }
             let parts: Option<Vec<Value<'a>>> = parts.into_iter().map(text).collect();
-            Some(Value::array(parts?))
+            Value::array(parts?)
         }
         // A match with `g` is a list of texts; without it, the whole match
         // and then its groups. `index`, `input` and `groups` are not modelled.
@@ -231,7 +234,7 @@ pub(super) fn string_method<'a>(
                     })
                     .collect()
             };
-            Some(Value::array(parts?))
+            Value::array(parts?)
         }
         "replace" | "replaceAll" if args.len() == 2 => {
             let matches = match args.first()? {
@@ -269,6 +272,7 @@ pub(super) fn string_method<'a>(
                     }
                     _ => return None,
                 }
+                short(&whole)?;
                 from = end;
             }
             whole.push_str(value.get(from..)?);
@@ -276,6 +280,11 @@ pub(super) fn string_method<'a>(
         }
         _ => None,
     }
+}
+
+/// Whether a text the reader is still building may grow.
+fn short(text: &str) -> Option<()> {
+    (text.len() <= TEXT_LIMIT).then_some(())
 }
 
 /// A replacement text with `$$` and `$&` read; a group reference is not.
@@ -289,6 +298,7 @@ fn expanded(template: &str, matched: &str) -> Option<String> {
             Some(b'&') => out.push_str(matched),
             _ => return None,
         }
+        short(&out)?;
         rest = rest.get(at + 2..)?;
     }
     out.push_str(rest);
@@ -313,6 +323,7 @@ pub(super) fn array_method<'a>(
     name: &str,
     args: &[Value<'a>],
 ) -> Option<Value<'a>> {
+    budget::spend(items.len())?;
     let one = args.len() == 1;
     // Most methods pass over a place nothing was written to.
     if !matches!(name, "slice" | "concat" | "fill")
@@ -360,7 +371,7 @@ pub(super) fn array_method<'a>(
                     kept.push(item.clone());
                 }
             }
-            Some(Value::array(kept))
+            Value::array(kept)
         }
         "map" | "flatMap" if one => {
             let mut mapped = Vec::new();
@@ -369,8 +380,11 @@ pub(super) fn array_method<'a>(
                     Value::Arr(inner) if name == "flatMap" => mapped.extend(inner.iter().cloned()),
                     value => mapped.push(value),
                 }
+                if mapped.len() > ITEM_LIMIT {
+                    return None;
+                }
             }
-            (mapped.len() <= ITEM_LIMIT).then(|| Value::array(mapped))
+            Value::array(mapped)
         }
         "reduce" => {
             let mut rest = items.iter().enumerate();
@@ -416,6 +430,7 @@ pub(super) fn array_method<'a>(
             };
             let mut parts = Vec::new();
             for item in items.iter() {
+                budget::spend_letters(separator.len())?;
                 parts.push(if item.nullish() {
                     String::new()
                 } else {
@@ -427,12 +442,12 @@ pub(super) fn array_method<'a>(
         "slice" => {
             let from = relative(args, 0, items.len(), 0)?;
             let to = relative(args, 1, items.len(), items.len())?;
-            Some(Value::array(items.get(from..to.max(from))?.to_vec()))
+            Value::array(items.get(from..to.max(from))?.to_vec())
         }
         // What a new array gives up; nothing reads what stays in it.
         "splice" if one => {
             let from = relative(args, 0, items.len(), 0)?;
-            Some(Value::array(items.get(from..)?.to_vec()))
+            Value::array(items.get(from..)?.to_vec())
         }
         "at" if one => {
             let at = number_at(args, 0)?.trunc();
@@ -454,8 +469,11 @@ pub(super) fn array_method<'a>(
                     Value::Arr(more) => joined.extend(more.iter().cloned()),
                     other => joined.push(other.clone()),
                 }
+                if joined.len() > ITEM_LIMIT {
+                    return None;
+                }
             }
-            (joined.len() <= ITEM_LIMIT).then(|| Value::array(joined))
+            Value::array(joined)
         }
         "flat" => {
             let depth = if args.is_empty() {
@@ -464,26 +482,26 @@ pub(super) fn array_method<'a>(
                 number_at(args, 0)?
             };
             let mut out = Vec::new();
-            flatten(items, depth, &mut out);
-            (out.len() <= ITEM_LIMIT).then(|| Value::array(out))
+            flatten(items, depth, &mut out)?;
+            Value::array(out)
         }
         // Only on an array just made; the caller checks that.
-        "fill" if one => Some(Value::array(vec![argument(args, 0); items.len()])),
-        "toReversed" => Some(Value::array(items.iter().rev().cloned().collect())),
+        "fill" if one => Value::array(vec![argument(args, 0); items.len()]),
+        "toReversed" => Value::array(items.iter().rev().cloned().collect()),
         "toSorted" => sorted(run, items, args),
         _ => None,
     }
 }
 
-fn flatten<'a>(items: &[Value<'a>], depth: f64, out: &mut Vec<Value<'a>>) {
+fn flatten<'a>(items: &[Value<'a>], depth: f64, out: &mut Vec<Value<'a>>) -> Option<()> {
+    budget::spend(items.len())?;
     for item in items {
         match item {
-            Value::Arr(inner) if depth >= 1.0 && out.len() <= ITEM_LIMIT => {
-                flatten(inner, depth - 1.0, out);
-            }
+            Value::Arr(inner) if depth >= 1.0 => flatten(inner, depth - 1.0, out)?,
             other => out.push(other.clone()),
         }
     }
+    (out.len() <= ITEM_LIMIT).then_some(())
 }
 
 /// `sort` on a copy; stable, as JavaScript's is.
@@ -514,7 +532,7 @@ pub(super) fn sorted<'a>(
         }
         ordered.insert(at, item.clone());
     }
-    Some(Value::array(ordered))
+    Value::array(ordered)
 }
 
 pub(super) fn number_method<'a>(number: f64, name: &str, args: &[Value<'a>]) -> Option<Value<'a>> {
@@ -723,10 +741,13 @@ pub(super) fn constructed<'a>(
 /// `Array(..)`: the values given, or that many places without a value.
 fn array_of_length<'a>(args: &[Value<'a>]) -> Option<Value<'a>> {
     let [Value::Num(length)] = args else {
-        return Some(Value::array(args.to_vec()));
+        return Value::array(args.to_vec());
     };
     let valid = length.fract() == 0.0 && (0.0..=ITEM_LIMIT as f64).contains(length);
-    valid.then(|| Value::array(vec![Value::Hole; whole(*length)]))
+    if !valid {
+        return None;
+    }
+    Value::array(vec![Value::Hole; whole(*length)])
 }
 
 /// `Array.from(from, by)` for an array, a text, or `{ length: 3 }`.
@@ -752,18 +773,19 @@ fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
         from => from.iterated()?,
     };
     let by = match args.get(1) {
-        None | Some(Value::Undefined) => return Some(Value::array(items)),
+        None | Some(Value::Undefined) => return Value::array(items),
         Some(by) => by.clone(),
     };
     let mut mapped = Vec::new();
     for (at, item) in items.into_iter().enumerate() {
         mapped.push(run.call(&by, vec![item, Value::Num(at as f64)])?);
     }
-    Some(Value::array(mapped))
+    Value::array(mapped)
 }
 
 /// `JSON.stringify` of plain data.
 fn json(value: &Value<'_>, out: &mut String) -> Option<()> {
+    budget::spend(1)?;
     if out.len() > ITEM_LIMIT {
         return None;
     }
@@ -1069,10 +1091,10 @@ pub(super) fn call_builtin<'a>(
                 parts.push(match path {
                     "Object.keys" => text(name)?,
                     "Object.values" => value.clone(),
-                    _ => Value::array(vec![text(name)?, value.clone()]),
+                    _ => Value::array(vec![text(name)?, value.clone()])?,
                 });
             }
-            Some(Value::array(parts))
+            Value::array(parts)
         }
         "Symbol" => run.new_symbol(&first),
         "Symbol.for" => match &first {
@@ -1096,7 +1118,7 @@ pub(super) fn call_builtin<'a>(
             Value::Arr(items) | Value::Args(items) => {
                 let from = relative(args, 1, items.len(), 0)?;
                 let to = relative(args, 2, items.len(), items.len())?;
-                Some(Value::array(items.get(from..to.max(from))?.to_vec()))
+                Value::array(items.get(from..to.max(from))?.to_vec())
             }
             _ => None,
         },
@@ -1129,7 +1151,7 @@ pub(super) fn call_builtin<'a>(
                 let name = name.strip_prefix(SYMBOL_KEY).filter(|_| name != BARE)?;
                 Some(Value::Symbol(Rc::from(name)))
             });
-            Some(Value::array(symbols.collect()))
+            Value::array(symbols.collect())
         }
         // An object stays itself; a primitive would get a wrapper.
         "Object" if first.has_identity() => Some(first),
@@ -1162,14 +1184,14 @@ pub(super) fn call_builtin<'a>(
                     _ => {}
                 }
             }
-            Some(Value::Obj(Rc::new(members)))
+            Value::object(members)
         }
         "Promise.resolve" => Some(match first {
             Value::Promise(_) => first,
             value => Value::Promise(Rc::new(value)),
         }),
         "Array" => array_of_length(args),
-        "Array.of" => Some(Value::array(args.to_vec())),
+        "Array.of" => Value::array(args.to_vec()),
         "Array.from" => array_from(run, args),
         "Object.prototype.toString.call" => text(format!("[object {}]", class_name(&first)?)),
         _ => None,
