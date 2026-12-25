@@ -264,3 +264,38 @@ fn lsp_diagnostic_withholds_complete_step_without_repair_witness() {
         );
     }
 }
+
+/// #18019: a nested package's verify command only works from its package
+/// directory, so the hover spells it there; a root-level package's command
+/// stays bare.
+#[test]
+fn ready_typescript_hover_roots_verify_at_the_package_directory() -> Result<(), String> {
+    let rooted = if cfg!(windows) {
+        "Verify: `jest tests/discount.test.ts`"
+    } else {
+        "Verify: `(cd -- packages/app && jest tests/discount.test.ts)`"
+    };
+    for (package_root, expected) in [
+        (".", "Verify: `jest tests/discount.test.ts`"),
+        ("packages/app", rooted),
+    ] {
+        let mut finding = complete_ts_finding();
+        for line in &mut finding.evidence {
+            if line.starts_with("typescript_package_root:") {
+                *line = format!("typescript_package_root: {package_root}");
+            }
+        }
+        let diagnostic = super::diagnostic_for_finding(std::path::Path::new("/repo"), &finding);
+        let hover = crate::lsp::hover::finding_hover_response(&finding, &diagnostic);
+        let tower_lsp_server::ls_types::HoverContents::Markup(content) = hover.contents else {
+            return Err("expected rendered finding hover".to_string());
+        };
+        let verify: Vec<_> = content
+            .value
+            .lines()
+            .filter(|line| line.starts_with("Verify: "))
+            .collect();
+        assert_eq!(verify, [expected], "{package_root}");
+    }
+    Ok(())
+}
