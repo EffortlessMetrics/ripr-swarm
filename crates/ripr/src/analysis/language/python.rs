@@ -2722,6 +2722,12 @@ impl PythonAdapter {
                 line_is_in_ranges(*added, &new_export_ranges)
                     == line_is_in_ranges(removed.line, &old_export_ranges)
             });
+            // So was code whose place a docstring takes (#21458): the docstring is
+            // no edit of it, and naming it as the changed behavior is wrong.
+            counterparts.retain(|added, removed| {
+                !line_is_in_ranges(*added, new_docstring_ranges)
+                    || line_is_in_ranges(removed.line, &old_docstring_ranges)
+            });
             let counterparts = counterparts;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
