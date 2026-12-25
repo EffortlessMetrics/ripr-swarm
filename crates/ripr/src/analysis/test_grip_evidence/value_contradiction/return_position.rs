@@ -23,11 +23,12 @@
 
 use super::owner_fold::OwnerFold;
 use super::{
-    InvisibilityReason, ReceiverReadings, assertion_operands, change_is_invisible_at_receiver,
-    code_name_tokens, count_name_tokens, relational_assertion,
+    InvisibilityReason, ReceiverReadings, assertion_operands, code_name_tokens, count_name_tokens,
+    relational_assertion,
 };
 use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
+use crate::analysis::test_grip_evidence::change_is_invisible_at_receiver;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, TextRange,
     ast::{self, HasArgList, HasName},
