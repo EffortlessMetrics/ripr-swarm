@@ -11532,6 +11532,21 @@ fn classify_resolved_owner_once(
                 workspace_root,
             )
         });
+    // #21009: an exact assertion expects text only the changed line writes.
+    let written_text_observer = (context.single_line_replacement
+        && (!probe_shape.specific || probe_shape.family == ProbeFamily::Predicate))
+        .then(|| {
+            let source = sources?.get(&owner.file)?;
+            super::written_text_witness::observer(
+                owner,
+                (line, old_line_text?, line_text),
+                related_candidates,
+                source,
+                alias_map,
+                workspace_root,
+            )
+        })
+        .flatten();
     let probe_shape = if lookup_change.is_some()
         || returns_changed_state
         || arm_change_witnessed
@@ -11539,6 +11554,7 @@ fn classify_resolved_owner_once(
         || loop_bound_witnessed
         || field_update_witnessed
         || message_witnessed
+        || written_text_observer.is_some()
     {
         TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value)
     } else {
@@ -12321,6 +12337,7 @@ fn classify_resolved_owner_once(
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
             || message_witnessed
+            || written_text_observer.is_some()
             || ts_changed_value_is_observed(
                 &probe_shape,
                 line_text,
@@ -13865,6 +13882,7 @@ fn classify_resolved_owner_once(
             .iter()
             .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
             .or(exact_return_observer)
+            .or(written_text_observer)
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
