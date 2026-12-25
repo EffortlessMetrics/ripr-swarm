@@ -1891,6 +1891,19 @@ pub(crate) fn validate_agent_gap_record_packet(record: &GapRecord) -> Result<(),
     validate_agent_gap_record_packet_classified(record).map(|_| ())
 }
 
+/// The next step each repair-start refusal names. `ripr check` prints a start
+/// command only for a record this validator accepts, so rerunning it is the way
+/// back in for a stale or incomplete record.
+const START_STEP_RERUN_CHECK: &str =
+    "save the change, rerun `ripr check` and use the start command it prints";
+const START_STEP_BY_HAND: &str =
+    "inspect the changed line, add the test by hand, then rerun `ripr check`";
+const START_STEP_RESTORE_FILE: &str =
+    "restore the file, or save the change without it, then rerun `ripr check`";
+const START_STEP_KEEP_INSIDE: &str =
+    "keep the file inside the workspace root, then rerun `ripr check`";
+const START_STEP_CHECK_ROOT: &str = "pass a `--root` that names an existing directory you can read";
+
 /// The repair-start authority: the classified packet must be `RepairReady`
 /// (inspection-only packets never start), the record must carry its own
 /// identity and currency instead of trusting the eligibility map alone, the
@@ -1905,7 +1918,9 @@ pub(crate) fn validate_agent_gap_record_repair_packet(
     match validate_agent_gap_record_packet_classified(record)? {
         PacketReadiness::RepairReady => {}
         PacketReadiness::InspectionOnly { reason } => {
-            return Err(format!("repair start refused: {reason}"));
+            return Err(format!(
+                "repair start refused: {reason}; next step: {START_STEP_BY_HAND}"
+            ));
         }
     }
     // A repair edits a bounded surface: a residual static limit that blocks
@@ -1926,7 +1941,9 @@ pub(crate) fn validate_agent_gap_record_repair_packet(
                 .is_some_and(is_blocking_static_limit)
         });
     if blocking_limit {
-        return Err("repair start refused: static limits block a bounded edit".to_string());
+        return Err(format!(
+            "repair start refused: static limits block a bounded edit; next step: {START_STEP_BY_HAND}"
+        ));
     }
     if record
         .static_limit_detail
@@ -1938,28 +1955,37 @@ pub(crate) fn validate_agent_gap_record_repair_packet(
             .is_none_or(|kind| kind.trim().is_empty())
         && record.static_limits.is_empty()
     {
-        return Err("repair start refused: a static-limit detail has no limit kind".to_string());
+        return Err(format!(
+            "repair start refused: a static-limit detail has no limit kind; next step: {START_STEP_BY_HAND}"
+        ));
     }
     // Recompute eligibility instead of trusting the self-asserted map: the
     // map stays necessary (checked above) but never sufficient.
     if record.gap_id.trim().is_empty() {
-        return Err("repair start refused: missing gap_id".to_string());
+        return Err(format!(
+            "repair start refused: missing gap_id; next step: {START_STEP_RERUN_CHECK}"
+        ));
     }
     if record.canonical_gap_id.trim().is_empty() {
-        return Err("repair start refused: missing canonical_gap_id".to_string());
+        return Err(format!(
+            "repair start refused: missing canonical_gap_id; next step: {START_STEP_RERUN_CHECK}"
+        ));
     }
     if record.evidence_ids.is_empty() || record.evidence_ids.iter().all(|id| id.trim().is_empty()) {
-        return Err("repair start refused: no evidence_ids".to_string());
+        return Err(format!(
+            "repair start refused: no evidence_ids; next step: {START_STEP_RERUN_CHECK}"
+        ));
     }
     if record.source_currentness.as_deref() != Some("candidate_current") {
-        return Err(
-            "repair start refused: source_currentness is not candidate_current".to_string(),
-        );
+        return Err(format!(
+            "repair start refused: source_currentness is not candidate_current; next step: {START_STEP_RERUN_CHECK}"
+        ));
     }
-    let route = record
-        .repair_route
-        .as_ref()
-        .ok_or_else(|| "repair start refused: requires a repair_route".to_string())?;
+    let route = record.repair_route.as_ref().ok_or_else(|| {
+        format!(
+            "repair start refused: requires a repair_route; next step: {START_STEP_RERUN_CHECK}"
+        )
+    })?;
     let anchor = record.anchor.as_ref().filter(|anchor| {
         anchor
             .file
@@ -1967,11 +1993,15 @@ pub(crate) fn validate_agent_gap_record_repair_packet(
             .is_some_and(|file| !file.trim().is_empty())
     });
     let Some(anchor) = anchor else {
-        return Err("repair start refused: missing anchor file".to_string());
+        return Err(format!(
+            "repair start refused: missing anchor file; next step: {START_STEP_RERUN_CHECK}"
+        ));
     };
     let surfaces = allowed_edit_surface_for_gap_route(route);
     let [surface] = surfaces.as_slice() else {
-        return Err("repair start refused: requires exactly one allowed_edit_surface".to_string());
+        return Err(format!(
+            "repair start refused: requires exactly one allowed_edit_surface; next step: {START_STEP_RERUN_CHECK}"
+        ));
     };
     validate_repair_verify_binding(record, surface)?;
     validate_repair_receipt_binding(record)?;
@@ -2003,18 +2033,20 @@ fn validate_repair_verify_binding(record: &GapRecord, surface: &str) -> Result<(
     });
     if let Some(specs) = record.command_specs.as_ref() {
         if specs.verify.is_empty() {
-            return Err(
-                "repair start refused: typed command_specs carry no verify spec".to_string(),
-            );
+            return Err(format!(
+                "repair start refused: typed command_specs carry no verify spec; next step: {START_STEP_RERUN_CHECK}"
+            ));
         }
         let mut bound = false;
         for spec in &specs.verify {
             spec.validate().map_err(|error| {
-                format!("repair start refused: command_specs.verify is invalid: {error}")
+                format!(
+"repair start refused: command_specs.verify is invalid: {error}; next step: {START_STEP_RERUN_CHECK}"
+)
             })?;
             if spec.role != CommandRole::Verify {
                 return Err(format!(
-                    "repair start refused: command_specs.verify contains {} role",
+                    "repair start refused: command_specs.verify contains {} role; next step: {START_STEP_RERUN_CHECK}",
                     format_command_role(spec.role)
                 ));
             }
@@ -2026,18 +2058,16 @@ fn validate_repair_verify_binding(record: &GapRecord, surface: &str) -> Result<(
             // Typed specs are the execution authority; a legacy display that
             // merely mentions the surface cannot make an `echo`/`true` typed
             // verify command execute over it.
-            return Err(
-                "repair start refused: typed verify command does not target the allowed edit surface"
-                    .to_string(),
-            );
+            return Err(format!(
+                "repair start refused: typed verify command does not target the allowed edit surface; next step: {START_STEP_RERUN_CHECK}"
+            ));
         }
         return Ok(());
     }
     if !displays_binding {
-        return Err(
-            "repair start refused: verify command does not target the allowed edit surface"
-                .to_string(),
-        );
+        return Err(format!(
+            "repair start refused: verify command does not target the allowed edit surface; next step: {START_STEP_RERUN_CHECK}"
+        ));
     }
     Ok(())
 }
@@ -2119,18 +2149,20 @@ fn validate_repair_receipt_binding(record: &GapRecord) -> Result<(), String> {
         .is_some_and(|command| command.contains(gap_id));
     if let Some(specs) = record.command_specs.as_ref() {
         if specs.receipt.is_empty() {
-            return Err(
-                "repair start refused: typed command_specs carry no receipt spec".to_string(),
-            );
+            return Err(format!(
+                "repair start refused: typed command_specs carry no receipt spec; next step: {START_STEP_RERUN_CHECK}"
+            ));
         }
         let mut bound = false;
         for spec in &specs.receipt {
             spec.validate().map_err(|error| {
-                format!("repair start refused: command_specs.receipt is invalid: {error}")
+                format!(
+"repair start refused: command_specs.receipt is invalid: {error}; next step: {START_STEP_RERUN_CHECK}"
+)
             })?;
             if spec.role != CommandRole::Receipt {
                 return Err(format!(
-                    "repair start refused: command_specs.receipt contains {} role",
+                    "repair start refused: command_specs.receipt contains {} role; next step: {START_STEP_RERUN_CHECK}",
                     format_command_role(spec.role)
                 ));
             }
@@ -2141,17 +2173,16 @@ fn validate_repair_receipt_binding(record: &GapRecord) -> Result<(), String> {
         if !bound {
             // Typed receipt specs are the execution authority; the display is
             // not.
-            return Err(
-                "repair start refused: typed receipt command does not name the canonical gap id"
-                    .to_string(),
-            );
+            return Err(format!(
+                "repair start refused: typed receipt command does not name the canonical gap id; next step: {START_STEP_RERUN_CHECK}"
+            ));
         }
         return Ok(());
     }
     if !display_binding {
-        return Err(
-            "repair start refused: receipt command does not name the canonical gap id".to_string(),
-        );
+        return Err(format!(
+            "repair start refused: receipt command does not name the canonical gap id; next step: {START_STEP_RERUN_CHECK}"
+        ));
     }
     Ok(())
 }
@@ -2169,11 +2200,15 @@ fn resolve_repair_edit_surface(
     root: &Path,
 ) -> Result<PathBuf, String> {
     let rule = crate::edit_cage::CagePathRule::exact(surface).map_err(|error| {
-        format!("repair start refused: edit surface is not a contained path: {error}")
+        format!(
+"repair start refused: edit surface is not a contained path: {error}; next step: {START_STEP_KEEP_INSIDE}"
+)
     })?;
     let joined = root.join(rule.path());
     let canonical_root = root.canonicalize().map_err(|error| {
-        format!("repair start refused: workspace root does not resolve: {error}")
+        format!(
+"repair start refused: workspace root does not resolve: {error}; next step: {START_STEP_CHECK_ROOT}"
+)
     })?;
     if let Some(proposed) = route.proposed_target.as_ref() {
         let proposed_file = proposed.file.trim();
@@ -2183,33 +2218,37 @@ fn resolve_repair_edit_surface(
             && display_path_text(proposed_file) == display_path_text(surface)
         {
             let parent = joined.parent().ok_or_else(|| {
-                "repair start refused: proposed edit surface has no parent directory".to_string()
+                format!(
+"repair start refused: proposed edit surface has no parent directory; next step: {START_STEP_RERUN_CHECK}"
+)
             })?;
             let canonical_parent = parent.canonicalize().map_err(|error| {
                 format!(
-                    "repair start refused: proposed edit surface parent does not exist: {error}"
+                    "repair start refused: proposed edit surface parent does not exist: {error}; next step: {START_STEP_RESTORE_FILE}"
                 )
             })?;
             if !canonical_parent.starts_with(&canonical_root) {
-                return Err(
-                    "repair start refused: proposed edit surface escapes the workspace".to_string(),
-                );
+                return Err(format!(
+                    "repair start refused: proposed edit surface escapes the workspace; next step: {START_STEP_KEEP_INSIDE}"
+                ));
             }
             return Ok(joined);
         }
     }
     let canonical = joined.canonicalize().map_err(|error| {
         format!(
-            "repair start refused: allowed edit surface does not resolve to an existing path: {error}"
+            "repair start refused: allowed edit surface does not resolve to an existing path: {error}; next step: {START_STEP_RESTORE_FILE}"
         )
     })?;
     if !canonical.starts_with(&canonical_root) {
-        return Err("repair start refused: allowed edit surface escapes the workspace".to_string());
+        return Err(format!(
+            "repair start refused: allowed edit surface escapes the workspace; next step: {START_STEP_KEEP_INSIDE}"
+        ));
     }
     if !canonical.is_file() {
-        return Err(
-            "repair start refused: allowed edit surface is not an existing file".to_string(),
-        );
+        return Err(format!(
+            "repair start refused: allowed edit surface is not an existing file; next step: {START_STEP_RESTORE_FILE}"
+        ));
     }
     Ok(canonical)
 }
@@ -2227,29 +2266,47 @@ fn resolve_repair_anchor(
         .as_deref()
         .map(display_path_text)
         .filter(|file| !file.is_empty())
-        .ok_or_else(|| "repair start refused: missing anchor file".to_string())?;
+        .ok_or_else(|| {
+            format!(
+                "repair start refused: missing anchor file; next step: {START_STEP_RERUN_CHECK}"
+            )
+        })?;
     let rule = crate::edit_cage::CagePathRule::exact(&file).map_err(|error| {
-        format!("repair start refused: anchor is not a contained path: {error}")
+        format!(
+"repair start refused: anchor is not a contained path: {error}; next step: {START_STEP_KEEP_INSIDE}"
+)
     })?;
     let canonical_root = root.canonicalize().map_err(|error| {
-        format!("repair start refused: workspace root does not resolve: {error}")
+        format!(
+"repair start refused: workspace root does not resolve: {error}; next step: {START_STEP_CHECK_ROOT}"
+)
     })?;
     let canonical = root
         .join(rule.path())
         .canonicalize()
-        .map_err(|error| format!("repair start refused: anchor file does not resolve: {error}"))?;
+        .map_err(|error| format!(
+"repair start refused: anchor file does not resolve: {error}; next step: {START_STEP_RESTORE_FILE}"
+))?;
     if !canonical.starts_with(&canonical_root) {
-        return Err("repair start refused: anchor escapes the workspace".to_string());
+        return Err(format!(
+            "repair start refused: anchor escapes the workspace; next step: {START_STEP_KEEP_INSIDE}"
+        ));
     }
     if !canonical.is_file() {
-        return Err("repair start refused: anchor is not an existing file".to_string());
+        return Err(format!(
+            "repair start refused: anchor is not an existing file; next step: {START_STEP_RESTORE_FILE}"
+        ));
     }
     if let Some(line) = anchor.line {
         let text = std::fs::read_to_string(&canonical)
-            .map_err(|error| format!("repair start refused: anchor file is unreadable: {error}"))?;
+            .map_err(|error| format!(
+"repair start refused: anchor file is unreadable: {error}; next step: {START_STEP_RESTORE_FILE}"
+))?;
         // Lines are 1-based: line 1 of an empty file is already outside it.
         if line == 0 || line > text.lines().count() as u64 {
-            return Err("repair start refused: anchor line is outside the anchor file".to_string());
+            return Err(format!(
+                "repair start refused: anchor line is outside the anchor file; next step: {START_STEP_RERUN_CHECK}"
+            ));
         }
     }
     Ok(())

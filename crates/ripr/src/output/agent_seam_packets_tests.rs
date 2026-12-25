@@ -2738,6 +2738,10 @@ fn repair_packet_rejects_forged_eligible_inspection_record() -> Result<(), Strin
             error.contains("inspect-only") || error.contains("InspectStaticLimit"),
             "unexpected refusal: {error}"
         );
+        assert!(
+            error.contains("next step: inspect the changed line, add the test by hand"),
+            "an inspection-only refusal must name the manual step: {error}"
+        );
         Ok(())
     })();
     cleanup();
@@ -2783,6 +2787,12 @@ fn repair_packet_rejects_anchor_past_end_of_file() -> Result<(), String> {
             Err(error) => error,
         };
         assert!(error.contains("anchor"), "unexpected refusal: {error}");
+        assert!(
+            error.ends_with(
+                "next step: save the change, rerun `ripr check` and use the start command it prints"
+            ),
+            "a stale record's refusal must send the reader back to check: {error}"
+        );
         Ok(())
     })();
     cleanup();
