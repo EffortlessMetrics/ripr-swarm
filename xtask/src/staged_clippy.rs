@@ -38,7 +38,7 @@
 //!   fulfils and the whole unit does not;
 //! - one ungated file mounted both below a gated module and elsewhere;
 //! - a module below a gated file that a `#[path]` places outside the gated
-//!   file's own directory, when something else reads it with `include_str!`.
+//!   file's module directory, when something else reads it with `include_str!`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -614,6 +614,18 @@ fn may_hide(outer: &UsageFinding, finding: &UsageFinding, sources: &mut Sources<
             && outer.range.end <= call.end
     }) {
         return true;
+    }
+    // The call can sit inside the owner without any body around it, as in a
+    // constant's initializer or an array length: what it made is the
+    // owner's, wherever the macro's own tokens are written.
+    for call in &finding.call_sites {
+        if call.file == outer.range.file
+            && sources
+                .extent(&outer.range)
+                .is_none_or(|(start, end)| start <= call.start && call.end <= end)
+        {
+            return true;
+        }
     }
     outer.range.file == finding.range.file
         && !overlaps(&outer.range, &finding.range)

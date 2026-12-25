@@ -472,6 +472,22 @@ fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), Str
         failing_findings(&argument_owner).contains(&"error: made by a macro".to_string()),
         "{argument_owner:?}"
     );
+    // The call sits inside an item with no body around it (a constant's
+    // initializer, an array length): the other pass flags that item, so
+    // its silence about what the call made shows nothing.
+    let in_owner = place("never_read: u32", "never_read").0;
+    let (owner_start, owner_end) = place("struct S {", "S");
+    let enclosing_owner = [
+        pass(failed(&[made(SHARED, in_owner)])?, &[SHARED]),
+        pass(
+            failed(&[item_line("S", owner_start, owner_end)])?,
+            &[SHARED],
+        ),
+    ];
+    assert!(
+        failing_findings(&enclosing_owner).contains(&"error: made by a macro".to_string()),
+        "{enclosing_owner:?}"
+    );
     Ok(())
 }
 

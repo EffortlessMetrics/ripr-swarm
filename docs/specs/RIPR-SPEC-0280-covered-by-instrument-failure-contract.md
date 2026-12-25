@@ -435,7 +435,7 @@ lint or error that fires only when test files of two different groups are in
 one unit, such as an `#[expect]` of a usage lint that every pass fulfils and
 the whole unit does not; one ungated file mounted both below a gated module
 and elsewhere; and a module below a gated file that a `#[path]` places
-outside the gated file's own directory, when something else reads it with
+outside the gated file's module directory, when something else reads it with
 `include_str!`.
 
 ## Decisions
