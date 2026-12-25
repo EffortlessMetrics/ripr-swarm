@@ -199,6 +199,56 @@ const ROWS: &[Row] = &[
         DOUBLED,
         "let mut c = C { k: 2, tag: \"t\" };\n        assert_eq!(c.F(), Some(7));",
     ),
+    // The changed function takes no receiver: `C::owner(2)` is the call itself.
+    (
+        Alike,
+        "(n: u64) -> Option<u64>",
+        "Some(@)",
+        ["n * 2", "n + 2"],
+        "assert_eq!(C::F(2), Some(4));",
+    ),
+    (
+        Apart,
+        "(n: u64) -> Option<u64>",
+        "Some(@)",
+        ["n * 2", "n + 2"],
+        "assert_eq!(C::F(5), Some(7));",
+    ),
+    (
+        Apart,
+        "(n: u64) -> u64",
+        "@",
+        ["n * 1000", "n * 1024"],
+        "assert_eq!(C::F(2), 2048);",
+    ),
+    (
+        Alike,
+        "(n: u64) -> Self",
+        "Self { k: @, tag: \"t\" }",
+        ["n * 2", "n + 2"],
+        "assert_eq!(C::F(2), C { k: 4, tag: \"t\" });",
+    ),
+    (
+        Apart,
+        "(n: u64) -> Self",
+        "Self { k: @, tag: \"t\" }",
+        ["n * 2", "n + 2"],
+        "assert_eq!(C::F(5), C { k: 7, tag: \"t\" });",
+    ),
+    (
+        Apart,
+        "(n: u64) -> C",
+        "C { k: @, tag: \"t\" }",
+        ["n * 1000", "n * 1024"],
+        "assert_eq!(C::F(2), C { k: 2048, tag: \"t\" });",
+    ),
+    (
+        Apart,
+        "() -> C",
+        "C { k: @, tag: \"t\" }",
+        ["3", "4"],
+        "assert_eq!(C::F(), C { k: 4, tag: \"t\" });",
+    ),
 ];
 
 const TYPES: &str = "#[derive(Clone, Debug, PartialEq)]

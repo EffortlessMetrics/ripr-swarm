@@ -115,7 +115,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
             .owner_source
             .and_then(|source| Receiver::read(owner, source))
             .map(Rc::new);
-        reading.body_owner = BodyOwner::read(current, baseline).map(Rc::new);
+        reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
         if reading.leaves_one_value(&operands) == Some(true) {
             return !(files.rebind_a_read_name)(true);
         }
@@ -136,7 +136,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
             .and_then(|source| Receiver::read(owner, source))
             .map(Rc::new);
         if reading.owner.is_none() {
-            reading.body_owner = BodyOwner::read(current, baseline).map(Rc::new);
+            reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
         }
     }
     let collapses =
@@ -149,12 +149,21 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         // exit. #20956: the integer fold reads no `match` and no float, so an
         // owner it holds is run as a body too.
         reading.owner = None;
-        reading.body_owner = baseline
-            .and_then(|baseline| BodyOwner::read(current, &baseline))
-            .map(Rc::new);
+        reading.body_owner =
+            baseline.and_then(|baseline| versions(reading.receiver.as_deref(), current, &baseline));
         hides = reading.body_owner.is_some() && reading.agree(&operands) == Some(true);
     }
     hides && !(files.rebind_a_read_name)(reading.body_owner.is_some())
+}
+
+/// The owner's two texts as bodies to run, with the type's name in place of
+/// `Self` in a method or an associated function.
+fn versions(receiver: Option<&Receiver>, current: &str, baseline: &str) -> Option<Rc<BodyOwner>> {
+    match receiver {
+        Some(of) => BodyOwner::read(&of.spell_out(current), &of.spell_out(baseline)),
+        None => BodyOwner::read(current, baseline),
+    }
+    .map(Rc::new)
 }
 
 /// The owner's text before the change: `current` with the one place that
@@ -753,7 +762,7 @@ impl Reading<'_> {
             ast::Expr::FieldExpr(field) => {
                 let name = field.name_ref()?;
                 match eval(field.expr())? {
-                    Operand::Record(_, mut fields) => fields.remove::<str>(&name.text()),
+                    Operand::Record(_, mut fields) => fields.remove::<str>(name.text()),
                     of => element(of, name.text().parse().ok()?),
                 }
             }

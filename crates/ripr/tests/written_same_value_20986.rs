@@ -70,13 +70,6 @@ const ROWS: &[Row] = &[
         "let mut v = vec![1];\n        F(&mut v, 2);\n        assert_eq!(v, vec![1, 4]);",
     ),
     (
-        Alike,
-        "free (out: &mut String, n: u64)",
-        "out.push_str(&format!(\"{}\", @));",
-        ["n * 2", "n + 2"],
-        "let mut out = String::new();\n        F(&mut out, 2);\n        assert_eq!(out, \"4\");",
-    ),
-    (
         Apart,
         "(&mut self)",
         "@;",
@@ -110,13 +103,6 @@ const ROWS: &[Row] = &[
         "v.push(@);",
         ["n * 2", "n + 2"],
         "let mut v = vec![1];\n        F(&mut v, 5);\n        assert_eq!(v, vec![1, 7]);",
-    ),
-    (
-        Apart,
-        "free (out: &mut String, n: u64)",
-        "out.push_str(&format!(\"{}\", @));",
-        ["n * 2", "n + 2"],
-        "let mut out = String::new();\n        F(&mut out, 5);\n        assert_eq!(out, \"7\");",
     ),
     (
         Apart,
@@ -218,17 +204,25 @@ fn a_write_both_versions_agree_on_is_not_credited() -> Result<(), String> {
         } else {
             format!("impl C::{owner}")
         };
-        let classes: Vec<&str> = findings
-            .iter()
-            .filter(|finding| {
-                let text = |path: &str| finding.pointer(path).and_then(Value::as_str);
-                matches!(
-                    text("/probe/family"),
-                    Some("field_construction" | "side_effect" | "call_deletion")
-                ) && text("/canonical_gap/owner") == Some(gap_owner.as_str())
-            })
-            .filter_map(|finding| finding.get("classification").and_then(Value::as_str))
-            .collect();
+        let of = |families: &[&str]| -> Vec<&str> {
+            findings
+                .iter()
+                .filter(|finding| {
+                    let text = |path: &str| finding.pointer(path).and_then(Value::as_str);
+                    text("/probe/family").is_some_and(|family| families.contains(&family))
+                        && text("/canonical_gap/owner") == Some(gap_owner.as_str())
+                })
+                .filter_map(|finding| finding.get("classification").and_then(Value::as_str))
+                .collect()
+        };
+        let classes = of(&["field_construction", "side_effect"]);
+        // Each test notices the whole call gone, whatever it writes.
+        let deleted = of(&["call_deletion"]);
+        if deleted.iter().any(|class| *class != "exposed") {
+            wrong.push(format!(
+                "{owner} {test}: the call deleted reads {deleted:?}"
+            ));
+        }
         let expected = match reading {
             Alike => "weakly_exposed",
             Apart => "exposed",

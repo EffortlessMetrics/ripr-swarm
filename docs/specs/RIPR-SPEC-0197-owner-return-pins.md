@@ -6350,8 +6350,11 @@ This reading is asked of a finding that is otherwise `exposed`, and it needs
 all of these:
 
 - At least one assertion of the related tests calls the owner, and every such
-  assertion that is read has one value on both versions. An exact assertion on
-  the owner that is not read keeps the credit, since it may notice the change.
+  assertion has one value on both versions. An assertion on the owner that is
+  not read keeps the credit, since it may notice the change.
+- The related tests do nothing else with what the owner returns. A test that
+  checks it by hand keeps the credit: `if f(0) != "0sec" { panic!(..) }`, a
+  `match` or `let .. else` on it, `f(0).unwrap();`.
 - No test in these files runs the owner by another way: a helper that calls it,
   another function that uses its result, a renaming import, or a value that
   holds the function. Such a test may notice the change.
@@ -6374,7 +6377,7 @@ function returns the number itself.
 A changed field uses the evaluation above, which holds a struct literal by its
 path and its fields and reads one field with `.name`. Structs are compared
 field by field, so the type's own `PartialEq` is not asked. A literal with
-`..base`, a `Self` literal, a field built by a call that is not read, and a
+`..base`, a field built by a call that is not read, and a
 method on the struct keep their credit.
 
 The tests are `crates/ripr/tests/struct_field_same_value_20934.rs`.
@@ -6404,7 +6407,8 @@ The tests are `crates/ripr/tests/returned_form_same_value_20956.rs`.
 
 `Some(self.k * 2)` changed to `Some(self.k + 2)` returns `Some(4)` on both
 versions for `C { k: 2 }`, so an assertion on that receiver reads
-`weakly_exposed`. The evaluation above runs a method with `self` held as the
+`weakly_exposed`. A changed function without a receiver, called as `C::f(2)`, is
+run on each version in the same way, and `Self` in it is the type's name. The evaluation above runs a method with `self` held as the
 struct literal the test builds, or as the value of a constructor
 (`C::new(2)`) that is the only function of its name on the type and whose body
 the evaluation reads.
@@ -6433,6 +6437,9 @@ statement may have written it. An assertion on a forgotten name, one inside a
 block or a loop, and a body with a statement that is not read keep the finding's
 credit. So does a test in which another assertion differs between the versions or
 is not read.
+
+A `call_deletion` finding is not asked. It says whether a test notices the call
+gone, and two versions that both hold the call do not tell.
 
 The tests are `crates/ripr/tests/written_same_value_20986.rs`.
 

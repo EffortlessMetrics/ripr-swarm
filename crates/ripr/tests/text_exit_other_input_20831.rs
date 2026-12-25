@@ -227,14 +227,15 @@ fn a_text_shared_with_another_exit_does_not_credit_a_changed_return() -> Result<
 
 /// A rewrite that no input tells apart takes nothing from the test that pins
 /// the value, and one test that tells the versions apart is enough, also where
-/// it runs the function through a helper or another name.
+/// it runs the function through a helper or another name, or checks the result
+/// without an exact assertion.
 #[test]
 fn a_rewrite_and_a_change_another_test_notices_keep_their_credit() -> Result<(), String> {
     let source = |[doubled, more, zero]: [&str; 3]| {
         let mut source = format!(
             "pub fn owner_0(n: u64) -> String {{\n    ({doubled}).to_string()\n}}\n\npub fn owner_1(n: u64) -> &'static str {{\n    if {more} {{ \"many\" }} else {{ \"few\" }}\n}}\n\n"
         );
-        for index in 2..6 {
+        for index in 2..10 {
             source.push_str(&format!(
                 "pub fn owner_{index}(n: u64) -> &'static str {{\n    if n == 0 {{\n        return \"{zero}\";\n    }}\n    \"0sec\"\n}}\n\n"
             ));
@@ -257,6 +258,14 @@ fn a_rewrite_and_a_change_another_test_notices_keep_their_credit() -> Result<(),
         "assert_eq!(renamed(0), \"0sec\");",
         "assert_eq!(owner_5(3), \"0sec\");",
         "assert_eq!(padded(0), \" 0sec\");",
+        "assert_eq!(owner_6(3), \"0sec\");",
+        "if owner_6(0) != \"0sec\" {\n        panic!(\"no\");\n    }",
+        "assert_eq!(owner_7(3), \"0sec\");",
+        "let got = owner_7(0);\n    if got != \"0sec\" {\n        panic!(\"no\");\n    }",
+        "assert_eq!(owner_8(3), \"0sec\");",
+        "assert!(owner_8(0).len() > 2);",
+        "assert_eq!(owner_9(3), \"0sec\");",
+        "match owner_9(0) {\n        \"0sec\" => {}\n        other => panic!(\"{other}\"),\n    }",
     ]
     .iter()
     .enumerate()

@@ -15,13 +15,12 @@
 use super::Operand;
 use super::float::{Float, Width};
 use super::{
-    BodyOwner, Constants, OperandFiles, Reading, Receiver, baseline_text, invisibility_operands,
-    mask_comments_and_strings, parse_clean_source_file_memoized,
+    Constants, OperandFiles, Reading, Receiver, baseline_text, invisibility_operands,
+    mask_comments_and_strings, parse_clean_source_file_memoized, versions,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
-use crate::domain::OracleStrength;
 use ra_ap_syntax::{
-    AstNode, AstToken, SyntaxKind, SyntaxToken, ast,
+    AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, ast,
     ast::{HasAttrs, HasName},
 };
 use std::cell::OnceCell;
@@ -47,13 +46,13 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
     let Some(baseline) = baseline_text(current, change, files.old_owner) else {
         return false;
     };
-    let Some(body) = BodyOwner::read(current, &baseline).map(Rc::new) else {
-        return false;
-    };
     let receiver = files
         .owner_source
         .and_then(|source| Receiver::read(owner, source))
         .map(Rc::new);
+    let Some(body) = versions(receiver.as_deref(), current, &baseline) else {
+        return false;
+    };
     let mut agreeing = None;
     for test in tests {
         // Read with the first assertion that needs them.
@@ -85,12 +84,20 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
             match agrees {
                 Some(true) => agreeing = Some(reading),
                 Some(false) => return false,
-                None if assertion.strength == OracleStrength::Strong => return false,
-                None => {}
+                None => return false,
             }
         }
     }
-    if agreeing.is_none() || run_by_another_name(owner, forwarders, tests, sources) {
+    let names: Vec<&str> = std::iter::once(owner)
+        .chain(forwarders.iter().copied())
+        .map(|function| function.name.as_str())
+        .collect();
+    if agreeing.is_none()
+        || tests
+            .iter()
+            .any(|test| checks_by_hand(&test.body, &names, body.writes_any()))
+        || run_by_another_name(owner, forwarders, tests, sources)
+    {
         return false;
     }
     agreeing.is_some_and(|reading| {
@@ -98,6 +105,118 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
         let seeds = Seeds::read([current, baseline.as_str()].into_iter().chain(texts));
         body.separates(&reading, &seeds)
     })
+}
+
+/// Whether the test in `body` does more with a result of one of the functions
+/// in `names` than compare it in an assertion: `if owner(5) != 7 { panic!() }`,
+/// `let Some(n) = owner(5) else { .. }`, `owner(5).unwrap();`. A local that
+/// holds such a result is followed the same way. A call alone (`owner(5);`) may
+/// be there to panic, unless the function `writes` what an assertion then reads.
+fn checks_by_hand(body: &str, names: &[&str], writes: bool) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(body) else {
+        return true;
+    };
+    let file = parse.tree();
+    let tokens = |node: &SyntaxNode| {
+        node.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == SyntaxKind::IDENT)
+            .collect::<Vec<_>>()
+    };
+    let mut held: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+    // The locals an assertion has to name, since what fills them may panic.
+    let mut unasserted = Vec::new();
+    for binding in file.syntax().descendants().filter_map(ast::LetStmt::cast) {
+        let Some(initializer) = binding.initializer() else {
+            continue;
+        };
+        if !tokens(initializer.syntax())
+            .iter()
+            .any(|token| held.iter().any(|name| name == token.text()))
+        {
+            continue;
+        }
+        let bare = matches!(
+            initializer,
+            ast::Expr::CallExpr(_) | ast::Expr::MethodCallExpr(_)
+        ) && holds_one_call(&initializer, names);
+        match (binding.pat(), binding.let_else()) {
+            (Some(ast::Pat::IdentPat(name)), None) if name.pat().is_none() => {
+                let Some(name) = name.name() else {
+                    return true;
+                };
+                if !bare {
+                    unasserted.push(name.text().to_string());
+                }
+                held.push(name.text().to_string());
+            }
+            (Some(ast::Pat::WildcardPat(_)), None) if bare => {}
+            _ => return true,
+        }
+    }
+    for token in tokens(file.syntax()) {
+        if !held.iter().any(|name| name == token.text()) {
+            continue;
+        }
+        let place = token.parent_ancestors().find_map(|node| {
+            if ast::Fn::can_cast(node.kind())
+                || ast::UseTree::can_cast(node.kind())
+                || ast::LetStmt::can_cast(node.kind())
+            {
+                return Some(Place::Harmless);
+            }
+            if let Some(call) = ast::MacroCall::cast(node.clone()) {
+                let name = call.path()?.segment()?.name_ref()?;
+                return Some(if name.text().contains("assert") {
+                    Place::Asserted
+                } else {
+                    Place::Checked
+                });
+            }
+            // A block's last expression has no `;`.
+            if ast::Expr::can_cast(node.kind())
+                && node
+                    .parent()
+                    .is_some_and(|parent| ast::StmtList::can_cast(parent.kind()))
+            {
+                return Some(Place::Checked);
+            }
+            let statement = ast::ExprStmt::cast(node)?;
+            Some(match statement.expr() {
+                Some(call) if writes && holds_one_call(&call, names) => Place::Harmless,
+                _ => Place::Checked,
+            })
+        });
+        match place {
+            Some(Place::Harmless) => {}
+            Some(Place::Asserted) => unasserted.retain(|name| name != token.text()),
+            Some(Place::Checked) | None => return true,
+        }
+    }
+    !unasserted.is_empty()
+}
+
+/// What a test does with a name.
+enum Place {
+    Harmless,
+    Asserted,
+    Checked,
+}
+
+/// Whether `expr` is a call of one of `names` and nothing around it.
+fn holds_one_call(expr: &ast::Expr, names: &[&str]) -> bool {
+    let name = match expr {
+        ast::Expr::CallExpr(call) => match call.expr() {
+            Some(ast::Expr::PathExpr(callee)) => callee
+                .path()
+                .and_then(|path| path.segment()?.name_ref())
+                .map(|name| name.text().to_string()),
+            _ => None,
+        },
+        ast::Expr::MethodCallExpr(call) => call.name_ref().map(|name| name.text().to_string()),
+        _ => None,
+    };
+    name.is_some_and(|name| names.contains(&name.as_str()))
 }
 
 /// Whether one of `tests` may run the owner through something else than a call

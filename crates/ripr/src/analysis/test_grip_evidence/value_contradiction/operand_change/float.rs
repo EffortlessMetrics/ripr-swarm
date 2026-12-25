@@ -160,6 +160,8 @@ fn compare_partial(op: CmpOp, left: f64, right: f64) -> bool {
             (Ordering::Greater, true) => left > right,
             (Ordering::Greater, false) => left >= right,
         },
-        CmpOp::Eq { negated } => (left == right) != negated,
+        CmpOp::Eq { negated } => {
+            (left.partial_cmp(&right) == Some(std::cmp::Ordering::Equal)) != negated
+        }
     }
 }

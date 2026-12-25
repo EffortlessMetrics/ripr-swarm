@@ -14,7 +14,7 @@ use super::{BTreeMap, Operand, Reading, Version};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
-    AstNode, ast,
+    AstNode, SyntaxNode, ast,
     ast::{HasGenericParams, HasModuleItem, HasName},
 };
 
@@ -22,7 +22,9 @@ use ra_ap_syntax::{
 pub(super) struct Receiver {
     name: String,
     fields: BTreeMap<String, Declared>,
-    /// The functions of the type that take no receiver, by name.
+    /// The changed function's own name.
+    owner: String,
+    /// The other functions of the type that take no receiver, by name.
     constructors: BTreeMap<String, Body>,
 }
 
@@ -77,13 +79,14 @@ impl Receiver {
         }
         let constructors = functions
             .into_iter()
+            .filter(|(name, _)| *name != owner.name)
             .filter_map(|(name, functions)| {
                 let [function] = functions.as_slice() else {
                     return None;
                 };
                 let list = function.param_list()?;
                 (list.self_param().is_none())
-                    .then(|| Body::read(&spelled_out(function, self_type)))?
+                    .then(|| Body::read(&spelled_out(function.syntax(), self_type)))?
                     .map(|body| (name, body))
             })
             .collect();
@@ -106,11 +109,22 @@ impl Receiver {
         Some(Self {
             name: self_type.clone(),
             fields,
+            owner: owner.name.clone(),
             constructors,
         })
     }
 
-    /// The value of `Counter::new(2)`.
+    /// `text`, a version of the changed function, with this type's name in place
+    /// of `Self`.
+    pub(super) fn spell_out(&self, text: &str) -> String {
+        parse_clean_source_file_memoized(text).map_or_else(
+            || text.to_string(),
+            |parse| spelled_out(parse.tree().syntax(), &self.name),
+        )
+    }
+
+    /// The value of `Counter::new(2)`. The changed function has one for each
+    /// version.
     pub(super) fn constructed(
         &self,
         reading: &Reading<'_>,
@@ -126,8 +140,13 @@ impl Receiver {
         if of.text() != self.name {
             return None;
         }
+        let name = path.segment()?.name_ref()?;
+        if name.text() == self.owner {
+            let owner = reading.body_owner.as_ref()?;
+            return owner.at(reading, version, None, arguments);
+        }
         self.constructors
-            .get(&path.segment()?.name_ref()?.text().to_string())?
+            .get(name.text())?
             .at(reading, version, None, arguments)
     }
 
@@ -178,11 +197,9 @@ impl Receiver {
     }
 }
 
-/// The text of `function` with the type's name in place of `Self`.
-fn spelled_out(function: &ast::Fn, name: &str) -> String {
-    function
-        .syntax()
-        .descendants_with_tokens()
+/// The text of `node` with the type's name in place of `Self`.
+fn spelled_out(node: &SyntaxNode, name: &str) -> String {
+    node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .map(|token| match token.text() {
             "Self" => name.to_string(),

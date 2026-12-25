@@ -783,7 +783,9 @@ pub(super) fn standard_value(
                     let name = field.field_name()?.text().to_string();
                     Some((name, eval(field.expr())?))
                 })
-                .collect::<Option<BTreeMap<_, _>>>();
+                .collect::<Option<BTreeMap<_, _>>>()
+                // Text that names a field twice is no version of the owner.
+                .filter(|fields| fields.len() == list.fields().count());
             Some(fields.map(|fields| Operand::Record(name, fields)))
         }
         ast::Expr::MacroExpr(invocation) => {
@@ -903,6 +905,9 @@ pub(super) struct OneArgument<'a> {
     names: &'a BTreeMap<String, Operand>,
 }
 
+/// Reads an expression with the given names in scope.
+type Eval<'a> = dyn Fn(&ast::Expr, &BTreeMap<String, Operand>) -> Option<Operand> + 'a;
+
 impl<'a> OneArgument<'a> {
     pub(super) fn read(
         closure: &ast::ClosureExpr,
@@ -935,7 +940,7 @@ impl<'a> OneArgument<'a> {
         &self,
         method: &str,
         receiver: &Operand,
-        eval: &dyn Fn(&ast::Expr, &BTreeMap<String, Operand>) -> Option<Operand>,
+        eval: &Eval<'_>,
     ) -> Option<Operand> {
         let at = |value: &Operand| {
             let mut names = self.names.clone();
