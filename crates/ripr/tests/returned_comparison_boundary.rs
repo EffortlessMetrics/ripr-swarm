@@ -2102,12 +2102,21 @@ fn a_panic_the_moved_boundary_does_not_reach_is_no_check() -> Result<(), String>
         assert_both_read(&beside_a_far_pin(test)?, false, test)?;
     }
     // The process may also end in a helper the test's own file does not hold.
-    for reexport in [
-        "pub use inner::go as leave;",
-        "pub use inner::go as\n    leave;",
+    // The split re-export stands alone: no other rename is in its file.
+    for (import, exit, reexport) in [
+        (
+            "use std::process::exit as quit;",
+            "quit(0)",
+            "pub use inner::go as leave;",
+        ),
+        (
+            "",
+            "std::process::exit(0)",
+            "pub use inner::go as\n    leave;",
+        ),
     ] {
         let helper = format!(
-            "mod inner {{\n    use std::process::exit as quit;\n    fn maybe(n: i32) {{ if n > 0 {{ quit(0) }} }}\n    pub fn go() {{ maybe(1) }}\n}}\n{reexport}\n"
+            "mod inner {{\n    {import}\n    fn maybe(n: i32) {{ if n > 0 {{ {exit} }} }}\n    pub fn go() {{ maybe(1) }}\n}}\n{reexport}\n"
         );
         let elsewhere = findings_with_files(
             "x: i32",
