@@ -11,11 +11,15 @@ use ra_ap_syntax::{AstNode, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 use std::collections::BTreeSet;
 
 /// Whether the call itself can be seen to keep an assertion from running: an
-/// exit in its operands, an assertion there, which the macro may discard, or
-/// a panicking macro, which ends the test on both versions.
+/// exit in its operands, an assertion there, which the macro may discard, a
+/// panicking macro, which ends the test on both versions, or another crate's
+/// macro named like a standard assertion, which may compare nothing.
 pub(super) fn call_shows_an_exit(call: &ast::MacroCall) -> bool {
     call.path().is_none_or(|path| {
-        is_panicking(last_segment(&path.syntax().text().to_string()))
+        let path = path.syntax().text().to_string();
+        let name = last_segment(&path);
+        is_panicking(name)
+            || is_standard_assertion_name(name)
             || call
                 .token_tree()
                 .is_some_and(|tree| spells_an_exit(tree.syntax()) || holds_an_assertion(&tree))
@@ -41,6 +45,18 @@ pub(super) fn last_segment(path: &str) -> &str {
 fn holds_an_assertion(tree: &ast::TokenTree) -> bool {
     super::nested_invocations(&super::operand_tokens(tree))
         .any(|(name, _)| name.starts_with("assert") || name.starts_with("debug_assert"))
+}
+
+fn is_standard_assertion_name(name: &str) -> bool {
+    matches!(
+        name.trim_start_matches("r#"),
+        "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+    )
 }
 
 fn is_panicking(name: &str) -> bool {

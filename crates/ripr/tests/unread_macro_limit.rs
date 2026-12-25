@@ -112,6 +112,9 @@ fn a_macro_that_shows_an_exit_keeps_the_gap() -> Result<(), String> {
             "macro_rules! drop_it { ($($t:tt)*) => {} }\nuse drop_it as gone;",
             "gone!(assert_eq!(f(5), 7));",
         ),
+        // Another crate's assertion of a standard name may compare nothing.
+        ("", "similar_asserts::assert_eq!(f(5), 10);"),
+        ("", "similar_asserts::r#assert_eq!(f(5), 10);"),
     ] {
         assert_eq!(
             class_with(support, body)?,
