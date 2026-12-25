@@ -1465,7 +1465,7 @@ fn custody_normalizes_spellings_splits_refusals_and_discloses_gaps() -> Result<(
         &dir,
         snapshot,
         item,
-        producers,
+        &producers.consumed_sources,
         &[super::super::repair_card::native_item_path(".//src/lib.rs")],
         "repair card",
     );

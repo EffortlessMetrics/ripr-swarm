@@ -568,7 +568,7 @@ fn a_fifo_at_a_captured_source_is_refused_instead_of_blocking() -> Result<(), St
             &probe,
             &snapshot,
             &item,
-            &producers,
+            &producers.consumed_sources,
             &[PathBuf::from("src/foo.rs")],
             "the repair card",
         ));

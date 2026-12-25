@@ -572,15 +572,6 @@ pub(crate) struct GapItem {
     predicate_family: bool,
 }
 
-impl GapItem {
-    /// Whether a producer named a language other than Rust for this item.
-    pub(crate) fn is_preview_language(&self) -> bool {
-        self.language
-            .as_deref()
-            .is_some_and(|language| language != crate::domain::LanguageId::Rust.as_str())
-    }
-}
-
 /// The wire token of a producer static limit, shared by the limitation
 /// document and the terminal-static-limit marker so they cannot disagree.
 fn static_limit_token(kind: crate::domain::StaticLimitKind) -> String {

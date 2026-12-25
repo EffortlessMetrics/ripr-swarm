@@ -662,14 +662,12 @@ pub(crate) struct Snapshot {
 const SOURCE_CURRENTNESS_NOT_CHECKED: &str = "not_checked";
 
 impl Snapshot {
-    /// Whether the item is not Rust and the snapshot holds no comparable
-    /// digest for its file. Rust items keep their own custody rules.
+    /// Whether the item's file is not Rust source and the snapshot holds no
+    /// comparable digest for it. `.rs` files keep their own custody rules.
     pub(crate) fn preview_item_file_uncompared(&self, item: &GapItem) -> bool {
-        item.is_preview_language()
-            && self
-                .preview_sources
-                .digest(&super::repair_card::native_item_path(&item.file))
-                .is_none()
+        let file = super::repair_card::native_item_path(&item.file);
+        file.extension().is_none_or(|extension| extension != "rs")
+            && self.preview_sources.digest(&file).is_none()
     }
 }
 
