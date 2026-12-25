@@ -633,7 +633,12 @@ impl Summary {
             artifact_path(path)
         ));
         self.blank();
-        let bytes = crate::bounded_input::read_repository_file_bytes(self.root.join(path))
+        // The whole file is published, so a committed link must not name a
+        // file outside the repository.
+        let file = self.root.join(path);
+        let bytes = crate::atomic_file::ensure_path_within_root(&self.root, &file, "report")
+            .ok()
+            .and_then(|()| crate::bounded_input::read_repository_file_bytes(file).ok())
             .unwrap_or_default();
         self.out.extend(bytes);
         self.blank();
