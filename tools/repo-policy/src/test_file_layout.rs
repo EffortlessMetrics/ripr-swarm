@@ -57,13 +57,62 @@ fn is_test_name(part: &str) -> bool {
     part.strip_suffix(".rs").unwrap_or(part).ends_with("_tests")
 }
 
-/// The names of `mod <name>_tests;` lines in `source` that no `cfg` guards.
+/// Whether a `cfg` condition without spaces can only hold in a test build.
+/// `feature = "x"`, `not(test)` and `any(test, unix)` also hold in the
+/// published crate.
+fn needs_test(condition: &str) -> bool {
+    let inner = |name: &str| {
+        let list = condition.strip_prefix(name)?.strip_prefix('(')?;
+        Some(top_level_parts(list.strip_suffix(')')?))
+    };
+    if let Some(parts) = inner("all") {
+        return parts.into_iter().any(needs_test);
+    }
+    if let Some(parts) = inner("any") {
+        return !parts.is_empty() && parts.into_iter().all(needs_test);
+    }
+    condition == "test"
+}
+
+/// The parts of a `cfg` list, split at the commas outside nested lists.
+fn top_level_parts(list: &str) -> Vec<&str> {
+    let mut depth = 0_usize;
+    list.split(|character| {
+        match character {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        character == ',' && depth == 0
+    })
+    .filter(|part| !part.is_empty())
+    .collect()
+}
+
+/// Whether `text` holds a `cfg` attribute, opened by `opening`, that only a
+/// test build satisfies.
+fn has_test_cfg(text: &str, opening: &str) -> bool {
+    let compact: String = text.split_whitespace().collect();
+    compact.split(opening).skip(1).any(|rest| {
+        rest.split_once(")]")
+            .is_some_and(|(condition, _)| needs_test(condition))
+    })
+}
+
+/// The names of `mod <name>_tests;` lines in `source` that a build without
+/// tests compiles too.
 fn unguarded_test_named_modules(source: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut guarded = false;
+    let mut attribute = String::new();
     for line in source.lines().map(str::trim) {
-        if line.starts_with("#[") {
-            guarded |= line.contains("cfg(");
+        if !attribute.is_empty() || line.starts_with("#[") {
+            attribute.push_str(line);
+            // rustfmt spreads a long condition over several lines.
+            if line.contains(']') {
+                guarded |= has_test_cfg(&attribute, "#[cfg(");
+                attribute.clear();
+            }
             continue;
         }
         if line.is_empty() || line.starts_with("//") {
@@ -113,7 +162,7 @@ fn unpackaged_modules(
                 let tracked_child = format!("{PACKAGE}{child}");
                 if tracked.contains(tracked_child.as_str())
                     && !packaged(&child)
-                    && !read(&tracked_child)?.contains("#![cfg(")
+                    && !has_test_cfg(&read(&tracked_child)?, "#![cfg(")
                 {
                     violations.push(format!(
                         "{tracked_child} is used by production code ({file}), but the package leaves out files named like tests, so the published crate would not compile\n  fix: rename the module so that it does not end in `_tests`"
@@ -235,6 +284,10 @@ mod tests {
             "//! Doc.\n\nmod added_tests;\nuse added_tests::AddedTests;\n",
             "#[cfg(test)]\nmod tests;\n\npub(crate) mod added_tests;\n",
             "#[path = \"check/added_tests.rs\"]\nmod added_tests;\n",
+            "#[cfg(feature = \"lang-rust\")]\nmod added_tests;\n",
+            "#[cfg(not(test))]\nmod added_tests;\n",
+            "#[cfg(any(test, unix))]\nmod added_tests;\n",
+            "#[cfg(all(\n    unix,\n    feature = \"lang-python\"\n))]\nmod added_tests;\n",
         ] {
             let found = unpackaged(parent, "pub struct AddedTests;\n", "")?;
             assert_eq!(found.len(), 1, "{parent}");
@@ -243,6 +296,8 @@ mod tests {
                 "{found:?}"
             );
         }
+        let feature_only = "#![cfg(feature = \"lang-rust\")]\n";
+        assert_eq!(unpackaged("mod added_tests;\n", feature_only, "")?.len(), 1);
         Ok(())
     }
 
@@ -256,8 +311,19 @@ mod tests {
                 "",
                 "",
             ),
+            (
+                "#[cfg(all(\n    test,\n    any(unix, windows),\n))]\nmod added_tests;\n",
+                "",
+                "",
+            ),
+            (
+                "#[cfg(any(all(unix, test), test))]\nmod added_tests;\n",
+                "",
+                "",
+            ),
             ("// mod added_tests;\nlet mod_tests;\n", "", ""),
             (plain, "#![cfg(test)]\n", ""),
+            (plain, "#![cfg(all(test, unix))]\n", ""),
             (plain, "", "  \"src/app/check/added_tests.rs\",\n"),
         ] {
             assert_eq!(
