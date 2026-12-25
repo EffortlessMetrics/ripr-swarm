@@ -1,0 +1,24 @@
+{
+  "id": "rust_match_arm_test_type_alias_constant",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_match_arm_test_type_alias_constant",
+  "vector": "test_file_type_alias_named_like_the_enum_turns_a_qualified_input_into_a_constant",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
