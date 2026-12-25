@@ -225,6 +225,15 @@ pub(super) fn collect_substitution_scope(
     scope
 }
 
+/// The classes of a module whose decorators or setup hooks substitute.
+pub(super) fn patching_classes(
+    source: &str,
+    statements: &[Stmt],
+    module_imports: &[PythonImport],
+) -> Vec<String> {
+    collect_substitution_scope(source, statements, module_imports, false).patching_classes
+}
+
 struct ReadContext<'a> {
     source: &'a str,
     imports: &'a [PythonImport],
@@ -514,17 +523,23 @@ pub(super) fn apply_fixture_substitution(
         // A chain conftest that exists but was never read (capped, excluded
         // or unreadable) may hold a patching autouse fixture: fail closed.
         let unread = conftest_chain(&test.file).any(|conftest| is_unreadable_conftest(&conftest));
-        test.constant_rebinding.fixture_substitution =
-            unread || (!scopes.is_empty() && test_runs_under_substitution(test, scopes));
+        // An inherited test runs under the module that writes its body and
+        // under the one that collects it (`imported_mixins.rs`, #17852).
+        test.constant_rebinding.fixture_substitution = unread
+            || (!scopes.is_empty()
+                && std::iter::once(&test.file)
+                    .chain(&test.collected_from)
+                    .any(|file| test_runs_under_substitution(test, file, scopes)));
     }
 }
 
 fn test_runs_under_substitution(
     test: &PythonTest,
+    file: &Path,
     scopes: &BTreeMap<PathBuf, SubstitutionScope>,
 ) -> bool {
-    let chain: Vec<&SubstitutionScope> = std::iter::once(test.file.clone())
-        .chain(conftest_chain(&test.file))
+    let chain: Vec<&SubstitutionScope> = std::iter::once(file.to_path_buf())
+        .chain(conftest_chain(file))
         .filter_map(|file| scopes.get(&file))
         .collect();
     if chain.is_empty() {
@@ -537,7 +552,7 @@ fn test_runs_under_substitution(
         .qualified_name
         .rsplit_once('.')
         .map(|(class, _)| class.to_string());
-    let own = scopes.get(&test.file);
+    let own = scopes.get(file);
     if let (Some(class), Some(own)) = (&class, own)
         && own
             .patching_classes

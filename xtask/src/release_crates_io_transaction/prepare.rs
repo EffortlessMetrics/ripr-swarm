@@ -140,3 +140,25 @@ fn prepare(
         boundary: "read-only request and retained-byte custody; live authorization, qualification and publication remain separate",
     })
 }
+
+/// The prepared request and exact retained archives of a roster fixture, for
+/// transport tests that need real `.crate` bytes.
+#[cfg(test)]
+pub(super) fn fixture_request(
+    fixture: &crate::publish_rehearsal::roster::test_fixture::Fixture,
+) -> Result<(CratesIoTransactionRequest, BTreeMap<String, Vec<u8>>), String> {
+    let roster = roster::capture(&fixture.source, &fixture.stage)?;
+    let expected = roster
+        .packages
+        .iter()
+        .map(|package| {
+            (
+                package.name.clone(),
+                format!("{}-{}.crate", package.name, package.version),
+            )
+        })
+        .collect();
+    let archives = super::custody::read_archive_set(&fixture.packages, &expected)?;
+    let receipt = prepare(roster, &fixture.packages, b"ship", b"decision")?;
+    Ok((receipt.request, archives))
+}

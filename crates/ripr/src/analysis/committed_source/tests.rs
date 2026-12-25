@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::committed_source"))]
 use super::*;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
@@ -24,6 +25,33 @@ fn vendored_dependency_paths_are_not_user_sources() {
         "src/my_node_modules_helper.rs",
         "build.rs",
         "a/dist/x.rs",
+    ] {
+        assert!(!is_vendored_dependency_path(owned), "{owned}");
+    }
+}
+
+/// #17575: build-tool caches are regenerated bundles, not user sources.
+#[test]
+fn build_tool_cache_paths_are_not_user_sources() {
+    for cache in [
+        "playwright/.cache/assets/Counter-3f2a.js",
+        "web/playwright/.cache/index.html.js",
+        ".next/server/app/page.js",
+        "apps/site/.nuxt/dist/server.mjs",
+        ".svelte-kit/output/client/app.js",
+        ".turbo/cache/x.js",
+        ".parcel-cache/data.js",
+        "node_modules/.vite/deps/react.js",
+        ".angular/cache/main.js",
+    ] {
+        assert!(is_vendored_dependency_path(cache), "{cache}");
+    }
+    for owned in [
+        "playwright/index.ts",
+        "src/cache/store.ts",
+        "src/cache.ts",
+        "src/next/page.ts",
+        "src/.cachedir.ts",
     ] {
         assert!(!is_vendored_dependency_path(owned), "{owned}");
     }
@@ -449,6 +477,54 @@ fn dirty_paths_read_head_bytes_and_staged_additions_read_absent() -> Result<(), 
 }
 
 #[test]
+fn committed_parent_runner_config_is_checked_for_a_nested_analysis_root() -> Result<(), String> {
+    let repo = fixture_root("parent-snapshot-config")?;
+    let nested = "apps/[shop]/package";
+    write(
+        &repo.0,
+        &format!("{nested}/src/lib.ts"),
+        "export const price = 1;",
+    )?;
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "base")?;
+    let root = repo.0.join(nested);
+    let check_parent = || -> Result<bool, String> {
+        let overlay = probe(&root, DEADLINE)?;
+        Ok(overlay.is_some_and(|o| o.snapshot_inputs_differ_in(&root, Path::new(""))))
+    };
+    assert!(!check_parent()?);
+    write(&repo.0, "apps/sibling/jest.config.js", "module.exports={};")?;
+    write(&repo.0, "apps/invited.config.js", "module.exports={};")?;
+    assert!(
+        !check_parent()?,
+        "sibling directories and unrelated config names do not reach the package"
+    );
+    write(&repo.0, "jest.config.cjs", "module.exports = {};")?;
+    assert!(
+        check_parent()?,
+        "an edited parent config must withhold HEAD credit"
+    );
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    assert!(check_parent()?, "a deleted config still exists at HEAD");
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+    assert!(!check_parent()?);
+    for name in [
+        "apps/[shop]/package.json",
+        "apps/unit-vitest.config.ts",
+        "apps/vitest.workspace.ts",
+    ] {
+        write(&repo.0, name, "{}")?;
+        assert!(check_parent()?, "new runner config {name}");
+        std::fs::remove_file(repo.0.join(name)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_root_keys_are_relative_to_the_analyzed_root() -> Result<(), String> {
     let repo = fixture_root("nested")?;
     write(
@@ -601,6 +677,7 @@ fn missing_on_disk_disclosure_names_bounded_paths() {
         ignored: IgnoredPaths::default(),
         untracked: BTreeSet::new(),
         snapshot_inputs: BTreeSet::new(),
+        parent_snapshot_config_changed: false,
         entries: BTreeMap::from([
             ("gone.rs".to_string(), Some(b"x".to_vec())),
             ("never.rs".to_string(), None),
@@ -666,6 +743,8 @@ fn committed_range_analysis_binds_to_committed_content_of_a_dirty_file() -> Resu
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -963,7 +1042,15 @@ fn probe_records_snapshot_inputs_without_routed_dirty_paths() -> Result<(), Stri
     )?;
     let config_overlay = probe(&repo.0, DEADLINE)?
         .ok_or("a dirty runner `package.json` alone must install an overlay")?;
-    assert!(config_overlay.dirty_paths().next().is_none());
+    assert_eq!(
+        config_overlay.dirty_paths().collect::<Vec<_>>(),
+        vec!["test/package.json"],
+        "committed config inputs load HEAD bytes into the overlay for #19515"
+    );
+    assert!(
+        config_overlay.dirty_source_paths().is_empty(),
+        "package.json is not adapter-routed"
+    );
     with_overlay(Some(Arc::new(config_overlay)), || {
         assert!(snapshot_inputs_differ_in(&repo.0, Path::new("test")));
     });
@@ -1044,7 +1131,12 @@ fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
 
     let bare = RepoGuard(repo.0.with_extension("bare.git"));
     let bare_arg = bare.0.to_string_lossy().to_string();
-    git(&repo.0, &["clone", "-q", "--bare", ".", &bare_arg])?;
+    // Fixture setup: the trusted fixture runner allows the local `file`
+    // transport that ripr's own git calls refuse (#17489).
+    crate::testing::fixture_git::fixture_git_ok(
+        &repo.0,
+        &["clone", "-q", "--bare", ".", &bare_arg],
+    )?;
     // Fixture check: bare, and the committed base resolves there.
     assert_eq!(
         git(&bare.0, &["rev-parse", "--is-bare-repository"])?,
@@ -1071,4 +1163,65 @@ fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
     assert!(message.contains(" worktree add <path>"), "{message}");
     assert!(!message.contains("committed-source probe"), "{message}");
     Ok(())
+}
+
+/// Removes the scratch root on every exit path, including a failed setup.
+struct ScratchRoot(std::path::PathBuf);
+
+impl Drop for ScratchRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// #17333: when ripr's `target/ripr` cache creates `target/` before cargo
+/// does, cargo writes no `CACHEDIR.TAG`, so the build output under it was
+/// disclosed as gitignored source with a `git add -f` repair. Cargo's
+/// `.rustc_info.json`, or a profile's `.cargo-lock` when the rustc-info cache
+/// is off, marks the directory as build output too.
+#[test]
+fn cargo_markers_without_cachedir_tag_mark_target_as_build_output() -> Result<(), String> {
+    let out = "target/debug/build/serde-x/out/private.rs";
+    for marker in [".rustc_info.json", "debug/.cargo-lock"] {
+        let scratch = ScratchRoot(std::env::temp_dir().join(format!(
+            "ripr-cargo-build-output-{}",
+            crate::testing::unique_temp_suffix()
+        )));
+        let target = scratch.0.join("target");
+        std::fs::create_dir_all(target.join("ripr"))
+            .map_err(|err| format!("create target/ripr: {err}"))?;
+        std::fs::create_dir_all(target.join("debug"))
+            .map_err(|err| format!("create target/debug: {err}"))?;
+        // Negative control: ripr's cache and an empty profile directory alone
+        // do not make `target/` cargo's.
+        assert!(
+            !is_cargo_build_output(&scratch.0, out),
+            "an unmarked target/ stays authored content"
+        );
+        std::fs::write(target.join(marker), "").map_err(|err| format!("write {marker}: {err}"))?;
+        assert!(is_cargo_build_output(&scratch.0, out), "{marker}");
+        assert!(
+            !is_cargo_build_output(&scratch.0, "crates/alpha/target/gen.rs"),
+            "a nested target/ inside a crate stays disclosed"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn toolchain_files_are_cargo_authority_inputs() {
+    // #19134 row 6: a dirty toolchain file must be served from `HEAD`, like
+    // a dirty manifest, when committed history is analysed.
+    for path in [
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        "member/rust-toolchain.toml",
+        "Cargo.toml",
+        ".cargo/config.toml",
+    ] {
+        assert!(cargo_authority_input(path.as_bytes()), "{path}");
+    }
+    for path in ["rust-toolchain.md", "docs/toolchain.toml", "README.md"] {
+        assert!(!cargo_authority_input(path.as_bytes()), "{path}");
+    }
 }

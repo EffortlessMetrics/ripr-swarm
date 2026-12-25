@@ -304,3 +304,25 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — test_cast_to_integer_not_exact (25)
+
+Reason:
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
+
+Command:
+`cargo xtask goldens bless test_cast_to_integer_not_exact --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — test_cast_to_integer_not_exact (26)
+
+Reason:
+RIPR-SPEC-0231: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless test_cast_to_integer_not_exact --reason "..."`
+
+Updated:
+- `expected/human.txt`

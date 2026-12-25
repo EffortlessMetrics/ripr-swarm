@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::tests::{args, unique_command_test_dir, unique_repo_relative_test_dir};
 use super::*;
 use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR};
@@ -179,10 +180,18 @@ fn gate_rejects_bad_surface_and_unknown_args() {
     );
     assert_eq!(
         parse_gate_options(&args(&["--out", ""])),
-        Err("gate --out requires a non-empty value".to_string())
+        Err("gate evaluate --out requires a non-empty value".to_string())
     );
     assert_eq!(
         parse_gate_options(&args(&["--bad"])),
+        Err(
+            "unknown gate evaluate argument \"--bad\". Run `ripr gate evaluate --help`."
+                .to_string()
+        )
+    );
+    // The implicit form (`ripr gate --bad`) keeps the spelling the caller typed.
+    assert_eq!(
+        parse_gate_options_for(&args(&["--bad"]), "gate"),
         Err("unknown gate argument \"--bad\". Run `ripr gate --help`.".to_string())
     );
     assert_eq!(

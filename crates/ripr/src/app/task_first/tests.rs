@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 /// A changed finding bound by location to one strongly gripped seam at
 /// line 88 (#15926 gripped-seam reading).
 fn gripped_reading_fixture() -> crate::analysis::ClassifiedSeam {
@@ -63,6 +64,7 @@ fn a_gripped_seam_read_as_unreferenced_says_no_test_reaches_it() -> Result<(), S
     }
     if !reason.contains("finds no test that reaches this changed code")
         || reason.contains("tests reach it")
+        || reason.contains("could not confirm")
         || reason.contains("offers no repair start")
     {
         return Err(format!(
@@ -86,6 +88,56 @@ fn a_reached_gap_leads_an_unreferenced_reading_in_either_order() -> Result<(), S
         if class != reached.class || !reason.contains("tests reach it but do not clearly notice it")
         {
             return Err(format!("the reached gap must lead: {class:?}: {reason}"));
+        }
+    }
+    Ok(())
+}
+
+/// #18028: the open reason claims a reaching test only for a weak or
+/// reachable class whose reach stage is established; the class label prefix
+/// (the machine-facing `error.message` lead) is unchanged either way.
+#[test]
+fn open_reason_claims_reach_only_where_reach_is_established() -> Result<(), String> {
+    use crate::domain::{ExposureClass, StageState};
+    const REACHED: &str = "(tests reach it but do not clearly notice it)";
+    const UNCONFIRMED: &str = "(ripr could not confirm that a test reaches it, so it cannot tell whether tests notice it)";
+    for (class, label) in [
+        (ExposureClass::WeaklyExposed, "weak"),
+        (ExposureClass::ReachableUnrevealed, "unrevealed"),
+    ] {
+        let mut finding = located_finding("finding:reach", true);
+        finding.class = class.clone();
+        finding.ripr.reach.state = StageState::Yes;
+        let (_, reason) = open_reading(std::slice::from_ref(&finding))?;
+        if !reason.starts_with(&format!(
+            "`ripr check` reads this changed code as {label} ("
+        )) || !reason.contains(REACHED)
+            || reason.contains("could not confirm")
+        {
+            return Err(format!("{class:?} with confirmed reach: {reason}"));
+        }
+        // Negative control: the same class with an unconfirmed reach stage.
+        for state in [StageState::Weak, StageState::Unknown, StageState::Opaque] {
+            let mut unconfirmed = finding.clone();
+            unconfirmed.ripr.reach.state = state.clone();
+            let (_, reason) = open_reading(std::slice::from_ref(&unconfirmed))?;
+            if !reason.starts_with(&format!(
+                "`ripr check` reads this changed code as {label} ("
+            )) || !reason.contains(UNCONFIRMED)
+                || reason.contains("tests reach it")
+            {
+                return Err(format!("{class:?} with reach {state:?}: {reason}"));
+            }
+        }
+        // A callee-only "yes" disclaims owner invocation, so it is unconfirmed too.
+        let mut callee_only = finding.clone();
+        callee_only.ripr.reach.summary = format!(
+            "{} a helper the owner calls",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        let (_, reason) = open_reading(std::slice::from_ref(&callee_only))?;
+        if !reason.contains(UNCONFIRMED) || reason.contains("tests reach it") {
+            return Err(format!("{class:?} callee-only reach: {reason}"));
         }
     }
     Ok(())
@@ -256,6 +308,8 @@ fn refusal_codes_are_unique_documented_and_render_one_line() -> Result<(), Strin
 }
 
 use super::*;
+use crate::analysis::REPAIR_SEAM_CEILING;
+use std::collections::BTreeMap;
 
 /// A default-cap cut within the ceiling reruns at its exact total; an
 /// explicit limit, a repository past the ceiling and a complete inventory
@@ -489,6 +543,201 @@ fn read_only_gate_inventory_leaves_the_seam_cache_untouched() -> Result<(), Stri
     Ok(())
 }
 
+/// #17045: a diff-scoped repair start runs evidence only for the seams its
+/// keep predicate selects, reads them exactly as the whole-repository pass
+/// does, and still counts every seam. Keeping everything is the negative
+/// control: the counter then moves by the whole inventory.
+#[test]
+fn scoped_repair_inventory_runs_evidence_only_for_kept_seams() -> Result<(), String> {
+    let _stable_cap = crate::analysis::hold_seam_limit_mutators();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-scoped-{}-{stamp}", std::process::id()));
+    let _guard = TempRootGuard { root: root.clone() };
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"scoped\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let mut lib = String::new();
+    for file in 0..4 {
+        lib.push_str(&format!("pub mod m{file};\n"));
+        let body: String = (0..5)
+            .map(|item| format!("pub fn f{file}_{item}(x: i32) -> bool {{ x > {item} }}\n"))
+            .collect();
+        std::fs::write(root.join(format!("src/m{file}.rs")), body)
+            .map_err(|error| error.to_string())?;
+    }
+    std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    let config = load_for_root(&root)?;
+    let ceiling = crate::analysis::REPAIR_SEAM_CEILING;
+    let (whole, _) = inventory_for_repair(&root, &config)?;
+    assert!(whole.len() >= 8, "fixture must hold seams in several files");
+
+    let in_m1 =
+        |seam: &crate::analysis::RepoSeam| normalized_relative_path(seam.file()).ends_with("m1.rs");
+    let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
+    let scoped =
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, ceiling, &in_m1)?;
+    let ran = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before;
+    assert!(!scoped.classified.is_empty());
+    assert_eq!(
+        ran,
+        scoped.classified.len(),
+        "evidence ran for kept seams only"
+    );
+    assert!(scoped.classified.len() < whole.len());
+    assert_eq!(
+        scoped.total_seams,
+        whole.len(),
+        "every seam is still counted"
+    );
+    for entry in &scoped.classified {
+        let twin = whole
+            .iter()
+            .find(|other| other.seam.id() == entry.seam.id())
+            .ok_or("a kept seam must exist in the whole inventory")?;
+        assert_eq!(
+            serde_json::to_string(entry).map_err(|e| e.to_string())?,
+            serde_json::to_string(twin).map_err(|e| e.to_string())?,
+            "a kept seam reads as it does in the whole pass"
+        );
+    }
+
+    // Negative control: keeping every seam moves the counter by all of them.
+    let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
+    let all =
+        crate::analysis::inventory_repair_scoped_seams_report(&root, &config, ceiling, &|_| true)?;
+    assert_eq!(
+        crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before,
+        whole.len()
+    );
+    assert_eq!(all.classified.len(), whole.len());
+    Ok(())
+}
+
+/// #17045 end to end through `resolve_repair_start` over a real Git
+/// repository: a change in `src/price.rs` leaves `src/other.rs` unexamined,
+/// the start is the one the whole-repository inventory names, the refusal for
+/// a change touching no seam says the spots were not examined, and a diff with
+/// no Rust production change still classifies the whole repository.
+#[test]
+fn scoped_repair_start_examines_only_the_changed_files_end_to_end() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as git_ok;
+    let _stable_cap = crate::analysis::hold_seam_limit_mutators();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-scoped-git-{}-{stamp}", std::process::id()));
+    let _guard = TempRootGuard { root: root.clone() };
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|error| error.to_string())
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"mini\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(".gitignore", "/target/\n")?;
+    write("src/lib.rs", "pub mod price;\npub mod other;\n")?;
+    write(
+        "src/price.rs",
+        "pub fn discount(amount: i32, threshold: i32) -> bool {\n    amount > threshold\n}\n",
+    )?;
+    let other: String = (0..6)
+        .map(|item| format!("pub fn g{item}(x: i32) -> bool {{ x > {item} }}\n"))
+        .collect();
+    write("src/other.rs", &other)?;
+    write(
+        "tests/t.rs",
+        "use mini::{other::*, price::*};\n#[test]\nfn far() { assert!(discount(100, 1)); }\n#[test]\nfn g() { assert!(g1(40)); }\n",
+    )?;
+    git_ok(&root, &["-c", "init.templateDir=", "init", "-q"])?;
+    git_ok(&root, &["config", "user.email", "ripr@example.invalid"])?;
+    git_ok(&root, &["config", "user.name", "RIPR Test"])?;
+    git_ok(&root, &["config", "commit.gpgSign", "false"])?;
+    git_ok(&root, &["add", "."])?;
+    git_ok(&root, &["commit", "-qm", "base"])?;
+    let config = load_for_root(&root)?;
+    let whole = crate::analysis::inventory_classified_seams_at_with_config(&root, &config)?.0;
+    let in_price = |entry: &crate::analysis::ClassifiedSeam| {
+        normalized_relative_path(entry.seam.file()).ends_with("price.rs")
+    };
+    assert!(whole.iter().any(in_price) && whole.iter().any(|entry| !in_price(entry)));
+
+    // A boundary change in price.rs: scoped evidence, the same start.
+    write(
+        "src/price.rs",
+        "pub fn discount(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n",
+    )?;
+    git_ok(&root, &["commit", "-qam", "boundary"])?;
+    let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
+    let started = resolve_repair_start(&root, Some("HEAD~1"))?;
+    let ran = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before;
+    assert!(
+        ran > 0 && ran < whole.len(),
+        "scoped evidence ran {ran} of {}",
+        whole.len()
+    );
+    let RepairStartDecision::Start { seam_id } = started.decision else {
+        return Err("the changed boundary must start a repair".into());
+    };
+    let named = whole
+        .iter()
+        .filter(|entry| in_price(entry) && entry.seam.display_line() == 2)
+        .map(|entry| entry.seam.id().as_str().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        named.contains(&seam_id),
+        "start {seam_id} not among {named:?}"
+    );
+
+    // A comment-only change touches no seam: the refusal names the spots in
+    // the untouched file as not examined, and the total stays whole.
+    write(
+        "src/price.rs",
+        "// note\npub fn discount(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n",
+    )?;
+    git_ok(&root, &["commit", "-qam", "comment"])?;
+    let refused = resolve_repair_start(&root, Some("HEAD~1"))?;
+    let RepairStartDecision::NoEligible {
+        total_seams,
+        reasons,
+        ..
+    } = refused.decision
+    else {
+        return Err("a change touching no seam must refuse".into());
+    };
+    assert_eq!(total_seams, whole.len());
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.contains("were not examined")),
+        "{reasons:?}"
+    );
+
+    // Fallback: a test-only diff has no Rust production line, so the whole
+    // repository is classified.
+    write(
+        "tests/t.rs",
+        "use mini::{other::*, price::*};\n#[test]\nfn far() { assert!(discount(100, 1)); }\n#[test]\nfn g() { assert!(g2(40)); }\n",
+    )?;
+    git_ok(&root, &["commit", "-qam", "tests"])?;
+    let before = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get();
+    resolve_repair_start(&root, Some("HEAD~1"))?;
+    let ran = crate::analysis::EVIDENCE_SEAMS_EVALUATED.get() - before;
+    assert!(
+        ran >= whole.len(),
+        "the fallback classifies the whole repository: {ran}"
+    );
+    Ok(())
+}
+
 /// End to end over a real repository above the 10,000-seam default cap
 /// (#1887): the plain inventory is cut, while the repair inventory, the
 /// gate behind `ripr agent status` and the MCP completeness read all
@@ -629,6 +878,24 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         "repair must return the full widened entry rather than the ordinary prefix"
     );
 
+    // #17045: the scoped repair start reaches the same widening verdict and
+    // total as the whole-repository walk, and classifies only the kept file.
+    let in_m1 = |seam: &crate::analysis::RepoSeam| {
+        normalized_relative_path(seam.file()).ends_with("/m1.rs")
+    };
+    let scoped = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        REPAIR_SEAM_CEILING,
+        &in_m1,
+    )?;
+    assert!(
+        scoped.limit_info.is_none(),
+        "scoped start widens like repair"
+    );
+    assert_eq!(scoped.total_seams, classified.len());
+    assert!(!scoped.classified.is_empty() && scoped.classified.len() < classified.len());
+
     // Agent-status gate: same answer, not withheld as truncated.
     let gate = load_gate_state(&root, false);
     assert!(
@@ -647,6 +914,22 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
         (cut.analyzed, cut.total, cut.source),
         (plain.analyzed, plain.total, plain.source.clone())
     );
+    // #17045: past the ceiling the scoped start keeps the same cut and
+    // classifies nothing, since its caller refuses a cut inventory.
+    let scoped_cut = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        DEFAULT_REPO_EXPOSURE_SEAM_LIMIT + 1,
+        &in_m1,
+    )?;
+    let scoped_info = scoped_cut
+        .limit_info
+        .ok_or("the scoped start must keep the cut past the ceiling")?;
+    assert_eq!(
+        (scoped_info.analyzed, scoped_info.total, scoped_info.source),
+        (plain.analyzed, plain.total, plain.source.clone())
+    );
+    assert!(scoped_cut.classified.is_empty());
     assert!(
         past_ceiling
             .classified
@@ -664,9 +947,27 @@ fn repair_surfaces_agree_on_a_repository_above_the_default_seam_cap() -> Result<
     let cut = info.ok_or("declined file must preserve the original cut")?;
     assert_eq!(
         (cut.analyzed, cut.total, cut.source),
-        (plain.analyzed, plain.total, plain.source)
+        (plain.analyzed, plain.total, plain.source.clone())
     );
     assert_eq!(declined.len(), plain.analyzed);
+    // #17045: a declined Rust file keeps the scoped start's cut as well.
+    let scoped_declined = crate::analysis::inventory_repair_scoped_seams_report(
+        &root,
+        &config,
+        REPAIR_SEAM_CEILING,
+        &in_m1,
+    )?;
+    let declined_info = scoped_declined
+        .limit_info
+        .ok_or("a declined file must keep the scoped start's cut")?;
+    assert_eq!(
+        (
+            declined_info.analyzed,
+            declined_info.total,
+            declined_info.source
+        ),
+        (plain.analyzed, plain.total, plain.source.clone())
+    );
 
     // Later plain reads still return their ordinary cap.
     let (_, after) = crate::analysis::inventory_classified_seams_at_with_config(&root, &config)?;
@@ -1064,6 +1365,7 @@ pub(crate) fn gate_entry(
             missing_discriminators: Vec::new(),
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class,
     }
@@ -1079,6 +1381,23 @@ pub(crate) fn weak_related_test() -> crate::analysis::test_grip_evidence::Relate
         oracle_kind: crate::domain::OracleKind::RelationalCheck,
         oracle_strength: crate::domain::OracleStrength::Weak,
         evidence_summary: "relational assertion".to_string(),
+        relation_reason: crate::domain::RelationReason::DirectOwnerCall,
+        relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
+    }
+}
+
+fn other_arm_pin_related_test() -> crate::analysis::test_grip_evidence::RelatedTestGrip {
+    crate::analysis::test_grip_evidence::RelatedTestGrip {
+        assertion_targets_non_function: None,
+        test_name: "pins_the_err_arm".to_string(),
+        file: std::path::PathBuf::from("tests/pricing.rs"),
+        line: 12,
+        test_target: None,
+        oracle_kind: crate::domain::OracleKind::ExactErrorVariant,
+        oracle_strength: crate::domain::OracleStrength::None,
+        evidence_summary:
+            "exact error-variant assertion on a different arm than this seam's returned value"
+                .to_string(),
         relation_reason: crate::domain::RelationReason::DirectOwnerCall,
         relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
     }
@@ -1178,7 +1497,7 @@ fn closure_outcome_says_nothing_to_do_when_everything_was_noticed() {
 #[test]
 fn both_check_consumers_share_one_check_run() {
     let runs = std::cell::Cell::new(0usize);
-    let shared = RunOnce::new(|| {
+    let shared = std::cell::LazyCell::new(|| {
         runs.set(runs.get() + 1);
         Some(Vec::<crate::domain::Finding>::new())
     });
@@ -1188,20 +1507,20 @@ fn both_check_consumers_share_one_check_run() {
         &classified,
         |_| true,
         |_| true,
-        || shared.get().cloned(),
+        || shared.as_ref().cloned(),
     );
     // Nothing was open, so the first consumer never asked for check.
     assert_eq!(runs.get(), 0);
-    assert!(shared.get().is_some());
-    assert!(shared.get().is_some());
+    assert!(shared.as_ref().is_some());
+    assert!(shared.as_ref().is_some());
     assert_eq!(runs.get(), 1, "two reads, one run");
     // A run that cannot answer is not retried either.
     let none_runs = std::cell::Cell::new(0usize);
-    let failing = RunOnce::new(|| {
+    let failing = std::cell::LazyCell::new(|| {
         none_runs.set(none_runs.get() + 1);
         None::<u8>
     });
-    assert!(failing.get().is_none() && failing.get().is_none());
+    assert!(failing.as_ref().is_none() && failing.as_ref().is_none());
     assert_eq!(none_runs.get(), 1);
 }
 
@@ -1387,6 +1706,7 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
         harness_projections: Vec::new(),
         owner_opt_outs: Vec::new(),
         file_fact_cache: None,
+        outside_root_changes: None,
         schema_version: "0.2".to_string(),
         tool: "ripr".to_string(),
         mode: crate::app::Mode::Fast,
@@ -1416,17 +1736,23 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
     );
     assert_eq!(
         seam_commit_step_refusal(&output(None, false), &dirty),
-        Some("could not establish which revisions the check analyzed")
+        Some(crate::app::navigation::RepairRouteRefusal::PatchHasNoRevisions)
     );
     assert_eq!(
         seam_commit_step_refusal(&output(Some(revisions(false)), false), &dirty),
         Some(
-            "the committed-only check excluded dirty tracked files; commit or restore them before rerunning"
+            crate::app::navigation::RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "the committed-only check excluded dirty tracked files; commit or restore them before rerunning"
+            }
         )
     );
     assert_eq!(
         seam_commit_step_refusal(&output(Some(revisions(true)), true), &dirty),
-        Some("the working tree contains source or test changes that were not analyzed")
+        Some(
+            crate::app::navigation::RepairRouteRefusal::SeamRouteUnavailable {
+                reason: "the working tree contains source or test changes that were not analyzed"
+            }
+        )
     );
 }
 
@@ -1647,6 +1973,32 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
             && !note.contains("--phase before"),
         "{note}"
     );
+    // #17339: after an ended attempt, the work names the test it added, not
+    // the caged existing test, and the recheck carries an explicit base.
+    let ended = RepairStartRefusal {
+        edited_test: Some("tests/pricing.rs".to_string()),
+        recheck_base: None,
+        ..refusal
+    };
+    let ended_note = repair_start_withheld_note("/repo", "seam-1", &ended);
+    assert!(
+        ended_note.contains("the test you added (`tests/pricing.rs`)")
+            && ended_note.contains("leaving the existing tests unchanged")
+            && ended_note.contains("--base <commit before your source change>")
+            && !ended_note.contains("at_threshold_runs"),
+        "{ended_note}"
+    );
+    // A gap-bound attempt recorded its diff base: the recheck names it.
+    let gap_bound = RepairStartRefusal {
+        recheck_base: Some("abc123".to_string()),
+        ..ended
+    };
+    let gap_note = repair_start_withheld_note("/repo", "seam-1", &gap_bound);
+    assert!(
+        gap_note.contains("ripr check --root /repo --base abc123")
+            && !gap_note.contains("<commit before your source change>"),
+        "{gap_note}"
+    );
 
     // An already-gripped seam is refused with the exposed wording and,
     // having no related test, points at adding one by hand.
@@ -1677,12 +2029,41 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
     let other = RepairStartRefusal {
         reason: "not a headline repair target".to_string(),
         related_test: None,
+        edited_test: None,
+        recheck_base: None,
         kind: RefusalKind::Other,
     };
     let other_note = repair_start_withheld_note("/repo", "seam-3", &other);
     assert!(
         other_note.contains("not a headline repair target") && !other_note.contains("by hand"),
         "{other_note}"
+    );
+    Ok(())
+}
+
+#[test]
+fn repair_start_refusal_withholds_a_lone_different_arm_pin_as_related_test() -> Result<(), String> {
+    use crate::analysis::seams::SeamGripClass;
+    let config = crate::config::RiprConfig::default();
+    let policy = AgentBriefPolicy::from_config(&config);
+    let root = Path::new("/repo");
+    let pin_only = gate_entry(
+        SeamGripClass::WeaklyGripped,
+        vec![other_arm_pin_related_test()],
+    );
+    let refusal = repair_start_refusal_for_entry(root, &pin_only, policy)
+        .ok_or("the shared gate must refuse a route that is not ready")?;
+    assert_eq!(refusal.related_test, None);
+
+    let pin_and_weak = gate_entry(
+        SeamGripClass::WeaklyGripped,
+        vec![other_arm_pin_related_test(), weak_related_test()],
+    );
+    let refusal = repair_start_refusal_for_entry(root, &pin_and_weak, policy)
+        .ok_or("the shared gate must refuse a route that is not ready")?;
+    assert_eq!(
+        refusal.related_test.as_deref(),
+        Some("`at_threshold_runs` (tests/pricing.rs:12)")
     );
     Ok(())
 }
@@ -1811,6 +2192,8 @@ fn held_by_uncommitted_target_reads_only_the_held_inline_reason() {
     let refusal = |reason: String| RepairStartRefusal {
         reason,
         related_test: None,
+        edited_test: None,
+        recheck_base: None,
         kind: RefusalKind::Other,
     };
     assert!(refusal(held_inline_reason("src/lib.rs")).held_by_uncommitted_target());
@@ -2656,6 +3039,22 @@ fn no_eligible_reasons_total_dedups_repeated_omitted_reasons() {
     assert_eq!(total, 5, "five distinct reasons, not one per seam");
 }
 
+/// #17045: spots in files a scoped start never examined are named as such,
+/// never as classified counts, and still offer the explicit-id route.
+#[test]
+fn outside_summary_names_unexamined_spots_without_a_classified_breakdown() {
+    let only = OutsideCounts {
+        unexamined: 12_999,
+        ..OutsideCounts::default()
+    };
+    assert_eq!(
+        only.summary().as_deref(),
+        Some(
+            "outside your changed lines, 12999 other spots in files your change does not touch were not examined; they are not listed, since that says nothing about your change (`ripr pilot` explores the whole repository)"
+        )
+    );
+}
+
 /// #15615: a changed spot is listed ahead of the outside counts, which
 /// collapse into one summary row when the rows overflow the cap. The
 /// fully changed-first control shows that ordering alone would push the
@@ -2672,6 +3071,7 @@ fn no_eligible_reasons_list_the_changed_spot_before_outside_counts() {
         repairable: 2,
         blocked: 4,
         noticed: 3,
+        unexamined: 0,
     };
     let (listed, total) =
         order_no_eligible_reasons(&[], &rows(&["changed at :12"]), &outside_rows, outside);
@@ -2858,20 +3258,68 @@ fn reuse_skips_an_attempt_that_spent_its_retry_budget() -> Result<(), String> {
     Ok(())
 }
 
-/// RIPR-SPEC-0310: only TypeScript has a gap-bound verify route; Python
-/// keeps the plain manual route of #9102.
+/// RIPR-SPEC-0026: routing is adapter identity, while user-facing repair
+/// ownership keeps JavaScript's output label for the TypeScript family's JS
+/// suffixes. This is the owner the terminal no-seam route and gap-bound
+/// record dispatch both read.
 #[test]
-fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
+fn non_rust_language_preserves_javascript_output_label() {
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.js")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.mjs")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.ts")),
+        Some("TypeScript")
+    );
+    assert_eq!(non_rust_language(std::path::Path::new("src/lib.rs")), None);
+}
+
+/// RIPR-SPEC-0310: TypeScript-family languages have a gap-bound verify
+/// route; Python keeps the plain manual route of #9102.
+#[test]
+fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages() {
     let typescript = no_seam_inventory_reason("TypeScript", "src/pricing.ts");
     assert!(
         typescript.contains("--format check-findings-json"),
         "{typescript}"
     );
     assert!(typescript.contains("--gap-id"), "{typescript}");
+    let javascript = no_seam_inventory_reason("JavaScript", "src/pricing.js");
+    assert!(
+        javascript.contains("--format check-findings-json"),
+        "{javascript}"
+    );
+    assert!(javascript.contains("--gap-id"), "{javascript}");
+    // #18825: the route states each rule `agent verify` enforces on it, so
+    // following it cannot dead-end on a rule it never named.
+    for route in [&typescript, &javascript] {
+        for rule in [
+            "to a file inside this root",
+            "refuses a path outside the root",
+            "--gap-id <the finding's canonical_gap_id in the saved file>",
+            "records an incomplete analysis (its `analysis_outcome.analysis_complete` is not true)",
+            "ends at the hand-written test and the project's own test run",
+        ] {
+            assert!(route.contains(rule), "route lost {rule:?}: {route}");
+        }
+        // The check screen prints no `Gap ID` line for these findings, so the
+        // route must not send the reader there for the id.
+        assert!(!route.contains("printed by check"), "{route}");
+    }
     let python = no_seam_inventory_reason("Python", "pricing/core.py");
     assert!(!python.contains("check-findings-json"), "{python}");
+    assert!(!python.contains("analysis_complete"), "{python}");
     assert!(
-        python.contains("run the printed verify command"),
+        python.contains("If it names a missing discriminator"),
+        "{python}"
+    );
+    assert!(
+        python.contains("If it prints a verify command, run it."),
         "{python}"
     );
 }
@@ -2883,7 +3331,7 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
 fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
-        ("Python", "pricing/core.py"),
+        ("JavaScript", "src/pricing.js"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
         let plain = no_seam_inventory_reason_plain(language, file);
@@ -3034,6 +3482,19 @@ fn disabled_python_scope_languages_requires_all_routed_python_and_disabled() {
             "{scope:?} under {enabled:?} must not read as disabled-Python"
         );
     }
+}
+
+/// TypeScript-family and Python items carry the conditional gap-bound start;
+/// unsupported non-Rust languages do not.
+#[test]
+fn gap_bound_start_pointer_includes_javascript_and_excludes_perl() {
+    for language in ["TypeScript", "JavaScript", "Python"] {
+        assert!(
+            gap_bound_start_pointer(language).contains("--gap-id"),
+            "{language}"
+        );
+    }
+    assert!(gap_bound_start_pointer("Perl").is_empty());
 }
 
 /// #13791: the route names `check --format agent` first (the remedy a
@@ -3374,6 +3835,12 @@ fn ambiguous_candidates_describe_what_tells_them_apart() {
         text.starts_with(entry.seam.id().as_str())
             && text.contains("`amount >= discount_threshold`")
             && text.contains("in pricing::discounted_total"),
+        "{text}"
+    );
+    // #18062: the line tells apart candidates whose kind, expression and
+    // owner are identical (two `None =>` arms in one function).
+    assert!(
+        text.ends_with(&format!(", line {})", entry.seam.display_line())),
         "{text}"
     );
     let mut long = gate_entry(SeamGripClass::Ungripped, Vec::new());

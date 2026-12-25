@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_default_applied.rs|Command::new|1|cli-tests|#14817: runs the built ripr binary (`check --format json --diff`) against isolated temp TypeScript workspaces the test writes, to pin the default_applied and default_not_applied readings on the production path. No shell, network, git, or user-repository mutation.

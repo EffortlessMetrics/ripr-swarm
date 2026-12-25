@@ -1,7 +1,7 @@
 //! RIPR-SPEC-0240: an owner a test reaches without a call ripr can place is
 //! not a gap.
 //!
-//! Three source forms leave a test whose oracle is real and whose reading is
+//! Four source forms leave a test whose oracle is real and whose reading is
 //! `weakly_exposed`, a certain "assertion too weak" claim, because ripr sees no
 //! `owner(..)` call it can pair with the assertion:
 //!
@@ -11,11 +11,18 @@
 //!   `let f: fn(..) -> .. = owner;` binding is left to the typed
 //!   function-pointer reading (RIPR-SPEC-0115, #9478);
 //! - **generated owner**: the changed line is an item-position macro
-//!   invocation (`def_add!(add_five, 2 + 3);`) that defines the owner, and the
-//!   expansion is not source ripr reads;
+//!   invocation (`def_add!(add_five, 2 + 3);`) that defines the owner. When
+//!   the invocation and its same-file definition fit the bounded expansion
+//!   (`facts::macro_generated_owners`) ripr reads the generated function, and
+//!   the advice says so; either way no rule pairs the assertion with it yet;
 //! - **executor-wrapped call**: the owner call is the only argument of
 //!   `block_on(..)`, a local helper polling a `Future` or a known executor,
-//!   and the assertion reads the helper's result.
+//!   and the assertion reads the helper's result;
+//! - **blanket impl hop** (#6732): the owner is a trait-impl method and the test
+//!   calls it only through a blanket `impl<T: Trait> Other for T` entry whose
+//!   body calls the owner on `self`. Reach is established, but the owner pin
+//!   does not read a trait-impl owner behind such an entry, so whether the
+//!   assertion's value comes from the owner's changed behavior is not.
 //!
 //! None of these is credited; the gap is withheld under
 //! `rust_indirect_owner_call_unresolved`. Like every RIPR-SPEC-0240 rule this
@@ -40,7 +47,13 @@ const KNOWN_EXECUTORS: [&str; 1] = ["block_on"];
 enum Form {
     FunctionValue,
     Generated,
+    /// A generated owner whose invocation and same-file definition fit the
+    /// bounded expansion (`facts::macro_generated_owners`): ripr reads the
+    /// function the macro defines, but no rule pairs a test's assertion with
+    /// it, so the gap stays withheld.
+    ExpandedGenerated,
     ExecutorWrapped,
+    BlanketImpl,
 }
 
 impl Form {
@@ -52,8 +65,14 @@ impl Form {
             Form::Generated => {
                 "reaches an owner a macro generates, and ripr does not expand the macro"
             }
+            Form::ExpandedGenerated => {
+                "reaches an owner a same-file macro generates; ripr reads the generated function but does not pair the assertion with it"
+            }
             Form::ExecutorWrapped => {
                 "calls the owner inside an executor helper such as `block_on`, and ripr does not pair the assertion on the helper's result with the owner's call"
+            }
+            Form::BlanketImpl => {
+                "reaches the owner only through a blanket trait impl method that calls it on `self`, and ripr does not pair the assertion on that method's result with the owner's value"
             }
         }
     }
@@ -64,6 +83,7 @@ impl Form {
 pub(in crate::analysis) fn withhold_indirect_owner_gap(
     finding: &mut Finding,
     index: &RustIndex,
+    workspace_complete: bool,
 ) -> bool {
     if finding.static_limit_kind.is_some()
         || !matches!(
@@ -82,7 +102,7 @@ pub(in crate::analysis) fn withhold_indirect_owner_gap(
         })
     });
     let judged: Vec<(String, Form)> = match owner {
-        Some(owner) => judged_for_owner(finding, owner, index),
+        Some(owner) => judged_for_owner(finding, owner, index, workspace_complete),
         None => generated_owner(finding, index).into_iter().collect(),
     };
     if judged.is_empty() {
@@ -145,7 +165,31 @@ pub(in crate::analysis) fn related_tests_reach_owner_indirectly(
         let code = mask_comments_and_strings(&test.body);
         names_owner_as_value(&code, owner, test, index)
             || (is_async && executor_wraps_owner_call(&code, &owner.name, test, index))
+            || reaches_owner_only_through_blanket_impl(&code, owner, test, index)
     })
+}
+
+/// The positions in `index.tests()` of the tests [`may_be_judged`] admits whose
+/// raw body spells `name`, read once per index and name.
+fn asserting_tests_spelling(name: &str, index: &RustIndex) -> std::sync::Arc<Vec<usize>> {
+    index
+        .call_identity_memos
+        .asserting_tests_spelling
+        .get_or_build(&name.to_string(), || {
+            index
+                .tests()
+                .iter()
+                .enumerate()
+                .filter(|(_, test)| test.body.contains(name) && may_be_judged(test))
+                .map(|(position, _)| position)
+                .collect()
+        })
+}
+
+/// Whether an indirect form can be named for `test`: it runs by default and
+/// holds an assertion.
+fn may_be_judged(test: &TestFact) -> bool {
+    !test.assertions.is_empty() && !is_ignored(test)
 }
 
 fn label(test: &TestFact) -> String {
@@ -161,6 +205,7 @@ fn judged_for_owner(
     finding: &Finding,
     owner: &FunctionFact,
     index: &RustIndex,
+    workspace_complete: bool,
 ) -> Vec<(String, Form)> {
     let mut judged = Vec::new();
     let is_related = |test: &TestFact, direct_only: bool| {
@@ -184,12 +229,51 @@ fn judged_for_owner(
             Some(RelationReason::DirectOwnerCall | RelationReason::HelperOwnerCall)
         )
     });
-    for test in index.tests() {
-        // Both forms below need a masked mention of the owner's name, and
-        // masking only blanks bytes, so a body whose raw text never spells
-        // the name cannot qualify. This pass runs over every test for each
-        // withheld finding; skipping the mask there is #13754's saving.
-        if is_ignored(test) || test.assertions.is_empty() || !test.body.contains(&*owner.name) {
+    // The blanket hop is judged from the uncapped test set: the reveal cap can
+    // drop a blanket-only test from `finding.related_tests`, and the hop itself
+    // is the reach authority (#13041 review). The entry-name prefilter keeps
+    // the per-test function scan off owners with no blanket entry.
+    let blanket_entry_names: Vec<String> =
+        if super::related_tests::impl_trait_name(&owner.id.0).is_some() {
+            super::transitive_reach::blanket_proxy_call_names_by_owner(index)
+                .get(&owner.name)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+    let calls_blanket_entry = |test: &TestFact| {
+        test.calls
+            .iter()
+            .any(|call| blanket_entry_names.iter().any(|name| name == &call.name))
+    };
+    let tests = index.tests();
+    // Without a blanket entry only a test that spells the owner's name can be
+    // judged below, and that set is the same for every finding on the owner.
+    let candidates: Vec<&TestFact> = if workspace_complete && !blanket_entry_names.is_empty() {
+        tests.iter().filter(|test| may_be_judged(test)).collect()
+    } else {
+        asserting_tests_spelling(&owner.name, index)
+            .iter()
+            .filter_map(|position| tests.get(*position))
+            .collect()
+    };
+    for test in candidates {
+        // The function-value and executor forms below need a masked mention of
+        // the owner's name, and masking only blanks bytes, so a body whose raw
+        // text never spells the name cannot qualify for them. This pass runs
+        // over every test for each withheld finding; skipping the mask there
+        // is #13754's saving. Only the blanket hop (#6732) is defined by the
+        // test NOT spelling the name, so it is judged here without the mask.
+        if !test.body.contains(&*owner.name) {
+            if workspace_complete
+                && calls_blanket_entry(test)
+                && super::transitive_reach::test_reaches_trait_owner_through_blanket_impl(
+                    test, owner, index,
+                )
+            {
+                judged.push((label(test), Form::BlanketImpl));
+            }
             continue;
         }
         let code = mask_comments_and_strings(&test.body);
@@ -211,9 +295,69 @@ fn judged_for_owner(
             && executor_wraps_owner_call(&code, &owner.name, test, index)
         {
             judged.push((label(test), Form::ExecutorWrapped));
+            continue;
+        }
+        // A related test that only reaches the owner through the blanket hop
+        // is judged even beside one that calls the owner by name: that direct
+        // call can be weak while the blanket test discriminates, so the
+        // direct assertion cannot establish a gap for the combined test set.
+        if workspace_complete
+            && calls_blanket_entry(test)
+            && reaches_owner_only_through_blanket_impl(&code, owner, test, index)
+        {
+            judged.push((label(test), Form::BlanketImpl));
         }
     }
     judged
+}
+
+/// #6732: the test reaches the trait-impl `owner` through a blanket impl entry
+/// and never calls the owner directly, so no `owner(..)` call exists for the
+/// owner pin to pair with the assertion. `code` is the masked test body.
+fn reaches_owner_only_through_blanket_impl(
+    code: &str,
+    owner: &FunctionFact,
+    test: &TestFact,
+    index: &RustIndex,
+) -> bool {
+    // A direct call to the owner is a call site that resolves to the owner's
+    // impl type and trait. A same-named call on another receiver or through
+    // another module (`other::render()`) is not the owner and must not block
+    // the blanket judgment (#13041 review).
+    let (Some(owner_impl_type), Some(owner_trait)) = (
+        super::related_tests::impl_self_type_name(&owner.id.0),
+        super::related_tests::impl_trait_name(&owner.id.0),
+    ) else {
+        return false;
+    };
+    let calls_owner = identifier_offsets(code, &owner.name).any(|at| {
+        let after = code[at + owner.name.len()..].trim_start();
+        let turbofish = after
+            .strip_prefix("::")
+            .and_then(|rest| rest.trim_start().strip_prefix('<'))
+            .and_then(after_generic_arguments)
+            .is_some_and(|rest| rest.trim_start().starts_with('('));
+        (after.starts_with(['(', '!']) || turbofish)
+            // A call inside a discarded macro, a dropped future or a `let`
+            // closure the test never runs is not a direct owner call, the
+            // same execution boundary the transitive-reach hop applies
+            // (#13041 review).
+            && !super::related_tests::call_site_in_let_closure(code, at)
+            && !super::related_tests::call_site_in_dropped_future(code, at)
+            && !super::related_tests::call_site_in_discarded_macro(code, at)
+            && super::related_tests::method_call_site_resolves_to_impl_type_and_trait_in(
+                test,
+                code,
+                at,
+                &owner.name,
+                &owner_impl_type,
+                &owner_trait,
+            )
+    });
+    !calls_owner
+        && super::transitive_reach::test_reaches_trait_owner_through_blanket_impl(
+            test, owner, index,
+        )
 }
 
 /// The changed line is an item-position macro invocation: no function in its
@@ -239,15 +383,66 @@ fn generated_owner(finding: &Finding, index: &RustIndex) -> Option<(String, Form
     if !rest.starts_with(['(', '[', '{']) {
         return None;
     }
-    let related = finding
-        .related_tests
-        .iter()
-        .find(|related| related.relation_reason == Some(RelationReason::DirectOwnerCall))
-        .or_else(|| finding.related_tests.first())?;
+    let related = generated_owner_row(&finding.related_tests)?;
     let test = index.tests().iter().find(|test| {
         test.name == related.name && test.file == related.file && test.start_line == related.line
     })?;
-    Some((label(test), Form::Generated))
+    // Both sides of the edit must expand: the new invocation as written, and
+    // the old one read against the same definition.
+    let expanded = indexed_file(index, file).is_some_and(|(path, facts)| {
+        let source = &facts.data().source;
+        crate::analysis::facts::macro_generated_owner(path, source, line).is_some()
+            && finding.probe.before.as_deref().is_some_and(|before| {
+                crate::analysis::facts::macro_generated_owner_before(path, source, line, before)
+                    .is_some()
+            })
+    });
+    let form = if expanded {
+        Form::ExpandedGenerated
+    } else {
+        Form::Generated
+    };
+    Some((label(test), form))
+}
+
+/// The indexed file a probe names. The probe spells the path as the run
+/// did (absolute, or `./`-prefixed); the index keys it relative to the root.
+/// The longest indexed tail of the path is the file, read by key so the
+/// lookup depends on that one file only.
+fn indexed_file<'a>(
+    index: &'a RustIndex,
+    file: &std::path::Path,
+) -> Option<(
+    &'a std::path::PathBuf,
+    crate::analysis::facts::FileFactsView<'a>,
+)> {
+    let components: Vec<_> = file
+        .components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir))
+        .collect();
+    (0..components.len()).find_map(|start| {
+        let tail: std::path::PathBuf = components[start..].iter().collect();
+        index.files().get_key_value(&tail)
+    })
+}
+
+/// The related row the generated-owner withholding names as reaching the
+/// macro-generated owner: the direct owner call, else the first row whose
+/// relation is not made only by a name or path token. A name-only relation
+/// never carries reach (RIPR-SPEC-0001), and the diff-touched lift in the
+/// reveal ordering (#8387) can put such a row first. Only when every row is
+/// name-only does the first row stay the fallback, as before.
+fn generated_owner_row(related: &[RelatedTest]) -> Option<&RelatedTest> {
+    related
+        .iter()
+        .find(|row| row.relation_reason == Some(RelationReason::DirectOwnerCall))
+        .or_else(|| {
+            related.iter().find(|row| {
+                !row.relation_reason
+                    .is_some_and(super::reveal::is_name_only_relation)
+            })
+        })
+        .or_else(|| related.first())
 }
 
 fn is_ident(text: &str) -> bool {
@@ -591,6 +786,7 @@ fn owner_path_names(owner: &FunctionFact) -> Vec<String> {
         FunctionContainer::TraitImpl {
             trait_path,
             self_ty,
+            ..
         } => {
             add_path(trait_path);
             add_path(self_ty);

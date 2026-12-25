@@ -1,19 +1,16 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::pipeline"))]
 use super::*;
 use crate::analysis::language_outcome::{DiffCompleteness, LanguageOutcomeStatus};
 use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::AnalysisMode;
-use super::super::language::{is_diff_scope_oversized, with_forced_diff_limit_env};
+use super::super::language::with_forced_diff_limit_env;
 use crate::config::OraclePolicy;
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-pipeline-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -35,10 +32,7 @@ fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
 /// turning the expected error into an empty `Ok` result. Using a real file
 /// as the root makes the failure mode identical across platforms.
 fn invalid_root_path() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let file_path = std::env::temp_dir().join(format!("ripr-pipeline-not-a-dir-{stamp}.txt"));
     // Create the file (not a directory). A subsequent directory walk of
     // this path fails with ENOTDIR / "not a directory" on both platforms.
@@ -72,6 +66,8 @@ fn draft_diff_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -189,6 +185,8 @@ fn sample_rust_diff_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -755,6 +753,12 @@ fn unsupported_language_diff_is_a_non_claim_not_a_complete_analysis() -> Result<
         detail.contains("Go: 1") && detail.contains("pkg/calc.go"),
         "{detail}"
     );
+    // #17623: nothing failed, so the recovery names another check rather
+    // than `inspect_failure`.
+    assert_eq!(
+        limitation.recovery.kind,
+        crate::analysis_outcome::AnalysisRecoveryKind::VerifySeparately
+    );
     Ok(())
 }
 
@@ -1177,6 +1181,8 @@ fn nonempty_unparseable_diff_projects_unsupported_outcome() -> Result<(), String
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -1266,10 +1272,14 @@ fn genuinely_empty_diff_stays_complete_no_scope() -> Result<(), String> {
 }
 
 #[test]
-fn binary_or_mode_only_diff_is_named_not_called_malformed_advice() -> Result<(), String> {
+fn binary_only_diff_is_named_not_called_malformed_advice() -> Result<(), String> {
     for diff in [
-        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
-        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        "diff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\n",
+        // A binary source section beside a mode-only one still carries
+        // unread bytes.
+        "diff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        // So does an asset beside a binary source section.
+        "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\ndiff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\n",
     ] {
         let root = temp_root("analysis-outcome-non-text-diff")?;
         let result = run_pipeline_for_diff_text(
@@ -1294,6 +1304,103 @@ fn binary_or_mode_only_diff_is_named_not_called_malformed_advice() -> Result<(),
         let _ = fs::remove_dir_all(root);
     }
     Ok(())
+}
+
+/// #17359: a diff of only file-mode changes changes no byte, so it is a
+/// complete empty scope, not unsupported input: the pre-commit hook must not
+/// refuse a `chmod +x src/lib.rs` commit.
+#[test]
+fn mode_only_diff_is_a_complete_empty_scope() -> Result<(), String> {
+    for diff in [
+        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\r\nold mode 100755\r\nnew mode 100644\r\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\ndiff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n",
+        // #17362: bytes of an asset no adapter routes are no more unread
+        // than a `.md` file's lines: sentinel, `--binary` patch, a quoted
+        // path, and an asset beside a mode change.
+        "diff --git a/logo.png b/logo.png\nindex 6666666..7777777 100644\nBinary files a/logo.png and b/logo.png differ\n",
+        "diff --git a/logo.png b/logo.png\nindex 8352675..1592e5c 100644\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n",
+        "diff --git \"a/my logo.png\" \"b/my logo.png\"\nBinary files \"a/my logo.png\" and \"b/my logo.png\" differ\n",
+        "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+    ] {
+        let root = temp_root("analysis-outcome-mode-only-diff")?;
+        let result = run_pipeline_for_diff_text(
+            &draft_diff_options(root.clone()),
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+            &crate::config::RustLanguageConfig::default(),
+            diff,
+        )?;
+        let _ = fs::remove_dir_all(root);
+        let outcome = result
+            .analysis_outcome
+            .ok_or_else(|| "mode-only diff must carry an analysis outcome".to_string())?;
+        assert!(outcome.kind.is_complete(), "{diff}: {outcome:?}");
+        assert!(outcome.kind.is_empty_scope(), "{diff}: {outcome:?}");
+        assert!(outcome.limitations.is_empty(), "{diff}: {outcome:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn non_text_shape_separates_binary_bytes_from_mode_only() {
+    assert_eq!(
+        non_text_only_shape("diff --git a/x b/x\nold mode 100644\nnew mode 100755\n"),
+        Some(NonTextShape::ModeOnly)
+    );
+    assert_eq!(
+        non_text_only_shape("diff --git a/x.rs b/x.rs\nBinary files a/x.rs and b/x.rs differ\n"),
+        Some(NonTextShape::CarriesBinary)
+    );
+    // A mode change carried with a complete binary patch changes bytes too.
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/x.py b/x.py\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n"
+        ),
+        Some(NonTextShape::CarriesBinary)
+    );
+    // Order does not matter: a later binary section marks the whole diff.
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.ts b/x.ts\nBinary files a/x.ts and b/x.ts differ\n"
+        ),
+        Some(NonTextShape::CarriesBinary)
+    );
+    // #17362: an asset no adapter routes changes no source byte, with or
+    // without a mode change beside it.
+    for asset in [
+        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
+        "diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n",
+        "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
+        "diff --git logo.png logo.png\nBinary files logo.png and logo.png differ\n",
+    ] {
+        assert_eq!(
+            non_text_only_shape(asset),
+            Some(NonTextShape::ModeOnly),
+            "{asset}"
+        );
+    }
+    // Fail closed: a rename or copy that names a routed path, a rename
+    // between two names, or a header that does not split into one path
+    // keeps the refusal.
+    for source in [
+        "diff --git a/x.bin b/x.bin\nsimilarity index 90%\nrename from x.rs\nrename to x.bin\nBinary files a/x.rs and b/x.bin differ\n",
+        "diff --git a/old.png b/new.png\nsimilarity index 90%\nrename from old.png\nrename to new.png\nBinary files a/old.png and b/new.png differ\n",
+        "diff --git a/x.png b/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n",
+    ] {
+        assert_eq!(
+            non_text_only_shape(source),
+            Some(NonTextShape::CarriesBinary),
+            "{source}"
+        );
+    }
+    assert_eq!(non_text_only_shape("this is not a unified diff\n"), None);
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/x b/x\nold mode 100644\nnew mode 100755\n@@ -1 +1 @@\n-a\n+b\n"
+        ),
+        None
+    );
 }
 
 #[test]
@@ -1703,6 +1810,66 @@ fn adapter_limitation_details_are_bounded_without_aborting_projection() -> Resul
 }
 
 #[test]
+fn failed_run_recovery_names_the_perl_exporter_only_for_a_perl_run() -> Result<(), String> {
+    // #17960: a TypeScript adapter that stopped on an internal error was told
+    // to fix "the failing Perl facts exporter".
+    let recovery_for = |language: &str, reason: String| -> Result<String, String> {
+        let limitations = limitations_from_language_runs(&[LanguageRun {
+            language: language.to_string(),
+            status: LanguageRunStatus::Failed,
+            reason: Some(reason),
+        }])?;
+        let limitation = limitations
+            .first()
+            .ok_or_else(|| "a failed run must produce a limitation".to_string())?;
+        assert_eq!(
+            limitation.kind,
+            crate::analysis_outcome::AnalysisLimitationKind::ProducerFailure
+        );
+        assert_eq!(
+            limitation.recovery.kind,
+            crate::analysis_outcome::AnalysisRecoveryKind::InspectFailure
+        );
+        Ok(limitation.recovery.detail.clone())
+    };
+    let panic_reason = |language: &str| {
+        format!(
+            "{}the {language} adapter stopped on an internal error",
+            super::ADAPTER_PANIC_REASON_PREFIX
+        )
+    };
+
+    for language in ["typescript", "python"] {
+        let panicked = recovery_for(language, panic_reason(language))?;
+        assert!(!panicked.contains("Perl"), "{language}: {panicked}");
+        assert!(
+            panicked.contains("internal ripr error"),
+            "{language}: {panicked}"
+        );
+        assert!(panicked.contains("stderr"), "{language}: {panicked}");
+
+        let other = recovery_for(language, "adapter reported a failure".to_string())?;
+        assert!(!other.contains("Perl"), "{language}: {other}");
+        assert!(
+            !other.contains("internal ripr error"),
+            "{language}: {other}"
+        );
+        assert!(other.contains("named in the detail"), "{language}: {other}");
+    }
+
+    let perl = recovery_for("perl", "exporter exited with status 2".to_string())?;
+    assert!(perl.contains("Perl facts exporter"), "{perl}");
+    // A panic inside the Perl adapter is still ripr's defect, not the exporter's.
+    let perl_panicked = recovery_for("perl", panic_reason("perl"))?;
+    assert!(!perl_panicked.contains("exporter"), "{perl_panicked}");
+    assert!(
+        perl_panicked.contains("internal ripr error"),
+        "{perl_panicked}"
+    );
+    Ok(())
+}
+
+#[test]
 fn conflict_markers_in_unanalyzed_files_do_not_mark_the_run_unsupported() -> Result<(), String> {
     // clap's history resolves conflict markers committed to a workflow
     // file. No adapter reads `.yml`, so the Rust change beside it must
@@ -1747,6 +1914,8 @@ fn conflict_markers_in_unanalyzed_files_do_not_mark_the_run_unsupported() -> Res
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &[LanguageId::Rust],
@@ -1797,6 +1966,8 @@ fn long_generated_paths_shorten_the_listing_instead_of_failing() -> Result<(), S
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -1828,6 +1999,8 @@ fn generated_skip_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -2334,6 +2507,8 @@ fn cargo_vendor_and_generator_header_changes_are_skipped_before_the_line_limit()
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2383,6 +2558,8 @@ fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let mut declared = crate::config::LanguagesConfig::default();
     declared.typescript.handwritten_files = vec!["dist/handwritten.ts".to_string()];
@@ -2459,6 +2636,8 @@ fn repo_mode_counts_cargo_vendor_crates_as_a_partial_rust_run() -> Result<(), St
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2575,6 +2754,8 @@ fn diff_pipeline_discloses_pure_rename_scope() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2669,6 +2850,8 @@ fn diff_pipeline_discloses_submodule_only_scope() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2677,6 +2860,150 @@ fn diff_pipeline_discloses_submodule_only_scope() -> Result<(), String> {
     assert!(result.findings.is_empty());
     assert_eq!(result.summary.changed_rust_files, 0);
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #16977: runs one diff file through the diff pipeline in a fresh Cargo
+/// root and returns the run-local changed-line index, the outcome's changed
+/// file count and kind, and the stderr disclosures.
+fn deletion_index_run(
+    label: &str,
+    diff_text: &str,
+) -> Result<
+    (
+        crate::analysis_outcome::ChangedLineIndex,
+        AnalysisOutcomeKind,
+        u64,
+        Vec<String>,
+    ),
+    String,
+> {
+    let root = temp_root(label)?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"deletion-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    let diff_file = root.join("deletion.diff");
+    write(&diff_file, diff_text)?;
+
+    let (result, disclosures) = crate::analysis::capture_disclosures(|| {
+        run_diff_pipeline_with_oracle_policy(
+            &AnalysisOptions {
+                root: root.clone(),
+                base: None,
+                diff_file: Some(diff_file),
+                mode: AnalysisMode::Draft,
+                resolved_subject_identity: None,
+                open_rust_index_paths: Default::default(),
+                include_unchanged_tests: false,
+                resolve_tsconfig_paths: false,
+                perl_facts_path: None,
+                perl_producer_failure: None,
+                git_timeout: None,
+                git_candidate: None,
+                production_like_targets: Default::default(),
+                test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
+            },
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+        )
+    });
+    let result = result?;
+    let _ = std::fs::remove_dir_all(&root);
+
+    let outcome = result
+        .analysis_outcome
+        .as_ref()
+        .ok_or("a diff run must carry an outcome")?;
+    let index = result
+        .changed_lines
+        .clone()
+        .ok_or("a diff run must carry the changed-line index")?;
+    Ok((
+        index,
+        outcome.kind,
+        outcome.counts.changed_file_count,
+        disclosures,
+    ))
+}
+
+/// #16977: a deletion-only diff records the deleted files on the run-local
+/// changed-line index, beside the stderr disclosure, so a structured consumer
+/// (the MCP empty-scope hint) can name the cause instead of guessing a base.
+#[test]
+fn deletion_only_diff_records_deleted_files_on_the_changed_line_index() -> Result<(), String> {
+    let (index, kind, changed_file_count, disclosures) = deletion_index_run(
+        "deletion-only-index",
+        "diff --git a/src/gone.rs b/src/gone.rs\n\
+             deleted file mode 100644\n\
+             index 1111111..0000000\n\
+             --- a/src/gone.rs\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -pub fn gone() -> u32 { 1 }\n",
+    )?;
+    assert_eq!(kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(changed_file_count, 0);
+    assert_eq!(
+        index.deleted_files().collect::<Vec<_>>(),
+        vec!["src/gone.rs"]
+    );
+    assert!(index.is_deletion_only());
+    // A deleted file is not a changed file.
+    assert_eq!(index.lines_of("src/gone.rs"), None);
+    assert!(
+        disclosures
+            .iter()
+            .any(|line| line.contains("diff deleted 1 file(s) (src/gone.rs)")),
+        "{disclosures:?}"
+    );
+    Ok(())
+}
+
+/// #16977 review: git renders an added empty file as a header-only section
+/// (`new file mode`, `index`, no `---`/`+++`), so it registers no changed
+/// file and the run is still `no_scope` with zero changed files. The diff is
+/// not deletion-only, and the index must say so. The diff text is the exact
+/// `git diff` output for a commit that deletes `gone.py` and adds an empty
+/// `empty.py`.
+#[test]
+fn deletion_beside_an_empty_added_file_is_not_deletion_only() -> Result<(), String> {
+    let (index, kind, changed_file_count, _) = deletion_index_run(
+        "deletion-beside-empty-add",
+        "diff --git a/empty.py b/empty.py\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n\
+             diff --git a/gone.py b/gone.py\n\
+             deleted file mode 100644\n\
+             index bafc5d9..0000000\n\
+             --- a/gone.py\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -x=1\n",
+    )?;
+    assert_eq!(kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(changed_file_count, 0);
+    assert_eq!(index.deleted_files().collect::<Vec<_>>(), vec!["gone.py"]);
+    assert!(!index.is_deletion_only());
+
+    // The same deletion with the empty addition after it: section order
+    // must not matter.
+    let (index, _, _, _) = deletion_index_run(
+        "deletion-before-empty-add",
+        "diff --git a/gone.py b/gone.py\n\
+             deleted file mode 100644\n\
+             index bafc5d9..0000000\n\
+             --- a/gone.py\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -x=1\n\
+             diff --git a/empty.py b/empty.py\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n",
+    )?;
+    assert!(!index.is_deletion_only());
     Ok(())
 }
 
@@ -2702,6 +3029,8 @@ fn diff_pipeline_is_callable() {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2730,6 +3059,8 @@ fn diff_pipeline_projects_parser_limitation_and_distinguishes_complete_zero() ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let combined = "diff --cc src/lib.rs\n\
              index 1111111,2222222..3333333\n\
@@ -2813,6 +3144,8 @@ fn unchanged_lexical_test_file_projects_a_partial_outcome() -> Result<(), String
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let result = run_pipeline_for_diff_text(
         &options,
@@ -2889,6 +3222,8 @@ fn lone_else_split_hunk_is_not_no_behavioral_candidates() -> Result<(), String> 
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         };
         let result = run_pipeline_for_diff_text(
             &options,
@@ -2933,6 +3268,8 @@ fn effective_base_binds_the_outcome_identity_to_the_loader_base() -> Result<(), 
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let diff = "diff --git a/docs/readme.md b/docs/readme.md\n\
              --- a/docs/readme.md\n\
@@ -3005,6 +3342,8 @@ fn repo_pipeline_is_callable() {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -3049,6 +3388,8 @@ fn diff_pipeline_does_not_abort_when_one_language_fails() -> Result<(), String> 
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -3701,6 +4042,8 @@ fn aggregate_options(root: PathBuf, diff_file: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -4199,6 +4542,8 @@ fn diff_pipeline_marks_integrity_failure_as_invalid() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -4285,6 +4630,8 @@ fn diff_pipeline_types_threaded_producer_failure_as_failed_run() -> Result<(), S
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -4389,6 +4736,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::TypeScript, LanguageId::Python],
@@ -4449,6 +4798,8 @@ fn diff_pipeline_attributes_changed_files_per_language() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Python],
@@ -4509,6 +4860,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::TypeScript],
@@ -4567,6 +4920,8 @@ fn diff_pipeline_summary_lists_changed_files_of_a_language_whose_adapter_errored
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -4643,6 +4998,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -4685,6 +5042,8 @@ fn excluded_path_advisory_options(root: &std::path::Path, diff_file: PathBuf) ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -5072,6 +5431,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::TypeScript],
@@ -5132,6 +5493,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -5216,6 +5579,8 @@ fn not_enabled_limitation_names_javascript_only_when_javascript_files_are_presen
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &[LanguageId::Rust],
@@ -5314,6 +5679,8 @@ fn diff_pipeline_emits_not_enabled_advisory_for_perl_without_adapter() -> Result
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -5389,6 +5756,8 @@ fn diff_pipeline_keeps_configured_unavailable_perl_disabled() -> Result<(), Stri
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -5437,6 +5806,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -5512,6 +5883,8 @@ fn diff_pipeline_skips_python_workspace_index_for_rust_only_diff() -> Result<(),
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &[LanguageId::Rust, LanguageId::Python],
@@ -5558,6 +5931,8 @@ fn repo_pipeline_dispatches_enabled_preview_feature_adapters() -> Result<(), Str
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::TypeScript, LanguageId::Python],
@@ -5603,6 +5978,8 @@ fn repo_pipeline_mixed_rust_python_keeps_per_language_counts() -> Result<(), Str
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Python],
@@ -5675,6 +6052,8 @@ fn repo_pipeline_records_partial_disclosure_for_python_parse_failures() -> Resul
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Python],
@@ -6093,7 +6472,8 @@ fn run_scoped(
             scope: &scope,
         },
         diff_text,
-    ))
+    )
+    .map_err(|error| error.to_string()))
 }
 
 /// #9331 fixture: one real edit plus more vendored sections than the
@@ -6670,6 +7050,41 @@ fn excluded_path_skip_kinds_name_typescript_only_rules_for_typescript_only() {
     assert!(!python.contains("docs sites"));
     assert!(!python.contains("tool configuration"));
     assert!(python.contains("build-output and cache directories"));
+    // #17404: the Python adapter's own non-product rule is named.
+    assert!(python.contains("`docs/conf.py`"));
+    assert!(python.contains("`typing_tests/`"));
+    assert!(python.contains("`setup.py`"));
+    assert!(!typescript.contains("typing_tests"));
+}
+
+#[test]
+fn changed_python_line_count_ignores_non_product_paths_unless_declared() -> Result<(), String> {
+    // #17404: Sphinx config, type-check examples and build scripts are not
+    // finding subjects, so their lines do not count; a `handwritten_files`
+    // declaration admits one back.
+    let files = vec![
+        changed_line_file("src/attr/_make.py", 2, 1),
+        changed_line_file("docs/conf.py", 2_001, 0),
+        changed_line_file("typing_tests/strict_test.py", 2_001, 0),
+        changed_line_file("setup.py", 7, 0),
+        // A package module named `setup.py` is product code and counts.
+        changed_line_file("homeassistant/setup.py", 4, 0),
+    ];
+    let plain = changed_language_line_count(&files, LanguageId::Python, &Default::default());
+    if plain != 7 {
+        return Err(format!(
+            "expected only src/attr/_make.py and homeassistant/setup.py to count, got {plain}"
+        ));
+    }
+    let mut declared = crate::config::LanguagesConfig::default();
+    declared.python.handwritten_files = vec!["setup.py".to_string()];
+    let count = changed_language_line_count(&files, LanguageId::Python, &declared);
+    if count != 14 {
+        return Err(format!(
+            "expected the declared setup.py to count again, got {count}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -6709,13 +7124,12 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
     let message = match enforce_changed_language_line_limit(
         &files,
         LanguageId::Python,
-        "Python",
-        DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
     ) {
         Ok(()) => return Err("three changed Python lines should exceed limit two".to_string()),
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed oversized refusal: {other}")),
     };
 
     for needle in [
@@ -6730,10 +7144,8 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
             return Err(format!("missing `{needle}` in message: {message}"));
         }
     }
-    if !is_diff_scope_oversized(&message) {
-        return Err(format!(
-            "refusal must match is_diff_scope_oversized: {message}"
-        ));
+    if !message.starts_with("diff_scope_oversized:") {
+        return Err(format!("unexpected refusal text: {message}"));
     }
     Ok(())
 }
@@ -6741,14 +7153,12 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
 #[test]
 fn changed_python_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_line_file("pkg/mod.py", 1, 1)];
-    enforce_changed_language_line_limit(
+    Ok(enforce_changed_language_line_limit(
         &files,
         LanguageId::Python,
-        "Python",
-        DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -6759,15 +7169,14 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
     let message = match enforce_changed_language_line_limit(
         &files,
         LanguageId::TypeScript,
-        "TypeScript",
-        DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
     ) {
         Ok(()) => {
             return Err("three changed TypeScript lines should exceed limit two".to_string());
         }
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed oversized refusal: {other}")),
     };
 
     for needle in [
@@ -6782,10 +7191,8 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
             return Err(format!("missing `{needle}` in message: {message}"));
         }
     }
-    if !is_diff_scope_oversized(&message) {
-        return Err(format!(
-            "refusal must match is_diff_scope_oversized: {message}"
-        ));
+    if !message.starts_with("diff_scope_oversized:") {
+        return Err(format!("unexpected refusal text: {message}"));
     }
     Ok(())
 }
@@ -6793,14 +7200,12 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
 #[test]
 fn changed_typescript_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_line_file("web/app.ts", 1, 1)];
-    enforce_changed_language_line_limit(
+    Ok(enforce_changed_language_line_limit(
         &files,
         LanguageId::TypeScript,
-        "TypeScript",
-        DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -6808,11 +7213,11 @@ fn preview_line_limits_pass_an_at_limit_diff() -> Result<(), String> {
     // An at-limit diff with every guard evaluated: no refusal, so the
     // dispatch-level check stays silent on ordinary diffs.
     let files = vec![changed_line_file("pkg/mod.py", 1, 1)];
-    enforce_changed_preview_line_limits(
+    Ok(enforce_changed_preview_line_limits(
         &[LanguageId::Rust, LanguageId::Python],
         &files,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7176,7 +7581,7 @@ fn raised_typescript_limit_never_runs_over_limit_files_as_full_scope() -> Result
     )
     .err()
     .ok_or("every file over its limit must refuse, never run as full scope")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     assert!(
         refusal.contains(DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV),
         "{refusal}"
@@ -7316,7 +7721,7 @@ fn oversized_python_diff_is_refused_before_python_analysis() -> Result<(), Strin
     )
     .err()
     .ok_or("an oversized Python diff must be refused")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     // #13641: no file fits, so the explicit nothing-fits refusal names
     // the Python limit (the `--json` basis follows it).
     assert!(
@@ -7346,7 +7751,7 @@ fn oversized_typescript_diff_is_refused_before_typescript_analysis() -> Result<(
     )
     .err()
     .ok_or("an oversized TypeScript diff must be refused")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     assert!(
         refusal.contains("2100 changed lines over the RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES"),
         "{refusal}"
@@ -7479,6 +7884,65 @@ fn a_long_pattern_list_is_bounded_in_the_limitation_instead_of_aborting() -> Res
     assert!(
         format!("{recovery} {bounded}").contains("pattern(s) in total"),
         "{recovery} / {bounded}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(), String> {
+    // #17936: `SRC/LIB.RS` and `src/lib.rs` are one file to a Windows or
+    // macOS shell. Matching stays exact; the refusal says which file was
+    // meant instead of leaving the miss unexplained.
+    let refusal = run_scoped("scope-letter-case", &["SRC/LIB.RS"], &[], SAMPLE_RUST_DIFF)?
+        .err()
+        .ok_or("a wrong-case scope must still match nothing")?;
+    assert!(
+        refusal.starts_with("scope_filter_matched_nothing:")
+            && refusal.contains("`--path SRC/LIB.RS` differs only in letter case from src/lib.rs;"),
+        "{refusal}"
+    );
+    // Control: a pattern that is simply wrong gets no letter-case clause.
+    let plain = run_scoped(
+        "scope-letter-case-plain",
+        &["nowhere"],
+        &[],
+        SAMPLE_RUST_DIFF,
+    )?
+    .err()
+    .ok_or("a scope matching nothing must be refused")?;
+    assert!(!plain.contains("letter case"), "{plain}");
+
+    // A wrong-case `--exclude` removes nothing and the run goes on, so the
+    // warning on stderr is the only signal that the file was analyzed.
+    let (result, disclosed) = crate::analysis::capture_disclosures(|| {
+        run_scoped(
+            "scope-letter-case-exclude",
+            &[],
+            &["SRC/**"],
+            SAMPLE_RUST_DIFF,
+        )
+    });
+    result??;
+    assert!(
+        disclosed.iter().any(|message| message
+            == "ripr: warning: `--exclude SRC/**` differs only in letter case from src/lib.rs; patterns match letter case exactly, so spell the path as Git lists it"),
+        "{disclosed:?}"
+    );
+    // Control: an exclude that names another file exactly warns about nothing.
+    let (result, disclosed) = crate::analysis::capture_disclosures(|| {
+        run_scoped(
+            "scope-letter-case-exclude-exact",
+            &[],
+            &["vendor"],
+            SAMPLE_RUST_DIFF,
+        )
+    });
+    result??;
+    assert!(
+        !disclosed
+            .iter()
+            .any(|message| message.contains("letter case")),
+        "{disclosed:?}"
     );
     Ok(())
 }

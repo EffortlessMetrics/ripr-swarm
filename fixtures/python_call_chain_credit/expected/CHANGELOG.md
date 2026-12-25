@@ -147,3 +147,25 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_call_chain_credit (13)
+
+Reason:
+RIPR-SPEC-0028: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless python_call_chain_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_call_chain_credit (14)
+
+Reason:
+RIPR-SPEC-0201: same-class caller route (#18332) names the Ledger.render_ledger -> _ledger_pad path as a helper_owner_call evidence line; class exposed and relation module_value_call unchanged
+
+Command:
+`cargo xtask goldens bless python_call_chain_credit --reason "..."`
+
+Updated:
+- `expected/check.json`

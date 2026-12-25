@@ -16,6 +16,8 @@
 //! the packet is internally consistent and honestly staged, not that its
 //! evidence is current.
 
+pub(super) mod retention;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};

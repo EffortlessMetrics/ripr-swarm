@@ -41,6 +41,7 @@ use crate::output::json::render_pretty_with_newline;
 
 use super::repair_attempt::{RepairAttemptId, RepairAttemptManifest, RepairAttemptState};
 use super::repair_card_handoff::{SeamCardFacts, assemble_repair_card, card_packet_json};
+use std::collections::BTreeMap;
 
 /// Versioned schema identity of the usability report document.
 pub const REPAIR_CARD_USABILITY_SCHEMA_VERSION: &str = "1.0";
@@ -96,6 +97,7 @@ fn classified_entry() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::WeaklyGripped,
     }
@@ -246,6 +248,7 @@ fn measure_profile(profile: &SyntheticProfile) -> Result<Value, String> {
         workspace_identity: "workspace:measurement",
         currentness: RepairCardSnapshotCurrentness::Current,
         next_command: Some(next_command),
+        analysis_base: None,
     })?;
     let card_wire = render_pretty_with_newline(&card, "repair card usability measurement")?;
     // Measure the default brief a person reads, not the `--verbose` ledger

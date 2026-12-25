@@ -1,0 +1,1 @@
+crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs|Command::new|1|seam-inventory-tests|#16784: only when an outer cap or cache directory is set, rerun the current libtest executable with one exact selector and those two variables removed. The child must report exactly one passing test.

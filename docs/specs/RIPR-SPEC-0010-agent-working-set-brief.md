@@ -258,7 +258,7 @@ The brief should use schema version `0.2`:
         "discriminate": "weak"
       },
       "recommended_test": {
-        "name": "discounted_total_boundary_discriminator",
+        "name": "discounted_total_boundary_test",
         "file": "tests/pricing.rs",
         "reason": "place the new targeted test next to the nearest strong related test"
       },
@@ -292,7 +292,7 @@ The brief should use schema version `0.2`:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],
@@ -347,6 +347,11 @@ Field contract:
   commands that capture static evidence before and after a focused test. Each
   redirects into `target/ripr/workflow` and carries a `mkdir -p` prefix for
   that directory, so each runs verbatim in a fresh checkout (#4592, #7289).
+- When `top_seams` is empty, every `next` command (`inspect_packet`,
+  `before_snapshot_command`, `after_snapshot_command`, `verify_after_edit`)
+  is `null`: no seam names a packet to inspect or a focused test whose effect
+  the snapshot pair would measure. `warnings[]` carries the route instead,
+  such as the diff-first `ripr check` for preview-language code (#17072).
 - `next.write_receipt` — optional handoff command that narrows the verify JSON
   to the selected seam. It records review metadata but does not run tests.
 - `warnings[]` — advisory warnings, such as hidden seams due to configured
@@ -403,7 +408,7 @@ high-confidence `changed_line_intersects_seam` reason:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],
@@ -506,6 +511,8 @@ counted in one warning per reason, so a large diff cannot flood `warnings`:
   "limits": { "requested": 3, "returned": 0, "default": 3, "hard_cap": 10,
               "cap_omitted_seams": 0, "omitted_by_policy": 2, "static_limited_omitted_seams": 0 },
   "top_seams": [],
+  "next": { "inspect_packet": null, "before_snapshot_command": null,
+            "after_snapshot_command": null, "verify_after_edit": null },
   "warnings": [
     "1 matching seam was hidden because configured severity is off",
     "1 matching seam was hidden by a reasoned suppression"

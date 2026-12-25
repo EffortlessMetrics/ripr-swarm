@@ -1,0 +1,22 @@
+{
+  "id": "typescript_recursive_comparison_reached_boundary",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_recursive_comparison_reached_boundary",
+  "vector": "comparison_edit_in_a_recursive_owner_reaches_the_boundary_through_its_own_calls",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

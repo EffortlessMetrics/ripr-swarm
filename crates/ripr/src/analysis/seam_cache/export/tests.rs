@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::super::FileFacts;
 use super::super::ignore_remove_dir_all;
 use super::super::tests::{empty_state, isolated_dir, sample_classified};
@@ -221,10 +222,10 @@ fn snapshot_keeps_current_manifest_references_and_file_facts_without_history() -
             fixture.output.clone(),
         );
         assert!(
-            matches!(copied.load_classified_seams_with_fallback(&fixture.key), CacheLoad::Hit((seams, _, _)) if seams.len() == 2)
+            matches!(copied.load_classified_seams_with_fallback(&fixture.key)?, CacheLoad::Hit((seams, _, _)) if seams.len() == 2)
         );
         assert!(matches!(
-            copied.load_classified_seams_with_fallback(&historical),
+            copied.load_classified_seams_with_fallback(&historical)?,
             CacheLoad::Miss
         ));
     }
@@ -347,6 +348,9 @@ fn normalized_source_layout_preserves_relative_and_parent_component_spellings() 
 
 #[test]
 fn changed_inputs_names_only_the_inputs_that_moved() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = crate::analysis::seam_inventory::hold_seam_limit_mutators();
     let root = isolated_dir("changed-inputs");
     fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").map_err(|error| error.to_string())?;
