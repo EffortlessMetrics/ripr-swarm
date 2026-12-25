@@ -1821,13 +1821,20 @@ fn resolve_rival_method_chain(
         .filter_map(impl_self_type)
         .collect();
     let mut bound: Option<&FunctionSummary> = None;
-    for caller in direct_callers(callee_name, index) {
+    // A same-named method that forwards here is a caller too (#19605); only
+    // the callee's own recursion is left out.
+    let plain_name = unraw_identifier(callee_name);
+    for caller in direct_callers(callee_name, Some(&callee.id), index) {
         // A test is never a hop of the chain, whatever its receiver is.
         if caller.source_role.is_evidence_role() {
             continue;
         }
         let mut binds = false;
-        for call in caller.calls.iter().filter(|call| call.name == callee_name) {
+        for call in caller
+            .calls
+            .iter()
+            .filter(|call| unraw_identifier(&call.name) == plain_name)
+        {
             let receiver = rival_aware_site(caller, call, callee_name, Some(callee), index)
                 .map(|(_, receiver)| receiver);
             let receiver = receiver?;
