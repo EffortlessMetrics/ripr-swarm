@@ -135,13 +135,16 @@ mod fact_store;
 mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
+mod keyed_write;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
+mod single_value_guard;
 mod spy_test_file_names;
 mod tap;
+mod unseen_write;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);

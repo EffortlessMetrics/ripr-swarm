@@ -1031,7 +1031,8 @@ falling through to the Jest table. A renamed import (`expect as e`) and
 | `toThrow`, `toThrowError` without an exact payload | `broad_error` / weak |
 | `toMatchSnapshot`, `toMatchInlineSnapshot` | `snapshot` / medium (strong for a literal inline snapshot, RIPR-SPEC-0247 rule 3, or a named committed entry, RIPR-SPEC-0258) |
 | `toHaveBeenCalled`, `toHaveBeenCalledWith`, `toHaveBeenCalledTimes`, `toHaveBeenLastCalledWith`, `toHaveBeenNthCalledWith` | `mock_expectation` / medium |
-| `toBeTruthy`, `toBeFalsy`, `toBeDefined`, `toBeUndefined`, `toBeNull`, `toBeNaN` | `smoke_only` / smoke |
+| `toBeTruthy`, `toBeFalsy`, `toBeDefined`, `toBeNaN` | `smoke_only` / smoke |
+| `toBeNull()`, `toBeUndefined()` (expected value `null` / `undefined`; `smoke_only` / smoke under the refusals of "Other assertion tables") | `exact_value` / strong |
 | `toContain`, `toMatch`, `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeLessThan`, `toBeLessThanOrEqual`, `toHaveLength`, Jasmine `toHaveSize`, `toHaveProperty`, `toBeInstanceOf` (RIPR-SPEC-0249; strong for a predicate's class split), `toMatchObject` (RIPR-SPEC-0250; strong for a listed returned field) | `relational_check` / weak |
 | any other matcher | `unknown` / unknown, `typescript_custom_matcher_unresolved` (a same-file strict-equality `expect.extend` matcher reads `exact_value` / strong, RIPR-SPEC-0262) |
 
@@ -1294,6 +1295,38 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   yields no assertion. In a test registered through a `test` or `it`
   bound to `node:test`, `t.assert.<method>(...)` on the callback's first
   parameter reads as legacy `node:assert` (RIPR-SPEC-0252 rule 1).
+- A check that accepts one value only (#21212) reads `exact_value` / strong with
+  that expected value, as `toBe(true)` and `toBe(null)` do: AVA `t.true(x)`
+  / `t.false(x)` in a test registered through AVA's own `test` import, chai
+  `assert.isTrue(x)`, `isFalse`, `isNull` and `isUndefined`,
+  `expect(x).to.be.true`, `.false`, `.null` and `.undefined` without `.not`
+  (chai and Vitest), and `toBeNull()` / `toBeUndefined()` in a file that
+  registers no matchers, without `.not` or `.rejects`. A second argument is the
+  failure message. A boolean projection (`t.true(x > 0)`, rule 9b), a
+  comparison (`t.true(x === 1)`), values joined by `&&`, `||`, `??` or `?:`, a
+  spread argument, and tape's `t.true`, which is an alias of `t.ok`, keep
+  the reading they had. Such a check is withheld from a changed assignment on
+  the way to the outcome, and from a changed `return` whose old and new
+  expression give the tested literal input the same value
+  (`single_value_guard.rs`). Pinned by
+  `crates/ripr/tests/typescript_single_value_check.rs`.
+- A keyed write (#21457): when the changed side-effect line is one call of
+  `set`, `setItem`, `setAttribute`, `setHeader`, `append`, `delete`,
+  `removeItem` or `removeAttribute` with a literal first argument, an assertion
+  on one `get`, `getItem`, `getAttribute`, `getHeader`, `has` or `hasAttribute`
+  call with another literal key reads `exact_value` / weak: it passes on both
+  versions. A key that is no literal on either side changes nothing.
+- A value written to an argument (#21457): the changed side-effect line is one
+  call of `set`, `add`, `push` or `unshift` on a parameter, with arguments that
+  run no code on both sides. The test makes that argument as a plain `Map`,
+  `Set` or array from literals and hands it only to the owner, and the owner
+  otherwise only adds to it, each time as a statement of its own. The new value
+  then stays in the container, so these exact checks are withheld: one that
+  names neither the container, the owner nor a local built from them; its
+  `.size` or `.length` when the change adds as many values under the same key;
+  and, for `push`, an element inside the literal the test started with. If any
+  of these facts is not established, the reading stays as it was. Pinned by
+  `crates/ripr/tests/typescript_unseen_write.rs`.
 - AVA `t.snapshot(value)` or `t.snapshot(value, message)`, in a test
   registered through AVA's own `test` import where every mention of the
   receiver in the test body is a `t.method(...)` call, reads `snapshot` /
@@ -6315,6 +6348,12 @@ keys); do not take the next number.
 - #13750: `unresolved_binding_may_be_owner_module` in `related_tests.rs` and
   the `NON_LITERAL_LOAD` entry of `dynamic_load_specifiers` in
   `tests_extract.rs` widen `default_object_second_binding`.
+- #21212: `single_value_matcher` in
+  `crates/ripr/src/analysis/language/typescript/boolean_projection_guard.rs`,
+  asked by the Jest, AVA and chai assertion builders in `oracle.rs`.
+- #21457: `unseen_write.rs` and `keyed_write.rs` in
+  `crates/ripr/src/analysis/language/typescript/`, asked by
+  `push_argument_guard.rs`.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness

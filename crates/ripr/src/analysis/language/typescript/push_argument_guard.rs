@@ -1,4 +1,7 @@
-//! A length pin cannot distinguish the value appended by a single push.
+//! A length pin cannot distinguish the value appended by a single push, and a
+//! check that cannot reach a value written to an argument does not see it.
+use super::single_value_guard::SingleValueReach;
+use super::unseen_write::{Unseen, UnseenWrite};
 use super::*;
 use std::collections::HashMap;
 
@@ -13,7 +16,66 @@ struct PushTestWitness {
 #[derive(Default)]
 pub(crate) struct PushArgumentFacts {
     tests: HashMap<*const TypeScriptTest, PushTestWitness>,
+    unseen_write: UnseenWrite,
+    single_value: SingleValueReach,
 }
+
+/// What a finding says when these facts withheld an exact assertion.
+pub(crate) struct WithheldWording {
+    pub(crate) missing: &'static str,
+    pub(crate) observed: &'static str,
+    pub(crate) discriminated: &'static str,
+    pub(crate) next_step: &'static str,
+}
+
+const PUSH_WORDING: WithheldWording = WithheldWording {
+    missing: "The available evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element.",
+    observed: "An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value.",
+    discriminated: "TypeScript preview: this evidence does not establish discrimination of the changed appended value; use an input changed by the edit and assert the appended element.",
+    next_step: "TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted.",
+};
+
+const KEYED_WORDING: WithheldWording = WithheldWording {
+    missing: "The related test reads another key than the one the changed call writes, so it passes with the old and the new code; check the value under the changed key.",
+    observed: "An exact assertion was extracted, but it reads another key than the one the changed call writes.",
+    discriminated: "TypeScript preview: the exact assertion reads another key than the one the changed call writes; check the value under the changed key.",
+    next_step: "TypeScript preview advisory: check the value under the key the changed call writes; no actionable repair packet is emitted.",
+};
+
+const ON_THE_WAY_WORDING: WithheldWording = WithheldWording {
+    missing: "The related test checks for one value that most inputs give, which says little about a line on the way there; add an input whose outcome changes when this line is wrong.",
+    observed: "An exact assertion was extracted, but the one value it checks for says little about this line.",
+    discriminated: "TypeScript preview: the exact assertion checks for one value that most inputs give; add an input whose outcome changes when this line is wrong.",
+    next_step: "TypeScript preview advisory: add an input whose outcome changes when this line is wrong; no actionable repair packet is emitted.",
+};
+
+const SAME_VALUE_WORDING: WithheldWording = WithheldWording {
+    missing: "The input of the related test gives the same value with the old and the new code; add an input on which they differ.",
+    observed: "An exact assertion was extracted, but its input gives the same value with the old and the new code.",
+    discriminated: "TypeScript preview: the exact assertion's input gives the same value with the old and the new code; add an input on which they differ.",
+    next_step: "TypeScript preview advisory: add an input on which the old and the new code differ; no actionable repair packet is emitted.",
+};
+
+const SIZE_WORDING: WithheldWording = WithheldWording {
+    missing: "The related test checks how many values there are, and that is the same with the old and the new code; check the value the changed call writes.",
+    observed: "An exact assertion was extracted, but it reads a size the change does not move.",
+    discriminated: "TypeScript preview: the exact assertion reads a size the change does not move; check the value the changed call writes.",
+    next_step: "TypeScript preview advisory: check the value the changed call writes; no actionable repair packet is emitted.",
+};
+
+const ELEMENT_WORDING: WithheldWording = WithheldWording {
+    missing: "The related test reads an element that was there before the changed call, so it passes with the old and the new code; check the element the changed call adds.",
+    observed: "An exact assertion was extracted, but it reads an element that was there before the changed call.",
+    discriminated: "TypeScript preview: the exact assertion reads an element that was there before the changed call; check the element the changed call adds.",
+    next_step: "TypeScript preview advisory: check the element the changed call adds; no actionable repair packet is emitted.",
+};
+
+const ELSEWHERE_WORDING: WithheldWording = WithheldWording {
+    missing: "The related test does not check the object the changed call writes to, so it passes with the old and the new code; check the written value on that object.",
+    observed: "An exact assertion was extracted, but it does not read the object the changed call writes to.",
+    discriminated: "TypeScript preview: the exact assertion does not read the object the changed call writes to; check the written value on that object.",
+    next_step: "TypeScript preview advisory: check the written value on the object the changed call writes to; no actionable repair packet is emitted.",
+};
 
 impl PushArgumentFacts {
     pub(crate) fn read(
@@ -151,12 +213,73 @@ impl PushArgumentFacts {
                 Some((test as *const TypeScriptTest, witness))
             })
             .collect();
-        Self { tests }
+        Self {
+            tests,
+            unseen_write: UnseenWrite::default(),
+            single_value: SingleValueReach::default(),
+        }
+    }
+
+    /// The same facts with what the changed call writes.
+    pub(crate) fn with_unseen_write(
+        mut self,
+        old: Option<&str>,
+        new: &str,
+        owner: &TypeScriptOwner,
+    ) -> Self {
+        self.unseen_write = UnseenWrite::read(old, new, owner);
+        self
+    }
+
+    /// The same facts with what a check for one value says about the line.
+    pub(crate) fn with_single_value(
+        mut self,
+        family: &ProbeFamily,
+        old: Option<&str>,
+        new: &str,
+        owner: &TypeScriptOwner,
+    ) -> Self {
+        self.single_value = SingleValueReach::read(family, old, new, owner);
+        self
+    }
+
+    /// The words for the first withheld exact assertion.
+    pub(crate) fn wording(
+        &self,
+        candidates: &[TypeScriptRelatedCandidate<'_>],
+    ) -> &'static WithheldWording {
+        match self.single_value {
+            SingleValueReach::NotAsked => {}
+            SingleValueReach::Assignment => return &ON_THE_WAY_WORDING,
+            SingleValueReach::Return { .. } => return &SAME_VALUE_WORDING,
+        }
+        let unseen = candidates.iter().find_map(|candidate| {
+            candidate
+                .test
+                .assertions
+                .iter()
+                .filter(|assertion| {
+                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                })
+                .find_map(|assertion| self.unseen_write.missed_by(candidate.test, assertion))
+        });
+        match unseen {
+            None => &PUSH_WORDING,
+            Some(Unseen::OtherKey) => &KEYED_WORDING,
+            Some(Unseen::Size) => &SIZE_WORDING,
+            Some(Unseen::OtherElement) => &ELEMENT_WORDING,
+            Some(Unseen::Elsewhere) => &ELSEWHERE_WORDING,
+        }
     }
 
     /// Return true when this bounded witness cannot attribute the assertion to
     /// the appended value. Both rank and sink observation use this decision.
     pub(crate) fn withhold(&self, test: &TypeScriptTest, assertion: &TypeScriptAssertion) -> bool {
+        if self.unseen_write.missed_by(test, assertion).is_some()
+            || self.single_value.is_missed_by(assertion)
+        {
+            return true;
+        }
         let Some(witness) = self.tests.get(&(test as *const TypeScriptTest)) else {
             return false;
         };
