@@ -262,9 +262,21 @@ impl<'a> ProbeContext<'a> {
 
     pub(in crate::analysis) fn owner_may_be_reached_unseen(&self, owner: &FunctionSummary) -> bool {
         match self.unseen_reach_names {
-            Some(names) => names.may_reach_unseen(owner),
+            Some(names) => names.may_be_entered_unseen(owner, self.index),
             None => super::owner_may_be_reached_unseen(owner, self.index),
         }
+    }
+
+    /// The callers that alone lead to `owner` when no test can run any of
+    /// them, and the owner is not one no source names.
+    pub(in crate::analysis) fn uncalled_callers(
+        &self,
+        owner: &FunctionSummary,
+    ) -> Option<super::UncalledChain> {
+        let names = self.unseen_reach_names?;
+        names
+            .may_reach_unseen(owner)
+            .then(|| names.uncalled_chain(owner, self.index))?
     }
 
     pub(in crate::analysis) fn owner_runs_through_language_dispatch(
