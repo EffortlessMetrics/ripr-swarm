@@ -395,7 +395,8 @@ fn sort_limitations(limitations: &mut Vec<RustIncludeLimitation>) {
 /// #14116: the repository-relative files an `include!` limitation pastes,
 /// when the limitation is a literal path inside the repository: the
 /// invocation sits in an inline module (`mod name { include!("literal"); }`),
-/// or sits at file level and names a file the index does not hold. Every
+/// or sits at file level and names a file the index does not hold, or one
+/// that several files include. Every
 /// such invocation on the limitation's line must name a literal path. The
 /// limitation itself stands; this only names the files the paste reads,
 /// which the index may or may not hold. `None` for every other limitation,
@@ -406,7 +407,7 @@ pub(crate) fn literal_include_fragments(
 ) -> Option<Vec<PathBuf>> {
     let file_level = match limitation.reason_code.as_str() {
         "rust_include_nested_module_context" => false,
-        "rust_include_target_not_indexed" => true,
+        "rust_include_target_not_indexed" | "rust_include_ambiguous_parent" => true,
         _ => return None,
     };
     let parent = index.files.get(&limitation.parent)?;

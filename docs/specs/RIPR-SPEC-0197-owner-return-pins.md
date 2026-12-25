@@ -4468,7 +4468,8 @@ hand-written function with the same tails does.
   module children otherwise look like a crate root of their own. #14116
   narrows that last clause to what the paste can reach. An `include!` of a
   literal path inside the repository, either inside an inline module or at
-  file level with a target the index does not hold, is read: an inert
+  file level with a target the index does not hold or that several files
+  include, is read: an inert
   fragment (no out-of-line `mod`, no `include!`, no `#[path]`, so it compiles
   no further file) that the index holds as a file no crate claims is already
   scanned as a file any crate may compile, and one the index does not hold
@@ -4487,6 +4488,7 @@ hand-written function with the same tails does.
   taken for the owner's
   (`an_include_in_a_test_crate_leaves_the_librarys_tests_credited`,
   `a_read_inert_fragment_in_the_library_leaves_its_tests_credited`,
+  `a_fragment_two_modules_include_is_judged_like_any_other`,
   `an_unread_mounting_or_binding_fragment_keeps_the_refusal`,
   `a_fragments_namesake_is_never_taken_for_the_owner`,
   `a_library_rooted_under_tests_is_not_an_unimportable_crate`,
@@ -4509,6 +4511,14 @@ hand-written function with the same tails does.
   The admission scan also recognizes the leading `::`
   spelling accepted by the module attribute parser. This scope rule does
   not establish rustc acceptance of that spelling.
+- `#[macro_use] extern crate x;` among an opaque item macro's arguments is a
+  binding in that crate only, as it is outside a macro, when every
+  `macro_use` there is a plain `#[macro_use]` on an `extern crate` (#21515).
+  A `macro_use` on a module, a `cfg_attr` or selective spelling, and
+  `no_implicit_prelude` keep the workspace-wide refusal, and the remaining
+  arguments are judged as before
+  (`a_wrapped_macro_use_extern_crate_stays_in_its_crate`,
+  `a_wrapped_extern_crate_leaves_other_members_credited`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
@@ -4533,9 +4543,11 @@ hand-written function with the same tails does.
   rather than crediting from a partial inventory. A symlink is inert for the
   inventory only when it links a directory whose canonical path lies inside
   the root, outside any `.git`, and no listed manifest directory or Rust file
-  lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`). A
-  file link is never inert, because its own name decides what Cargo reads
-  through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`), or a
+  regular file there when neither the link nor its target is named `.rs` or
+  `Cargo.toml` (#21515: a crate's `LICENSE-MIT`). Both names count, because a
+  link's own name decides what Cargo reads through it
+  (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
   back out of a symlink leaves the library-root inventory incomplete, since
   its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,

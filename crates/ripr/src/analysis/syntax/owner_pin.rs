@@ -2086,7 +2086,21 @@ fn macro_binding_sites_in_tree(
                             module_resolved(line, &cfg_if_module_declaration(name))
                         })
                     });
-                if !cfg_if_admitted {
+                if !cfg_if_admitted && macro_use_only_on_extern_crates(&tokens) {
+                    // `extern crate` puts the macros in this crate's own
+                    // prelude, which nothing exports, so tests in other
+                    // packages keep the standard macros (as for the same item
+                    // outside a macro). The rest of the arguments are still
+                    // judged below.
+                    ambiguous.extend(all(
+                        line_of(node),
+                        MacroBindingKind::ArgumentAttribute {
+                            wrapper: path.syntax().text().to_string(),
+                            attribute: attribute.to_string(),
+                        },
+                        true,
+                    ));
+                } else if !cfg_if_admitted {
                     return all(
                         line_of(node),
                         MacroBindingKind::ArgumentAttribute {
@@ -2588,6 +2602,46 @@ fn macro_binding_sites_in_tree(
     }
     ambiguous.extend(confined_sites);
     ambiguous
+}
+
+/// Whether every `macro_use` in a macro call's arguments is the whole of a
+/// `#[macro_use]` attribute on an `extern crate` item, other attributes
+/// allowed between them. `tokens` hold no trivia. `no_implicit_prelude`, a
+/// `macro_use` on a module, and any other spelling answer no.
+fn macro_use_only_on_extern_crates(tokens: &[SyntaxToken]) -> bool {
+    let word = |index: usize| {
+        tokens
+            .get(index)
+            .map_or("", |token| token.text().trim_start_matches("r#"))
+    };
+    let on_extern_crate = |index: usize| {
+        if index < 2 || word(index - 2) != "#" || word(index - 1) != "[" || word(index + 1) != "]" {
+            return false;
+        }
+        let mut next = index + 2;
+        while word(next) == "#" && word(next + 1) == "[" {
+            let mut depth = 0usize;
+            next += 1;
+            loop {
+                match word(next) {
+                    "" => return false,
+                    "[" => depth += 1,
+                    "]" => depth -= 1,
+                    _ => {}
+                }
+                next += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        word(next) == "extern" && word(next + 1) == "crate"
+    };
+    (0..tokens.len()).all(|index| match word(index) {
+        "no_implicit_prelude" => false,
+        "macro_use" => on_extern_crate(index),
+        _ => true,
+    })
 }
 
 /// The bare name of a macro call written as `name ! (..)` tokens directly

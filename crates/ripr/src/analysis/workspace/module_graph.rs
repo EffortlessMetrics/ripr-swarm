@@ -490,9 +490,19 @@ pub(crate) fn target_manifest_directories(workspace_root: &Path) -> Option<Vec<P
     let lexical_root = lexical(&normalize(workspace_root));
     if !listing.symlink_targets.is_empty() {
         let canonical_root = std::fs::canonicalize(workspace_root).ok()?;
-        let inert = listing.symlink_targets.iter().all(|target| {
-            symlink_is_inert_for_rust_targets(target, &listing, &lexical_root, &canonical_root)
-        });
+        let inert = listing
+            .symlink_paths
+            .iter()
+            .zip(&listing.symlink_targets)
+            .all(|(link, target)| {
+                symlink_is_inert_for_rust_targets(
+                    link,
+                    target,
+                    &listing,
+                    &lexical_root,
+                    &canonical_root,
+                )
+            });
         if !inert {
             return None;
         }
@@ -608,9 +618,12 @@ fn symlink_identity_spelling(path: &Path) -> String {
 /// manifest or Rust file lies at or below it, every path through the link
 /// names a file that is neither, so the link adds no manifest owner and no
 /// spelling of a Rust file. ripgrep's `HomebrewFormula -> pkg/brew` is such a
-/// link. A file target, a target outside the root, or one holding a manifest
-/// or Rust file keeps the inventory open.
+/// link. So is a link to a regular file inside the root when neither the link
+/// nor its target is named like a Rust file or a manifest: a crate's
+/// `LICENSE-MIT` linked to the workspace's copy. A target outside the root,
+/// or one that is or holds a manifest or Rust file, keeps the inventory open.
 fn symlink_is_inert_for_rust_targets(
+    link: &Path,
     target: &Path,
     listing: &WorkspaceListing,
     lexical_root: &Path,
@@ -622,8 +635,20 @@ fn symlink_is_inert_for_rust_targets(
     if relative
         .components()
         .any(|component| component.as_os_str() == ".git")
-        || !std::fs::metadata(target).is_ok_and(|metadata| metadata.is_dir())
     {
+        return false;
+    }
+    let Ok(metadata) = std::fs::metadata(target) else {
+        return false;
+    };
+    if metadata.is_file() {
+        let is_source_or_manifest = |path: &Path| {
+            path.extension().is_some_and(|extension| extension == "rs")
+                || path.file_name().is_some_and(|name| name == "Cargo.toml")
+        };
+        return !is_source_or_manifest(link) && !is_source_or_manifest(target);
+    }
+    if !metadata.is_dir() {
         return false;
     }
     let reaches = |listed: &PathBuf| {
