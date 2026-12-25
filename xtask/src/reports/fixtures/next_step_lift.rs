@@ -143,4 +143,24 @@ mod tests {
         assert!(lifted.is_some());
         assert_ne!(lifted, Some(new_block(step)));
     }
+
+    /// The drift message names the line that failed, not the pointer line this
+    /// module accepts.
+    #[test]
+    fn the_drift_hint_skips_the_accepted_pointer_line() {
+        let step = "  Next step: Add boundary tests";
+        let expected = old_block(step).replace("reach yes: detail", "reach yes: cut…");
+        let hint = crate::reports::fixtures::first_line_difference(
+            &super::super::wording_migrations::in_current_wording("human.txt", &expected),
+            &new_block(step),
+        )
+        .unwrap_or_default();
+        assert!(hint.contains("reach yes: cut…"), "{hint}");
+        assert!(!hint.contains("Safe next action"), "{hint}");
+        // Another surface has no such migration, so its text is compared raw.
+        assert_eq!(
+            super::super::wording_migrations::in_current_wording("check.json", &expected),
+            expected
+        );
+    }
 }

@@ -212,6 +212,21 @@ fn migrate_verify_confidence_splits_with(
     applied.then(|| lines.join("\n"))
 }
 
+fn lifted(expected: &str) -> String {
+    super::next_step_lift::lift_next_steps(expected).unwrap_or_else(|| expected.to_string())
+}
+
+/// `expected` as the current renderer words it, for the drift message. When an
+/// old golden differs in one real line, comparing the raw text named the first
+/// line this module already accepts and hid the one that failed (#20589).
+pub(super) fn in_current_wording(surface: &str, expected: &str) -> String {
+    if surface == "human.txt" {
+        super::human_compaction::compact(&lifted(expected))
+    } else {
+        expected.to_string()
+    }
+}
+
 /// Whether `expected` (already normalized) matches `actual` only through the
 /// table. JSON surfaces never migrate.
 pub(super) fn matches_after_migration(surface: &str, expected: &str, actual: &str) -> bool {
@@ -245,8 +260,7 @@ fn matches_with(
     // plain entry whose old text some runs still print (#17336) would
     // otherwise rewrite a line that needs no change. A table entry can also
     // replace the reason the compaction reads, so both orders are tried.
-    let lifted =
-        super::next_step_lift::lift_next_steps(expected).unwrap_or_else(|| expected.to_string());
+    let lifted = lifted(expected);
     let mut candidates = vec![super::human_compaction::compact(&lifted)];
     if let Some(migrated) = migrate_with(migrations, &lifted) {
         candidates.push(super::human_compaction::compact(&migrated));
