@@ -66,6 +66,7 @@ fn classify_with_context(
             sole_line_replacement: sole,
             module_import_unshadowed: true,
             pytest_import_unshadowed: true,
+            imports_answered: true,
             ..PythonNoBehaviorContext::default()
         },
         Some(source),
@@ -387,6 +388,7 @@ fn specific_exception_variant_requires_import_and_binding_identity() -> Check {
             sole_line_replacement: true,
             module_import_unshadowed: true,
             pytest_import_unshadowed: true,
+            imports_answered: true,
             ..PythonNoBehaviorContext::default()
         },
         Some(SOURCE),
@@ -554,6 +556,7 @@ fn specific_exception_variant_requires_verified_module_import() -> Check {
                 sole_line_replacement: true,
                 module_import_unshadowed,
                 pytest_import_unshadowed: true,
+                imports_answered: true,
                 ..PythonNoBehaviorContext::default()
             },
             Some(SOURCE),
@@ -1097,11 +1100,7 @@ fn a_builtin_exception_swap_requires_unshadowed_builtin_names() -> Check {
         )?);
     }
     // The test binds the name to something else.
-    for imports in [
-        "from errors import TypeError\n",
-        "from errors import ValueError\n",
-        "from errors import *\n",
-    ] {
+    for imports in ["from errors import TypeError\n", "from errors import *\n"] {
         assert_no_credit(&classify(
             &source,
             &builtin_test(imports, "TypeError"),

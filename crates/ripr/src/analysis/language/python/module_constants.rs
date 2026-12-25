@@ -863,6 +863,11 @@ pub(super) struct PythonTestRebinding {
     /// file cannot be read.
     #[serde(default)]
     pub(super) helpers_wired: bool,
+    /// Functions and methods of the module that a call may not run as they are
+    /// written: decorated ones, names their module or class binds twice, and
+    /// names a class binds to something else than a `def`. Shared by every test of the module (#21506).
+    #[serde(default)]
+    pub(super) altered_helpers: Arc<Vec<String>>,
     /// Names the module rewrites by a route that is not a plain rebinding
     /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
     /// module writes its namespace dynamically, any name the file spells in a
@@ -977,6 +982,7 @@ pub(super) fn python_test_rebinding(
         module_subclasses: Arc::default(),
         helper_names: Arc::default(),
         helpers_wired: false,
+        altered_helpers: Arc::default(),
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
         conftests: Vec::new(),
@@ -1078,6 +1084,9 @@ pub(super) fn with_module_rebinding(
     rewritten_names.sort();
     rewritten_names.dedup();
     let rewritten_names = Arc::new(rewritten_names);
+    let mut altered = BTreeSet::new();
+    collect_altered_helpers(statements, &mut altered);
+    let altered_helpers = Arc::new(altered.into_iter().collect::<Vec<_>>());
     for test in tests {
         let rebinding = &mut test.constant_rebinding;
         rebinding.module_instances = Arc::clone(&module_instances);
@@ -1092,9 +1101,42 @@ pub(super) fn with_module_rebinding(
         rebinding.module_opaque = module.opaque || dynamic;
         rebinding.unenumerable_bindings = module.opaque;
         rebinding.rewritten_names = Arc::clone(&rewritten_names);
+        rebinding.altered_helpers = Arc::clone(&altered_helpers);
         rebinding.plain_test_module = plain_test_module;
         rebinding.module_bound = Arc::clone(&module_bound);
         rebinding.attributes = Arc::clone(&attributes);
+    }
+}
+
+/// Functions of `statements`' scope, and methods of its classes, that are
+/// decorated or share their name with another binding of that scope, and
+/// every other name a class body binds.
+fn collect_altered_helpers(statements: &[Stmt], out: &mut BTreeSet<String>) {
+    let mut scope = ScopeBindings::default();
+    collect_scope_bindings(statements, &mut scope);
+    let counts = scope.counts();
+    for statement in statements {
+        let (name, decorated) = match statement {
+            Stmt::FunctionDef(function) => (&function.name, !function.decorator_list.is_empty()),
+            Stmt::ClassDef(class) => {
+                collect_altered_helpers(&class.body, out);
+                // `assertEqual = quiet` in the class body.
+                let mut own = ScopeBindings::default();
+                collect_scope_bindings(&class.body, &mut own);
+                let defined = |name: &String| {
+                    class.body.iter().any(|member| {
+                        matches!(member, Stmt::FunctionDef(function)
+                            if function.name.as_str() == name.as_str())
+                    })
+                };
+                out.extend(own.names.into_iter().filter(|name| !defined(name)));
+                continue;
+            }
+            _ => continue,
+        };
+        if decorated || scope.opaque || counts.get(name.as_str()).is_some_and(|&count| count > 1) {
+            out.insert(name.to_string());
+        }
     }
 }
 

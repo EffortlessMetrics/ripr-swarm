@@ -29,16 +29,18 @@
 //! - assignments, `if`, `for`, `while`, `return`, `raise` and `assert`, and in
 //!   the test `with pytest.raises(E)`, with or without a plain `match=`.
 //!
-//! What the module and the test must leave alone is what `call_chain.rs`
-//! asks (#9226), read from the same facts: no workspace file reflects,
-//! writes a dunder, shares the module's name or may rebind a name the run
-//! used, the module names no dynamic writer, and the test has no fixture, no
-//! control and no decorator but a fully read `parametrize`, each of whose
-//! cases runs on its own.
+//! A test's own helpers, the plain functions of its file and the plain methods
+//! of its class, are followed too, with the checks they hold (#21506).
+//!
+//! The module, the test's file and the `conftest.py` files over it must leave
+//! the names the run used alone: the module names nothing that writes a
+//! namespace, no workspace file assigns an attribute of such a name, and the
+//! test has no fixture, no control, no setup around it and no decorator but a
+//! fully read `parametrize`, each of whose cases runs on its own.
 
+mod helpers;
 mod interpreter;
 
-use super::super::call_chain::has_dynamic_word;
 use super::super::module_constants::{ModuleBindingFacts, body_bound_names, mentions_identifier};
 use super::super::module_value::{
     ModuleEdit, keep_unshadowed, mentions_reflection, names_may_differ, names_stdlib_module,
@@ -48,39 +50,90 @@ use super::super::related_tests::import_source_module_matches_owner;
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::test_body;
 use super::super::{PythonFramework, PythonOwner, PythonTest};
-use interpreter::{Item, Outcome, Program, Run, TestNames, literal_text};
+use helpers::test_helpers;
+use interpreter::{CheckPlace, Item, Outcome, Program, Run, TestHelper, TestNames, literal_text};
 use rustpython_parser::ast::Mod;
-use rustpython_parser::text_size::TextRange;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The sentence that names a test the edit turns: one of its checks passes on
-/// one side only.
-pub(in super::super) fn followed_test(
+/// Words with which a module can change its own functions and classes without
+/// an assignment the interpreter sees.
+const NAMESPACE_WRITERS: [&str; 16] = [
+    "setattr",
+    "delattr",
+    "globals",
+    "vars",
+    "locals",
+    "exec",
+    "eval",
+    "modules",
+    "reload",
+    "_getframe",
+    "currentframe",
+    "f_globals",
+    "__globals__",
+    "__dict__",
+    "__code__",
+    "__defaults__",
+];
+
+/// Attributes whose assignment changes what a function or an object does
+/// under its own name.
+const OBJECT_SLOTS: [&str; 9] = [
+    "__code__",
+    "__defaults__",
+    "__kwdefaults__",
+    "__class__",
+    "__bases__",
+    "__init__",
+    "__new__",
+    "__setattr__",
+    "__getattribute__",
+];
+
+/// Whether a `conftest.py` over the test names `name` beside a way to write a
+/// namespace (`setattr(ages, "parse_age", fake)`).
+fn conftest_writes(test: &PythonTest, name: &str) -> bool {
+    test.constant_rebinding.conftests.iter().any(|text| {
+        mentions_identifier(text, name)
+            && NAMESPACE_WRITERS
+                .iter()
+                .chain(&["patch", "monkeypatch"])
+                .any(|word| mentions_identifier(text, word))
+    })
+}
+
+/// A test the edit turns, and the sentence that says so.
+pub(in super::super) struct FollowedTest<'a> {
+    pub(in super::super) test: &'a PythonTest,
+    pub(in super::super) sentence: String,
+}
+
+/// The first `asked` test that the edit turns: one of its checks passes on one
+/// side only.
+pub(in super::super) fn followed_test<'a>(
     edit: &ModuleEdit<'_>,
     owners: &[PythonOwner],
-    all_tests: &[PythonTest],
-) -> Option<String> {
+    all_tests: &'a [PythonTest],
+    asked: &dyn Fn(&PythonTest) -> bool,
+) -> Option<FollowedTest<'a>> {
     let old_line_text = edit.old_line_text?;
     let module_owner = owners
         .iter()
         .find(|candidate| candidate.is_module_owner() && candidate.file == edit.file)?;
     let foreign = &module_owner.foreign_writes;
-    if foreign.may_replace_reader_code()
-        || foreign.writes_dunder()
-        || foreign.reflection_elsewhere()
-        || foreign.shares_module_name()
-        || foreign.names_may_differ_elsewhere()
-    {
+    if OBJECT_SLOTS.iter().any(|slot| foreign.assigns_named(slot)) {
         return None;
     }
     // The cheap question first: does any test import the module at all.
-    let importing: Vec<&PythonTest> = all_tests
+    let importing: Vec<&'a PythonTest> = all_tests
         .iter()
         .filter(|test| {
-            test.imports.iter().any(|import| {
-                !names_stdlib_module(&import.source_module)
-                    && import_source_module_matches_owner(import, module_owner, &test.file)
-            }) && runs_alone(test, all_tests)
+            asked(test)
+                && test.imports.iter().any(|import| {
+                    !names_stdlib_module(&import.source_module)
+                        && import_source_module_matches_owner(import, module_owner, &test.file)
+                })
+                && runs_alone(test, all_tests)
         })
         .collect();
     if importing.is_empty() {
@@ -89,7 +142,11 @@ pub(in super::super) fn followed_test(
     let old_source = with_line_replaced(edit.new_source, edit.line, old_line_text)?;
     let mut programs = Vec::new();
     for source in [old_source.as_str(), edit.new_source] {
-        if has_dynamic_word(source) || mentions_reflection(source) || names_may_differ(source) {
+        if names_may_differ(source)
+            || NAMESPACE_WRITERS
+                .iter()
+                .any(|word| mentions_identifier(source, word))
+        {
             return None;
         }
         let Mod::Module(module) = parse_module_result(edit.file, source).ok()? else {
@@ -109,6 +166,9 @@ pub(in super::super) fn followed_test(
         .filter(|entry| entries.contains(entry))
         .collect();
     importing.into_iter().find_map(|test| {
+        if imports_two_copies(test, module_owner) {
+            return None;
+        }
         let spellings: BTreeMap<String, String> = entries
             .iter()
             .flat_map(|entry| {
@@ -120,26 +180,68 @@ pub(in super::super) fn followed_test(
         if spellings.is_empty() {
             return None;
         }
-        let (range, passes_now, visited) = turned_check(test, old, new, &spellings)?;
+        let helpers = test_helpers(test);
+        let ((helper, range), passes_now, visited) =
+            turned_check(test, old, new, &spellings, &helpers)?;
         let untouched = visited.iter().all(|name| {
-            !foreign.may_rebind(name, edit.file)
+            !foreign.assigns_named(name)
+                && !conftest_writes(test, name)
+                && !test.constant_rebinding.altered_helpers.contains(name)
                 && !test.constant_rebinding.assigns_attribute(name)
                 && (spellings.contains_key(name) || !test.constant_rebinding.rebinds(name))
         });
-        // The extractor has to know the check too.
-        let assertion = test
-            .assertions
-            .iter()
-            .find(|assertion| untouched && assertion.source_range == Some(range))?;
+        if !untouched {
+            return None;
+        }
+        let check = match helper {
+            Some(place) => {
+                let helper = helpers.get(place)?;
+                let text = helper
+                    .source
+                    .get(usize::from(range.start())..usize::from(range.end()))?;
+                let words: Vec<&str> = text.split_whitespace().collect();
+                format!("`{}` in `{}`", words.join(" "), helper.name)
+            }
+            // The extractor has to know the check too.
+            None => {
+                let assertion = test
+                    .assertions
+                    .iter()
+                    .find(|assertion| assertion.source_range == Some(range))?;
+                format!("`{}`", assertion.text)
+            }
+        };
         let (passes, fails) = if passes_now {
             ("new", "old")
         } else {
             ("old", "new")
         };
-        Some(format!(
-            "Following `{}` step by step, `{}` passes with the {passes} line and fails with the {fails} one.",
-            test.name, assertion.text
-        ))
+        Some(FollowedTest {
+            test,
+            sentence: format!(
+                "Following `{}` step by step, {check} passes with the {passes} line and fails with the {fails} one.",
+                test.name
+            ),
+        })
+    })
+}
+
+/// Whether the test imports the module by two paths (`app.ages` and
+/// `src.app.ages`): Python then runs the file twice, and a class of one copy
+/// is not the class of the other.
+fn imports_two_copies(test: &PythonTest, module_owner: &PythonOwner) -> bool {
+    let paths: BTreeSet<&str> = test
+        .imports
+        .iter()
+        .filter(|import| import_source_module_matches_owner(import, module_owner, &test.file))
+        .map(|import| import.source_module.as_str())
+        .collect();
+    paths.iter().any(|path| {
+        paths.iter().any(|other| {
+            other
+                .strip_suffix(path)
+                .is_some_and(|package| package.ends_with('.'))
+        })
     })
 }
 
@@ -159,8 +261,8 @@ fn runs_alone(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
     } else {
         test.decorators.is_empty()
     };
-    test.framework == PythonFramework::Pytest
-        && test.name == test.qualified_name
+    (takes_self(test)
+        || (test.framework == PythonFramework::Pytest && test.name == test.qualified_name))
         && test.collected_from.is_none()
         && !test.doctest_example
         && cases_read
@@ -171,7 +273,8 @@ fn runs_alone(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
             .all(|fixture| test.direct_parametrized.contains(fixture))
         && !rebinding.edited_in_diff
         && !rebinding.module_opaque
-        && !rebinding.implicit_reach
+        // Not `implicit_reach`: a helper runs only where the run meets it.
+        && !rebinding.setup_reach
         && !rebinding.header_reach
         && !rebinding.fixture_substitution
         && !rebinding.assigns_dunder_attribute()
@@ -185,6 +288,21 @@ fn runs_alone(test: &PythonTest, all_tests: &[PythonTest]) -> bool {
                 && other.file == test.file
                 && other.qualified_name == test.qualified_name
         })
+}
+
+/// Whether the test is a `self` method of a class of its module.
+fn takes_self(test: &PythonTest) -> bool {
+    let one_class = test
+        .qualified_name
+        .strip_suffix(test.name.as_str())
+        .and_then(|class| class.strip_suffix('.'))
+        .is_some_and(|class| !class.contains('.') && !test.constant_rebinding.rebinds(class));
+    let written = format!("def {}(self", test.name);
+    one_class
+        && test
+            .body_text
+            .match_indices(&written)
+            .any(|(at, _)| test.body_text[at + written.len()..].starts_with([')', ',']))
 }
 
 /// The names the test calls an entry of the module by: `from M import name`.
@@ -209,7 +327,8 @@ fn turned_check(
     old: &Program,
     new: &Program,
     spellings: &BTreeMap<String, String>,
-) -> Option<(TextRange, bool, BTreeSet<String>)> {
+    helpers: &[TestHelper],
+) -> Option<(CheckPlace, bool, BTreeSet<String>)> {
     let body = test_body(test)?;
     let bound: BTreeSet<String> = body_bound_names(&body)?.into_iter().collect();
     let rebinding = &test.constant_rebinding;
@@ -235,6 +354,8 @@ fn turned_check(
     let names = TestNames {
         spellings,
         builtin: &builtin,
+        helpers,
+        unittest: test.framework == PythonFramework::Unittest,
     };
     let cases = match &test.parametrize {
         Some(cases) => cases.cases.clone(),
@@ -245,10 +366,16 @@ fn turned_check(
         if case.keys().any(|name| bound.contains(name)) {
             return None;
         }
-        let arguments: BTreeMap<_, _> = case
+        let mut arguments: BTreeMap<_, _> = case
             .iter()
             .filter_map(|(name, value)| Some((name.clone(), Item::Plain(literal_text(value)?))))
             .collect();
+        if test.name != test.qualified_name {
+            if bound.contains("self") {
+                return None;
+            }
+            arguments.insert("self".to_string(), Item::TestCase);
+        }
         let mut unread_or_bound = bound.clone();
         unread_or_bound.extend(case.keys().cloned());
         let mut runs = [old, new].map(|program| {

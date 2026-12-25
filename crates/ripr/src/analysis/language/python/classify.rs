@@ -73,6 +73,7 @@ use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
 use super::transitive_reach::apply_python_no_static_path_limit;
 use super::type_guard::removed_type_guard_credit;
+use super::version_run::{FollowedTest, followed_test};
 use super::{
     PythonOracleShape, PythonOwner, PythonTest, fingerprint_probe_id, normalize_python_expression,
     owner_for_changed_line, python_no_family_relevant_missing_summary,
@@ -194,6 +195,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// The current per-file import check used the raw workspace write view
     /// and all admitted module spellings, before legacy path refusal flags.
     pub(super) module_import_unshadowed: bool,
+    /// Nothing in the workspace but the changed file answers to its module's
+    /// names, and nothing answers to `import pytest`.
+    pub(super) imports_answered: bool,
     /// The current bounded workspace scan found no source, package or compiled
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
@@ -963,6 +967,38 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         None
     };
+    // A test that calls the owner only through a helper of its own file has no
+    // row above; following it finds the check that turns (#21506).
+    let follow = |asked: &dyn Fn(&PythonTest) -> bool| -> Option<FollowedTest<'a>> {
+        (no_behavior.sole_line_replacement && no_behavior.imports_answered)
+            .then(|| {
+                followed_test(
+                    &ModuleEdit {
+                        file,
+                        line,
+                        line_text,
+                        old_line_text,
+                        new_source: owner_source?,
+                    },
+                    owners,
+                    all_tests,
+                    asked,
+                )
+            })
+            .flatten()
+    };
+    let followed_by_helper = if related_candidates.is_empty() {
+        follow(&|test| !test.replacing_helpers.is_empty())
+    } else {
+        None
+    };
+    if let Some(followed) = &followed_by_helper {
+        related_candidates.push(PythonRelatedCandidate {
+            test: followed.test,
+            relation: PythonRelationKind::HelperOwnerCall,
+            forwarder: None,
+        });
+    }
     if let Some(credit) = &bool_credit {
         match related_candidates
             .iter_mut()
@@ -3229,38 +3265,29 @@ fn classify_change_for_owner_inner<'a>(
             class,
             ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
         )
-        // `assert f(x) is None` ranks below an exact value.
-        && strongest_strength >= OracleStrength::Weak.rank()
         && no_behavior.sole_line_replacement)
         .then(|| {
-            super::version_run::separating_assertion(
-                owner,
-                super::version_run::WitnessSite {
-                    source: owner_source?,
-                    line,
-                    old_line_text: old_line_text?,
-                },
-                &related_candidates,
-            )
-            // An exception check, a method or a loop needs the whole test
-            // followed.
-            .or_else(|| {
-                (no_behavior.module_import_unshadowed && no_behavior.pytest_import_unshadowed)
-                    .then(|| {
-                        super::version_run::followed_test(
-                            &ModuleEdit {
-                                file,
-                                line,
-                                line_text,
-                                old_line_text,
-                                new_source: owner_source?,
-                            },
-                            owners,
-                            all_tests,
-                        )
-                    })
-                    .flatten()
-            })
+            // `assert f(x) is None` ranks below an exact value.
+            (strongest_strength >= OracleStrength::Weak.rank())
+                .then(|| {
+                    super::version_run::separating_assertion(
+                        owner,
+                        super::version_run::WitnessSite {
+                            source: owner_source?,
+                            line,
+                            old_line_text: old_line_text?,
+                        },
+                        &related_candidates,
+                    )
+                })
+                .flatten()
+                // An exception check, a method, a loop or a helper needs the
+                // whole test followed.
+                .or_else(|| {
+                    followed_by_helper
+                        .or_else(|| follow(&|_| true))
+                        .map(|followed| followed.sentence)
+                })
         })
         .flatten();
     let (class, reach_state, observe_state, discriminate_state) = match &separating_assertion {

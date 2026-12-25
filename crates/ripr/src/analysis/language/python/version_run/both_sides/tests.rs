@@ -26,7 +26,11 @@ fn class_of(
     let marked = source.lines().nth(line).unwrap_or_default();
     let written = source.replace("<EDIT>", new);
     let test = format!("import pytest\nfrom app.ages import {names}\n\n\n{test}");
-    let mut files = vec![(FILE, written.as_str()), (TEST, test.as_str())];
+    let mut files = vec![
+        ("app/__init__.py", ""),
+        (FILE, written.as_str()),
+        (TEST, test.as_str()),
+    ];
     files.extend_from_slice(others);
     let finding = classify(
         &files,
@@ -122,8 +126,8 @@ fn code_that_can_change_what_the_run_reads_refuses_it() -> Check {
             "import app.ages\n\napp.ages.parse_age = abs\n",
         ),
         (
-            "tests/helpers.py",
-            "def look(module, name):\n    return getattr(module, name)\n",
+            "tests/conftest.py",
+            "import app.ages\n\nsetattr(app.ages, \"parse_age\", abs)\n",
         ),
     ] {
         let class = class_of(GUARD, ("0", "-1"), "parse_age", &test, &[(path, other)])?;
@@ -154,7 +158,11 @@ fn code_that_can_change_what_the_run_reads_refuses_it() -> Check {
     let renamed = "import fake as pytest\nfrom app.ages import parse_age\n\n\n".to_string() + &test;
     let written = GUARD.replace("<EDIT>", "-1");
     let finding = classify(
-        &[(FILE, written.as_str()), (TEST, renamed.as_str())],
+        &[
+            ("app/__init__.py", ""),
+            (FILE, written.as_str()),
+            (TEST, renamed.as_str()),
+        ],
         FILE,
         2,
         "    if x < 0:",
@@ -163,6 +171,23 @@ fn code_that_can_change_what_the_run_reads_refuses_it() -> Check {
     if finding.class == ExposureClass::Exposed {
         return Err("credited a check of another `pytest`".to_string());
     }
+    // Two paths to one file are two modules, each with its own class.
+    let twice = "import pytest\nfrom app.ages import EmptyAge\nfrom src.app.ages import parse_age\n\n\ndef test_age():\n    with pytest.raises(EmptyAge):\n        parse_age(-1)\n";
+    let source = "class EmptyAge(Exception):\n    pass\n\n\ndef parse_age(x):\n    if x < -1:\n        raise EmptyAge()\n    return x\n";
+    let finding = classify(
+        &[
+            ("src/app/__init__.py", ""),
+            ("src/app/ages.py", source),
+            (TEST, twice),
+        ],
+        "src/app/ages.py",
+        6,
+        "    if x < 0:",
+        "    if x < -1:",
+    )?;
+    if finding.class == ExposureClass::Exposed {
+        return Err("credited a class of another module object".to_string());
+    }
     // `Counter.count = property(...)` answers for every `self.count`.
     let described =
         format!("{COUNTER}\n\nCounter.count = property(lambda s: 1, lambda s, v: None)\n");
@@ -170,6 +195,149 @@ fn code_that_can_change_what_the_run_reads_refuses_it() -> Check {
     let class = class_of(&described, ("0", "1"), "Counter", test, &[])?;
     if class == ExposureClass::Exposed {
         return Err("credited a field that a property answers for".to_string());
+    }
+    Ok(())
+}
+
+const FIRST: &str = "def first_is_low(xs):\n    return xs[0] < <EDIT>\n";
+const CHECK: &str = "def check(xs, want):\n    assert first_is_low(xs) == want\n";
+const CHECKED: &str = "def test_low():\n    check([0, 9], False)\n";
+const METHOD: &str = "class TestLow:\n    def check(self, xs, want):\n        assert first_is_low(xs) == want\n\n    def test_low(self):\n        self.check([0, 9], False)\n";
+
+fn unittest(body: &str) -> String {
+    format!(
+        "import unittest\n\n\nclass TestLow(unittest.TestCase):\n    def test_low(self):\n        {body}\n"
+    )
+}
+
+fn low(test: &str, others: &[(&str, &str)]) -> Result<ExposureClass, String> {
+    class_of(FIRST, ("0", "1"), "first_is_low", test, others)
+}
+
+#[test]
+fn a_check_inside_the_tests_own_helper_is_followed() -> Check {
+    let two = "def run(xs):\n    return first_is_low(xs)\n\n\ndef check(xs, want=False):\n    got = run(xs)\n    assert got == want\n\n\ndef test_low():\n    for xs in ([5], [0]):\n        check(xs)\n";
+    for (test, wanted) in [
+        (format!("{CHECK}\n\n{CHECKED}"), true),
+        (
+            format!("{CHECK}\n\n{}", CHECKED.replace("[0, 9]", "[7, 0]")),
+            false,
+        ),
+        (
+            format!("{CHECK}\n\n{}", CHECKED.replace("False", "want=False")),
+            true,
+        ),
+        (two.to_string(), true),
+        (
+            format!(
+                "{CHECK}\n\n@pytest.mark.parametrize(\"xs, want\", [([7], False), ([0], False)])\ndef test_low(xs, want):\n    print(xs)\n    check(*(xs, want))\n"
+            ),
+            true,
+        ),
+        // unittest's own checks.
+        (unittest("self.assertFalse(first_is_low([0]))"), true),
+        (unittest("self.assertFalse(first_is_low([7]))"), false),
+        (unittest("self.assertIs(first_is_low([0]), False)"), true),
+        (
+            unittest("with self.assertRaises(IndexError):\n            first_is_low([])"),
+            false,
+        ),
+        (METHOD.to_string(), true),
+        (METHOD.replace("[0, 9]", "[7, 0]"), false),
+    ] {
+        let class = low(&test, &[])?;
+        if (class == ExposureClass::Exposed) != wanted {
+            return Err(format!("{class:?} for\n{test}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_helper_that_may_run_as_something_else_is_not_followed() -> Check {
+    let silent = "def check(xs, want):\n    first_is_low(xs)\n";
+    for test in [
+        format!("@pytest.fixture\n{CHECK}\n\n{CHECKED}"),
+        format!("{CHECK}\n\n{silent}\n\n{CHECKED}"),
+        format!("{CHECK}\n\ncheck = print\n\n\n{CHECKED}"),
+        format!("{CHECK}\n\nfrom app.other import check\n\n\n{CHECKED}"),
+        format!("async {CHECK}\n\n{CHECKED}"),
+        // The failure never leaves the helper.
+        format!(
+            "def check(xs, want):\n    try:\n        assert first_is_low(xs) == want\n    except AssertionError:\n        pass\n\n\n{CHECKED}"
+        ),
+        format!("{METHOD}\n    check = print\n"),
+        format!("{METHOD}\n\nTestLow.check = print\n"),
+        METHOD.replace(
+            "    def check",
+            "    def setup_method(self):\n        self.check = print\n\n    def check",
+        ),
+        // Another class of that name replaces this one.
+        format!("{METHOD}\n\nclass TestLow:\n    def test_other(self):\n        pass\n"),
+        format!("{silent}\n\n{}", METHOD.replace("self.check(", "check(")),
+        // The class answers `assertFalse` itself.
+        unittest("self.assertFalse(first_is_low([0]))").replace(
+            "    def test_low",
+            "    assertFalse = print\n\n    def test_low",
+        ),
+    ] {
+        let class = low(&test, &[])?;
+        if class == ExposureClass::Exposed {
+            return Err(format!("credited\n{test}"));
+        }
+    }
+    // Another file answers to the module's name.
+    for other in [
+        (
+            "app/ages/__init__.py",
+            "def first_is_low(xs):\n    return False\n",
+        ),
+        (
+            "tests/app/ages.py",
+            "def first_is_low(xs):\n    return False\n",
+        ),
+        (
+            "app/swap.py",
+            "import sys\nimport app.other\n\nsys.modules[\"app.ages\"] = app.other\n",
+        ),
+    ] {
+        let class = low(&format!("{CHECK}\n\n{CHECKED}"), &[other])?;
+        if class == ExposureClass::Exposed {
+            return Err(format!("credited beside {}", other.0));
+        }
+    }
+    let patched = (
+        "tests/conftest.py",
+        "import tests.test_ages as ages\n\nages.check = print\n",
+    );
+    let class = low(&format!("{CHECK}\n\n{CHECKED}"), &[patched])?;
+    if class == ExposureClass::Exposed {
+        return Err("credited a helper that conftest.py replaces".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_src_layout_and_reflection_that_only_reads_keep_the_reading() -> Check {
+    let written = FIRST.replace("<EDIT>", "1");
+    let test = format!("from app.ages import first_is_low\n\n\n{CHECK}\n\n{CHECKED}");
+    let finding = classify(
+        &[
+            ("src/app/__init__.py", "from app.ages import first_is_low\n"),
+            ("src/app/ages.py", written.as_str()),
+            (
+                "src/app/look.py",
+                "def look(o, name):\n    return getattr(o, name)\n",
+            ),
+            (TEST, test.as_str()),
+        ],
+        "src/app/ages.py",
+        2,
+        "    return xs[0] < 0",
+        "    return xs[0] < 1",
+    )?;
+    if finding.class != ExposureClass::Exposed {
+        return Err(format!("{:?}", finding.class));
     }
     Ok(())
 }

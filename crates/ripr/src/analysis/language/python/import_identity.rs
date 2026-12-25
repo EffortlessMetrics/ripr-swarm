@@ -4,6 +4,7 @@
 //! This owner admits one additional root only when its source and every
 //! competing spelling of the changed module can be checked physically.
 
+use super::module_constants::mentions_identifier;
 use super::module_value::{self, ForeignWrites};
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
@@ -170,6 +171,50 @@ pub(super) fn module_import_unshadowed(
                     && module_route_unshadowed(root, base, module, file, sources)
             })
     })
+}
+
+/// Whether an import of `file`'s module, by any of its dotted names, may load
+/// something else: another file or package under one of the import roots, or
+/// an entry a workspace file that spells the module's name puts into
+/// `sys.modules` (#21506). Package initializers are not read here; what they
+/// import does not change which file answers.
+pub(super) fn another_module_answers(
+    root: &Path,
+    file: &Path,
+    sources: &HashMap<PathBuf, String>,
+    roots: &BTreeSet<&Path>,
+) -> bool {
+    let exists = |path: PathBuf| std::fs::symlink_metadata(root.join(path)).is_ok();
+    let on_disk = owner_module_paths(file).iter().any(|module| {
+        let parts: Vec<&str> = module.split('.').collect();
+        roots.iter().any(|base| {
+            let mut directory = base.to_path_buf();
+            parts.iter().any(|part| {
+                directory.push(part);
+                let source = directory.with_extension("py");
+                let initializer = directory.join("__init__.py");
+                let own_package = initializer == file || file.starts_with(&directory);
+                // A package directory answers before a file beside it.
+                let beside = source != file && !(own_package && exists(initializer.clone()));
+                (beside && exists(source)) || (!own_package && exists(initializer))
+            })
+        })
+    });
+    let name = if file.file_name().is_some_and(|name| name == "__init__.py") {
+        file.parent().and_then(Path::file_name)
+    } else {
+        file.file_stem()
+    };
+    let Some(name) = name.and_then(|name| name.to_str()) else {
+        return true;
+    };
+    on_disk
+        || sources.iter().any(|(_, source)| {
+            source.contains("modules")
+                && mentions_identifier(source, "sys")
+                && mentions_identifier(source, "modules")
+                && mentions_identifier(source, name)
+        })
 }
 
 /// A source, package or compiled module on any admitted import root can replace

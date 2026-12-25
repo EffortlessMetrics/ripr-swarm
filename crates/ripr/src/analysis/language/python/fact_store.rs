@@ -125,7 +125,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `45`: each test records the source of the same-module and same-class
 /// helpers it calls (`replacing_helpers`, #19495); `44` entries lack them, so
 /// a helper that replaces the owner method on its receiver is not read.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
+/// `46`: tests record which functions of their file a call may not run as
+/// written (`altered_helpers`, #21506); `45` entries lack them.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "46";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

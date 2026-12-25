@@ -56,7 +56,8 @@ const UNUSED_DUNDERS: [&str; 24] = [
 ];
 
 /// Builtins the interpreter gives their meaning.
-pub(super) const BUILTINS: [&str; 18] = [
+pub(super) const BUILTINS: [&str; 19] = [
+    "print",
     "len",
     "abs",
     "min",
@@ -84,6 +85,8 @@ pub(super) enum Item {
     Range(Vec<Value>),
     /// An instance of a plain class, by its place in [`Run::instances`].
     Instance(usize),
+    /// The `self` of a test method: read only to call a helper method on it.
+    TestCase,
 }
 
 pub(super) enum Stop {
@@ -116,7 +119,7 @@ enum Flow {
     Continue,
 }
 
-struct Function {
+pub(super) struct Function {
     /// Parameter names, with the default a call may leave out.
     parameters: Vec<(String, Option<Expr>)>,
     body: Vec<Stmt>,
@@ -286,7 +289,7 @@ fn inert_signature(function: &ast::StmtFunctionDef) -> bool {
 
 /// The function a plain synchronous `def` is, or `None` for one the
 /// interpreter does not run.
-fn function_of(source: &str, function: &ast::StmtFunctionDef) -> Option<Function> {
+pub(super) fn function_of(source: &str, function: &ast::StmtFunctionDef) -> Option<Function> {
     let arguments = &function.args;
     if !inert_signature(function)
         || !arguments.posonlyargs.is_empty()
@@ -424,15 +427,31 @@ pub(super) struct TestNames<'a> {
     pub(super) spellings: &'a BTreeMap<String, String>,
     /// Builtins (exceptions included) the test's module leaves alone.
     pub(super) builtin: &'a dyn Fn(&str) -> bool,
+    /// The plain functions and methods of the test's own file it may call.
+    pub(super) helpers: &'a [TestHelper],
+    /// `self` is a `unittest.TestCase`, whose assertion methods are its own.
+    pub(super) unittest: bool,
 }
+
+/// A function of the test's own module, or a method of its own class.
+pub(super) struct TestHelper {
+    pub(super) name: String,
+    pub(super) method: bool,
+    pub(super) function: Function,
+    pub(super) source: String,
+}
+
+/// Where a check is written: in the test itself (`None`) or in the helper
+/// with this index, and its range there.
+pub(super) type CheckPlace = (Option<usize>, TextRange);
 
 /// How one run of a test ended.
 #[derive(Debug, PartialEq)]
 pub(super) enum Outcome {
     Passed,
     /// An exception left the test, or an assertion rejected what it saw; the
-    /// range is the check that failed, when a check did.
-    Failed(Option<TextRange>),
+    /// place is the check that failed, when a check did.
+    Failed(Option<CheckPlace>),
     Unread,
 }
 
@@ -441,11 +460,13 @@ struct Instance {
     fields: BTreeMap<String, Item>,
 }
 
-/// The names of one running function; `test` marks the test itself.
+/// The names of one running function; `test` marks code of the test's file,
+/// and `helper` which helper of it runs.
 struct Frame<'a> {
     names: BTreeMap<String, Item>,
     bound: &'a BTreeSet<String>,
     test: bool,
+    helper: Option<usize>,
 }
 
 pub(super) struct Run<'a> {
@@ -454,9 +475,9 @@ pub(super) struct Run<'a> {
     instances: Vec<Instance>,
     steps: usize,
     /// Every check the test passed, in order.
-    pub(super) checks: Vec<TextRange>,
+    pub(super) checks: Vec<CheckPlace>,
     /// The check that is being decided when an exception leaves the test.
-    current: Option<TextRange>,
+    current: Option<CheckPlace>,
     /// Every module name and method the run used, builtins included.
     pub(super) visited: BTreeSet<String>,
 }
@@ -485,6 +506,7 @@ impl<'a> Run<'a> {
             names: arguments,
             bound,
             test: true,
+            helper: None,
         };
         match self.block(body, &mut frame, 0) {
             Ok(_) => Outcome::Passed,
@@ -591,14 +613,14 @@ impl<'a> Run<'a> {
             Stmt::Raise(raise) => return self.raise(raise, frame, depth),
             Stmt::Assert(assert) => {
                 if frame.test {
-                    self.current = Some(assert.range);
+                    self.current = Some((frame.helper, assert.range));
                 }
                 if !self.truth(&assert.test, frame, depth)? {
                     return raised("AssertionError");
                 }
                 if frame.test {
                     self.current = None;
-                    self.checks.push(assert.range);
+                    self.checks.push((frame.helper, assert.range));
                 }
             }
             Stmt::With(context) if frame.test => return self.raises(context, frame, depth),
@@ -607,8 +629,8 @@ impl<'a> Run<'a> {
         Ok(Flow::Next)
     }
 
-    /// `with pytest.raises(E):`, alone in its header, passes when its body
-    /// ends in an `E` whose message matches.
+    /// `with pytest.raises(E):` or `with self.assertRaises(E):`, alone in its
+    /// header, passes when its body ends in an `E` whose message matches.
     fn raises(
         &mut self,
         context: &ast::StmtWith,
@@ -628,19 +650,38 @@ impl<'a> Run<'a> {
             .optional_vars
             .as_deref()
             .is_none_or(|name| matches!(name, Expr::Name(_)));
-        let [expected] = call.args.as_slice() else {
-            return Err(Stop::Unread);
+        let method = match call.func.as_ref() {
+            Expr::Attribute(attribute) if self.test.unittest => {
+                let on_self = matches!(attribute.value.as_ref(), Expr::Name(name)
+                    if matches!(frame.names.get(name.id.as_str()), Some(Item::TestCase)));
+                on_self.then_some(attribute.attr.as_str())
+            }
+            _ => None,
         };
-        if !pytest
-            || !named
-            || !(self.test.builtin)("pytest")
-            || frame.names.contains_key("pytest")
-            || frame.bound.contains("pytest")
-        {
+        let (expected, regex) = match (method, call.args.as_slice()) {
+            (None | Some("assertRaises"), [expected]) => (expected, None),
+            (Some("assertRaisesRegex"), [expected, regex]) => (expected, Some(regex)),
+            _ => return Err(Stop::Unread),
+        };
+        let own_pytest = pytest
+            && (self.test.builtin)("pytest")
+            && !frame.names.contains_key("pytest")
+            && !frame.bound.contains("pytest");
+        if !named || (method.is_none() && !own_pytest) {
             return Err(Stop::Unread);
         }
-        self.visited.insert("pytest".to_string());
-        self.visited.insert("raises".to_string());
+        match method {
+            Some(method) => {
+                if self.helper(method, true).is_some() {
+                    return Err(Stop::Unread);
+                }
+                self.visited.insert(method.to_string());
+            }
+            None => {
+                self.visited.insert("pytest".to_string());
+                self.visited.insert("raises".to_string());
+            }
+        }
         let expected = match expected {
             Expr::Tuple(tuple) => tuple
                 .elts
@@ -650,15 +691,19 @@ impl<'a> Run<'a> {
             class => self.exception_name(class, frame).map(|name| vec![name]),
         };
         let expected = read(expected)?;
-        let pattern = match call.keywords.as_slice() {
-            [] => None,
-            [keyword] if keyword.arg.as_deref() == Some("match") => match literal(&keyword.value) {
-                Some(Value::Str(pattern)) => Some(pattern),
-                _ => return Err(Stop::Unread),
-            },
+        let regex = match (regex, call.keywords.as_slice()) {
+            (regex, []) => regex,
+            (None, [keyword]) if method.is_none() && keyword.arg.as_deref() == Some("match") => {
+                Some(&keyword.value)
+            }
             _ => return Err(Stop::Unread),
         };
-        let range = call.range;
+        let pattern = match regex.map(literal) {
+            None => None,
+            Some(Some(Value::Str(pattern))) => Some(pattern),
+            Some(_) => return Err(Stop::Unread),
+        };
+        let range = (frame.helper, call.range);
         let outcome = self.block(&context.body, frame, depth);
         match outcome {
             Ok(Flow::Next) => {
@@ -944,7 +989,7 @@ impl<'a> Run<'a> {
                 element(&base, &index)
             }
             Expr::Call(call) => self.call_expression(call, frame, depth),
-            _ => Err(Stop::Unread),
+            _ => read(literal(expr)).map(Item::Plain),
         }
     }
 
@@ -982,10 +1027,12 @@ impl<'a> Run<'a> {
         // Python evaluates the callee before the arguments.
         enum Callee<'c> {
             Function(&'c Function),
+            Helper(&'c TestHelper, usize),
             Method(&'c Function, usize),
             Class(&'c str, &'c Class),
             Value(Value, &'c str),
             Builtin(&'c str),
+            Check(&'c str),
         }
         let program = self.program;
         let callee = match call.func.as_ref() {
@@ -1002,6 +1049,11 @@ impl<'a> Run<'a> {
                 self.visited.insert(target.unwrap_or(name).to_string());
                 if let Some(function) = target.and_then(|name| program.functions.get(name)) {
                     Callee::Function(function)
+                } else if let Some((place, helper)) = self
+                    .helper(name, false)
+                    .filter(|_| frame.test && target.is_none())
+                {
+                    Callee::Helper(helper, place)
                 } else if let Some((name, class)) =
                     target.and_then(|name| program.classes.get_key_value(name))
                 {
@@ -1031,6 +1083,14 @@ impl<'a> Run<'a> {
                         Callee::Method(read(class.methods.get(method))?, place)
                     }
                     Item::Plain(value) => Callee::Value(value, method),
+                    Item::TestCase => {
+                        self.visited.insert(method.to_string());
+                        match self.helper(method, true) {
+                            Some((place, helper)) => Callee::Helper(helper, place),
+                            None if self.test.unittest => Callee::Check(method),
+                            None => return Err(Stop::Unread),
+                        }
+                    }
                     Item::Range(_) => return Err(Stop::Unread),
                 }
             }
@@ -1044,10 +1104,16 @@ impl<'a> Run<'a> {
             let value = self.evaluate(value, frame, depth)?;
             return self.is_instance(&value, classes, frame);
         }
+        let place = (frame.helper, call.range);
+        if let Callee::Check(_) = callee {
+            self.current = Some(place);
+        }
         let mut arguments = Vec::new();
         for argument in &call.args {
-            if matches!(argument, Expr::Starred(_)) {
-                return Err(Stop::Unread);
+            if let Expr::Starred(starred) = argument {
+                let items = self.iterate(&starred.value, frame, depth)?;
+                arguments.extend(items.into_iter().map(|item| (None, item)));
+                continue;
             }
             arguments.push((None, self.evaluate(argument, frame, depth)?));
         }
@@ -1060,6 +1126,12 @@ impl<'a> Run<'a> {
         }
         match callee {
             Callee::Function(function) => self.call(function, arguments, depth),
+            Callee::Helper(helper, place) => {
+                if helper.method {
+                    arguments.insert(0, (None, Item::TestCase));
+                }
+                self.call_in(&helper.function, arguments, depth, Some(place))
+            }
             Callee::Method(function, place) => {
                 arguments.insert(0, (None, Item::Instance(place)));
                 self.call(function, arguments, depth)
@@ -1095,7 +1167,25 @@ impl<'a> Run<'a> {
                 bounded(read(builtins::method(&value, method, &arguments))?)
             }
             Callee::Builtin(name) => builtin(name, positional(arguments)?),
+            Callee::Check(name) => {
+                if !read(unittest_holds(name, &positional(arguments)?))? {
+                    self.current = Some(place);
+                    return raised("AssertionError");
+                }
+                self.current = None;
+                self.checks.push(place);
+                Ok(Item::Plain(Value::None))
+            }
         }
+    }
+
+    /// The helper of the test's file that `name` calls.
+    fn helper(&self, name: &str, method: bool) -> Option<(usize, &'a TestHelper)> {
+        let test = self.test;
+        test.helpers
+            .iter()
+            .enumerate()
+            .find(|(_, helper)| helper.method == method && helper.name == name)
     }
 
     fn call(
@@ -1103,6 +1193,17 @@ impl<'a> Run<'a> {
         function: &Function,
         arguments: Vec<(Option<String>, Item)>,
         depth: usize,
+    ) -> Step<Item> {
+        self.call_in(function, arguments, depth, None)
+    }
+
+    /// Runs `function` of the changed module, or the test file's `helper`.
+    fn call_in(
+        &mut self,
+        function: &Function,
+        arguments: Vec<(Option<String>, Item)>,
+        depth: usize,
+        helper: Option<usize>,
     ) -> Step<Item> {
         if depth >= MAX_DEPTH {
             return Err(Stop::Unread);
@@ -1133,7 +1234,8 @@ impl<'a> Run<'a> {
         let mut frame = Frame {
             names,
             bound: &function.bound,
-            test: false,
+            test: helper.is_some(),
+            helper,
         };
         match self.block(&function.body, &mut frame, depth + 1)? {
             Flow::Return(item) => Ok(item),
@@ -1187,6 +1289,35 @@ fn positional(arguments: Vec<(Option<String>, Item)>) -> Step<Vec<Item>> {
             Some(_) => Err(Stop::Unread),
         })
         .collect()
+}
+
+/// Whether a `unittest.TestCase` assertion method accepts its arguments.
+fn unittest_holds(name: &str, arguments: &[Item]) -> Option<bool> {
+    use ast::CmpOp;
+    let none = Item::Plain(Value::None);
+    match (name, arguments) {
+        ("assertTrue", [value]) => truthy(value),
+        ("assertFalse", [value]) => truthy(value).map(|truth| !truth),
+        ("assertIsNone", [value]) => compares(&CmpOp::Is, value, &none),
+        ("assertIsNotNone", [value]) => compares(&CmpOp::IsNot, value, &none),
+        (_, [left, right]) => {
+            let op = match name {
+                "assertEqual" => CmpOp::Eq,
+                "assertNotEqual" => CmpOp::NotEq,
+                "assertIs" => CmpOp::Is,
+                "assertIsNot" => CmpOp::IsNot,
+                "assertIn" => CmpOp::In,
+                "assertNotIn" => CmpOp::NotIn,
+                "assertGreater" => CmpOp::Gt,
+                "assertGreaterEqual" => CmpOp::GtE,
+                "assertLess" => CmpOp::Lt,
+                "assertLessEqual" => CmpOp::LtE,
+                _ => return None,
+            };
+            compares(&op, left, right)
+        }
+        _ => None,
+    }
 }
 
 /// `str(item)`.
@@ -1257,6 +1388,10 @@ fn element(base: &Value, index: &Value) -> Step<Item> {
 fn builtin(name: &str, arguments: Vec<Item>) -> Step<Item> {
     if name == "range" {
         return range(&arguments);
+    }
+    // Printing a plain value changes nothing a check can read.
+    if name == "print" && arguments.iter().all(|item| matches!(item, Item::Plain(_))) {
+        return Ok(Item::Plain(Value::None));
     }
     // These only iterate, so a `range` does what a list of its numbers does.
     let iterates = matches!(

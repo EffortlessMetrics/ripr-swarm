@@ -24,7 +24,7 @@ mod shared;
 mod telling_input;
 mod witness;
 
-pub(super) use both_sides::followed_test;
+pub(super) use both_sides::{FollowedTest, followed_test};
 pub(super) use equal_answers::equal_answers;
 pub(super) use witness::{WitnessSite, separating_assertion};
 

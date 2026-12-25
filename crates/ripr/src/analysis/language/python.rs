@@ -2422,13 +2422,13 @@ impl PythonAdapter {
         // A canonical `import pytest` can load a local module or package.
         // The exception-class reading needs the real framework's semantics;
         // keep this per-run fact separate from other module-value credit.
-        let pytest_import_unshadowed = import_path_admission.admitted()
-            && import_identity::external_module_unshadowed(
-                &options.root,
-                &import_roots,
-                extension_names.as_ref(),
-                Path::new("pytest.py"),
-            );
+        let no_local_pytest = import_identity::external_module_unshadowed(
+            &options.root,
+            &import_roots,
+            extension_names.as_ref(),
+            Path::new("pytest.py"),
+        );
+        let pytest_import_unshadowed = import_path_admission.admitted() && no_local_pytest;
         let import_shadow_for = |file: &Path| {
             shadowed_import
                 || module_value::extension_beside(&options.root, file)
@@ -2445,6 +2445,7 @@ impl PythonAdapter {
             foreign
         };
         let mut unshadowed_modules = BTreeSet::new();
+        let mut answered_modules = BTreeSet::new();
         // Files whose only dynamic writer is environment-only `monkeypatch`
         // use, read once and only when some changed line names `environ`
         // (`environment_default.rs`, #13723).
@@ -2477,6 +2478,26 @@ impl PythonAdapter {
             );
             if module_import_unshadowed {
                 unshadowed_modules.insert(changed.path.clone());
+            }
+            if no_local_pytest
+                && !unchecked_bytecode
+                && !module_value::extension_beside(&options.root, &changed.path)
+                && !module_value::compiled_package_shadow(
+                    &options.root,
+                    &import_roots,
+                    &changed.path,
+                )
+                && extension_names
+                    .as_ref()
+                    .is_some_and(|names| !module_value::shadowed_by_extension(names, &changed.path))
+                && !import_identity::another_module_answers(
+                    &options.root,
+                    &changed.path,
+                    &workspace_read.sources,
+                    &import_roots,
+                )
+            {
+                answered_modules.insert(changed.path.clone());
             }
             // Keep the legacy refusal on the shared owner. Only the two
             // bounded readings receive the separate positive import fact.
@@ -2942,6 +2963,7 @@ impl PythonAdapter {
                         && changed.removed_lines.is_empty(),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    imports_answered: answered_modules.contains(&changed.path),
                     entry_test_indices: entry
                         .filter(|(lines, _)| lines.contains(&added.line))
                         .map_or(&[], |(_, tests)| tests.as_slice()),
