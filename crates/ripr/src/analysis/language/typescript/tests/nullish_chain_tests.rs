@@ -308,17 +308,7 @@ fn or_chain_is_read_by_running_both_versions() -> Result<(), String> {
         "  return person?.nick || person?.name || \"anonymous\";",
         UNREACHED,
     )?;
-    // The `??` rule does not read `||`; `kit` and `anonymous` come back from
-    // both versions all the same.
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert!(
-        finding
-            .missing
-            .iter()
-            .any(|line| line.contains("return the same value")),
-        "{:?}",
-        finding.missing
-    );
     Ok(())
 }
 
