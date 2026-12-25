@@ -256,20 +256,26 @@ one changed raise only (#12952); the general class-only table row stays weak.
    only when a module-level `from unittest.mock import ANY [as X]` binds it,
    and `<r>.ANY` only when `<r>` is bound to `unittest.mock` by a
    module-level import (`from unittest import mock [as r]`,
-   `import unittest.mock [as r]`). A module-level assignment aliasing one of
-   those bindings, or a wildcard-only display of them (`anything = mock.ANY`),
-   binds the same wildcard under the alias name, under the same bound-once
-   and no-nested-binding conditions. They apply to every name on the way, so
-   an alias of a rebound `mock`, `ANY` or alias keeps the exact reading. A
-   list or dict display counts only while the file does nothing with its name
-   but compare it: `anything[0] = 8`, `anything.update(k=8)` or passing it to
-   a call may put a pinned value in it. A top-level `mock` (`from mock import
+   `import unittest.mock [as r]`). An import inside a module-level `try`
+   or `if` suite binds the same module global and counts the same way,
+   and an import inside a function counts for expected sides inside that
+   function only, while that function binds the name once and no nested
+   scope in it binds the same name. A module-level assignment aliasing one
+   of the module's bindings, or a wildcard-only display of them
+   (`anything = mock.ANY`), binds the same wildcard under the alias name,
+   under the same bound-once and no-nested-binding conditions. They apply to
+   every name on the way, so an alias of a rebound `mock`, `ANY` or alias
+   keeps the exact reading. A list or dict display counts only while the
+   file does nothing with its name but compare it: `anything[0] = 8`,
+   `anything.update(k=8)` or passing it to a call may put a pinned value in
+   it. A top-level `mock` (`from mock import
    ANY`, `import mock`) keeps the exact reading: it may be the backport or a
    project module of that name, such as `tests/mock.py` on pytest's rootdir
    path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
    no rebinding, no function or class body binding the same name and no
    assignment to an `ANY` attribute. An enum member or project constant named
-   `ANY`, a conditional or function-local import, a hand-written matcher
+   `ANY`, a conditional import whose other branch binds the name, an
+   import local to a different function, a hand-written matcher
    object and a display that mixes `ANY` with pinned values keep the exact
    reading. A comparison chain that mixes `==` with any
    other operator (`int('1') == 1 < parse('x')`) also assigns

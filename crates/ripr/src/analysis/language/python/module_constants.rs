@@ -1626,6 +1626,14 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
     Some(locals.names)
 }
 
+/// Whether `name` is bound exactly once in this function's own scope
+/// (parameters included), or false when the scope binds names the walk
+/// cannot enumerate (#17967).
+pub(super) fn function_binds_name_once(args: &ast::Arguments, body: &[Stmt], name: &str) -> bool {
+    function_scope_names(args, body)
+        .is_some_and(|names| names.iter().filter(|bound| bound.as_str() == name).count() == 1)
+}
+
 /// Whether a function or class body at any depth may bind `name` itself, so
 /// the name read there need not be the module's binding. A body whose
 /// bindings cannot be enumerated counts as binding it.
