@@ -448,6 +448,27 @@ fn queued_squash_of_a_different_head_is_refused_even_when_it_predates_the_queue_
 }
 
 #[test]
+fn a_successful_fetch_cannot_admit_a_still_shallow_checkout() -> Result<(), String> {
+    let world = World::new()?;
+    let run = honest(&world, &world.head, &world.base)?;
+    let shell = resolve_shell(&workflow()?)?;
+    // Let the real transfer and ancestry checks succeed. Git still reports a
+    // shallow checkout, so a zero exit alone must never authorize admission.
+    let stub = r#"
+git() {
+  if [[ "$*" == "rev-parse --is-shallow-repository" ]]; then
+    echo true
+    return 0
+  fi
+  command git "$@"
+}
+"#;
+    let outcome = run_resolve(&world, &format!("{stub}\n{shell}"), &run)?;
+    assert_refused(&outcome, "queue history remains shallow");
+    Ok(())
+}
+
+#[test]
 fn queued_commit_with_extra_content_is_refused() -> Result<(), String> {
     let world = World::new()?;
     let shell = resolve_shell(&workflow()?)?;
@@ -643,40 +664,5 @@ fn same_tree_on_the_wrong_parent_is_refused_after_fetching_the_event_base() -> R
         &world.scratch.0.join("clone"),
         &["cat-file", "-e", &format!("{}^{{commit}}", world.base)],
     )?;
-    Ok(())
-}
-
-#[test]
-fn interrupted_queue_history_retries_the_same_commit_once() -> Result<(), String> {
-    let world = World::new()?;
-    let run = honest(&world, &world.head, &world.base)?;
-    let shell = resolve_shell(&workflow()?)?;
-    // Fail the first transfer. Success must still go through a real unshallow
-    // and the live-head merge-tree comparison, never just a zero exit.
-    let stub = r#"
-attempts=0
-git() {
-  if [[ "$*" == *--unshallow* ]]; then
-    [[ "$*" == "fetch --no-tags --unshallow origin $GROUP_HEAD_SHA" ]] || exit 89
-    attempts=$((attempts + 1))
-    echo "history transfer $attempts" >&2
-    [[ "${GIT_HTTP_LOW_SPEED_LIMIT:-}:${GIT_HTTP_LOW_SPEED_TIME:-}" == 1024:90 ]] || exit 90
-    [[ "$attempts" == 2 && "$mode" != failed ]] || return 128
-    [[ "$mode" != shallow ]] || return 0
-  fi
-  command git "$@"
-}
-"#;
-    for mode in ["recovered", "failed", "shallow"] {
-        let script = format!("mode={mode}\n{stub}\n{shell}");
-        let result = run_resolve(&world, &script, &run)?;
-        let transfers = result.log.matches("history transfer ").count();
-        assert_eq!(transfers, 2, "{mode} got {}", result.log);
-        if mode == "recovered" {
-            assert!(result.accepted, "{}", result.log);
-        } else {
-            assert_refused(&result, "cannot complete history");
-        }
-    }
     Ok(())
 }

@@ -143,8 +143,8 @@ On a merge group, admission runs the protected queue check before fetching
 history and again after choosing the proof phase (#8198). The second check
 also reads required results from earlier groups. A confirmed stale ref or
 failed predecessor stops admission before formatting or allocating Rust,
-documentation or extension jobs. An interrupted history transfer gets one
-retry. The checkout must have complete history before admission can succeed.
+documentation or extension jobs. Admission refuses a checkout that remains
+shallow after fetching history, even when the download reports success.
 
 Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action

@@ -1377,7 +1377,11 @@ class QueuePredecessorResult(unittest.TestCase):
         self.assertIn("persist-credentials: false", checkout)
         self.assertLess(admission.index(checkout), admission.index(early))
         self.assertLess(admission.index("Select native proof phase"), admission.index(step))
-        self.assertLess(admission.index("git fetch --no-tags --unshallow"), admission.index(step))
+        download = admission.index('--unshallow origin "$GROUP_HEAD_SHA"')
+        complete = admission.index("queue history remains shallow")
+        self.assertLess(admission.index(early), download)
+        self.assertLess(download, complete)
+        self.assertLess(complete, admission.index(step))
         self.assertLess(admission.index(step), admission.index("Isolate formatting toolchain"))
         for permission in ("checks", "actions"):
             self.assertIn(f"      {permission}: read\n", admission)
