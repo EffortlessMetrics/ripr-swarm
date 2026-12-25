@@ -4,7 +4,9 @@ use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
 use super::message_pin::membership::MembershipPin;
-use super::method_result_local::{assertion_runs_after_bind, oracle_reads_result_local};
+use super::method_result_local::{
+    assertion_runs_after_bind, oracle_reads_result_local, whole_list_literal_body,
+};
 use super::owners_tests::collect_imports_from_statements;
 use super::probe_shape::classify_probe_shape;
 use super::related_tests::TestLookup;
@@ -30,6 +32,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+mod list_subscript;
 mod owner_name_reference;
 mod route_json;
 use route_json::{json_equivalent_keys, reads_response_json};
@@ -858,11 +861,19 @@ pub(super) fn enclosing_literal_pair(
     if lines[first..last].iter().any(|text| text.contains('#')) {
         return None;
     }
+    // Only a list the owner hands back whole keeps its `return`: a bound list,
+    // or one with anything after its `]`, may hold other elements by the time
+    // the caller reads it (#20312).
+    let lead = if open == '[' && prefix == "return" && closer == "]" {
+        "return "
+    } else {
+        ""
+    };
     let join = |replace: &str| {
         let body: Vec<&str> = (first..last)
             .map(|i| if i == index { replace } else { lines[i] }.trim())
             .collect();
-        format!("{open}{}{close}", body.join(" "))
+        format!("{lead}{open}{}{close}", body.join(" "))
     };
     Some((join(line_text.trim()), join(old_line_text.trim())))
 }
@@ -898,7 +909,7 @@ fn parse_list_literal_elements(line: &str) -> Option<Vec<String>> {
 fn list_changed_indices_and_values(
     old_line: Option<&str>,
     new_line: &str,
-) -> Option<(Vec<usize>, Vec<String>)> {
+) -> Option<(Vec<usize>, Vec<String>, Option<usize>)> {
     let old = parse_list_literal_elements(old_line?)?;
     let new = parse_list_literal_elements(new_line)?;
     // A length change is discriminated by `len(...)`, so it is NOT gated here.
@@ -916,7 +927,22 @@ fn list_changed_indices_and_values(
     if changed_indices.is_empty() {
         None
     } else {
-        Some((changed_indices, changed_values))
+        // The returned list has as many elements as the literal spells only
+        // when the literal is the whole returned value on both sides
+        // (`return [a, b] + [9]` and `return [a, b][1:]` hand back another
+        // list) and no element is unpacked or generated.
+        let whole_return = |line: &str| {
+            line.trim()
+                .strip_prefix("return ")
+                .is_some_and(|value| whole_list_literal_body(value).is_some())
+        };
+        let fixed_len = (old_line.is_some_and(whole_return)
+            && whole_return(new_line)
+            && new
+                .iter()
+                .all(|element| !element.starts_with('*') && !element.contains(" for ")))
+        .then_some(new.len());
+        Some((changed_indices, changed_values, fixed_len))
     }
 }
 
@@ -2089,8 +2115,24 @@ pub(super) fn sink_alignment_and_rows(
             list_equality_discriminates
         } else if let Some((changed_keys, changed_values)) = &dict_change {
             oracle_observes_changed_dict_element(&unit.text, changed_keys, changed_values)
-        } else if let Some((changed_indices, changed_values)) = &list_change {
-            oracle_observes_changed_list_element(&unit.text, changed_indices, changed_values)
+        } else if let Some((changed_indices, changed_values, len)) = &list_change {
+            // A literal slice or negative index on the owner's own result names
+            // the elements it reads, so the assertion observes the change
+            // exactly when a changed element is among them (#20312).
+            let selected = len
+                .and_then(|len| list_subscript::selected_list_elements(&unit.text, len))
+                .filter(|(base, _)| {
+                    unit.test
+                        .is_some_and(|test| list_subscript::is_owner_result(base, test, owner))
+                });
+            match selected {
+                Some((_, selected)) => changed_indices.iter().any(|index| selected.contains(index)),
+                None => oracle_observes_changed_list_element(
+                    &unit.text,
+                    changed_indices,
+                    changed_values,
+                ),
+            }
         } else {
             true
         }
@@ -2900,6 +2942,9 @@ mod builtin_token_tests;
 
 #[cfg(test)]
 mod helper_origin_tests;
+
+#[cfg(test)]
+mod list_subscript_tests;
 
 #[cfg(test)]
 mod row_sink_alignment_tests;
