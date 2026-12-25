@@ -187,7 +187,13 @@ mod tests {
                 .and_then(|(_, rest)| rest.trim().chars().next())
                 .map(Some)
                 .ok_or_else(|| format!("invalid process state for {pid}")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            // ENOENT: reaped before open. ESRCH: reaped between open and read.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+            {
+                Ok(None)
+            }
             Err(error) => Err(format!("read owned PID {pid}: {error}")),
         }
     }
