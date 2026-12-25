@@ -342,6 +342,9 @@ mod returned_value_witness;
 #[path = "tests/snapshot_subject_binding_tests.rs"]
 mod snapshot_subject_binding_tests;
 mod suite_factory;
+mod suite_value;
+#[cfg(test)]
+mod suite_value_tests;
 mod tests_extract;
 #[cfg(test)]
 mod tests_extract_tests;

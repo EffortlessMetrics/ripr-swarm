@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_suite_value.rs|Command::new|1|typescript-preview|#20704: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures whose tests read values bound outside the test; no shell, network, or user-repository mutation.
