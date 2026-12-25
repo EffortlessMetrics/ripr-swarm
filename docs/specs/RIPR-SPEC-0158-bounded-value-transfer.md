@@ -555,14 +555,15 @@ that may have a method called like the owner, as above, and the test's file may
 have that trait in scope: it imports the name, or has a glob import from another
 crate or from the workspace where a `use` hands it on. `Iterator` is always in
 scope, and may answer for an owner called like one of its methods that take
-`self` and give a `bool`, such as `is_sorted`. An `impl` or a derive of such a trait
-that the diff removes, in any file it changes, counts the same way. So does a
-removed line in another file that declares a method taking `self` with the
-owner's name. A derive that stays does not count, and neither does the text of a
-file the diff deletes: both are known limits.
+`self` and give a `bool`, such as `is_sorted`. An `impl` of such a trait
+that the diff removes, in any file it changes, counts the same way. A removed
+line in another file that declares a method taking `self` with the owner's name,
+and a removed derive that is not a standard or `serde` one, leave the old answer
+unknown. A derive that stays does not count, and neither does the text of a file
+the diff deletes: both are known limits.
 
 When the two sides differ, the old answer is unknown. Comments, blank lines, a trailing comma,
-visibility, `const fn`, the order of the items, attributes such as `derive` and
+visibility, `const fn`, the order of the items, attributes such as a standard `derive` and
 `doc`, and every other item the diff adds, changes or removes do not count. That
 includes what the test's expected value depends on without spelling its name (a
 function the test calls, a constant behind another constant, a private import or a type or test-file alias,

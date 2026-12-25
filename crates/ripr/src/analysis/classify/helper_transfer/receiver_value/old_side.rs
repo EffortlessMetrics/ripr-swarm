@@ -205,11 +205,13 @@ impl ReceiverSides {
         let old_sources: Vec<&str> = old_sources.iter().map(String::as_str).collect();
         let now = OutsideTraits::read(&sources, Names::new(), index, self_ty, &owner.name);
         let before = OutsideTraits::read(&old_sources, now.aliases, index, self_ty, &owner.name);
-        // A derive that stays is a known limit: reading it as a rival would lose
-        // the credit of every type with one.
+        // A derive may give a trait of any name. One that stays is a known limit:
+        // counting it would lose the credit of every type with one.
+        if !before.derived.is_subset(&now.derived) {
+            return None;
+        }
         let mut outside_traits = now.implemented;
         outside_traits.extend(before.implemented);
-        outside_traits.extend(before.derived.difference(&now.derived).cloned());
         add_renamed(&mut outside_traits, &sources);
 
         let mut names = Names::from([self_ty.clone()]);
@@ -937,7 +939,7 @@ impl OutsideTraits {
             .filter(|item| name_of(item).is_some_and(|name| name == reader.self_ty));
         for name in own.flat_map(|item| derives(&item)) {
             if !STANDARD_DERIVES.contains(&name.as_str()) {
-                self.derived.extend(reader.every_name_of(name));
+                self.derived.insert(name);
             }
         }
     }

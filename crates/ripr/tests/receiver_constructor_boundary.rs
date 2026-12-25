@@ -1454,7 +1454,7 @@ fn a_trait_the_old_code_gave_the_type_elsewhere_is_not_overlooked() -> Result<()
         ),
         ("", "fn hidden() { impl external::Cmp for Quota {} }", false),
         ("", "fn hidden() { let _ = 1; }", true),
-        ("", "#[derive(external::Cmp)]", false),
+        ("", "#[derive(external::MakeCmp)]", false),
         ("", "#[derive(Clone, Debug)]", true),
     ] {
         let at = ext.lines().count().max(1);
