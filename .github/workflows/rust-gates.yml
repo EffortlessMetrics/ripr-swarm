@@ -65,16 +65,16 @@ on:
         default: 35
         type: number
       use-scratch:
-        description: Configure self-hosted scratch and sccache.
+        description: Configure self-hosted scratch and sccache for the gates job; the PR evidence job never uses them.
         required: false
         default: true
         type: boolean
       artifact-name:
-        description: Name for the optional RIPR evidence artifact.
+        description: Name for the optional RIPR evidence artifact; the PR evidence job uploads under this name plus -pr-evidence.
         required: true
         type: string
       job-timeout-minutes:
-        description: Hard deadline for the implementation job.
+        description: Hard deadline for each of the gates job and the PR evidence job.
         required: false
         default: 60
         type: number

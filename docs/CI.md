@@ -1542,6 +1542,9 @@ The files of `target/ripr/pr/`, `target/ripr/review/`,
 `target/ripr/reports/pr-evidence-summary.{json,md}` are now in
 `<artifact-name>-pr-evidence`, with the same root. Each artifact has its own
 `ripr/reports/schema-producer-sweep.json`, for the rows that job validated.
+Unless the caller sets `upload-success-artifacts`, each job uploads only when it
+fails itself: an evidence-only failure uploads `<artifact-name>-pr-evidence` and
+not the gates reports.
 
 Separate gate/shard caches restore compatible default-branch entries. Only
 selected manual main qualification may save (shard 1 for tests); no PR/G write
