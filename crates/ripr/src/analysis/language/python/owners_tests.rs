@@ -778,7 +778,7 @@ fn owner_from_function(
         } else {
             (Vec::new(), Vec::new())
         };
-    let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
+    let value_refs = super::module_callees::own_scope_value_refs(body, args);
     let alias_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::own_scope_alias_calls(body, &parameters)
     } else {
