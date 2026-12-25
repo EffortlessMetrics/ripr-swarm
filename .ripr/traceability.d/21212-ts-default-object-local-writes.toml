@@ -1,0 +1,14 @@
+# Registers the default-object local-write, member value-read and withheld-call tests (#21212) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_local_write_tests.rs::a_write_to_a_siblings_own_local_leaves_the_member_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_local_write_tests.rs::a_write_outside_the_scope_that_declares_the_name_still_withholds",
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_local_write_tests.rs::a_called_member_passed_as_a_value_keeps_its_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_local_write_tests.rs::a_withheld_call_of_the_owner_reads_unknown_with_the_test_named",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners/assigned_names.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+]
