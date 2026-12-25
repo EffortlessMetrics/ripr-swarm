@@ -155,7 +155,7 @@ fn calls_the_owner_itself(
 
 /// Whether every import of `name` is the one of the owner's file. A default
 /// import under the name is something else.
-fn imports_only_from_the_owner(
+pub(super) fn imports_only_from_the_owner(
     test: &TypeScriptTest,
     name: &str,
     owner: &TypeScriptOwner,

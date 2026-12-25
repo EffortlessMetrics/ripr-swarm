@@ -5004,6 +5004,41 @@ made `text.length < 3`; `expect(f(" ab ")).toBe("short")` is not. The finding
 names the assertion and both results. Owners: `typescript/version_run/witness.rs`
 and `typescript/classifier/computed_value_witness.rs`.
 
+An assertion that a call throws settles which version throws (#21437):
+`expect(() => parseAge(-1)).toThrow()` for `if (age < 0) throw ..` made
+`age < -1`. One version throws on the call and the other returns. Read are
+`toThrow` and `toThrowError` with no argument, with a class or with a text, and
+`assert.throws` with the callback alone. A class has to be the one in
+`throw new Class(..)`, or `Error` for a built-in class; a text has to stand in
+the message of a built-in error. A `throw` that is caught, or that rejects the
+promise of an `async` function, an error the engine raises itself (a member of
+`null`), `.not` and a call whose two versions both throw grant nothing. The
+other way round, an exact value settles the change when one version returns it
+and the other throws on the call: `expect(half(4)).toBe(2)` for
+`if (n > 4) throw ..` made `n >= 4`.
+
+A change inside a class is settled by a test that makes an object of it
+(#21435, #21436): `expect(new Account(100).canWithdraw(100)).toBe(true)` for
+`this.balance >= amount` made `>`, or `counter.add(1);
+expect(counter.count).toBe(1)`. What the object holds depends on everything
+before the assertion, so the reading runs, on both versions, the `beforeEach`
+hooks of the enclosing suites in their order, then each statement of the test
+up to the assertion. One statement it cannot read ends it. Read are fields,
+constructor parameters with an access modifier, methods, getters and private
+members of an exported class without a base class, decorators, computed names
+or a static block. An object that a constant of the file or a suite holds, a
+`let` that no `beforeEach` of the test assigns, a spied or replaced method, a
+write through a setter, tests that run concurrently, a hook that is registered
+inside a condition or a helper, and a class of the test file that extends the
+owner grant nothing. The same run takes credit away: when every assertion of
+the related tests gives one value on both versions, as
+`expect(new Order(0).fee()).toBe(0)` does for `this.quantity * 2` made `* 3`,
+the finding reads `weakly_exposed` and names an input that tells the versions
+apart (`new Order(1).fee()`). For that the test files may name the class only
+inside observed expressions, and the class's file only where it declares it.
+Owners: `typescript/version_run/classes.rs` and
+`typescript/version_run/replay.rs`.
+
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`
 line builds a literal of simple `key: value` fields and two or more values

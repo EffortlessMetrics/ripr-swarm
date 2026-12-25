@@ -21,6 +21,11 @@ impl Drop for Workspace {
     }
 }
 
+#[path = "typescript_computed_value/classes.rs"]
+mod classes;
+#[path = "typescript_computed_value/throws.rs"]
+mod throws;
+
 /// One edit of `src/m.ts` and its test: `@@` in `source` stands for `old`,
 /// then `new`.
 struct Row {
@@ -67,7 +72,7 @@ fn finding(row: &Row) -> Result<Value, String> {
     write_file(
         root,
         "src/other.ts",
-        "export const f = (s: string) => (s ? \"short\" : \"\");\n",
+        "export const f = (s: string) => (s ? \"short\" : \"\");\nexport class A {\n  constructor(public n: number) {}\n  can(k: number): boolean {\n    return this.n >= k;\n  }\n}\n",
     )?;
     write_file(
         root,
@@ -1911,4 +1916,37 @@ fn the_finding_names_the_assertion_and_both_results() -> Result<(), String> {
     } else {
         Err(finding)
     }
+}
+
+#[test]
+fn a_throw_assertion_that_only_one_version_meets_is_credited() {
+    assert_eq!(misread(throws::CREDITED, true), Vec::<String>::new());
+}
+
+#[test]
+fn a_throw_assertion_that_both_versions_meet_is_left_alone() {
+    assert_eq!(misread(throws::KEPT, false), Vec::<String>::new());
+}
+
+#[test]
+fn the_finding_says_which_version_throws() -> Result<(), String> {
+    let row = throws::CREDITED.first().ok_or("no row")?;
+    let finding = finding(row)?.to_string().replace('\\', "");
+    let wanted =
+        "tells the two versions of `f` apart: an error with the old line and `0` with the new one.";
+    if finding.contains(wanted) {
+        Ok(())
+    } else {
+        Err(finding)
+    }
+}
+
+#[test]
+fn a_test_of_an_object_that_only_one_version_passes_is_credited() {
+    assert_eq!(misread(classes::CREDITED, true), Vec::<String>::new());
+}
+
+#[test]
+fn a_test_of_an_object_that_both_versions_pass_is_left_alone() {
+    assert_eq!(misread(classes::KEPT, false), Vec::<String>::new());
 }

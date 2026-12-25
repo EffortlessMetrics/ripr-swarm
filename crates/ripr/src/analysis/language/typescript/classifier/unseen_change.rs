@@ -10,6 +10,7 @@
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
     TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
+    computed_value_witness::imports_only_from_the_owner,
     owner_mentions::{
         Given, HandedOn, Read, another_test_may_run_owner, calls_only_the_owner,
         expected_moves_with_owner, identifier_offsets, other_names_of_owner,
@@ -68,13 +69,29 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     workspace_root: Option<&Path>,
 ) -> Option<String> {
     let root = workspace_root?;
-    if !matches!(
-        owner.owner_kind,
-        OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::ModuleFunction
-    ) {
+    let changed = owner;
+    let class = changed_class(owner);
+    let owner = class.as_ref().unwrap_or(owner);
+    if class.is_none()
+        && !matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::ModuleFunction
+        )
+    {
         return None;
     }
     let versions = owner_versions(line.number, line.text, line.old_text?, owner, root)?;
+    if class.is_some()
+        // Another name in the file could hand out an object of the class.
+        && identifier_offsets(
+            &ts_mask_literals_and_comments(&versions.new_source),
+            &owner.name,
+        )
+        .len()
+            != 1
+    {
+        return None;
+    }
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
@@ -82,6 +99,11 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             continue;
         }
         let test = candidate.test;
+        if class.is_some()
+            && !imports_only_from_the_owner(test, &owner.name, changed, alias_map, workspace_root)
+        {
+            return None;
+        }
         for assertion in &test.assertions {
             // Any other strong kind (a mock call, an error) is not a returned
             // value. A weaker assertion can still fail on one version alone,
@@ -141,12 +163,16 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             }
             let at = files.iter().position(|file| file.path == test.file)?;
             let named = mentions.get_mut(at)?;
-            named.names.extend(ts_owner_call_names(
-                candidate,
-                owner,
-                alias_map,
-                workspace_root,
-            ));
+            // A method is reached through its object, so the name to follow is
+            // the class.
+            if class.is_none() {
+                named.names.extend(ts_owner_call_names(
+                    candidate,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ));
+            }
             named.expected.extend(
                 [
                     &assertion.expected_value_or_variant,
@@ -160,6 +186,9 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }
     let other_names = other_names_of_owner(owner, &versions.new_source);
     for (file, named) in files.iter().zip(&mut mentions) {
+        named
+            .names
+            .extend(class.as_ref().map(|class| class.name.as_str()));
         named.names.extend(other_names.iter().map(String::as_str));
         if owner_call_left_unread(
             &file.source,
@@ -205,8 +234,17 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     };
     Some(format!(
         "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
-        unseen.called.as_deref().unwrap_or(&owner.name)
+        unseen.called.as_deref().unwrap_or(&changed.name)
     ))
+}
+
+/// The class of a changed method, as the owner the tests name.
+fn changed_class(owner: &TypeScriptOwner) -> Option<TypeScriptOwner> {
+    let class = owner.class_name.clone()?;
+    matches!(owner.owner_kind, OwnerKind::Method).then(|| TypeScriptOwner {
+        name: class,
+        ..owner.clone()
+    })
 }
 
 /// Whether `text` leaves the built-in `name` alone: it calls it or reads its
