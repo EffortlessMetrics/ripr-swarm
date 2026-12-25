@@ -5785,10 +5785,11 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
         return true;
     }
     // Pattern 3: `v = Local(...); v.method(` — an unambiguous local binding
-    // (direct assignment, one assignment of the bound local) then a method
-    // call on that local. Other constructions of the class do not make the
-    // binding ambiguous (`expected = Local(...)` or an inline `Local(...)`
-    // operand, #17495): the bound local's single assignment fixes its class.
+    // (direct assignment; one assignment of the bound local, or every
+    // assignment a construction of the class, #20533) then a method call on
+    // that local. Other constructions of the class do not make the binding
+    // ambiguous (`expected = Local(...)` or an inline `Local(...)` operand,
+    // #17495): the bound local's assignments fix its class.
     constructions.iter().any(|&idx| {
         binding_target_for_construction(body, idx).is_some_and(|var| {
             (assignment_count(body, &var) == 1 || rebuilt_only_by(body, &var, local))
@@ -5821,7 +5822,9 @@ pub(super) fn owner_method_bound_locals(
 /// v.total == 0` reads a receiver the call never ran on. Only a reader that
 /// asks which class a `v.method(...)` call runs on may use this list; a
 /// reader of the receiver's state or effects needs the one-binding list.
-fn owner_method_called_locals(
+/// A gate that asks whether the test calls the owner at all must use this
+/// one, or it stands down for a call the relation layer credits.
+pub(super) fn owner_method_called_locals(
     test: &PythonTest,
     owner: &PythonOwner,
     class: &str,

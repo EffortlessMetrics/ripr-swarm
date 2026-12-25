@@ -1585,7 +1585,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    parameter `v`, a body that binds `Cls`, or any `nonlocal` or `global`
    statement in the body leaves it unbound; such a rebuilt `v` fixes the
    class a `v.m(` call runs on, not one instance, so a read of state or an
-   effect the call left on `v` still needs the single assignment, #20533; an
+   effect the call left on `v` still needs the single assignment, while the
+   gate that withholds result credit for a changed print, file write or
+   collaborator call counts the rebuilt receiver's call as an owner call,
+   #20533; an
    exact-value operand may also name a
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must

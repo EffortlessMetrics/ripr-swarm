@@ -251,12 +251,22 @@ const COUNTER_DIFF: &str = "diff --git a/src/version.py b/src/version.py
 ";
 
 fn counter_classes(label: &str, test_body: &str) -> Result<Vec<String>, String> {
+    classes_of(label, COUNTER_SOURCE, COUNTER_DIFF, test_body)
+}
+
+/// The finding classes for `test_body` against another `source` and `diff`.
+fn classes_of(
+    label: &str,
+    source: &str,
+    diff: &str,
+    test_body: &str,
+) -> Result<Vec<String>, String> {
     let root = workspace(label, "    assert v\n")?;
     let test = format!("from src.version import Version\n\n\ndef test_add():\n{test_body}");
     for (path, text) in [
-        ("src/version.py", COUNTER_SOURCE),
+        ("src/version.py", source),
         ("tests/test_version.py", test.as_str()),
-        ("change.diff", COUNTER_DIFF),
+        ("change.diff", diff),
     ] {
         fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
     }
@@ -300,6 +310,80 @@ fn state_read_from_a_rebuilt_receiver_is_not_the_calls_effect() -> Result<(), St
             return Err(format!(
                 "{label}: the asserted instance never ran `add`; expected one weakly_exposed \
                  finding, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A changed print or collaborator call cannot reach the call's result. The
+/// gate that withholds result credit asks whether the test calls the owner,
+/// and must count a call on a rebuilt receiver as one (#20533): each rebuilt
+/// body reads as its one-binding control does. Native Python passes every
+/// body on the old and the new source.
+#[test]
+fn an_effect_the_result_cannot_read_stays_weak_behind_a_rebuilt_receiver() -> Result<(), String> {
+    let print_source =
+        "class Version:\n    def show(self, x):\n        print(x * 2)\n        return 1\n";
+    let print_diff = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -1,4 +1,4 @@
+ class Version:
+     def show(self, x):
+-        print(x)
++        print(x * 2)
+         return 1
+";
+    let sink_source = "class Version:\n    def show(self, x, sink):\n        sink.append(x * 2)\n        return 1\n";
+    let sink_diff = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -1,4 +1,4 @@
+ class Version:
+     def show(self, x, sink):
+-        sink.append(x)
++        sink.append(x * 2)
+         return 1
+";
+    let cases = [
+        (
+            "print-single",
+            print_source,
+            print_diff,
+            "    v = Version()\n    assert v.show(5) == 1\n",
+        ),
+        (
+            "print-rebuilt",
+            print_source,
+            print_diff,
+            "    v = Version()\n    v = Version()\n    assert v.show(5) == 1\n",
+        ),
+        (
+            "print-rebuilt-result-local",
+            print_source,
+            print_diff,
+            "    v = Version()\n    v = Version()\n    r = v.show(5)\n    assert r == 1\n",
+        ),
+        (
+            "sink-single",
+            sink_source,
+            sink_diff,
+            "    v = Version()\n    assert v.show(5, []) == 1\n",
+        ),
+        (
+            "sink-rebuilt",
+            sink_source,
+            sink_diff,
+            "    v = Version()\n    v = Version()\n    assert v.show(5, []) == 1\n",
+        ),
+    ];
+    for (label, source, diff, body) in cases {
+        let classes = classes_of(label, source, diff, body)?;
+        if classes != ["weakly_exposed"] {
+            return Err(format!(
+                "{label}: the result cannot read the changed effect; expected one \
+                 weakly_exposed finding, got {classes:?}"
             ));
         }
     }

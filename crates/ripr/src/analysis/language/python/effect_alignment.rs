@@ -13,8 +13,9 @@
 use super::no_behavior::{call_arglists_with_offsets, split_top_level_args};
 use super::related_tests::{
     PythonHiddenCode, import_source_module_matches_owner, is_python_identifier_char,
-    owner_class_locals, owner_method_bound_locals, owner_module_callees, owner_result_locals,
-    python_text_hides_code, test_rebinds_import_alias, with_entry,
+    owner_class_locals, owner_method_bound_locals, owner_method_called_locals,
+    owner_module_callees, owner_result_locals, python_text_hides_code, test_rebinds_import_alias,
+    with_entry,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -534,7 +535,7 @@ impl EffectReads {
                 if owner.term_facts.returned_parameter() == Some(receiver.as_str()) {
                     mocks.extend(owner_result_locals(
                         test,
-                        &owner_call_names(test, owner),
+                        &owner_call_names(test, owner, false),
                         owner.decorators.iter().any(|name| name == "async_def"),
                     ));
                 }
@@ -756,7 +757,23 @@ fn statement_call(line: &str) -> Option<(&str, &str)> {
 /// called only on a local bound to its class (rule 9), so a same-named method
 /// of another class does not count.
 pub(super) fn owner_calls<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Vec<(usize, &'a str)> {
-    let names = owner_call_names(test, owner);
+    calls_named(test, owner_call_names(test, owner, false))
+}
+
+/// [`owner_calls`], plus a method call on a local the test rebuilds from the
+/// owner's class (#20533). The relation layer credits such a call's result,
+/// so a gate that withholds result credit from a test calling the owner must
+/// count it too: left out, the test reads as one that never calls the owner
+/// and the gate stands down. Not for a reader of the receiver's state: the
+/// local names the class at each call, not one instance.
+pub(super) fn owner_calls_by_class<'a>(
+    test: &'a PythonTest,
+    owner: &PythonOwner,
+) -> Vec<(usize, &'a str)> {
+    calls_named(test, owner_call_names(test, owner, true))
+}
+
+fn calls_named(test: &PythonTest, names: Vec<String>) -> Vec<(usize, &str)> {
     let mut calls: Vec<(usize, &str)> = names
         .iter()
         .flat_map(|name| call_arglists_with_offsets(&test.body_text, name, false))
@@ -769,12 +786,17 @@ pub(super) fn owner_calls<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Vec<
 /// a module-qualified name for a function; a local bound to its class for a
 /// method, and the imported class itself for a classmethod or staticmethod
 /// (rule 9, #7634).
-fn owner_call_names(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+fn owner_call_names(test: &PythonTest, owner: &PythonOwner, rebuilt: bool) -> Vec<String> {
     let mut names = Vec::new();
     if is_method_owner(owner) {
         if let Some((class, _)) = owner.qualified_name.rsplit_once('.') {
+            let locals = if rebuilt {
+                owner_method_called_locals
+            } else {
+                owner_method_bound_locals
+            };
             names.extend(
-                owner_method_bound_locals(test, owner, class, &owner.name)
+                locals(test, owner, class, &owner.name)
                     .into_iter()
                     .map(|local| format!("{local}.{}", owner.name)),
             );
@@ -830,7 +852,7 @@ fn owner_call_argument_locals(
     owner: &PythonOwner,
     parameter: &str,
 ) -> Vec<String> {
-    let mut locals: Vec<String> = owner_call_arguments(test, owner, parameter)
+    let mut locals: Vec<String> = owner_call_arguments(test, owner, parameter, false)
         .into_iter()
         .filter_map(|(_, argument)| argument)
         .filter(|local| super::static_limits::is_simple_python_identifier(local))
@@ -848,6 +870,7 @@ fn owner_call_arguments<'a>(
     test: &'a PythonTest,
     owner: &PythonOwner,
     parameter: &str,
+    rebuilt: bool,
 ) -> Vec<(usize, Option<&'a str>)> {
     // The implicit receiver is bound by the owner's kind, not its name: a
     // classmethod's `klass` is skipped, a staticmethod's `cls` is not (#7634).
@@ -864,7 +887,12 @@ fn owner_call_arguments<'a>(
         .filter(|candidate| !candidate.keyword_only)
         .skip(skip)
         .position(|candidate| candidate.name == parameter && !candidate.keyword_only);
-    owner_calls(test, owner)
+    let calls = if rebuilt {
+        owner_calls_by_class(test, owner)
+    } else {
+        owner_calls(test, owner)
+    };
+    calls
         .into_iter()
         .map(|(_, arglist)| {
             let end = arglist.as_ptr().addr() - test.body_text.as_ptr().addr() + arglist.len();
@@ -937,7 +965,8 @@ pub(super) fn test_may_read_effect(
                     .any(|fixture| !NON_CAPTURING_FIXTURES.contains(&fixture.as_str()))
         }
         ChangedEffect::FileWrite { receiver } | ChangedEffect::CallOnParameter { receiver, .. } => {
-            let calls = owner_call_arguments(test, owner, receiver);
+            // The gate's own question, so a rebuilt receiver's calls count.
+            let calls = owner_call_arguments(test, owner, receiver, true);
             calls.is_empty()
                 || calls.iter().any(|(end, argument)| {
                     let Some(argument) = argument else {
