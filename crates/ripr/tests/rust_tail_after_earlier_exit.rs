@@ -247,5 +247,18 @@ fn a_guard_that_calls_the_owner_again_through_a_helper_keeps_its_credit() -> Res
             "parse(\"-1\") reaches the tail through h: {found:?}"
         ));
     }
+    // The same re-entry through a `macro_rules!` body instead of a function.
+    let head = "#[derive(Debug, PartialEq)]\npub enum E {\n    A,\n    B,\n}\n\nmacro_rules! h {\n    () => {\n        few(10)\n    };\n}\n\npub fn few(n: i32) -> Result<i32, E> {\n    if n < 0 {\n        return h!();\n    }\n    Err(E::B)\n}\n";
+    let found = findings(
+        &head.replace("Err(E::B)\n}", "Err(E::A)\n}"),
+        head,
+        "use app::*;\n\n#[test]\nfn t() {\n    assert_eq!(few(-1), Err(E::B));\n}\n",
+        &[17],
+    )?;
+    if !found.iter().any(|(_, _, class)| class == "exposed") {
+        return Err(format!(
+            "few(-1) runs the changed line through h!: {found:?}"
+        ));
+    }
     Ok(())
 }

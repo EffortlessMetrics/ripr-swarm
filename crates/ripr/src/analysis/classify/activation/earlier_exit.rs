@@ -1218,7 +1218,8 @@ fn primitive(expr: &ast::Expr, primitives: &BTreeSet<String>) -> bool {
 /// its body other than as a binding it declares (`let fee = ..`), so that
 /// calling it may call the owner again.
 fn named_by_another_function(name: &str, file: &SourceFile) -> bool {
-    file.syntax()
+    let in_a_function = file
+        .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
         .filter(|function| function.name().is_none_or(|own| own.text() != name))
@@ -1227,7 +1228,21 @@ fn named_by_another_function(name: &str, file: &SourceFile) -> bool {
             mentions(name, &body)
                 .iter()
                 .any(|node| node.kind() != SyntaxKind::NAME)
-        })
+        });
+    // A `macro_rules!` body is not a function, but a guard that expands it
+    // (`return h!();`) runs whatever the owner's name means there.
+    in_a_function
+        || file
+            .syntax()
+            .descendants()
+            .filter_map(ast::MacroRules::cast)
+            .filter_map(|rules| rules.token_tree())
+            .any(|tree| {
+                tree.syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
+            })
 }
 
 /// Every token in `body` that spells the owner's name, as the node holding
