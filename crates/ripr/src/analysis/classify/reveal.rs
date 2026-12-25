@@ -6364,11 +6364,12 @@ fn analyze_related_assertions(
         }
     }
 
+    let discriminate_establishing = discriminate_row.established(strongest.rank());
     RevealAssertionAnalysis {
         related,
         strongest,
         strongest_kind,
-        discriminate_establishing: discriminate_row.established(strongest.rank()),
+        discriminate_establishing,
         observe_establishing,
         strongest_proximity_only,
         strongest_observation_confirmed,
