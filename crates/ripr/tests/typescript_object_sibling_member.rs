@@ -256,35 +256,6 @@ function viaAdd(a: number, b: number) { return api.add(a, b); }
     new: "a + b + 1",
 };
 
-/// `add` writes a variable that `get` reads.
-const COUNTER: Edit = Edit {
-    source: r#"let n = 0;
-export const api = {
-  add(a: number) {
-    @@;
-  },
-  get() {
-    return n;
-  },
-};
-"#,
-    old: "n += a",
-    new: "n += a + 1",
-};
-
-/// `add` writes a field of the object.
-const FIELD: Edit = Edit {
-    source: r#"export const api = {
-  n: 0,
-  add(a: number) {
-    @@;
-  },
-};
-"#,
-    old: "this.n += a",
-    new: "this.n += a + 1",
-};
-
 /// `sub` reads a changed getter.
 const GETTER: Edit = Edit {
     source: r#"export const api = {

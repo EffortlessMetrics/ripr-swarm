@@ -10,7 +10,8 @@ use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate,
     owner_mentions::{
-        another_test_may_run_owner, expected_moves_with_owner, owner_call_left_unread,
+        another_test_may_run_owner, expected_moves_with_owner, other_names_of_owner,
+        owner_call_left_unread,
     },
     projected_read::{identifier_offsets, source_only_reads_global},
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
@@ -141,7 +142,9 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             }
         }
     }
-    for (file, named) in files.iter().zip(&mentions) {
+    let other_names = other_names_of_owner(owner, &versions.new_source);
+    for (file, named) in files.iter().zip(&mut mentions) {
+        named.names.extend(other_names.iter().map(String::as_str));
         let observed: Vec<&str> = file.observed.iter().map(|o| o.text.as_str()).collect();
         if owner_call_left_unread(&file.source, &named.names, &observed, &named.lines)
             || named
@@ -152,12 +155,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             return None;
         }
     }
-    let judged: Vec<&Path> = files.iter().map(|file| file.path.as_path()).collect();
+    let test_sources: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
+    let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+    let unseen = change_is_unseen(versions, files)?;
+    let judged: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources)) {
         return None;
     }
-    let test_sources: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
-    let unseen = change_is_unseen(versions, files)?;
     if unseen.globals.iter().any(|global| {
         test_sources
             .iter()

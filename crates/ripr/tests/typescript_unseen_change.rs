@@ -787,6 +787,59 @@ it("c", () => { expect(f(3)).toBe(3); });
     )
 }
 
+/// `v <= t` loses its boundary; the module gives the function a second name.
+const BELOW: Edit = Edit {
+    source: r#"export function f(v: number, t: number) {
+  return Boolean(@@);
+}
+export const h = f;
+"#,
+    old: "v <= t",
+    new: "v < t",
+};
+
+/// The boundary is checked under another name of the function.
+#[test]
+fn a_check_under_another_name_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "a local name",
+                &BELOW,
+                file(
+                    r#"import { f } from "./m";
+it("a", () => { expect(f(3, 5)).toBe(true); });
+it("b", () => { const g = f; expect(g(5, 5)).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "a name of the module",
+                &BELOW,
+                file(
+                    r#"import { f, h } from "./m";
+it("a", () => { expect(f(3, 5)).toBe(true); });
+it("b", () => { expect(h(5, 5)).toBe(true); });
+"#,
+                ),
+            ),
+        ],
+        "exposed",
+    )?;
+    assert_class(
+        &[(
+            "no boundary check",
+            &BELOW,
+            file(
+                r#"import { f } from "./m";
+it("a", () => { expect(f(3, 5)).toBe(true); });
+"#,
+            ),
+        )],
+        "weakly_exposed",
+    )
+}
+
 /// Controls of #18936.
 #[test]
 fn an_edit_the_tests_can_tell_or_that_changes_nothing_keeps_its_class() -> Result<(), String> {
