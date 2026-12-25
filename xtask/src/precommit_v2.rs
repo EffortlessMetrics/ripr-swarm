@@ -3061,6 +3061,7 @@ mod tests {
             run_composition_in(
                 root.clone(),
                 false,
+                None,
                 &mut |_, _| Ok(()),
                 &mut |program, args| {
                     if is_cargo(program, args, "clippy") || is_cargo(program, args, "test") {
@@ -3152,6 +3153,7 @@ mod tests {
             let result = run_composition_in(
                 root.clone(),
                 ci_policy,
+                None,
                 &mut |_, _| match fail {
                     Fail::Policy => Err("fixture policy failure".to_string()),
                     _ => Ok(()),
@@ -3266,6 +3268,7 @@ mod tests {
             let result = run_composition_in(
                 root.clone(),
                 false,
+                None,
                 &mut |_, _| {
                     if policy_fails {
                         Err("fixture policy failure".to_string())
@@ -3397,6 +3400,7 @@ mod tests {
             let result = run_composition_in(
                 root.clone(),
                 false,
+                None,
                 &mut |_, _| Ok(()),
                 &mut |program, args| {
                     if is_cargo(program, args, "test") {
