@@ -45,11 +45,10 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
                 .into(),
         );
     }
-    let count = digest.changed.len();
     if let Some(row) = digest.changed.first() {
-        let noun = if count == 1 { "spot" } else { "spots" };
         lines.push(format!(
-            "**{count} changed-behavior {noun} where the tests may not notice a wrong result.**"
+            "**{} where the tests may not notice a wrong result.**",
+            digest.changed_spots()
         ));
         let (file, line) = crate::output::review_comments::digest::row_location(row);
         let place = format!("{}:{line}", clean(&file));

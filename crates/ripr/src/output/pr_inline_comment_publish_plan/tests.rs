@@ -668,6 +668,30 @@ fn inline_comment_publish_plan_uses_spec0068_inline_cap_token() -> Result<(), St
     Ok(())
 }
 
+/// #20325: the plan carries how many findings the report itself left out, so
+/// the review text can state them; a complete report adds no field.
+#[test]
+fn the_plan_counts_findings_the_review_report_left_out() -> Result<(), String> {
+    let summary = |scope: Value| -> Result<Value, String> {
+        let guidance = serde_json::json!({
+            "analysis_scope": scope, "comments": [], "summary_only": [], "suppressed": []
+        });
+        let report = plan_for_guidance(&guidance.to_string(), None);
+        let rendered = render_comment_publish_plan_json(&report)?;
+        let plan: Value = serde_json::from_str(&rendered).map_err(|err| err.to_string())?;
+        Ok(plan["summary"].clone())
+    };
+    let capped = summary(serde_json::json!({
+        "cap_omitted_seams": 5, "unevaluated_seams": 2, "budget_stopped_seams": 3
+    }))?;
+    assert_eq!(capped["cap_omitted_seams"], 5);
+    assert_eq!(capped["unevaluated_seams"], 5);
+    let whole = summary(serde_json::json!({"cap_omitted_seams": 0}))?;
+    assert!(whole.get("cap_omitted_seams").is_none(), "{whole}");
+    assert!(whole.get("unevaluated_seams").is_none(), "{whole}");
+    Ok(())
+}
+
 #[test]
 fn a_static_limitation_is_never_planned_as_an_inline_comment() -> Result<(), String> {
     // Two limitation cards share a line and sit ahead of a real gap, as

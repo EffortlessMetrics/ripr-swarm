@@ -169,6 +169,14 @@ struct PlanSummary {
     guidance_comments: usize,
     summary_only: usize,
     suppressed: usize,
+    /// Findings `review-comments` left out of its report at the item limit
+    /// (`analysis_scope.cap_omitted_seams`, #20325). Omitted when zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    cap_omitted_seams: u64,
+    /// Code points it did not evaluate at all (`unevaluated_seams` plus
+    /// `budget_stopped_seams`). Omitted when zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    unevaluated_seams: u64,
     publishable: usize,
     planned_create: usize,
     planned_update: usize,
@@ -178,6 +186,10 @@ struct PlanSummary {
     skipped: usize,
     blocked: usize,
     safe_to_publish: bool,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -301,6 +313,10 @@ pub(crate) fn build_comment_publish_plan_report(
     report.summary.guidance_comments = comments.len();
     report.summary.summary_only = summary_only.len();
     report.summary.suppressed = suppressed.len();
+    let scope_count = |key: &str| guidance["analysis_scope"][key].as_u64().unwrap_or(0);
+    report.summary.cap_omitted_seams = scope_count("cap_omitted_seams");
+    report.summary.unevaluated_seams =
+        scope_count("unevaluated_seams").saturating_add(scope_count("budget_stopped_seams"));
 
     // Keys this run's guidance names. An existing comment with one of them is
     // matched by key and never taken over by the line fallback below.

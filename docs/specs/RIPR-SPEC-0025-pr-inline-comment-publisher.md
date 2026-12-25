@@ -368,6 +368,13 @@ Field contract:
 - `limits.comments_default` is `off`.
 - `summary.guidance_comments`, `summary.summary_only`, and
   `summary.suppressed` mirror the input collections when available.
+- `summary.cap_omitted_seams` and `summary.unevaluated_seams` are present only
+  when nonzero. They carry the guidance's findings left out at the item limit
+  (`analysis_scope.cap_omitted_seams`) and the seams it never evaluated
+  (`unevaluated_seams` plus `budget_stopped_seams`). The review text must state
+  the left-out findings apart from the recommendations that remain in the
+  report, because no report lists them (#20325). It names the report files by
+  their path in the `ripr-reports` artifact, not by the runner's `target/` path.
 - `summary.publishable` counts `comments[]` items eligible under placement,
   cap, permission, and dedupe rules.
 - `summary.safe_to_publish` is `true` only when mode is `inline`, every

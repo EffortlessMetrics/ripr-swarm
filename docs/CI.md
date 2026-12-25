@@ -2465,6 +2465,8 @@ limits and available report paths in the `ripr-reports` artifact. Open
 and non-PR runs retain the detailed diagnostic sections. To preview those
 sections locally against the same checkout and run settings, run
 `ripr reports ci-summary --root . --full`. This command reads existing artifacts.
+When RIPR reached its item limit, the count of changed-behavior spots reads
+"At least N" and one line says how many more findings are in no report.
 On pull
 requests, the generated workflow writes that report before emitting
 changed-line check annotations by default without posting inline review

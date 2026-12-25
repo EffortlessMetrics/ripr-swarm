@@ -1,0 +1,17 @@
+# Findings past the item limit are counted apart from the listed ones (#20325).
+[[extend]]
+id = "RIPR-SPEC-0025"
+tests = [
+  "crates/ripr/src/output/pr_inline_comment_github/tests.rs::the_review_body_counts_findings_no_report_lists",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::the_plan_counts_findings_the_review_report_left_out",
+  "crates/ripr/src/output/pr_summary_comment/tests.rs::findings_past_the_item_limit_are_counted_apart_from_the_listed_ones",
+  "crates/ripr/src/output/ci_summary/tests.rs::the_headline_counts_findings_past_the_item_limit",
+]
+code = [
+  "crates/ripr/src/output/review_comments/digest/mod.rs",
+  "crates/ripr/src/output/review_comments/digest/classification.rs",
+  "crates/ripr/src/output/pr_summary_comment.rs",
+  "crates/ripr/src/output/ci_summary/headline.rs",
+  "crates/ripr/src/output/pr_inline_comment_github.rs",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan.rs",
+]

@@ -114,6 +114,10 @@ The default cap is three publishable comments. If more recommendations exist,
 the overflow remains visible in the plan and PR summary instead of becoming
 review-thread noise.
 
+The review report itself lists at most ten recommendations. When RIPR found
+more, the review text and the summary comment say how many more were left out
+of every report. Fix the listed ones and push again to see more.
+
 ## Dedupe And Upsert
 
 Generated CI captures existing RIPR review comments and recognizes them by a
