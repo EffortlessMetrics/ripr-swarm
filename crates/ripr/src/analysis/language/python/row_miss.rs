@@ -122,8 +122,14 @@ pub(super) fn annotate_row_misses(
     change: &RowMissChange<'_>,
     prep: &AlignmentPrep<'_>,
 ) {
-    // Class gate: only a concrete supported gap class carries row misses.
-    if has_static_limit || !matches!(class, ExposureClass::WeaklyExposed) {
+    // Class gate: only a concrete supported gap class carries row misses. A
+    // `static_unknown` finding with a test that calls a caller of the owner
+    // (#21313) still shows what each of them asserts, without a miss.
+    let only_shown = matches!(class, ExposureClass::StaticUnknown)
+        && candidates
+            .iter()
+            .any(|candidate| candidate.relation == PythonRelationKind::HelperOwnerCall);
+    if !only_shown && (has_static_limit || !matches!(class, ExposureClass::WeaklyExposed)) {
         return;
     }
     // Rows are built one per candidate, in order (`classify.rs`), and nothing
@@ -142,8 +148,11 @@ pub(super) fn annotate_row_misses(
     // its own.
     for (row, candidate) in rows.iter_mut().zip(candidates) {
         if show_caller_assertion(row, candidate, change.focus) {
-            row.miss = Some(RelatedTestMiss::ObservationUnconfirmed);
+            row.miss = (!only_shown).then_some(RelatedTestMiss::ObservationUnconfirmed);
             row.miss_support = None;
+            continue;
+        }
+        if only_shown {
             continue;
         }
         row.miss = row_miss(row, candidate, candidates, change, prep);

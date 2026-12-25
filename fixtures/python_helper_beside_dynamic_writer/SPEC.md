@@ -15,14 +15,14 @@ Spec: RIPR-SPEC-0028
 ## Then
 
 `test_reserved_name` is listed as a test that may reach the changed helper, so
-the finding is `weakly_exposed`, not `no_static_path` (#21238). Naming
+the finding is `static_unknown`, not `no_static_path` (#21238). Naming
 `__setattr__` does not show that the module replaces `invalid_reason`.
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:pkg_names.py:python_preview:e8e7735d -> weakly_exposed
+probe:pkg_names.py:python_preview:e8e7735d -> static_unknown
 ```
 
 ## Must Not

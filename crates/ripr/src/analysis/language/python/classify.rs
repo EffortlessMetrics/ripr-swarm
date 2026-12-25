@@ -66,8 +66,9 @@ use super::static_limits::{
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
     module_helper_dunder_caller_dispatch_limit, module_object_rebind_limit,
-    opaque_decorated_caller_limit, removed_decorator_limit, static_limit_for_focused_change,
-    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
+    opaque_decorated_caller_limit, reached_through_caller_limit, removed_decorator_limit,
+    static_limit_for_focused_change, unpinned_equality_dunder_limit,
+    unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -2492,16 +2493,24 @@ fn classify_change_for_owner_inner<'a>(
     let static_limit = if imported_literal_gap {
         None
     } else {
-        static_limit.or_else(|| {
-            boundary
-                .as_ref()
-                .filter(|read| read.activation == BoundaryActivation::UnplacedSplat)
-                .map(|read| PythonStaticLimit {
-                    kind: StaticLimitKind::UnsupportedSyntax,
-                    evidence: format!("static_limit unsupported_syntax: {}", read.reason),
-                    missing: read.reason.clone(),
-                })
-        })
+        static_limit
+            .or_else(|| {
+                boundary
+                    .as_ref()
+                    .filter(|read| read.activation == BoundaryActivation::UnplacedSplat)
+                    .map(|read| PythonStaticLimit {
+                        kind: StaticLimitKind::UnsupportedSyntax,
+                        evidence: format!("static_limit unsupported_syntax: {}", read.reason),
+                        missing: read.reason.clone(),
+                    })
+            })
+            .or_else(|| {
+                (!has_oracle_eligible_relation && module_read.is_none())
+                    .then(|| {
+                        reached_through_caller_limit(owner, &related_candidates, &helper_callers)
+                    })
+                    .flatten()
+            })
     };
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.

@@ -17,7 +17,7 @@ class alias.
 
 ## Then
 
-The finding reads `weakly_exposed`: the test calls `bump_prerelease` on an
+The finding reads `static_unknown`: the test calls `bump_prerelease` on an
 instance of the owner's class, `bump_prerelease` reaches
 `_increment_prerelease` through the `cls = type(self)` alias (#17472), and
 RIPR-SPEC-0201 slice 2 relates that test to the owner as a reach-only
@@ -26,7 +26,7 @@ oracle credit: the assertion is listed as unconfirmed, the observation and
 assertion stages stay weak, and no strong discriminator is claimed.
 
 ```expected-classes
-probe:src_version.py:python_preview:993826eb -> weakly_exposed
+probe:src_version.py:python_preview:993826eb -> static_unknown
 ```
 
 ## Must Not

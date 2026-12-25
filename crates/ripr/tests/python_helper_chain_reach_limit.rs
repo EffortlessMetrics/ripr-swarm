@@ -4,8 +4,8 @@
 //! `_decode_entities`, which `slugify` calls. A test that calls `slugify`
 //! reaches the changed guard by an established call chain, but ripr grades no
 //! assertion through that chain, so every row keeps an ungraded oracle. The
-//! finding must state that unsupported shape rather than call the link
-//! heuristic, and must keep the heuristic wording where no call chain exists.
+//! finding must name the caller and say ripr cannot tell (#21313) rather than
+//! call the link heuristic, and must claim no chain where none exists.
 #![cfg(feature = "lang-python")]
 
 use std::fs;
@@ -187,9 +187,8 @@ fn helper_chain_only_reach_states_the_unsupported_shape() -> Result<(), String> 
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        joined.contains("No related Python test calls `_ref` directly")
-            && joined.contains("only through helper calls (for example `test_invalid_entities_do_not_cancel_neighbors`)")
-            && joined.contains("does not grade assertions through that chain (unsupported shape)"),
+        joined.contains("related tests reach `_ref` only through `")
+            && joined.contains("cannot tell whether a test would notice this edit"),
         "the helper-chain limitation must be stated: {:?}",
         found.missing
     );
@@ -220,20 +219,15 @@ fn helper_chain_only_reach_states_the_unsupported_shape() -> Result<(), String> 
 }
 
 #[test]
-fn a_chain_test_beside_a_name_proximity_link_keeps_the_heuristic_text() -> Result<(), String> {
+fn a_chain_test_beside_a_name_proximity_link_still_names_the_caller() -> Result<(), String> {
     let root = workspace("mixed", "tests/test_slug.py", SAME_STEM_TEST)?;
     fs::write(root.join("tests/test_decode.py"), VALUE_HELPER_TEST)
         .map_err(|error| format!("write value-helper test: {error}"))?;
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        joined.contains("Only heuristic Python test links were found for `_ref`"),
-        "a name-proximity link keeps the heuristic wording: {:?}",
-        found.missing
-    );
-    assert!(
-        !joined.contains("only through helper calls"),
-        "the helper-chain text applies only when every related test is a chain row: {:?}",
+        joined.contains("related tests reach `_ref` only through `"),
+        "a name-proximity link beside the chain says nothing about its reach: {:?}",
         found.missing
     );
     assert!(
@@ -261,7 +255,7 @@ fn a_direct_call_does_not_get_the_helper_chain_limitation() -> Result<(), String
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        !joined.contains("only through helper calls") && !joined.contains("Only heuristic"),
+        !joined.contains("only through `") && !joined.contains("Only heuristic"),
         "a test that calls the owner directly reaches it without a helper chain: {:?}",
         found.missing
     );
@@ -282,7 +276,7 @@ fn a_test_with_no_call_chain_claims_no_helper_reach() -> Result<(), String> {
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        !joined.contains("only through helper calls"),
+        !joined.contains("only through `"),
         "no call chain exists, so none may be claimed: {:?}",
         found.missing
     );

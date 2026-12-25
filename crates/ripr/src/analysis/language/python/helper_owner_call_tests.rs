@@ -48,11 +48,11 @@ fn helper_relations(source: &str, tests_source: &str, helper: &str) -> Result<Ve
 }
 
 #[test]
-fn given_a_test_that_constructs_the_caller_class_when_the_private_helper_changes_then_it_is_weakly_exposed()
+fn given_a_test_that_constructs_the_caller_class_when_the_private_helper_changes_then_the_caller_is_named_and_no_gap_is_claimed()
 -> Result<(), String> {
     let finding = finding_for(VERSION_PY, VERSION_TEST_PY)?;
 
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_eq!(finding.related_tests.len(), 1);
     let row = &finding.related_tests[0];
     assert_eq!(row.name, "test_epoch_zero");
@@ -63,7 +63,7 @@ fn given_a_test_that_constructs_the_caller_class_when_the_private_helper_changes
         "a helper_owner_call row shows the assertion on the caller's result"
     );
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
-    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
+    assert_eq!(row.miss, None);
     for expected in [
         "related_test_relation: helper_owner_call (test_epoch_zero)",
         "related_test_uncertain: helper_owner_call (test_epoch_zero)",
@@ -74,6 +74,47 @@ fn given_a_test_that_constructs_the_caller_class_when_the_private_helper_changes
             "missing `{expected}` in {:?}",
             finding.evidence
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_only_caller_tests_when_the_helper_changes_then_the_limit_names_the_callers()
+-> Result<(), String> {
+    let finding = finding_for(VERSION_PY, VERSION_TEST_PY)?;
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert_eq!(finding.canonical_gap, None);
+    let limit = "static_limit python_transitive_reach_unresolved: related tests reach `_validate_epoch` only through its callers (`Version.__init__`)";
+    assert!(
+        finding.evidence.iter().any(|line| line == limit),
+        "{:?}",
+        finding.evidence
+    );
+
+    // Tests that cannot notice the change, or that call the helper, keep
+    // their own findings.
+    let skipped = VERSION_TEST_PY.replace("def test", "@pytest.mark.skip\ndef test");
+    let patched = "from unittest.mock import patch\nfrom src.version import Version\n\n\n@patch('src.version._validate_epoch')\ndef test_epoch(epoch):\n    assert Version('0').epoch is not None\n";
+    let direct = "from src.version import Version, _validate_epoch\n\n\ndef test_direct():\n    assert _validate_epoch(0)\n\n\ndef test_epoch():\n    assert Version('0').epoch == 0\n";
+    for (case, tests, class) in [
+        (
+            "skipped",
+            format!("import pytest\n{skipped}"),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "patched",
+            patched.to_string(),
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("direct", direct.to_string(), ExposureClass::WeaklyExposed),
+    ] {
+        let finding = finding_for(VERSION_PY, &tests)?;
+        assert_eq!(finding.class, class, "{case}: {finding:?}");
+        assert_eq!(finding.static_limit_kind, None, "{case}");
     }
     Ok(())
 }
@@ -215,8 +256,11 @@ fn given_a_test_six_calls_above_the_helper_then_it_is_reach_only_and_never_expos
     );
 
     let finding = chain_finding(&source, tests)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
     assert_eq!(finding.related_tests.len(), 1);
     let row = &finding.related_tests[0];
     assert_eq!(row.name, "test_top");
@@ -231,8 +275,7 @@ fn given_a_test_six_calls_above_the_helper_then_it_is_reach_only_and_never_expos
 }
 
 #[test]
-fn given_the_deepest_followed_caller_then_the_relation_is_made_without_a_limit()
--> Result<(), String> {
+fn given_the_deepest_followed_caller_then_the_relation_is_made() -> Result<(), String> {
     let depth = related_tests::MAX_HELPER_CALLER_DEPTH;
     let source = caller_chain(depth);
     let tests =
@@ -242,8 +285,11 @@ fn given_the_deepest_followed_caller_then_the_relation_is_made_without_a_limit()
         vec![format!("test_top via f{depth} as helper_owner_call")]
     );
     let finding = chain_finding(&source, &tests)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
     Ok(())
 }
 
@@ -428,7 +474,7 @@ fn given_a_method_that_calls_a_deep_caller_then_a_test_of_the_method_is_reach_on
         vec!["test_box via Box.check as helper_owner_call".to_string()]
     );
     let finding = chain_finding(&source, tests)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     let row = &finding.related_tests[0];
     assert_eq!(row.oracle.as_deref(), Some("assert Box().check(1) == True"));
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
@@ -1473,12 +1519,12 @@ fn slug_finding(tests_source: &str) -> Result<Finding, String> {
 
 /// #17855: a test reaching the changed helper two hops away shows the exact
 /// assertion it makes on the public call and names the real call chain, but
-/// the assertion is never graded, so the finding stays weak.
+/// the assertion is never graded, so the finding claims no gap.
 #[test]
 fn given_a_two_hop_caller_test_then_its_assertion_is_shown_ungraded_and_the_chain_is_named()
 -> Result<(), String> {
     let finding = slug_finding(SLUG_TEST_PY)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     let row = &finding.related_tests[0];
     assert_eq!(row.name, "test_cut");
@@ -1488,7 +1534,7 @@ fn given_a_two_hop_caller_test_then_its_assertion_is_shown_ungraded_and_the_chai
     );
     assert_eq!(row.oracle_kind, OracleKind::ExactValue);
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
-    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
+    assert_eq!(row.miss, None);
     let expected = "helper_owner_call: slugify calls _truncate through _modern (test_cut)";
     assert!(
         finding.evidence.iter().any(|line| line == expected),
@@ -1973,13 +2019,16 @@ fn given_a_caller_that_calls_the_helper_through_a_local_alias_then_the_test_is_r
         &tests,
     )
     .ok_or("expected a finding for the changed helper line")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_eq!(finding.related_tests.len(), 1);
     assert_eq!(
         finding.related_tests[0].oracle_strength,
         OracleStrength::Unknown
     );
-    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
     Ok(())
 }
 

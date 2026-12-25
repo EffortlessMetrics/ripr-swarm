@@ -60,7 +60,7 @@ fn finding_at_in(
 }
 
 fn assert_related_through(finding: &Finding, caller: &str) {
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     assert!(
         finding
@@ -139,7 +139,7 @@ fn given_two_self_hops_when_innermost_method_changes_then_related_through_the_en
 
     // `parse` -> `_split` -> `_strip`; the test calls `parse`, so the nearest
     // caller the test relates to names the path.
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     assert!(
         finding

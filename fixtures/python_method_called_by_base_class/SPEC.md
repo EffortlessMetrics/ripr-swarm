@@ -15,13 +15,13 @@ builds an `Option`.
 ## Then
 
 `test_long_name` is listed as a test that may reach `Option._parse_decls`, so
-the finding is `weakly_exposed`, not `no_static_path` (#21252).
+the finding is `static_unknown`, not `no_static_path` (#21252).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:pkg_params.py:python_preview:b0f48ecf -> weakly_exposed
+probe:pkg_params.py:python_preview:b0f48ecf -> static_unknown
 ```
 
 ## Must Not

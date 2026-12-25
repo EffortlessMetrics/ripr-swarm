@@ -14,13 +14,13 @@ it. The only test calls `ios_platforms`, which calls `_platforms`.
 ## Then
 
 `test_skips_unreleased_versions` is listed as a test that may reach
-`is_skipped`, so the finding is `weakly_exposed`, not `no_static_path` (#21240).
+`is_skipped`, so the finding is `static_unknown`, not `no_static_path` (#21240).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:pkg_platforms.py:python_preview:96dea13f -> weakly_exposed
+probe:pkg_platforms.py:python_preview:96dea13f -> static_unknown
 ```
 
 ## Must Not

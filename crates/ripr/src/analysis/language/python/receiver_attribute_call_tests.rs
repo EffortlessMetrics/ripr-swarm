@@ -67,8 +67,11 @@ fn given_a_method_called_through_a_typed_receivers_attribute_then_the_callers_te
     // Reach only: an exact assertion on the entry point never grades the
     // method.
     let finding = finding(PARSER_PY, LOADS_TEST_PY)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
     assert_eq!(finding.related_tests.len(), 1);
     Ok(())
 }
@@ -694,7 +697,7 @@ fn given_a_direct_test_then_a_test_through_a_typed_receiver_changes_nothing() ->
 
     // With the far test alone the method is reached, and only weakly.
     let far_only = classify(&tests[1..])?;
-    assert_eq!(far_only.class, ExposureClass::WeaklyExposed, "{far_only:?}");
+    assert_eq!(far_only.class, ExposureClass::StaticUnknown, "{far_only:?}");
     assert_eq!(far_only.related_tests.len(), 1);
     Ok(())
 }

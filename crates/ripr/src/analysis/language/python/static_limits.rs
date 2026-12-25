@@ -2332,6 +2332,61 @@ pub(super) fn cross_module_reach_limit(
     {
         return None;
     }
+    let shown = named_callers(helper_callers)?;
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::MissingImportGraph,
+        evidence: format!(
+            "static_limit missing_import_graph: related tests reach `{}` only through callers in other modules ({shown})",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
+            owner.name
+        ),
+    })
+}
+
+/// A related test reaches `owner` only by calling one of its callers, none
+/// calls it, and ripr does not evaluate what that caller does with the result (#21313). On
+/// real pull requests such lines were mostly caught by the project's tests, so
+/// the edit is not graded as a gap: the finding names the caller and says
+/// ripr cannot tell.
+///
+/// A test beside it that relates by name only says nothing about the reach.
+/// Tests that never run, or that all replace the owner with a stand-in, keep
+/// their own findings. A set reached only from other modules is
+/// [`cross_module_reach_limit`].
+pub(super) fn reached_through_caller_limit(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    helper_callers: &[HelperOwnerCallCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    let shown = named_callers(helper_callers)?;
+    let some_caller_test_runs = related_candidates.iter().any(|candidate| {
+        candidate.relation == PythonRelationKind::HelperOwnerCall
+            && super::test_activation::never_runs(candidate.test).is_none()
+    });
+    if !some_caller_test_runs
+        || super::callee_patch::owner_patched_by_every_test(owner, related_candidates)
+    {
+        return None;
+    }
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: related tests reach `{}` only through its callers ({shown})",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: related tests reach `{}` only through {shown}, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `{}` directly in a test with an exact-value assertion.",
+            owner.name, owner.name
+        ),
+    })
+}
+
+/// The callers the related tests call, at most three by name; `None` when
+/// there is none.
+fn named_callers(helper_callers: &[HelperOwnerCallCandidate<'_>]) -> Option<String> {
     let mut callers: Vec<&str> = helper_callers
         .iter()
         .map(|helper| helper.caller.as_str())
@@ -2344,23 +2399,11 @@ pub(super) fn cross_module_reach_limit(
         .map(|caller| format!("`{caller}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    let more = callers.len().saturating_sub(3);
-    let shown = if more == 0 {
-        shown
-    } else {
-        format!("{shown} and {more} more")
-    };
-    Some(PythonStaticLimit {
-        kind: StaticLimitKind::MissingImportGraph,
-        evidence: format!(
-            "static_limit missing_import_graph: related tests reach `{}` only through callers in other modules ({shown})",
-            owner.name
-        ),
-        missing: format!(
-            "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
-            owner.name
-        ),
-    })
+    match callers.len().saturating_sub(3) {
+        _ if callers.is_empty() => None,
+        0 => Some(shown),
+        more => Some(format!("{shown} and {more} more")),
+    }
 }
 
 /// Whether `limit` is the caller-walk `python_transitive_reach_unresolved`

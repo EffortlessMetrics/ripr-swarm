@@ -804,6 +804,12 @@ finding the row still shows its test's family-selected assertion and kind,
 with `oracle_strength: unknown` and miss `observation_unconfirmed`, and the
 evidence names the functions between the caller and the helper
 (`slugify calls _truncate through _modern`, #17855).
+When a related test reaches the changed function this way and none calls it, the
+finding is `static_unknown` with the limit `python_transitive_reach_unresolved`: ripr
+does not evaluate what a caller does with the changed value, so it names the
+callers and claims no gap (#21313). Its rows show the same assertions, with no
+miss. Tests that never run, or that all replace
+the function with a stand-in, keep their own findings.
 When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit

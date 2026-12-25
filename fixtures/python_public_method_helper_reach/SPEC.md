@@ -12,7 +12,7 @@ Spec: RIPR-SPEC-0201
 
 ## Then
 
-One `weakly_exposed` finding whose related tests are the two `show` tests, related through the reach-only `helper_owner_call` relation (`Gauge.show calls _clamp`). `test_show_with_limit`, which names `limit`, is listed before `test_show_small` although it sorts after it by name and file position.
+One `static_unknown` finding whose related tests are the two `show` tests, related through the reach-only `helper_owner_call` relation (`Gauge.show calls _clamp`). `test_show_with_limit`, which names `limit`, is listed before `test_show_small` although it sorts after it by name and file position.
 
 ## Must Not
 

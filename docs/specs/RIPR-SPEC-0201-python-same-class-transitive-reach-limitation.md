@@ -288,14 +288,14 @@ runs builds an object of the class for that argname, inline or in a module list
 argname the body rebinds or `indirect=` routes to a fixture does not count.
 
 The relation is `helper_owner_call`: reach only, never an oracle, so the finding
-reads at most `weakly_exposed` (or `static_unknown` where another limit holds),
-never `exposed`, and the limitation below does not attach because a test is
+reads `static_unknown` with a limit that names the callers (#21313), never
+`exposed`, and the limitation below does not attach because a test is
 related. A test that only constructs the class still relates nothing when
 `__init__` does not reach the owner (example 1 keeps the limitation).
 
 Measured on real mutmut outcomes in #18332: killed mutants in parse and
-jmespath.py move from `no_static_path` to `weakly_exposed`, and surviving ones
-move with them, so the reading stays weak.
+jmespath.py moved from `no_static_path` to `weakly_exposed`, and surviving ones
+moved with them, so the reading is no evidence either way (#21313).
 
 ## Required Evidence
 
@@ -355,7 +355,8 @@ read as written below.
    owner's class (a dict subscript in the same test counts); that is accepted
    because the reading only withdraws the confident claim and grants nothing:
    the finding reads `static_unknown` with `dynamic_dispatch` (or
-   `weakly_exposed` when the explicit dunder call relates the test), never
+   with `python_transitive_reach_unresolved` when the explicit dunder call
+   relates the test), never
    `exposed`, and no oracle credit. A test that only constructs the class (as
    in examples 1 and 2), imports a same-named class from another module, or
    exercises no protocol of a reaching dunder stays `no_static_path`; a dunder
@@ -375,7 +376,7 @@ read as written below.
    reach `no` with "0 related". The class stays `static_unknown`, and the
    stage never reads `yes` from this rule.
 9. `Parser('a').parse('x, y')` in a test, `parse` -> `self._split` ->
-   `self._strip`: a change in `_split` or `_strip` reads `weakly_exposed` with
+   `self._strip`: a change in `_split` or `_strip` reads `static_unknown` with
    the test related as `helper_owner_call` through `Parser.parse`, no oracle
    (#18332). A helper `__init__` reaches relates a test that constructs the
    class through `Parser.__init__`. A same-file subclass overriding the helper,

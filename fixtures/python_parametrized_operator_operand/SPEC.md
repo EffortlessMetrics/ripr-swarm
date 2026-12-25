@@ -15,14 +15,14 @@ holds `Duration(3)` and `Duration(4)` under the argnames `left` and `right`.
 ## Then
 
 `test_add` is listed as a test that may reach `fquotmod` through
-`Duration.__add__`, so the finding is `weakly_exposed`, not `no_static_path`
+`Duration.__add__`, so the finding is `static_unknown`, not `no_static_path`
 (#21231).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:src_isodate_duration.py:python_preview:89853dda -> weakly_exposed
+probe:src_isodate_duration.py:python_preview:89853dda -> static_unknown
 ```
 
 ## Must Not
