@@ -23984,3 +23984,34 @@ fn verify_route_follows_the_package_that_can_run_the_related_test() -> Result<()
     }
     Ok(())
 }
+
+/// #17514: the character in front of a name can be wider than one byte.
+#[test]
+fn names_are_read_after_a_wide_character() {
+    let space = '\u{3000}';
+    let text = format!("x{space}limit < n");
+    let at = text.find('<').unwrap_or_default();
+    assert_eq!(
+        super::probe_shape::comparison_operand_before(&text, at),
+        Some("limit".to_string())
+    );
+    assert!(super::module_value_reads::is_member_dot("→other."));
+    assert!(!super::module_value_reads::is_member_dot("→1."));
+    assert!(super::effect_target::own_spy_stays_in_assertions(
+        &format!("const spy = make();{space}expect(spy);"),
+        "spy"
+    ));
+    assert!(!super::module_entries::hands_this_out(&format!(
+        "const handler = this[type];{space}handler.call(this)"
+    )));
+}
+
+/// #17514: a source line is cut to its length limit between two characters.
+#[test]
+fn a_long_source_line_is_cut_between_characters() {
+    for pad in 0..4 {
+        let line = format!("{}{}", "a".repeat(pad), "日".repeat(80));
+        let cut = super::bun_bridge::source_line_at_offset(&line, 0);
+        assert!(cut.ends_with("日...") && cut.len() <= 163, "{cut}");
+    }
+}

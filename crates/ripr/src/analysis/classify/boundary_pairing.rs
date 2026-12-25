@@ -2731,7 +2731,7 @@ fn owner_call_argument_lists(text: &str, name: &str) -> Vec<(usize, Vec<String>)
         if abs > 0 {
             let before = masked.as_bytes()[abs - 1];
             if before.is_ascii_alphanumeric() || before == b'_' {
-                from = abs + 1;
+                from = abs + name.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
         }
@@ -2767,7 +2767,7 @@ fn find_ident_at(text: &str, name: &str) -> Option<usize> {
         if before_ok && after_ok {
             return Some(abs);
         }
-        from = abs + 1;
+        from = abs + name.chars().next().map_or(1, char::len_utf8);
     }
     None
 }

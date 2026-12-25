@@ -3872,7 +3872,7 @@ fn ts_input_class_target(text: &str, owner: &TypeScriptOwner) -> Option<TsInputC
     // comments cannot become the cut point.
     let masked = ts_mask_keeping_byte_offsets(text);
     let cut = masked.rfind(['(', ',', ';']).map_or(0, |at| at + 1);
-    let mut tail = text[cut..].trim();
+    let mut tail = text.get(cut..)?.trim();
     for keyword in ["return ", "await ", "typeof ", "yield "] {
         if let Some(rest) = tail.strip_prefix(keyword) {
             tail = rest.trim_start();
@@ -4687,7 +4687,7 @@ fn ts_destructured_default_change(
             }
         }
         let close = close?;
-        let entries = balanced_call_arguments(&format!("{})", &line[open + 1..close]))?;
+        let entries = balanced_call_arguments(&format!("{})", line.get(open + 1..close)?))?;
         Some((open, close, entries))
     };
     let (old_open, old_close, old_entries) = parse(old_line)?;

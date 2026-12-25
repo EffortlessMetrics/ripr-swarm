@@ -1401,7 +1401,7 @@ const OWN_SPY_RECORD_MEMBERS: &[&str] = &[
 /// inside an `expect`/`assert` call. A spy stored in
 /// another name or passed along could be called from a hook the mention scan
 /// of the receiver never sees.
-fn own_spy_stays_in_assertions(masked: &str, own_local: &str) -> bool {
+pub(super) fn own_spy_stays_in_assertions(masked: &str, own_local: &str) -> bool {
     let mut declared = false;
     let mut from = 0usize;
     while let Some(found) = masked.get(from..).and_then(|rest| rest.find(own_local)) {
@@ -1427,8 +1427,8 @@ fn own_spy_stays_in_assertions(masked: &str, own_local: &str) -> bool {
         }
         let in_assertion = head.strip_suffix('(').is_some_and(|callee| {
             let path_start = callee
-                .rfind(|ch: char| !(ident_char(ch) || ch == '.'))
-                .map_or(0, |at| at + 1);
+                .trim_end_matches(|ch: char| ident_char(ch) || ch == '.')
+                .len();
             let path = callee.get(path_start..).unwrap_or_default();
             ["expect", "assert"].iter().any(|word| {
                 path.strip_prefix(word)

@@ -2,7 +2,7 @@
 //! RIPR-SPEC-0231 rule 8 (#7638): statements that never run are not oracles.
 
 use super::extract_assertions;
-use super::reach::{Unreached, unreached_lines};
+use super::reach::{Unreached, names_word, unreached_lines};
 
 /// One-based lines of `body` that the reach reading marks unreached.
 fn unreached(body: &str) -> Vec<(usize, Unreached)> {
@@ -377,4 +377,12 @@ fn spec_0231_rule_8_marks_only_lines_whose_code_is_all_unreached() {
         unreached(diverging),
         vec![(3, Unrefused), (4, AdmissionRefused)]
     );
+}
+
+/// #17514: a longer name that ends in the word does not end the search, also
+/// when the word's first letter is wider than one byte.
+#[test]
+fn a_word_with_a_wide_first_letter_is_found_after_a_longer_name() {
+    assert!(!names_word("xétage()", "étage"));
+    assert!(names_word("xétage() + étage()", "étage"));
 }

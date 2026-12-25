@@ -765,7 +765,7 @@ fn word_end(bytes: &[u8], at: usize, word: &str) -> Option<usize> {
     .then_some(end)
 }
 
-fn names_word(text: &str, word: &str) -> bool {
+pub(super) fn names_word(text: &str, word: &str) -> bool {
     let bytes = text.as_bytes();
     let mut from = 0usize;
     while let Some(relative) = text[from..].find(word) {
@@ -776,7 +776,7 @@ fn names_word(text: &str, word: &str) -> bool {
         {
             return true;
         }
-        from = at + 1;
+        from = at + word.chars().next().map_or(1, char::len_utf8);
     }
     false
 }

@@ -1606,7 +1606,7 @@ fn ends_computed_operand(prefix: &str) -> bool {
 /// (`-1 < n` reads `-1`, #17329). `None` when the operand is part of a larger
 /// expression (`b - 1 < n`, `2 * n < 10`, `f(x) < n`): naming only its last
 /// token would name an input the guard never compares.
-fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<String> {
+pub(super) fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<String> {
     let left = expression.get(..operator_start)?.trim_end();
     // A quoted literal is one operand whatever it holds; splitting it at an
     // embedded `-` or space would name a truncated value (#11256).
@@ -1620,8 +1620,8 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
         return Some(literal.to_string());
     }
     let start = left
-        .rfind(is_comparison_operand_delimiter)
-        .map_or(0, |idx| idx + 1);
+        .trim_end_matches(|ch| !is_comparison_operand_delimiter(ch))
+        .len();
     let operand = left.get(start..)?.trim();
     if operand.is_empty() {
         return None;

@@ -1559,8 +1559,8 @@ fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
 /// `0x` excluded), so a sign right after it is part of that literal.
 fn float_exponent_ends(left: &str) -> bool {
     let token_start = left
-        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
-        .map_or(0, |at| at + 1);
+        .trim_end_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+        .len();
     let token = &left[token_start..];
     token.starts_with(|ch: char| ch.is_ascii_digit())
         && !token.starts_with("0x")

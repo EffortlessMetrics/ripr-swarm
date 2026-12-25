@@ -1234,8 +1234,8 @@ fn helper_parameter_owner_bound(
     for (at, _) in masked.match_indices('(') {
         let head = masked[..at].trim_end().trim_end_matches('!');
         let start = head
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |index| index + 1);
+            .trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .len();
         let name = &head[start..];
         if !name.is_empty()
             && head[..start].chars().next_back().is_none_or(|ch| ch != '.')
@@ -1394,8 +1394,8 @@ fn has_module_qualified_call(text: &str) -> bool {
     masked.match_indices("::").any(|(at, _)| {
         let before = &masked[..at];
         let qualifier_start = before
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |index| index + 1);
+            .trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .len();
         let after = &masked[at + 2..];
         let name_len = after
             .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))

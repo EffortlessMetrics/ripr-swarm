@@ -11056,3 +11056,10 @@ fn a_helper_parameter_fed_only_literals_keeps_the_plain_verdict() -> Result<(), 
     }
     Ok(())
 }
+
+/// #17514: the character in front of a path can be wider than one byte.
+#[test]
+fn a_module_qualified_call_is_read_after_a_wide_character() {
+    assert!(has_module_qualified_call("\u{2028}other::make_bag(1)"));
+    assert!(!has_module_qualified_call("\u{2028}Bag::new(1)"));
+}
