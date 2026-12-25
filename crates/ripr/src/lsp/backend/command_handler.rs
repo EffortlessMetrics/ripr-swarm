@@ -104,8 +104,34 @@ pub(super) fn collect_gap_record_context_packet(
     if let Some(sentinel) = ledger_source_subject_sentinel(root, repo_config, &contents) {
         return Some(sentinel);
     }
-    let rendered = render_agent_gap_record_packet_json(&display_path(&ledger_path), record).ok()?;
+    // #4001: the packet's copied commands name the selected workspace, not
+    // `.`, like the diagnostic, code-action and status-packet projections of
+    // the same record. A command that cannot be bound withholds the packet.
+    let Some(record) = record_with_bound_commands(root, record) else {
+        return Some(repair_packet_sentinel(UNBOUND_PACKET_COMMANDS_REASON));
+    };
+    let rendered =
+        render_agent_gap_record_packet_json(&display_path(&ledger_path), &record).ok()?;
     serde_json::from_str(&rendered).ok()
+}
+
+/// The record with its verify and receipt commands bound to `root` through
+/// the shared binder, or `None` when one of them names a root the editor
+/// cannot bind. Commands without `--root` are workspace-relative runners and
+/// stay as recorded.
+fn record_with_bound_commands(root: &Path, record: &GapRecord) -> Option<GapRecord> {
+    let bind = |command: &String| crate::lsp::gap_artifacts::bind_portable_command(root, command);
+    let mut bound = record.clone();
+    bound.verification_commands = record
+        .verification_commands
+        .iter()
+        .map(bind)
+        .collect::<Option<Vec<_>>>()?;
+    bound.receipt_command = match record.receipt_command.as_ref() {
+        Some(command) => Some(bind(command)?),
+        None => None,
+    };
+    Some(bound)
 }
 
 /// #4544: a command-time packet read re-checks the ledger's `source_subject`
