@@ -38,7 +38,11 @@ pub(in crate::analysis::classifier::evidence) fn discrimination(
         context.probe.family,
         ProbeFamily::Predicate | ProbeFamily::ErrorPath
     ) || observe.state != StageState::Yes
-        || current.state != StageState::Weak
+        // #21130: an exact assertion elsewhere in the test can lift the
+        // stage to `yes` before this rule runs; the edge pair still pins the
+        // guard, and the same-test pairing that would otherwise judge the
+        // exact assertion alone is then skipped.
+        || !matches!(current.state, StageState::Weak | StageState::Yes)
         || !context.workspace_complete
     {
         return None;
