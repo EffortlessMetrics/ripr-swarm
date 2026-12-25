@@ -22,8 +22,11 @@
 //! make the change an equivalent rewrite, which this reading does not detect.
 
 use super::owner_fold::OwnerFold;
-use super::{assertion_operands, code_name_tokens, count_name_tokens, relational_assertion};
-use crate::analysis::facts::{FunctionSummary, TestSummary};
+use super::{
+    InvisibilityReason, ReceiverReadings, assertion_operands, change_is_invisible_at_receiver,
+    code_name_tokens, count_name_tokens, relational_assertion,
+};
+use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
 use ra_ap_syntax::{
     AstNode, SyntaxNode, TextRange,
@@ -36,6 +39,44 @@ pub(super) struct ChangedReturn {
     pub(super) owner: FunctionSummary,
     pub(super) before: String,
     pub(super) after: String,
+}
+
+/// [`change_is_invisible_at_receiver`], then the same reading of the one
+/// changed return expression: a second exit (`if n > 100 { return None; }`)
+/// stops the whole-body fold.
+pub(in crate::analysis) fn change_is_invisible_at_receiver_or_changed_return(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    receiver: ReceiverReadings<'_>,
+    integer_names_trusted: bool,
+    index: Option<&RustIndex>,
+) -> Option<InvisibilityReason> {
+    change_is_invisible_at_receiver(
+        owner,
+        before,
+        after,
+        tests,
+        receiver,
+        integer_names_trusted,
+        index,
+    )
+    .or_else(|| {
+        changed_return_readings(owner, before, after, tests)
+            .iter()
+            .find_map(|changed| {
+                change_is_invisible_at_receiver(
+                    &changed.owner,
+                    &changed.before,
+                    &changed.after,
+                    tests,
+                    receiver,
+                    integer_names_trusted,
+                    index,
+                )
+            })
+    })
 }
 
 /// `owner` rebuilt as its own signature around the one returned expression

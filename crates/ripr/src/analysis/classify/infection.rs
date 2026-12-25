@@ -1428,7 +1428,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver(
+                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver_or_changed_return(
                         owner,
                         before,
                         &probe.expression,

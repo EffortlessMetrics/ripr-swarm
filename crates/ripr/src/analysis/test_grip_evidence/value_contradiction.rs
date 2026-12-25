@@ -864,44 +864,6 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     integer_names_trusted: bool,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
-    change_is_invisible_in_body(
-        owner,
-        before,
-        after,
-        tests,
-        receiver,
-        integer_names_trusted,
-        index,
-    )
-    .or_else(|| {
-        // #20528: a second exit (`if n > 100 { return None; }`) stops the
-        // whole-body fold, so read the one changed return expression alone.
-        return_position::changed_return_readings(owner, before, after, tests)
-            .iter()
-            .find_map(|changed| {
-                change_is_invisible_in_body(
-                    &changed.owner,
-                    &changed.before,
-                    &changed.after,
-                    tests,
-                    receiver,
-                    integer_names_trusted,
-                    index,
-                )
-            })
-    })
-}
-
-/// [`change_is_invisible_at_receiver`] over the owner's body as written.
-fn change_is_invisible_in_body(
-    owner: &FunctionSummary,
-    before: &str,
-    after: &str,
-    tests: &[&TestSummary],
-    receiver: ReceiverReadings<'_>,
-    integer_names_trusted: bool,
-    index: Option<&RustIndex>,
-) -> Option<InvisibilityReason> {
     // #19705: a byte literal in the owner or in a test is the `u8` integer
     // it spells; the reading below runs once on the rewritten texts, with
     // the same receiver readings.
@@ -909,7 +871,7 @@ fn change_is_invisible_in_body(
         byte_literal::read_in_change(owner, before, after, tests)
     {
         let tests: Vec<&TestSummary> = tests.iter().collect();
-        return change_is_invisible_in_body(
+        return change_is_invisible_at_receiver(
             &owner,
             &before,
             &after,
@@ -3674,6 +3636,7 @@ mod neutral_operand;
 mod operand_change;
 mod owner_fold;
 mod return_position;
+pub(in crate::analysis) use return_position::change_is_invisible_at_receiver_or_changed_return;
 mod row_argument;
 mod transformed_call;
 mod tuple_guard;
