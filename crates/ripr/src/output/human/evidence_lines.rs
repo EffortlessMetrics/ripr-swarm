@@ -95,9 +95,16 @@ const PLAIN_PHRASES: &[(&str, &str)] = &[
 /// digest and the Hidden list print a `missing` entry.
 const STRONG_DISCRIMINATOR_ENTRY: &str = "No strong discriminator was detected";
 const STRONG_ASSERTION_ENTRY: &str = "No strong assertion was detected";
+/// The error-path family's entry, plain-worded the same way.
+const ERROR_VARIANT_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
+const ERROR_VARIANT_ASSERTION_ENTRY: &str = "No assertion of the exact error variant was detected";
 
 pub(crate) fn plain_default_missing(text: &str) -> String {
     text.replace(STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY)
+        .replace(
+            ERROR_VARIANT_DISCRIMINATOR_ENTRY,
+            ERROR_VARIANT_ASSERTION_ENTRY,
+        )
 }
 
 /// The next-step phrases `exact_oracle_gap_next_step` uses when a related test
