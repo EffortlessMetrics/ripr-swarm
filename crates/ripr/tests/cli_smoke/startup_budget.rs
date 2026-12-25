@@ -7,23 +7,20 @@
 //! command dispatch taxes every invocation and passes every functional test.
 //!
 //! The commands below do no analysis, so their cost is the cost of starting.
-//! The numbers come from the process's own resource-cost receipt (#5213): CPU
-//! time and peak resident memory. Neither grows when the runner is busy, which
-//! wall time does. Wall time is checked only as the best of several runs
-//! against a ceiling hundreds of times the measured value.
+//! The numbers come from the process itself: CPU time from its resource-cost
+//! receipt (#5213), and the memory it owns when it ends from the
+//! `ripr_private_memory` line. Neither grows when the runner is busy, as wall
+//! time does, and owned memory does not follow the page cache, as the peak
+//! resident set does: most of that is pages of the `ripr` program file, and one
+//! unchanged file peaked at 41 to 58 MiB (#21259). Wall time is checked only as
+//! the best of several runs against a ceiling hundreds of times the measured
+//! value.
 //!
-//! Measured 2026-12-25 on hosted Linux x86_64 runners, dev and test profiles,
-//! from this repository's root: `--version` and `--help` peak at 37.3 to
-//! 46.5 MiB, `check --help` and `capabilities` at 48.2 to 64.6 MiB; CPU time
-//! was below one 10 ms clock tick in every run; wall time was about 10 ms.
-//! (On 2026-11-11 the peaks were 23.0 to 36.4 MiB.)
+//! Measured 2026-12-25 on Linux x86_64, dev profile, from this repository's
+//! root: every command owned 4.1 to 4.2 MiB, within 0.1 MiB in every run; CPU
+//! time was below one 10 ms clock tick; wall time was about 10 ms.
 //!
-//! About 6.5 MiB of that is memory the process owns. The rest is pages of the
-//! `ripr` program file, which the kernel maps in blocks around each access, so
-//! the peak follows the size of the program and how its file sits in the page
-//! cache. One unchanged file peaked at 41 to 58 MiB on `check --help` after
-//! being copied, dropped from the cache or read back (#21160). The peak
-//! ceilings therefore catch only a large startup allocation.
+//! Memory that is allocated and given back before the command ends is not seen.
 //!
 //! A deliberate startup cost raises a ceiling in the same change and says why.
 //! To re-measure, run this module with `--nocapture`; every command prints its
@@ -41,6 +38,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 #[cfg(target_os = "linux")]
 const TRACE_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_TRACE";
 const RECEIPT_PREFIX: &str = "ripr_resource_cost_receipt ";
+const MEMORY_PREFIX: &str = "ripr_private_memory ";
 /// An inherited harness token would put `token=<value>` ahead of the receipt
 /// body. An empty value is not a valid token, so the child keeps the plain
 /// receipt shape whatever the parent environment carries.
@@ -48,18 +46,22 @@ const RECEIPT_PREFIX: &str = "ripr_resource_cost_receipt ";
 const NO_RECEIPT_TOKEN: (&str, &str) = ("RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN", "");
 const MIB: u64 = 1024 * 1024;
 
-/// Runs per command. Peak memory is judged on the worst run, CPU time on the
-/// sum (a single short run usually lands between clock ticks), wall time on
-/// the best run.
+/// Runs per command. Memory is judged on the worst run, CPU time on the sum
+/// (a single short run usually lands between clock ticks), wall time on the
+/// best run.
 #[cfg(target_os = "linux")]
 const SAMPLES: usize = 5;
 
 /// CPU time allowed across all [`SAMPLES`] runs of one command. Measured: 0.
 const CPU_MS_CEILING: u64 = 100;
 
-/// A peak below this is not a plausible process image; it means the receipt
-/// is broken, and a broken instrument must not pass as a small number.
-const PEAK_FLOOR_BYTES: u64 = MIB;
+/// Less than this is not a plausible running process; it means the reading is
+/// broken, and a broken instrument must not pass as a small number.
+const OWNED_FLOOR_BYTES: u64 = MIB;
+
+/// Memory one command may own when it ends. Measured: 4.2 MiB, so an added
+/// 5 MiB fails.
+const OWNED_CEILING_BYTES: u64 = 8 * MIB;
 
 /// Best-of-[`SAMPLES`] wall time. Measured: 5 ms. This catches only a gross
 /// regression (a child process, a network wait, a repository walk); the CPU
@@ -67,77 +69,78 @@ const PEAK_FLOOR_BYTES: u64 = MIB;
 #[cfg(target_os = "linux")]
 const WALL_BEST_CEILING: Duration = Duration::from_secs(2);
 
-/// One no-analysis command and its peak resident memory ceiling in MiB, about
-/// 1.7 times the largest measured peak.
-const BUDGETS: &[(&[&str], u64)] = &[
-    (&["--version"], 80),
-    (&["--help"], 80),
-    (&["check", "--help"], 112),
-    (&["capabilities"], 112),
+/// The commands that do no analysis.
+const COMMANDS: &[&[&str]] = &[
+    &["--version"],
+    &["--help"],
+    &["check", "--help"],
+    &["capabilities"],
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cost {
     cpu_ms: u64,
-    peak_bytes: u64,
+    owned_bytes: u64,
 }
 
-/// The cost stated by the single receipt line in `stderr`. Fails when the line
-/// is missing or repeated, or when either number is reported unavailable: a
-/// measurement that was not taken is never read as zero.
-fn cost_from_stderr(stderr: &str) -> Result<Cost, String> {
-    let mut receipts = stderr
-        .lines()
-        .filter_map(|line| line.strip_prefix(RECEIPT_PREFIX));
-    let body = receipts
+/// The JSON body of the single line in `stderr` that starts with `prefix`.
+fn single_line(stderr: &str, prefix: &str) -> Result<serde_json::Value, String> {
+    let mut lines = stderr.lines().filter_map(|line| line.strip_prefix(prefix));
+    let body = lines
         .next()
-        .ok_or_else(|| format!("no resource-cost receipt on stderr:\n{stderr}"))?;
-    if receipts.next().is_some() {
-        return Err(format!("more than one resource-cost receipt:\n{stderr}"));
+        .ok_or_else(|| format!("no `{prefix}` line on stderr:\n{stderr}"))?;
+    if lines.next().is_some() {
+        return Err(format!("more than one `{prefix}` line:\n{stderr}"));
     }
-    let receipt: serde_json::Value =
-        serde_json::from_str(body).map_err(|error| format!("receipt is not JSON: {error}"))?;
-    let observed = |field: &str| -> Result<&serde_json::Value, String> {
-        let value = &receipt[field];
+    serde_json::from_str(body).map_err(|error| format!("`{prefix}` line is not JSON: {error}"))
+}
+
+/// The cost stated on `stderr`. Fails when a line is missing or repeated, or
+/// when either number is reported unavailable: a measurement that was not
+/// taken is never read as zero.
+fn cost_from_stderr(stderr: &str) -> Result<Cost, String> {
+    let observed = |line: &serde_json::Value, field: &str| -> Result<serde_json::Value, String> {
+        let value = &line[field];
         if value["state"] == "observed" {
-            Ok(value)
+            Ok(value.clone())
         } else {
-            Err(format!("receipt `{field}` was not observed: {body}"))
+            Err(format!("`{field}` was not observed: {line}"))
         }
     };
     let number = |value: &serde_json::Value, key: &str| -> Result<u64, String> {
         value[key]
             .as_u64()
-            .ok_or_else(|| format!("receipt has no unsigned `{key}`: {body}"))
+            .ok_or_else(|| format!("no unsigned `{key}`: {value}"))
     };
-    let cpu = observed("cpu")?;
-    let peak = observed("peak_resident_bytes")?;
+    let cpu = observed(&single_line(stderr, RECEIPT_PREFIX)?, "cpu")?;
+    let owned = observed(
+        &single_line(stderr, MEMORY_PREFIX)?,
+        "private_anonymous_bytes",
+    )?;
     Ok(Cost {
-        cpu_ms: number(cpu, "user_ms")?
-            .checked_add(number(cpu, "system_ms")?)
+        cpu_ms: number(&cpu, "user_ms")?
+            .checked_add(number(&cpu, "system_ms")?)
             .ok_or("CPU time overflows")?,
-        peak_bytes: number(peak, "value")?,
+        owned_bytes: number(&owned, "value")?,
     })
 }
 
 /// The verdict for one command's samples. The only place a ceiling is applied.
-fn judge(label: &str, samples: &[Cost], peak_ceiling_mib: u64) -> Result<(), String> {
-    let worst_peak = samples
-        .iter()
-        .map(|cost| cost.peak_bytes)
-        .max()
-        .ok_or_else(|| format!("{label}: no startup measurement was taken"))?;
-    let least_peak = samples.iter().map(|cost| cost.peak_bytes).min();
-    if least_peak.is_some_and(|peak| peak < PEAK_FLOOR_BYTES) {
+fn judge(label: &str, samples: &[Cost]) -> Result<(), String> {
+    let owned = || samples.iter().map(|cost| cost.owned_bytes);
+    let (Some(least), Some(most)) = (owned().min(), owned().max()) else {
+        return Err(format!("{label}: no startup measurement was taken"));
+    };
+    if least < OWNED_FLOOR_BYTES {
         return Err(format!(
-            "{label}: a peak of {least_peak:?} bytes is below the {PEAK_FLOOR_BYTES}-byte floor; \
-             the resource-cost receipt is not measuring this process"
+            "{label}: {least} owned bytes is below the {OWNED_FLOOR_BYTES}-byte floor; the \
+             reading is not measuring this process"
         ));
     }
-    if worst_peak > peak_ceiling_mib * MIB {
+    if most > OWNED_CEILING_BYTES {
         return Err(format!(
-            "{label}: startup peak resident memory grew to {worst_peak} bytes, over its \
-             {peak_ceiling_mib} MiB budget"
+            "{label}: startup memory grew to {most} bytes, over its {OWNED_CEILING_BYTES}-byte \
+             budget"
         ));
     }
     let cpu_ms: u64 = samples.iter().map(|cost| cost.cpu_ms).sum();
@@ -151,9 +154,7 @@ fn judge(label: &str, samples: &[Cost], peak_ceiling_mib: u64) -> Result<(), Str
     Ok(())
 }
 
-// The receipt is observed on Linux and Windows only, and the ceilings were
-// measured on Linux; another host needs its own measurement before it is
-// judged against them.
+// The memory reading exists on Linux only.
 #[cfg(target_os = "linux")]
 #[test]
 fn startup_commands_stay_inside_their_cpu_and_memory_budgets() -> TestResult {
@@ -166,7 +167,7 @@ fn startup_commands_stay_inside_their_cpu_and_memory_budgets() -> TestResult {
     // This repository is the working directory on purpose: a startup path
     // that begins to read the workspace then pays for a large real one.
     let root = workspace_root();
-    for (args, peak_ceiling_mib) in BUDGETS {
+    for args in COMMANDS {
         let label = args.join(" ");
         let mut samples = Vec::with_capacity(SAMPLES);
         let mut best_wall = Duration::MAX;
@@ -183,14 +184,14 @@ fn startup_commands_stay_inside_their_cpu_and_memory_budgets() -> TestResult {
             assert!(output.status.success(), "ripr {label}: {stderr}");
             samples.push(cost_from_stderr(&stderr)?);
         }
-        let worst_peak = samples.iter().map(|cost| cost.peak_bytes).max();
+        let owned = samples.iter().map(|cost| cost.owned_bytes).max();
         let cpu_ms: u64 = samples.iter().map(|cost| cost.cpu_ms).sum();
         eprintln!(
-            "startup-budget {label}: peak {worst_peak:?} bytes (ceiling {peak_ceiling_mib} MiB), \
+            "startup-budget {label}: owns {owned:?} bytes (ceiling {OWNED_CEILING_BYTES}), \
              cpu {cpu_ms} ms over {SAMPLES} runs (ceiling {CPU_MS_CEILING} ms), \
              best wall {best_wall:?} (ceiling {WALL_BEST_CEILING:?})"
         );
-        judge(&label, &samples, *peak_ceiling_mib)?;
+        judge(&label, &samples)?;
         assert!(
             best_wall <= WALL_BEST_CEILING,
             "ripr {label}: the fastest of {SAMPLES} starts took {best_wall:?}, over \
@@ -200,51 +201,62 @@ fn startup_commands_stay_inside_their_cpu_and_memory_budgets() -> TestResult {
     Ok(())
 }
 
-fn receipt(cpu: &str, peak: &str) -> String {
-    format!("noise\n{RECEIPT_PREFIX}{{\"cpu\":{cpu},\"peak_resident_bytes\":{peak}}}\n")
+fn trace(cpu: &str, owned: &str) -> String {
+    format!(
+        "noise\n{RECEIPT_PREFIX}{{\"cpu\":{cpu}}}\n{MEMORY_PREFIX}{{\"private_anonymous_bytes\":{owned}}}\n"
+    )
 }
 
 const OBSERVED_CPU: &str = r#"{"state":"observed","user_ms":10,"system_ms":20}"#;
-const OBSERVED_PEAK: &str = r#"{"state":"observed","value":26214400}"#;
+const OBSERVED_MEMORY: &str = r#"{"state":"observed","value":4300800}"#;
 const UNAVAILABLE: &str = r#"{"state":"unavailable","reason":"platform_not_supported"}"#;
 
 #[test]
 fn startup_receipt_reader_refuses_missing_repeated_and_unavailable_measurements() -> TestResult {
-    let read = cost_from_stderr(&receipt(OBSERVED_CPU, OBSERVED_PEAK))?;
+    let read = cost_from_stderr(&trace(OBSERVED_CPU, OBSERVED_MEMORY))?;
     assert_eq!(
         read,
         Cost {
             cpu_ms: 30,
-            peak_bytes: 26_214_400
+            owned_bytes: 4_300_800
         }
     );
 
     let refusals = [
-        ("no receipt", "ripr 0.0.0\n".to_string(), "no resource-cost"),
+        (
+            "no lines",
+            "ripr 0.0.0\n".to_string(),
+            "no `ripr_resource_cost_receipt",
+        ),
+        (
+            "no memory line",
+            format!("{RECEIPT_PREFIX}{{\"cpu\":{OBSERVED_CPU}}}\n"),
+            "no `ripr_private_memory",
+        ),
         (
             "two receipts",
-            receipt(OBSERVED_CPU, OBSERVED_PEAK).repeat(2),
+            trace(OBSERVED_CPU, OBSERVED_MEMORY).repeat(2),
             "more than one",
         ),
         (
             "unavailable cpu",
-            receipt(UNAVAILABLE, OBSERVED_PEAK),
+            trace(UNAVAILABLE, OBSERVED_MEMORY),
             "`cpu` was not observed",
         ),
         (
-            "unavailable peak",
-            receipt(OBSERVED_CPU, UNAVAILABLE),
-            "`peak_resident_bytes` was not observed",
+            "unavailable memory",
+            trace(OBSERVED_CPU, UNAVAILABLE),
+            "`private_anonymous_bytes` was not observed",
         ),
         (
-            "peak without a value",
-            receipt(OBSERVED_CPU, r#"{"state":"observed"}"#),
+            "memory without a value",
+            trace(OBSERVED_CPU, r#"{"state":"observed"}"#),
             "no unsigned `value`",
         ),
         (
             "not JSON",
             format!("{RECEIPT_PREFIX}{{\n"),
-            "receipt is not JSON",
+            "line is not JSON",
         ),
     ];
     for (case, stderr, expected) in refusals {
@@ -258,42 +270,37 @@ fn startup_receipt_reader_refuses_missing_repeated_and_unavailable_measurements(
 
 #[test]
 fn startup_judge_fails_each_exceeded_budget_and_an_absent_measurement() -> TestResult {
-    let cost = |cpu_ms, peak_mib: u64| Cost {
+    let cost = |cpu_ms, owned_bytes| Cost {
         cpu_ms,
-        peak_bytes: peak_mib * MIB,
+        owned_bytes,
     };
-    let verdict = |samples: &[Cost]| judge("subject", samples, 48);
+    let usual = 4_300_800;
+    let verdict = |samples: &[Cost]| judge("subject", samples);
 
-    assert_eq!(verdict(&[cost(0, 25), cost(10, 26), cost(0, 24)]), Ok(()));
+    assert_eq!(verdict(&[cost(0, usual), cost(10, usual)]), Ok(()));
     // Exactly at each ceiling passes; one step over fails.
-    assert_eq!(verdict(&[cost(CPU_MS_CEILING, 48)]), Ok(()));
+    assert_eq!(
+        verdict(&[cost(CPU_MS_CEILING, OWNED_CEILING_BYTES)]),
+        Ok(())
+    );
 
     let failures: [(&[Cost], &str); 5] = [
         (&[], "no startup measurement"),
-        (&[cost(0, 25), cost(0, 49)], "peak resident memory grew"),
         (
-            &[Cost {
-                cpu_ms: 0,
-                peak_bytes: 48 * MIB + 1,
-            }],
-            "peak resident memory grew",
+            &[cost(0, usual), cost(0, usual + 5 * MIB)],
+            "startup memory grew",
         ),
+        (&[cost(0, OWNED_CEILING_BYTES + 1)], "startup memory grew"),
         // No single run is over, the sum is: a cost between clock ticks adds up.
         (
             &[
-                cost(CPU_MS_CEILING / 2, 25),
-                cost(CPU_MS_CEILING / 2 + 10, 25),
+                cost(CPU_MS_CEILING / 2, usual),
+                cost(CPU_MS_CEILING / 2 + 10, usual),
             ],
             "CPU time grew",
         ),
         (
-            &[
-                cost(0, 25),
-                Cost {
-                    cpu_ms: 0,
-                    peak_bytes: PEAK_FLOOR_BYTES - 1,
-                },
-            ],
+            &[cost(0, usual), cost(0, OWNED_FLOOR_BYTES - 1)],
             "not measuring this process",
         ),
     ];
@@ -323,16 +330,16 @@ fn startup_commands_do_not_read_the_working_directory() -> TestResult {
     fs::write(hostile.join("Cargo.toml"), "[package\nname = \n")?;
     fs::write(hostile.join("src/lib.rs"), "pub fn (((\n")?;
 
-    // A parent that already traces makes every child print a receipt carrying
-    // its own pid; that line is the instrument, not the command's output.
+    // A parent that already traces makes every child print its own pid and
+    // memory; those lines are the instrument, not the command's output.
     let without_receipts = |stderr: &[u8]| -> String {
         String::from_utf8_lossy(stderr)
             .lines()
-            .filter(|line| !line.starts_with(RECEIPT_PREFIX))
+            .filter(|line| !line.starts_with(RECEIPT_PREFIX) && !line.starts_with(MEMORY_PREFIX))
             .collect::<Vec<_>>()
             .join("\n")
     };
-    for (args, _) in BUDGETS {
+    for args in COMMANDS {
         let label = args.join(" ");
         let run = |cwd| run_command_with_env(env!("CARGO_BIN_EXE_ripr"), cwd, args, &[]);
         let clean = run(&empty)?;

@@ -54,6 +54,10 @@
 //! [`ResourceUnavailableReason::SourceQueryFailed`] (a platform query). It
 //! never reports a capability as absent when it is present.
 //!
+//! A second line, `ripr_private_memory`, carries the memory the process owns
+//! (Linux only, from `/proc/self/smaps`), which does not move with the page
+//! cache as the peak does (#21259).
+//!
 //! ## Cost of the observation
 //!
 //! One bounded source read per metric, once per run, and one short JSON line
@@ -74,6 +78,13 @@ pub(crate) const RESOURCE_COST_RECEIPT_PREFIX: &str = "ripr_resource_cost_receip
 
 /// Schema version of the emitted resource-cost receipt.
 pub(crate) const RESOURCE_COST_SCHEMA_VERSION: &str = "0.1";
+
+/// Prefix of the single-line private-memory reading on stderr. It is its own
+/// line because the receipt's readers refuse a field they do not know.
+pub(crate) const PRIVATE_MEMORY_PREFIX: &str = "ripr_private_memory ";
+
+/// Schema version of the private-memory line.
+pub(crate) const PRIVATE_MEMORY_SCHEMA_VERSION: &str = "0.1";
 
 /// Attribution string on every receipt. The numbers are read from inside the
 /// analyzed `ripr` process; no harness measures them on this process's behalf.
@@ -450,6 +461,66 @@ fn parse_peak_resident_source_bytes(text: &str) -> Result<u64, ResourceUnavailab
         .ok_or(ResourceUnavailableReason::SourceValueMalformed)
 }
 
+/// Sum the anonymous resident bytes of the mappings that no file backs in a
+/// `/proc/self/smaps` body: heap, stack and zero-initialized statics.
+///
+/// The resident set also counts pages of the program file, and how many of
+/// those are resident depends on the page cache, not on the process (#21259).
+/// A page of the file that the loader relocated is private too, but it grows
+/// with the program's size and is left out with the rest of the file.
+#[cfg(any(target_os = "linux", test))]
+fn parse_private_anonymous_bytes(text: &str) -> Result<u64, ResourceUnavailableReason> {
+    let mut in_file: Option<bool> = None;
+    let mut kibibytes = 0u64;
+    let mut read = false;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if first == "Anonymous:" {
+            let backed = in_file.ok_or(ResourceUnavailableReason::SourceValueMalformed)?;
+            let (Some(amount), Some(LINUX_STATUS_VALUE_UNIT)) = (parts.next(), parts.next()) else {
+                return Err(ResourceUnavailableReason::SourceValueMalformed);
+            };
+            let amount = amount
+                .parse::<u64>()
+                .map_err(|_not_a_count| ResourceUnavailableReason::SourceValueMalformed)?;
+            read = true;
+            if !backed {
+                kibibytes = kibibytes
+                    .checked_add(amount)
+                    .ok_or(ResourceUnavailableReason::SourceValueMalformed)?;
+            }
+        } else if !first.ends_with(':') {
+            // `address perms offset device inode [path]`; inode 0 is no file.
+            let inode = parts
+                .nth(3)
+                .ok_or(ResourceUnavailableReason::SourceValueMalformed)?;
+            in_file = Some(inode != "0");
+        }
+    }
+    if !read {
+        return Err(ResourceUnavailableReason::SourceFieldMissing);
+    }
+    kibibytes
+        .checked_mul(BYTES_PER_KIBIBYTE)
+        .ok_or(ResourceUnavailableReason::SourceValueMalformed)
+}
+
+/// Memory this process owns now, in bytes.
+#[cfg(target_os = "linux")]
+fn private_anonymous_source() -> Result<u64, ResourceUnavailableReason> {
+    let text = std::fs::read_to_string("/proc/self/smaps")
+        .map_err(|_unreadable| ResourceUnavailableReason::SourceUnreadable)?;
+    parse_private_anonymous_bytes(&text)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn private_anonymous_source() -> Result<u64, ResourceUnavailableReason> {
+    Err(ResourceUnavailableReason::PlatformNotSupported)
+}
+
 /// This host's per-process CPU source: the unit, then user and kernel values
 /// in that unit.
 #[cfg(target_os = "linux")]
@@ -616,6 +687,27 @@ pub(crate) fn emit_run_resource_cost() {
             )
         ),
     }
+}
+
+/// Emit the memory this process owns at the end of the run, when the trace
+/// family is enabled. Unlike the receipt's peak it does not follow the page
+/// cache; memory given back before the end is not in it.
+pub(crate) fn emit_run_private_memory() {
+    if !latency_trace_enabled() {
+        return;
+    }
+    let reading = match private_anonymous_source() {
+        Ok(value) => ResourceMeasurement::Observed { value },
+        Err(reason) => ResourceMeasurement::Unavailable { reason },
+    };
+    eprintln!(
+        "{}{}",
+        authenticated_receipt_prefix(PRIVATE_MEMORY_PREFIX),
+        serde_json::json!({
+            "schema_version": PRIVATE_MEMORY_SCHEMA_VERSION,
+            "private_anonymous_bytes": reading,
+        })
+    );
 }
 
 /// The receipt body emitted when the observation itself cannot be serialized.

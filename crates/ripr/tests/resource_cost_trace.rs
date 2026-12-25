@@ -15,6 +15,7 @@ const RECEIPT_PREFIX: &str = "ripr_resource_cost_receipt ";
 const FAMILY_RECEIPT_PREFIX: &str = "ripr_cache_family_store_receipt ";
 const FILE_FACT_RECEIPT_PREFIX: &str = "ripr_file_fact_cache_receipt ";
 const WORK_COUNTS_PREFIX: &str = "ripr_work_counts ";
+const PRIVATE_MEMORY_PREFIX: &str = "ripr_private_memory ";
 const CACHE_MISS: &str =
     "ripr: no usable cache entry for this workspace state; running the full classified walk";
 
@@ -194,6 +195,18 @@ fn tracing_off_leaves_stdout_and_stderr_byte_identical() -> Result<(), String> {
                 traced.stderr
             ));
         }
+        // #21259: so is the memory the process owns.
+        let memory_lines = traced
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with(PRIVATE_MEMORY_PREFIX))
+            .count();
+        if memory_lines != 1 {
+            return Err(format!(
+                "{phase} traced run printed {memory_lines} ripr_private_memory lines, expected 1:\n{}",
+                traced.stderr
+            ));
+        }
         let observed =
             format!("ripr_repo_exposure_latency phase=cache_load status={cache_status} ");
         if !traced
@@ -262,6 +275,7 @@ fn assert_trace_parity(untraced: &Run, traced: &Run) -> Result<(), String> {
                 && !line.starts_with(FAMILY_RECEIPT_PREFIX)
                 && !line.starts_with(FILE_FACT_RECEIPT_PREFIX)
                 && !line.starts_with(WORK_COUNTS_PREFIX)
+                && !line.starts_with(PRIVATE_MEMORY_PREFIX)
                 && !line.starts_with(phase_prefix)
                 && !is_timing_heartbeat(line)
         })

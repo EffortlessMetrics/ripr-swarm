@@ -469,6 +469,37 @@ fn peak_resident_parses_kibibytes() -> Result<(), String> {
 }
 
 #[test]
+fn private_memory_counts_only_mappings_no_file_backs() {
+    use super::parse_private_anonymous_bytes;
+    let program = "55d0-55e0 r--p 00000000 fe:00 1234 /usr/bin/ri pr\nRss: 900 kB\nAnonymous: 600 kB\nVmFlags: rd mr\n";
+    let heap =
+        "55f0-55f8 rw-p 00000000 00:00 0 [heap]\nRss: 8 kB\nAnonymous: 4 kB\nVmFlags: rd wr\n";
+    let unnamed = "7f00-7f80 rw-p 00000000 00:00 0\nRss: 40 kB\nAnonymous: 40 kB\n";
+    assert_eq!(
+        parse_private_anonymous_bytes(&format!("{program}{heap}{unnamed}")),
+        Ok(44 * BYTES_PER_KIBIBYTE)
+    );
+    assert_eq!(parse_private_anonymous_bytes(program), Ok(0));
+    for (text, reason) in [
+        ("", ResourceUnavailableReason::SourceFieldMissing),
+        (
+            "Anonymous: 4 kB\n",
+            ResourceUnavailableReason::SourceValueMalformed,
+        ),
+        (
+            "7f00-7f80 rw-p 0 00:00 0\nAnonymous: 4 mB\n",
+            ResourceUnavailableReason::SourceValueMalformed,
+        ),
+        (
+            "7f00-7f80 rw-p\nAnonymous: 4 kB\n",
+            ResourceUnavailableReason::SourceValueMalformed,
+        ),
+    ] {
+        assert_eq!(parse_private_anonymous_bytes(text), Err(reason), "{text}");
+    }
+}
+
+#[test]
 fn every_host_names_its_wired_source_unit() -> Result<(), String> {
     // Linux and Windows are the wired hosts. Their unit is chosen by the
     // source implementation itself, so pin it per host here rather than

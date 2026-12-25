@@ -7,7 +7,7 @@ one says nothing about workloads it does not measure (#12906).
 
 | Axis | Guard | Subject | Signal | Runs |
 | --- | --- | --- | --- | --- |
-| Startup | `cli_smoke::startup_budget` | `--version`, `--help`, `check --help`, `capabilities` | the process's own CPU time and peak resident memory (#5213 receipt); best-of-five wall time against a loose ceiling; identical output from an unparsable working directory | with the `ripr` test suite |
+| Startup | `cli_smoke::startup_budget` | `--version`, `--help`, `check --help`, `capabilities` | the process's own CPU time (#5213 receipt) and the memory it owns when it ends (#21259); best-of-five wall time against a loose ceiling; identical output from an unparsable working directory | with the `ripr` test suite |
 | Output size | `cli_smoke::agent_output_budget` | one five-gap Rust diff through the outputs an agent reads | bytes and lines per output (#13673) | with the `ripr` test suite |
 | Run time, classifier work | `cli_smoke::check_work_budget` | the same five-gap Rust diff, one worker | indexed reads the classifier reports per probe (`RIPR_PROBE_READ_TRACE`), summed (#15049) | with the `ripr` test suite |
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
@@ -22,22 +22,25 @@ one says nothing about workloads it does not measure (#12906).
 The four startup commands do no analysis, so what they cost is what every
 invocation pays before it starts work. The test runs each five times from this
 repository's root with `RIPR_REPO_EXPOSURE_LATENCY_TRACE` set and reads the
-`ripr_resource_cost_receipt` line. It fails when:
+`ripr_resource_cost_receipt` and `ripr_private_memory` lines. It fails when:
 
-- the largest peak resident memory is over the command's ceiling (48 MiB for
-  `--version` and `--help`, 64 MiB for `check --help` and `capabilities`);
+- a command owns more than 8 MiB when it ends;
 - CPU time summed over the five runs is over 100 ms;
 - the fastest of the five runs takes longer than two seconds;
-- a receipt is missing, repeated, reports a number as unavailable, or reports a
-  peak under 1 MiB. A measurement that was not taken does not pass as zero.
+- a line is missing, repeated, reports a number as unavailable, or reports
+  under 1 MiB. A measurement that was not taken does not pass as zero.
 
-CPU time and peak memory do not rise when the runner is busy, which is why they
-carry the signal and wall time only catches a gross regression. Measured on
-2026-11-11 (Linux x86_64, dev profile, 100 runs per command): peaks of 23.0 to
-25.3 MiB and 31.4 to 36.4 MiB, CPU time under one 10 ms clock tick in every
-run, wall time 5 to 14 ms. With 40 MiB of touched memory and a CPU loop added
-ahead of command dispatch the test failed on `--version` at 64.0 MiB and
-11,060 ms; the judge and the receipt reader have their own refusal tests.
+Owned memory is the heap, the stack and zero-initialized statics: the anonymous
+pages of mappings no file backs, from `/proc/self/smaps`. The peak resident set,
+which this guard judged before, is mostly pages of the `ripr` program file. It
+moved between 41 and 58 MiB for one unchanged file with the state of the page
+cache, and failed queue runs that had not touched startup (#21259). CPU time and
+owned memory do not rise when the runner is busy, which is why they carry the
+signal and wall time only catches a gross regression. Measured on 2026-12-25
+(Linux x86_64, dev profile): 4.1 to 4.2 MiB for every command, within 0.1 MiB in
+every run, CPU time under one 10 ms clock tick, wall time about 10 ms. Negative
+experiment, red: with a 5 MiB table built ahead of command dispatch the test
+fails on `--version`.
 
 A second test starts the same commands in a directory whose `ripr.toml`,
 `Cargo.toml` and source do not parse and requires the same output as from an
@@ -47,13 +50,13 @@ and errors are both discarded leaves the output unchanged and passes this test.
 
 Limits:
 
-- The memory and CPU ceilings are judged on Linux only. The receipt is also
-  observed on Windows, but no Windows measurement backs these ceilings.
+- The memory and CPU ceilings are judged on Linux only.
+- Memory given back before the command ends is not seen, nor is a larger program
+  file.
 - A run with `LLVM_PROFILE_FILE` set (coverage instrumentation) prints that it
   was not judged and passes.
-- The ceilings have about 1.75x headroom, so a few megabytes of added startup
-  memory pass. CPU time under one clock tick per run is invisible on a kernel
-  that samples it.
+- An added startup allocation under about 3.8 MiB passes. CPU time under one
+  clock tick per run is invisible on a kernel that samples it.
 - Dev-profile numbers. A release binary starts smaller; the ceilings are upper
   bounds for both.
 
