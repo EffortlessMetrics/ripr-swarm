@@ -165,7 +165,21 @@ fn an_exact_test_of_the_arms_input_notices_its_value() -> Result<(), String> {
             arms: &["+'m' => Some(\"mega\".to_string()),", " _ => None,"],
         },
         "assert_eq!(factor('m'), Some(\"mega\".to_string()));",
-    )
+    )?;
+    assert_noticed(
+        "a comment after the arm",
+        &Factor {
+            ty: "&str",
+            ret: "Option<u64>",
+            arms: &["+\"g\" => Some(1 << 30), // giga => 2^30", " _ => None,"],
+        },
+        "assert_eq!(factor(\"g\"), Some(1073741824));",
+    )?;
+    let mut lines: Vec<String> = (0..12)
+        .map(|n| format!("assert_eq!(factor(\"{n}\"), None);"))
+        .collect();
+    lines.push("assert_eq!(factor(\"m\"), Some(1000000));".to_string());
+    assert_noticed("after many assertions", &ADDED, &lines.join("\n        "))
 }
 
 /// Each of these tests passes, or fails, with both versions of the line.
@@ -185,6 +199,14 @@ fn a_test_with_one_result_for_both_versions_does_not_notice_the_value() -> Resul
         (
             "fails either way",
             "assert_eq!(factor(\"k\"), Some(5));\n        assert_eq!(factor(\"m\"), Some(1000000));",
+        ),
+        (
+            "fails a plain check either way",
+            "assert!(factor(\"z\").is_some());\n        assert_eq!(factor(\"m\"), Some(1000000));",
+        ),
+        (
+            "fails an inequality either way",
+            "assert_ne!(factor(\"k\"), Some(1000));\n        assert_eq!(factor(\"m\"), Some(1000000));",
         ),
     ] {
         assert_not_noticed(name, &ADDED, body)?;
@@ -241,4 +263,36 @@ fn a_value_the_old_code_may_have_returned_is_not_noticed() -> Result<(), String>
         assert_not_noticed(name, &factor, body)?;
     }
     Ok(())
+}
+
+/// `into()` may make equal values of two texts, and `<<` drops the bits past
+/// the type's width.
+#[test]
+fn a_value_that_depends_on_its_type_is_not_noticed() -> Result<(), String> {
+    assert_not_noticed(
+        "into",
+        &Factor {
+            ty: "&str",
+            ret: "Option<std::path::PathBuf>",
+            arms: &[
+                "-\"k\" => Some(\"etc/\".into()),",
+                "+\"k\" => Some(\"etc\".into()),",
+                " _ => None,",
+            ],
+        },
+        "assert_eq!(factor(\"k\"), Some(\"etc\".into()));",
+    )?;
+    assert_not_noticed(
+        "shift past the width",
+        &Factor {
+            ty: "&str",
+            ret: "Option<u8>",
+            arms: &[
+                "-\"k\" => Some(128),",
+                "+\"k\" => Some(3 << 7),",
+                " _ => None,",
+            ],
+        },
+        "assert_eq!(factor(\"k\"), Some(3 << 7));",
+    )
 }

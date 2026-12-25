@@ -271,9 +271,8 @@ impl ClassifiedProbeEvidence {
         line: usize,
         assertion: &str,
     ) -> ExposureClass {
-        // Add a verified assertion only when all earlier rows fit and the
-        // renderer has a free slot; the classifier checks those preconditions.
-        // Keep every existing assertion and its own evidence intact.
+        // Add the verified assertion when the renderer has a free slot, and
+        // otherwise show it in place of this test's last row.
         let matches_test =
             |row: &RelatedTest| row.name == test && row.file == file && row.line == line;
         let mark = |row: &mut RelatedTest| {
@@ -297,8 +296,16 @@ impl ClassifiedProbeEvidence {
             .cloned()
         {
             mark(&mut row);
-            self.related_tests.push(row);
-            self.related_tests_matched_total += 1;
+            let shown = self.related_tests.len();
+            let full = shown >= crate::analysis::classify::RELATED_TESTS_RENDER_CAP
+                || self.related_tests_matched_total > shown;
+            match self.related_tests.iter().rposition(matches_test) {
+                Some(last) if full => self.related_tests[last] = row,
+                _ => {
+                    self.related_tests.push(row);
+                    self.related_tests_matched_total += 1;
+                }
+            }
         }
         if let Some(row) = self.direct_rows.iter_mut().find(|row| matches_test(row)) {
             mark(row);

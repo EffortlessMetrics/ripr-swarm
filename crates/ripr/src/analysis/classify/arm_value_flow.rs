@@ -80,8 +80,25 @@ impl Value {
 struct MatchBody {
     /// The scrutinee's position among the parameters.
     position: usize,
+    /// The scrutinee's primitive type, without its `&`.
+    scrutinee: String,
     parameters: usize,
-    arms: Vec<ast::MatchArm>,
+    arms: Vec<Arm>,
+}
+
+struct Arm {
+    /// The inputs the arm takes; `None` for a guard, an attribute or a
+    /// pattern this module does not read.
+    takes: Option<Pattern>,
+    /// `None` when evaluating the value may leave the function.
+    value: Option<Value>,
+    text: String,
+    span: std::ops::Range<usize>,
+}
+
+enum Pattern {
+    Any,
+    Literals(Vec<Value>),
 }
 
 pub(in crate::analysis) fn evaluate_arm_value_flow(
@@ -108,19 +125,21 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
     let line = probe.location.line;
     let at = line.checked_sub(owner.start_line)?;
     let base = with_line_put_back(probe, owner, changed, at)?;
-    let new = match_body(&owner.body)?;
-    let old = match_body(&base)?;
-    if (new.position, new.parameters) != (old.position, old.parameters) {
+    let declared = declared_return_type(&owner.body)?;
+    let reader = Reader::returning(&declared);
+    let new = reader.match_body(&owner.body)?;
+    let old = reader.match_body(&base)?;
+    if (new.position, new.parameters, &new.scrutinee)
+        != (old.position, old.parameters, &old.scrutinee)
+    {
         return None;
     }
     let value = arm_value_on_line(&new, &owner.body, at)?;
-    // `Some`, `Ok` and their siblings are std's when the declared type is.
-    let declared = declared_return_type(&owner.body)?;
     let (head, _) = declared.split_once('<')?;
     if !matches!(head, "Option" | "Result")
         || !builtin_type_unshadowed(head, index, syntax)
-        || !scrutinee_type(owner, new.position)
-            .is_some_and(|name| signature_leaves_primitive_name(&name, owner, index))
+        || !signature_leaves_primitive_name(&new.scrutinee, owner, index)
+        || std_names_are_rebound(index)
     {
         return None;
     }
@@ -128,7 +147,7 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
         .iter()
         .filter(|test| targeted_free_call_reaches_owner(test, owner, None, index, syntax))
         .find_map(|test| {
-            let oracle = noticing_assertion(test, owner, (&new, &old), index, syntax)?;
+            let oracle = noticing_assertion(test, owner, &reader, (&new, &old), index, syntax)?;
             Some(ArmValueFlow {
                 owner: owner.name.clone(),
                 value: value.clone(),
@@ -139,6 +158,19 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
                 assertion: oracle.text.clone(),
             })
         })
+}
+
+/// Whether the workspace has a function that takes the place of a std variant
+/// (`fn Some(..)`), or its own `format!`.
+fn std_names_are_rebound(index: &RustIndex) -> bool {
+    index
+        .functions()
+        .iter()
+        .any(|function| matches!(function.name.as_str(), "Some" | "None" | "Ok" | "Err"))
+        || index
+            .files()
+            .values()
+            .any(|facts| facts.source.contains("macro_rules! format"))
 }
 
 /// The owner's text with only the finding's line as it was: the line it
@@ -181,112 +213,23 @@ fn with_line_put_back(
     Some(lines.join("\n"))
 }
 
-fn match_body(text: &str) -> Option<MatchBody> {
-    let parse = parse_clean_source_file(text)?;
-    let mut items = parse.tree().syntax().children().filter_map(ast::Item::cast);
-    let (Some(ast::Item::Fn(function)), None) = (items.next(), items.next()) else {
-        return None;
-    };
-    // An attribute macro may rewrite the body, and a type parameter may take
-    // the name of a primitive.
-    if function.async_token().is_some()
-        || function.attrs().any(|attribute| {
-            !attribute.simple_name().is_some_and(|name| {
-                matches!(
-                    name.as_str(),
-                    "allow" | "doc" | "expect" | "inline" | "must_use"
-                )
-            })
-        })
-        || function.generic_param_list().is_some()
-    {
-        return None;
-    }
-    let list = function.body()?.stmt_list()?;
-    if list.statements().next().is_some() {
-        return None;
-    }
-    let ast::Expr::MatchExpr(matched) = list.tail_expr()? else {
-        return None;
-    };
-    let ast::Expr::PathExpr(scrutinee) = matched.expr()? else {
-        return None;
-    };
-    let scrutinee = scrutinee.syntax().text().to_string();
-    let mut names = Vec::new();
-    for parameter in function.param_list()?.params() {
-        let ast::Pat::IdentPat(name) = parameter.pat()? else {
-            return None;
-        };
-        if name.pat().is_some() || name.ref_token().is_some() {
-            return None;
-        }
-        names.push(name.name()?.text().to_string());
-    }
-    Some(MatchBody {
-        position: names.iter().position(|name| *name == scrutinee)?,
-        parameters: names.len(),
-        arms: matched.match_arm_list()?.arms().collect(),
-    })
-}
-
-/// The primitive an input literal has at the scrutinee's position.
-fn scrutinee_type(owner: &FunctionSummary, position: usize) -> Option<String> {
-    let parse = parse_clean_source_file(&owner.body)?;
-    let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
-    let text = function
-        .param_list()?
-        .params()
-        .nth(position)?
-        .ty()?
-        .syntax()
-        .text()
-        .to_string();
-    let name = text
-        .trim_start_matches('&')
-        .trim_start_matches("'static")
-        .trim();
-    let referenced = text.starts_with('&');
-    let known = if referenced {
-        name == "str"
-    } else {
-        matches!(
-            name,
-            "u8" | "u16"
-                | "u32"
-                | "u64"
-                | "u128"
-                | "usize"
-                | "i8"
-                | "i16"
-                | "i32"
-                | "i64"
-                | "i128"
-                | "isize"
-                | "char"
-                | "bool"
-        )
-    };
-    known.then(|| name.to_string())
-}
-
-/// The value of the arm that is the whole of the owner's line `at`.
+/// The value of the arm that stands alone on the owner's line `at`, a comment
+/// after it aside.
 fn arm_value_on_line(body: &MatchBody, text: &str, at: usize) -> Option<String> {
-    let line_of = |offset: usize| {
-        text.get(..offset)
-            .map(|before| before.bytes().filter(|byte| *byte == b'\n').count())
-    };
-    let mut on_line = body.arms.iter().filter(|arm| {
-        let range = arm.syntax().text_range();
-        line_of(range.start().into()) <= Some(at) && Some(at) <= line_of(range.end().into())
-    });
+    let start: usize = text.split_inclusive('\n').take(at).map(str::len).sum();
+    let line = text.get(start..)?.lines().next()?;
+    let end = start + line.len();
+    let mut on_line = body
+        .arms
+        .iter()
+        .filter(|arm| arm.span.start < end && start < arm.span.end);
     let (Some(arm), None) = (on_line.next(), on_line.next()) else {
         return None;
     };
-    let written = text.lines().nth(at)?.trim().trim_end_matches(',').trim();
-    let arm_text = arm.syntax().text().to_string();
-    (arm_text.trim().trim_end_matches(',').trim() == written)
-        .then(|| arm.expr().map(|value| value.syntax().text().to_string()))?
+    let before = text.get(start..arm.span.start)?;
+    let after = mask_comments_and_strings(text.get(arm.span.end..end)?);
+    (before.trim().is_empty() && after.trim().trim_start_matches(',').trim().is_empty())
+        .then(|| arm.text.clone())
 }
 
 /// The assertion of `test` that holds with the new body and not with the old.
@@ -295,13 +238,17 @@ fn arm_value_on_line(body: &MatchBody, text: &str, at: usize) -> Option<String> 
 fn noticing_assertion<'a>(
     test: &'a TestSummary,
     owner: &FunctionSummary,
+    reader: &Reader,
     (new, old): (&MatchBody, &MatchBody),
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> Option<&'a OracleFact> {
     let mut noticing = None;
     for oracle in &test.assertions {
-        let Some((input, expected)) = pinned_call(&oracle.text, owner, new) else {
+        if fails_a_plain_check(&oracle.text, owner, reader, new) {
+            return None;
+        }
+        let Some((input, expected)) = reader.pinned_call(&oracle.text, owner, new) else {
             continue;
         };
         let now = returned(new, &input)?;
@@ -310,7 +257,7 @@ fn noticing_assertion<'a>(
         }
         if noticing.is_none()
             && now.is_read()
-            && now == expected
+            && *now == expected
             && returned(old, &input).is_some_and(|before| before.differs(&expected))
             && syntax.admits_tier_return_assertion(test, oracle, index)
         {
@@ -320,15 +267,193 @@ fn noticing_assertion<'a>(
     noticing
 }
 
-/// `assert_eq!(owner(<literals>), <value>)` in either order, as the
-/// scrutinee's input and the expected value.
-fn pinned_call(text: &str, owner: &FunctionSummary, body: &MatchBody) -> Option<(Value, Value)> {
-    if !text.trim_start().starts_with("assert_eq!") {
-        return None;
+/// Whether `assert!(owner(..).is_none())` and its siblings, or an
+/// `assert_ne!`, fails with the new body.
+fn fails_a_plain_check(
+    text: &str,
+    owner: &FunctionSummary,
+    reader: &Reader,
+    new: &MatchBody,
+) -> bool {
+    let text = text.trim();
+    let failed = || {
+        if let Some(rest) = text.strip_prefix("assert_ne!") {
+            let (input, unwanted) = reader.pinned_call(&format!("assert_eq!{rest}"), owner, new)?;
+            return Some(*returned(new, &input)? == unwanted);
+        }
+        let inner = text
+            .strip_prefix("assert!(")?
+            .trim_end_matches(';')
+            .strip_suffix(')')?;
+        let (call, method) = inner.rsplit_once('.')?;
+        let wanted = match method.trim() {
+            "is_some()" => "Some",
+            "is_none()" => "None",
+            "is_ok()" => "Ok",
+            "is_err()" => "Err",
+            _ => return None,
+        };
+        match returned(new, &reader.input(call, owner, new)?)? {
+            Value::Variant(variant, _) => Some(*variant != wanted),
+            _ => None,
+        }
+    };
+    failed().unwrap_or(false)
+}
+
+/// What the function returns for `input`: the value of the first arm that
+/// takes it. No answer when an arm before it is not read.
+fn returned<'a>(body: &'a MatchBody, input: &Value) -> Option<&'a Value> {
+    for arm in &body.arms {
+        let taken = match arm.takes.as_ref()? {
+            Pattern::Any => true,
+            Pattern::Literals(values) => values.contains(input),
+        };
+        if taken {
+            return arm.value.as_ref();
+        }
     }
-    let [left, right] = assertion_comparison_operands(text)?;
-    let input = |operand: &str| {
-        let ast::Expr::CallExpr(call) = expression(operand)? else {
+    None
+}
+
+/// Reads values of one function's return type.
+struct Reader {
+    /// The largest value of the narrowest integer the type names. rustc
+    /// rejects a literal `+`, `-` or `*` past the width, but `<<` drops bits.
+    shift_limit: i128,
+}
+
+impl Reader {
+    fn returning(declared: &str) -> Self {
+        let shift_limit = declared
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .filter_map(|word| {
+                Some(match word {
+                    "i8" => i128::from(i8::MAX),
+                    "u8" => i128::from(u8::MAX),
+                    "i16" => i128::from(i16::MAX),
+                    "u16" => i128::from(u16::MAX),
+                    "i32" | "isize" => i128::from(i32::MAX),
+                    "u32" | "usize" => i128::from(u32::MAX),
+                    "i64" | "i128" => i128::from(i64::MAX),
+                    "u64" | "u128" => i128::from(u64::MAX),
+                    _ => return None,
+                })
+            })
+            .min()
+            .unwrap_or(-1);
+        Self { shift_limit }
+    }
+
+    fn match_body(&self, text: &str) -> Option<MatchBody> {
+        let parse = parse_clean_source_file(text)?;
+        let mut items = parse.tree().syntax().children().filter_map(ast::Item::cast);
+        let (Some(ast::Item::Fn(function)), None) = (items.next(), items.next()) else {
+            return None;
+        };
+        // A type parameter may take the name of a primitive.
+        if function.generic_param_list().is_some() {
+            return None;
+        }
+        let list = function.body()?.stmt_list()?;
+        if list.statements().next().is_some() {
+            return None;
+        }
+        let ast::Expr::MatchExpr(matched) = list.tail_expr()? else {
+            return None;
+        };
+        let ast::Expr::PathExpr(scrutinee) = matched.expr()? else {
+            return None;
+        };
+        let scrutinee = scrutinee.syntax().text().to_string();
+        let mut parameters = Vec::new();
+        for parameter in function.param_list()?.params() {
+            let ast::Pat::IdentPat(name) = parameter.pat()? else {
+                return None;
+            };
+            if name.pat().is_some() || name.ref_token().is_some() {
+                return None;
+            }
+            let ty = parameter.ty()?.syntax().text().to_string();
+            parameters.push((name.name()?.text().to_string(), ty));
+        }
+        let position = parameters.iter().position(|(name, _)| *name == scrutinee)?;
+        Some(MatchBody {
+            position,
+            scrutinee: primitive_input(&parameters[position].1)?,
+            parameters: parameters.len(),
+            arms: matched
+                .match_arm_list()?
+                .arms()
+                .map(|arm| self.arm(&arm))
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    fn arm(&self, arm: &ast::MatchArm) -> Option<Arm> {
+        let value = arm.expr()?;
+        let plain = arm.guard().is_none() && arm.attrs().next().is_none();
+        let range = arm.syntax().text_range();
+        Some(Arm {
+            takes: arm
+                .pat()
+                .filter(|_| plain)
+                .and_then(|pattern| self.pattern(&pattern)),
+            value: self.read(&value),
+            text: value.syntax().text().to_string(),
+            span: range.start().into()..range.end().into(),
+        })
+    }
+
+    fn pattern(&self, pattern: &ast::Pat) -> Option<Pattern> {
+        match pattern {
+            ast::Pat::WildcardPat(_) => Some(Pattern::Any),
+            ast::Pat::ParenPat(inner) => self.pattern(&inner.pat()?),
+            ast::Pat::OrPat(alternatives) => {
+                let mut values = Vec::new();
+                for alternative in alternatives.pats() {
+                    match self.pattern(&alternative)? {
+                        Pattern::Any => return Some(Pattern::Any),
+                        Pattern::Literals(literals) => values.extend(literals),
+                    }
+                }
+                Some(Pattern::Literals(values))
+            }
+            ast::Pat::LiteralPat(_) => self
+                .read(&expression(&pattern.syntax().text().to_string())?)
+                .filter(Value::is_read)
+                .map(|value| Pattern::Literals(vec![value])),
+            _ => None,
+        }
+    }
+
+    /// `assert_eq!(owner(<literals>), <value>)` in either order, as the
+    /// scrutinee's input and the expected value.
+    fn pinned_call(
+        &self,
+        text: &str,
+        owner: &FunctionSummary,
+        body: &MatchBody,
+    ) -> Option<(Value, Value)> {
+        if !text.trim_start().starts_with("assert_eq!") {
+            return None;
+        }
+        let [left, right] = assertion_comparison_operands(text)?;
+        let (input, expected) = match (
+            self.input(left, owner, body),
+            self.input(right, owner, body),
+        ) {
+            (Some(input), None) => (input, right),
+            (None, Some(input)) => (input, left),
+            _ => return None,
+        };
+        let expected = self.read(&expression(expected)?)?;
+        expected.is_read().then_some((input, expected))
+    }
+
+    /// The scrutinee's literal in the call `owner(<literals>)`.
+    fn input(&self, call: &str, owner: &FunctionSummary, body: &MatchBody) -> Option<Value> {
+        let ast::Expr::CallExpr(call) = expression(call)? else {
             return None;
         };
         if call.expr()?.syntax().text() != owner.name.as_str() {
@@ -337,19 +462,92 @@ fn pinned_call(text: &str, owner: &FunctionSummary, body: &MatchBody) -> Option<
         let arguments: Vec<Value> = call
             .arg_list()?
             .args()
-            .map(|argument| read(&argument).filter(Value::is_read))
+            .map(|argument| self.read(&argument).filter(Value::is_read))
             .collect::<Option<_>>()?;
         (arguments.len() == body.parameters)
             .then(|| arguments.into_iter().nth(body.position))
             .flatten()
-    };
-    let (input, expected) = match (input(left), input(right)) {
-        (Some(input), None) => (input, right),
-        (None, Some(input)) => (input, left),
-        _ => return None,
-    };
-    let expected = read(&expression(expected)?)?;
-    expected.is_read().then_some((input, expected))
+    }
+
+    /// The value of an expression, `Unread` for one that surely yields some
+    /// value of its place, and no answer for one that may leave the function.
+    fn read(&self, expr: &ast::Expr) -> Option<Value> {
+        let known = match expr {
+            ast::Expr::Literal(literal) => read_literal(literal),
+            ast::Expr::ParenExpr(inner) => return self.read(&inner.expr()?),
+            ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(UnaryOp::Neg) => {
+                match self.read(&prefix.expr()?)? {
+                    Value::Int(value) => value.checked_neg().map(Value::Int),
+                    _ => None,
+                }
+            }
+            ast::Expr::BinExpr(binary) => {
+                let operands = (self.read(&binary.lhs()?)?, self.read(&binary.rhs()?)?);
+                match (operands, binary.op_kind()?) {
+                    ((Value::Int(left), Value::Int(right)), BinaryOp::ArithOp(op)) => match op {
+                        ArithOp::Add => left.checked_add(right),
+                        ArithOp::Sub => left.checked_sub(right),
+                        ArithOp::Mul => left.checked_mul(right),
+                        ArithOp::Shl if left >= 0 => u32::try_from(right)
+                            .ok()
+                            .and_then(|bits| 1i128.checked_shl(bits))
+                            .and_then(|factor| left.checked_mul(factor))
+                            .filter(|value| *value <= self.shift_limit),
+                        _ => None,
+                    }
+                    .map(Value::Int),
+                    _ => None,
+                }
+            }
+            ast::Expr::PathExpr(path) if path.syntax().text() == "None" => {
+                Some(Value::Variant("None", None))
+            }
+            ast::Expr::CallExpr(call) => {
+                let name = call.expr()?.syntax().text().to_string();
+                let variant = ["Some", "Ok", "Err"]
+                    .into_iter()
+                    .find(|known| *known == name);
+                match (
+                    variant,
+                    call.arg_list()?.args().collect::<Vec<_>>().as_slice(),
+                ) {
+                    (Some(variant), [payload]) => {
+                        Some(Value::Variant(variant, Some(Box::new(self.read(payload)?))))
+                    }
+                    _ => None,
+                }
+            }
+            ast::Expr::MethodCallExpr(call)
+                if matches!(
+                    call.name_ref()?.text().to_string().as_str(),
+                    "to_string" | "to_owned"
+                ) && call.arg_list()?.args().next().is_none() =>
+            {
+                match self.read(&call.receiver()?)? {
+                    Value::Str(text) => Some(Value::Str(text)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        match known {
+            Some(value) => Some(value),
+            None => (!may_leave(expr)).then_some(Value::Unread),
+        }
+    }
+}
+
+/// The name of the primitive a literal input has at a parameter of type `ty`.
+fn primitive_input(ty: &str) -> Option<String> {
+    const VALUES: [&str; 14] = [
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+        "char", "bool",
+    ];
+    if let Some(referenced) = ty.strip_prefix('&') {
+        let name = referenced.trim_start_matches("'static").trim();
+        return (name == "str").then(|| name.to_string());
+    }
+    VALUES.contains(&ty).then(|| ty.to_string())
 }
 
 fn expression(text: &str) -> Option<ast::Expr> {
@@ -367,112 +565,6 @@ fn expression(text: &str) -> Option<ast::Expr> {
         return None;
     }
     list.tail_expr()
-}
-
-/// What the function returns for `input`: the value of the first arm that
-/// takes it. No answer when a guard or a pattern before it is not read.
-fn returned(body: &MatchBody, input: &Value) -> Option<Value> {
-    for arm in &body.arms {
-        if arm.guard().is_some() || arm.attrs().next().is_some() {
-            return None;
-        }
-        if takes(&arm.pat()?, input)? {
-            return read(&arm.expr()?);
-        }
-    }
-    None
-}
-
-fn takes(pattern: &ast::Pat, input: &Value) -> Option<bool> {
-    match pattern {
-        ast::Pat::WildcardPat(_) => Some(true),
-        ast::Pat::ParenPat(inner) => takes(&inner.pat()?, input),
-        ast::Pat::OrPat(alternatives) => {
-            for alternative in alternatives.pats() {
-                if takes(&alternative, input)? {
-                    return Some(true);
-                }
-            }
-            Some(false)
-        }
-        ast::Pat::LiteralPat(_) => {
-            let value = read(&expression(&pattern.syntax().text().to_string())?)?;
-            match (&value, input) {
-                (Value::Int(_), Value::Int(_))
-                | (Value::Str(_), Value::Str(_))
-                | (Value::Char(_), Value::Char(_))
-                | (Value::Bool(_), Value::Bool(_)) => Some(value == *input),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The value of an expression, `Unread` for one that surely yields some
-/// value of its place, and no answer for one that may leave the function.
-fn read(expr: &ast::Expr) -> Option<Value> {
-    let known = match expr {
-        ast::Expr::Literal(literal) => read_literal(literal),
-        ast::Expr::ParenExpr(inner) => return read(&inner.expr()?),
-        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(UnaryOp::Neg) => {
-            match read(&prefix.expr()?)? {
-                Value::Int(value) => value.checked_neg().map(Value::Int),
-                _ => None,
-            }
-        }
-        ast::Expr::BinExpr(binary) => {
-            let operands = (read(&binary.lhs()?)?, read(&binary.rhs()?)?);
-            match (operands, binary.op_kind()?) {
-                ((Value::Int(left), Value::Int(right)), BinaryOp::ArithOp(op)) => match op {
-                    ArithOp::Add => left.checked_add(right),
-                    ArithOp::Sub => left.checked_sub(right),
-                    ArithOp::Mul => left.checked_mul(right),
-                    ArithOp::Shl if left >= 0 => u32::try_from(right)
-                        .ok()
-                        .and_then(|bits| 1i128.checked_shl(bits))
-                        .and_then(|factor| left.checked_mul(factor)),
-                    _ => None,
-                }
-                .map(Value::Int),
-                _ => None,
-            }
-        }
-        ast::Expr::PathExpr(path) if path.syntax().text() == "None" => {
-            Some(Value::Variant("None", None))
-        }
-        ast::Expr::CallExpr(call) => {
-            let name = call.expr()?.syntax().text().to_string();
-            let variant = ["Some", "Ok", "Err"]
-                .into_iter()
-                .find(|known| *known == name);
-            match (
-                variant,
-                call.arg_list()?.args().collect::<Vec<_>>().as_slice(),
-            ) {
-                (Some(variant), [payload]) => {
-                    Some(Value::Variant(variant, Some(Box::new(read(payload)?))))
-                }
-                _ => None,
-            }
-        }
-        ast::Expr::MethodCallExpr(call)
-            if matches!(
-                call.name_ref()?.text().to_string().as_str(),
-                "to_string" | "to_owned" | "into"
-            ) && call.arg_list()?.args().next().is_none() =>
-        {
-            match read(&call.receiver()?)? {
-                Value::Str(text) => Some(Value::Str(text)),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    match known {
-        Some(value) => Some(value),
-        None => (!may_leave(expr)).then_some(Value::Unread),
-    }
 }
 
 fn read_literal(literal: &ast::Literal) -> Option<Value> {

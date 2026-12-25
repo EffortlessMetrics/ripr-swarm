@@ -826,7 +826,9 @@ fn classify_with_owner(
                 )
             })
             .filter(|flow| {
-                evidence.can_cite_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+                evidence.related_tests.iter().any(|row| {
+                    row.name == flow.test && row.file == flow.file && row.line == flow.line
+                })
             });
     }
     #[cfg(not(feature = "lang-rust"))]

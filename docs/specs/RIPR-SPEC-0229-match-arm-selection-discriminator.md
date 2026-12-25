@@ -1122,17 +1122,21 @@ Closed form. Outside it the value keeps its ordinary reading:
 
 - A free function without type parameters or attribute macros, whose whole body
   is one `match` on a `&str`, integer, `char` or `bool` parameter, and which
-  returns std's `Option` or `Result`. The arm is the whole of its line.
+  returns std's `Option` or `Result`. The arm stands alone on its line, a
+  comment after it aside.
 - Up to the arm that takes the input, every pattern is a literal, `|` of
   literals or `_`, with no guard and no attribute.
-- The new value is built from literals (integer `+`, `-`, `*`, `<<` included),
-  `Some`, `None`, `Ok`, `Err` and the owned forms of a string literal. The old
-  value may be unread inside a different variant (`Err(format!(..))` against
+- The new value is built from literals (integer `+`, `-`, `*` included, and a
+  `<<` that fits the narrowest integer the return type names), `Some`, `None`,
+  `Ok`, `Err`, and a string literal's `to_string()` or `to_owned()`. `into()` is
+  not read: what it makes depends on the type. The old value may be unread inside a different variant (`Err(format!(..))` against
   `Ok(2)`), unless evaluating it may leave the function.
 - The call names the function directly and reaches it under the RIPR-SPEC-0197
   free-call rule, and the assertion surely runs.
 - No readable assertion of the function in the same test fails with the new
-  code.
+  code: `assert_eq!`, `assert_ne!`, or `assert!` of `is_some()`, `is_none()`,
+  `is_ok()` or `is_err()`.
+- The test is one of the related tests the report shows.
 - A diff that removes lines in the function without pairing one with this arm
   gives no answer.
 
