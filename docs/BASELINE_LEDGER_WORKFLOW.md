@@ -130,6 +130,10 @@ ripr baseline create \
   --out target/ripr/reports/gate-baseline.candidate.json
 ```
 
+A whole-tree run can classify a line as `*_unknown` that a later diff reports
+as a gap; those lines are not baselined. Check the entry count the command
+prints.
+
 `--from-check` is exclusive with `--from` and fails closed. It refuses an
 artifact that is not a complete outcome over the empty-tree base (a diff-scoped
 or partial run would baseline only part of the repository) or that discloses a
@@ -242,7 +246,8 @@ target/ripr/reports/baseline-debt-delta.json
 target/ripr/reports/baseline-debt-delta.md
 ```
 
-and adds a `Baseline debt delta` section to the job summary. The generated
+Read the delta from the `ripr-reports` artifact; the default job summary does
+not include it. The generated
 workflow must not rewrite `.ripr/gate-baseline.json`.
 
 ## 4. Enable Baseline Check
@@ -280,6 +285,10 @@ so an empty ledger is not a clean result (#20554).
 Use `baseline-check` only after reviewers understand the job summary and can
 find the repair path: missing discriminator, suggested test shape, related test
 when available, acknowledgement label, and verification command.
+
+Python and TypeScript preview findings do not block this gate by either route:
+records built from their `ripr check` report are not gate candidates, and they
+did not gate through `--pr-guidance`.
 
 ## 5. Review New Debt
 
@@ -399,9 +408,10 @@ The route does not compare parent-directory Cargo configuration, Cargo home,
 `PATH`, `CARGO_*`/`RUSTUP_*` values, the toolchain label or the provider
 metadata from `cargo metadata` (the dependency information Cargo reports for
 this machine). It is withheld (refusal stays) for a workspace
-member outside the checkout, a link leaving the checkout, a root nested under a
-parent `[workspace]` or parent `Cargo.lock` or naming another workspace through
-`package.workspace`, an unreadable in-root Cargo
+member outside the checkout, a link leaving the checkout, a root with no
+`Cargo.lock` of its own below a directory that has one, a root whose
+`Cargo.toml` declares no `[workspace]` below a parent `Cargo.toml` that declares
+one, a root naming another workspace through `package.workspace`, an unreadable in-root Cargo
 configuration, a ledger from an older ripr, or any in-tree difference. Line
 endings are compared as bytes, so a CRLF checkout of the same tree refuses.
 The hashes are 64-bit FNV digests (non-adversarial change detection). The
