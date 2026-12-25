@@ -1,0 +1,7 @@
+# A changed `let` read only on covered changed lines has no finding of its own (#21212).
+[[extend]]
+id = "RIPR-SPEC-0157"
+tests = [
+  "crates/ripr/tests/changed_binding_read_on_changed_lines.rs::a_changed_binding_read_only_on_classified_changed_lines_has_no_finding_of_its_own",
+  "crates/ripr/tests/changed_binding_read_on_changed_lines.rs::a_changed_binding_with_a_read_elsewhere_keeps_its_finding",
+]
