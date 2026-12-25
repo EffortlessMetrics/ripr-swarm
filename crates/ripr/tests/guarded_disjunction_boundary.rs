@@ -271,7 +271,7 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
                 IF_OWNER,
                 "!flag || price > 100",
                 "flag || price >= 100",
-                "assert_eq!(app::cut(100, false), 1);",
+                "assert_eq!(app::cut(100, true), 1);",
             ),
         ],
         "exposed",
@@ -553,4 +553,162 @@ fn an_input_that_separates_the_swapped_operand_stays_exposed() -> Result<(), Str
         ],
         "exposed",
     )
+}
+
+const KIND_AND_COUNT: &str = "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Kind {\n    Open,\n    Paid,\n}\n\npub fn f(kind: Kind, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const FIELD_AND_LIMIT: &str = "pub struct Point {\n    pub on: bool,\n    pub n: i32,\n}\n\npub fn f(p: &Point, limit: i32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const FLAG_AND_COUNT: &str = "pub fn f(on: bool, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TEXT_AND_COUNT: &str = "pub fn f(s: &str, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const OPTION_AND_COUNT: &str = "pub fn f(o: Option<u8>, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+/// #21394: a part of the condition that reads a variant, a field, a `bool`, a
+/// length or an `Option` decides with the changed part which call separates
+/// the versions.
+#[test]
+fn a_boundary_call_beside_a_part_that_is_no_integer_is_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                KIND_AND_COUNT,
+                "kind == Kind::Paid && n >= 50",
+                "kind == Kind::Paid && n > 50",
+                "assert_eq!(app::f(app::Kind::Paid, 50), 2);",
+            ),
+            (
+                KIND_AND_COUNT,
+                "kind != Kind::Paid && n >= 50",
+                "kind != Kind::Paid && n > 50",
+                "assert_eq!(app::f(app::Kind::Open, 50), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.a > 0 && p.b >= 50",
+                "p.a > 0 && p.b > 50",
+                "assert_eq!(app::f(&app::Point { a: 1, b: 50 }), 2);",
+            ),
+            (
+                FIELD_AND_LIMIT,
+                "p.on && p.n >= limit",
+                "p.on && p.n > limit",
+                "assert_eq!(app::f(&app::Point { on: true, n: 50 }, 50), 2);",
+            ),
+            (
+                FIELD_AND_LIMIT,
+                "p.n >= limit",
+                "p.n > limit",
+                "assert_eq!(app::f(&app::Point { on: false, n: 50 }, 50), 2);",
+            ),
+            (
+                FLAG_AND_COUNT,
+                "on && n >= 50",
+                "on && n > 50",
+                "assert_eq!(app::f(true, 50), 2);",
+            ),
+            (
+                TEXT_AND_COUNT,
+                "n > 0 && s.len() >= 3",
+                "n > 0 && s.len() > 3",
+                "assert_eq!(app::f(\"abc\", 1), 2);",
+            ),
+            (
+                TEXT_AND_COUNT,
+                "!s.is_empty() && n >= 50",
+                "!s.is_empty() && n > 50",
+                "assert_eq!(app::f(\"abc\", 50), 2);",
+            ),
+            (
+                OPTION_AND_COUNT,
+                "o.is_some() && n >= 50",
+                "o.is_some() && n > 50",
+                "assert_eq!(app::f(Some(1), 50), 2);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// The other half of #21394: the same boundary value beside a part that
+/// already decides the condition is the same on both versions.
+#[test]
+fn a_boundary_value_that_the_other_part_shuts_out_is_not_exposed() -> Result<(), String> {
+    for (owner, old, new, body) in [
+        (
+            KIND_AND_COUNT,
+            "kind == Kind::Paid && n >= 50",
+            "kind == Kind::Paid && n > 50",
+            "assert_eq!(app::f(app::Kind::Open, 50), 2);",
+        ),
+        (
+            TWO_FIELDS,
+            "p.a > 0 && p.b >= 50",
+            "p.a > 0 && p.b > 50",
+            "assert_eq!(app::f(&app::Point { a: 0, b: 50 }), 2);",
+        ),
+        (
+            FIELD_AND_LIMIT,
+            "p.on && p.n >= limit",
+            "p.on && p.n > limit",
+            "assert_eq!(app::f(&app::Point { on: false, n: 50 }, 50), 2);",
+        ),
+        (
+            FIELD_AND_LIMIT,
+            "p.n >= limit",
+            "p.n > limit",
+            "assert_eq!(app::f(&app::Point { on: true, n: 49 }, 50), 2);",
+        ),
+        (
+            FLAG_AND_COUNT,
+            "on && n >= 50",
+            "on && n > 50",
+            "assert_eq!(app::f(false, 50), 2);",
+        ),
+        (
+            TEXT_AND_COUNT,
+            "n > 0 && s.len() >= 3",
+            "n > 0 && s.len() > 3",
+            "assert_eq!(app::f(\"abc\", 0), 2);",
+        ),
+        (
+            OPTION_AND_COUNT,
+            "o.is_some() && n >= 50",
+            "o.is_some() && n > 50",
+            "assert_eq!(app::f(None, 50), 2);",
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_ne!(class, "exposed", "{old} -> {new}: {body}");
+    }
+    Ok(())
+}
+
+/// #21394: `f(0, 9)` takes the other branch when `m == 0` is added, and
+/// returns zero from both.
+#[test]
+fn a_call_with_one_result_on_both_versions_is_not_exposed() -> Result<(), String> {
+    const PRODUCT: &str = "pub fn f(m: u32, n: u32) -> u32 {\n    if COND {\n        return 0;\n    }\n    m * n\n}\n";
+    let (old, new) = ("n > 50 && m > 9", "n > 50 || m > 9");
+    let class = predicate_class(PRODUCT, old, new, "assert_eq!(app::f(0, 90), 0);")?;
+    assert_ne!(class, "exposed");
+    // The same edit at an input whose result it changes.
+    let class = predicate_class(PRODUCT, old, new, "assert_eq!(app::f(1, 90), 0);")?;
+    assert_eq!(class, "exposed");
+    Ok(())
+}
+
+/// #21394: a `PartialEq` written by hand may join variants, so the comparison
+/// with a variant is not read.
+#[test]
+fn an_enum_compared_by_hand_written_code_is_not_read() -> Result<(), String> {
+    let owner = KIND_AND_COUNT.replace("Copy, PartialEq)", "Copy)").replace(
+        "pub fn f(",
+        "impl PartialEq for Kind {\n    fn eq(&self, _: &Self) -> bool {\n        false\n    }\n}\n\npub fn f(",
+    );
+    let class = predicate_class(
+        &owner,
+        "kind == Kind::Paid && n >= 50",
+        "kind == Kind::Paid && n > 50",
+        "assert_eq!(app::f(app::Kind::Paid, 50), 2);",
+    )?;
+    assert_ne!(class, "exposed");
+    Ok(())
 }

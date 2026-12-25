@@ -2719,6 +2719,11 @@ pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
 /// [`separation_grid`], fixed values and the ones either version spells. More
 /// than [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
+    versions_differ_from(current, baseline, i128::MIN)
+}
+
+/// [`versions_differ_on_small_inputs`] at arguments of `least` and more.
+fn versions_differ_from(current: &OwnerFold, baseline: &OwnerFold, least: i128) -> bool {
     const SEPARATION_MAX_PARAMETERS: usize = 4;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
@@ -2741,7 +2746,8 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
     {
         return false;
     }
-    let grid = separation_grid::separation_grid(parameters, current, baseline);
+    let mut grid = separation_grid::separation_grid(parameters, current, baseline);
+    grid.retain(|value| *value >= least);
     let mut arguments = vec![grid[0]; parameters];
     let mut counters = vec![0usize; parameters];
     loop {
@@ -3634,7 +3640,7 @@ mod call_wrapper_peel;
 mod changed_condition;
 mod char_literal;
 pub(in crate::analysis) use changed_condition::{
-    condition_agrees_at_every_call, condition_edit_separates_at,
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
 };
 mod constructor_receiver;
 mod enum_cast_receiver;
@@ -5191,8 +5197,7 @@ impl<'a> Parser<'a> {
         Some(*value)
     }
 
-    /// `.pow(n)`, `.min(n)` or `.max(n)` on an integer value: the only
-    /// methods the fold evaluates. Their receivers are integers by
+    /// The std integer methods that the fold evaluates, on an integer value. Their receivers are integers by
     /// construction (every bound name and literal is one), so the std
     /// integer methods are the ones that run.
     fn parse_integer_method(&mut self, receiver: Value) -> Option<Value> {
@@ -5210,6 +5215,19 @@ impl<'a> Parser<'a> {
             } else {
                 receiver < 0
             }));
+        }
+        // #21394: `abs` of the minimum overflows, so it needs the receiver's
+        // own range, as the saturating forms below do.
+        if matches!(name.as_str(), "abs" | "signum") {
+            self.expect_symbol(")")?;
+            let value = if name == "abs" {
+                let (low, high) = self.uniform?;
+                let value = receiver.checked_abs()?;
+                (low..=high).contains(&value).then_some(value)?
+            } else {
+                receiver.signum()
+            };
+            return Some(Value::Int(self.check_range(value)?));
         }
         let Value::Int(argument) = self.parse_expression()? else {
             return None;
@@ -5230,6 +5248,9 @@ impl<'a> Parser<'a> {
             "pow" => receiver.checked_pow(u32::try_from(argument).ok()?)?,
             "min" => receiver.min(argument),
             "max" => receiver.max(argument),
+            "abs_diff" => receiver.checked_sub(argument)?.checked_abs()?,
+            // A zero divisor panics, and `-1` overflows at the minimum.
+            "rem_euclid" if argument > 0 => receiver.checked_rem_euclid(argument)?,
             // `clamp` panics when the bounds are inverted.
             "clamp" => {
                 let upper = upper?;

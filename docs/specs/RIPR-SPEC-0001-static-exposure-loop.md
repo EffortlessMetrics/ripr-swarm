@@ -645,6 +645,15 @@ sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names
 `field_pinned_equal_to_operand` (#7077, RIPR-SPEC-0197 rule 7).
 
+Each part is read as an integer when its operand stands for one (#21394): a
+field of a record argument (`&Point { a: 1, n: 50 }`), the variant of an enum
+argument compared with `Kind::Paid`, a `bool`, the `len()` or `is_empty()` of a
+string or list, and the `is_some()` or `is_none()` of an `Option`. An argument
+that does not spell the value, another method, arithmetic beside a field, and an
+enum whose `PartialEq` the workspace writes by hand are not read. When the whole
+owner is read too and returns the same value on both versions, the call does not
+separate them, whichever branch it takes.
+
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is
 `relational_check` / `weak`, so it cannot establish exact discrimination or

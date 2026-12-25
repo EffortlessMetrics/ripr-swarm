@@ -10,19 +10,27 @@
 //! every test, whatever it returns and however the test looks at it.
 //!
 //! A named integer constant in the condition is read as its value (#21321).
+//! A field of a record parameter, an enum parameter compared with variants,
+//! the length of a string or list and the presence of an `Option` are read as
+//! the integers they stand for; see [`operands`].
 //!
 //! Withholding only. Refused: a condition that reads anything else but unchanged
 //! parameters, a name that the owner binds again, a test that names the owner
 //! other than in a call, and an argument that is not a literal, a local that
 //! holds one, or a column of a constant table.
 
+mod operands;
+
+use self::operands::{FIELD_PREFIX, Operand, ReadOperands, read_operands};
 use super::module_const_inline::{replace_words, screaming_identifiers};
 use super::owner_fold::{Folded, OwnerFold};
 use super::{
     INTEGER_SUFFIXES, Value, bool_payload_operand_range, case_row_bindings, char_literal,
     code_name_tokens, let_bound_argument, owner_name_rebinds_in_test, read_quoted_literals,
-    table_runs, versions_differ_on_small_inputs,
+    table_runs, versions_differ_from,
 };
+use crate::analysis::classify::custom_eq::compares_by_hand;
+use crate::analysis::classify::disjunction_boundary::calls_may_be_unseen;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
@@ -47,9 +55,9 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
     if code_name_tokens(owner.body.as_str(), &owner.name) != 1 {
         return None;
     }
-    let change = ChangedCondition::read(owner.body.as_str(), baseline, constant)?;
+    let change = ChangedCondition::read(owner.body.as_str(), baseline, index, constant)?;
     // An equivalent rewrite has no input to ask for.
-    if !versions_differ_on_small_inputs(&change.current, &change.baseline) {
+    if !change.differs_somewhere() {
         return None;
     }
     let mut example = None;
@@ -69,6 +77,15 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
             example.get_or_insert(call);
         }
     }
+    // #20206: a guard on a `bool` parameter keeps its credit when another call
+    // may be out of sight.
+    let reads_a_bool = change
+        .read
+        .iter()
+        .any(|(_, operand)| matches!(operand, Operand::Truth));
+    if reads_a_bool && index.is_some_and(|index| calls_may_be_unseen(owner, index)) {
+        return None;
+    }
     example
 }
 
@@ -82,6 +99,7 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     (before, after): (&str, &str),
     test: &TestSummary,
     arguments: &[String],
+    index: Option<&RustIndex>,
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> bool {
     let current = owner.body.as_str();
@@ -89,9 +107,118 @@ pub(in crate::analysis) fn condition_edit_separates_at(
         return false;
     }
     let baseline = current.replacen(after, before, 1);
-    ChangedCondition::read(current, &baseline, constant)
+    // `if a == 0 || n > 50 { return 0; } a * n` returns zero for `f(0, 9)`
+    // with and without `a == 0`, whichever branch it takes.
+    if result_agrees(current, &baseline, test, arguments) == Some(true) {
+        return false;
+    }
+    ChangedCondition::read(current, &baseline, index, constant)
         .and_then(|change| change.agrees_at(test, arguments))
         .is_some_and(|agrees| !agrees)
+}
+
+/// Whether the whole owner gives one result for `arguments` on both versions,
+/// in every row of a table. `None` when a result is not read.
+fn result_agrees(
+    current: &str,
+    baseline: &str,
+    test: &TestSummary,
+    arguments: &[String],
+) -> Option<bool> {
+    let read = |version: &str| {
+        let version = with_early_returns_joined(version);
+        OwnerFold::read(version.as_deref()?)
+    };
+    let (current, baseline) = (read(current)?, read(baseline)?);
+    let arguments =
+        let_bound_argument::with_let_bound_literals(test.body.as_str(), arguments.to_vec());
+    for run in table_runs(test, &arguments)? {
+        let result = |fold: &OwnerFold| fold.at(None, &fold.call_values(&run)?);
+        if result(&current)? != result(&baseline)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// `function` with each leading `if c { return x; }` joined to the statements
+/// after it as `if c { x } else { .. }`, the form that the fold evaluates.
+fn with_early_returns_joined(function: &str) -> Option<String> {
+    let parse = parse_clean_source_file_memoized(function)?;
+    let owner = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let body = owner.body()?.stmt_list()?;
+    let mut joined = String::new();
+    let mut closing = String::new();
+    let mut rest = usize::from(body.l_curly_token()?.text_range().end());
+    for statement in body.statements() {
+        let Some((condition, value)) = early_return(&statement) else {
+            break;
+        };
+        joined.push_str(&format!("if {condition} {{ {value} }} else {{ "));
+        closing.push_str(" }");
+        rest = usize::from(statement.syntax().text_range().end());
+    }
+    let start = usize::from(body.l_curly_token()?.text_range().end());
+    let end = usize::from(body.r_curly_token()?.text_range().start());
+    Some(format!(
+        "{}{joined}{}{closing}{}",
+        function.get(..start)?,
+        function.get(rest..end)?,
+        function.get(end..)?
+    ))
+}
+
+/// The condition and the value of `if c { return x; }` without an `else`.
+fn early_return(statement: &ast::Stmt) -> Option<(String, String)> {
+    let ast::Stmt::ExprStmt(statement) = statement else {
+        return None;
+    };
+    let ast::Expr::IfExpr(branch) = statement.expr()? else {
+        return None;
+    };
+    if branch.else_branch().is_some() {
+        return None;
+    }
+    let block = branch.then_branch()?.stmt_list()?;
+    let mut statements = block.statements();
+    let returned = match (statements.next(), statements.next(), block.tail_expr()) {
+        (Some(ast::Stmt::ExprStmt(only)), None, None) => only.expr()?,
+        (None, None, Some(tail)) => tail,
+        _ => return None,
+    };
+    let ast::Expr::ReturnExpr(returned) = returned else {
+        return None;
+    };
+    Some((
+        branch.condition()?.syntax().text().to_string(),
+        returned.expr()?.syntax().text().to_string(),
+    ))
+}
+
+/// The first call in `tests` at which that edit gives another answer
+/// ([`condition_edit_separates_at`]), as the test spells it.
+pub(in crate::analysis) fn call_that_separates_the_edit(
+    owner: &FunctionSummary,
+    edit: (&str, &str),
+    tests: &[&TestSummary],
+    index: Option<&RustIndex>,
+    constant: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    tests
+        .iter()
+        .filter(|test| !owner_name_rebinds_in_test(test, owner, index))
+        .find_map(|test| {
+            owner_calls(test.body.as_str(), &owner.name)?
+                .into_iter()
+                .find(|(_, arguments)| {
+                    condition_edit_separates_at(owner, edit, test, arguments, index, constant)
+                })
+                .map(|(call, _)| call)
+        })
 }
 
 struct ChangedCondition {
@@ -99,14 +226,16 @@ struct ChangedCondition {
     baseline: OwnerFold,
     /// How many arguments a call passes, a receiver aside.
     parameters: usize,
-    /// The positions of the parameters that the condition reads.
-    read: Vec<usize>,
+    /// The positions of the parameters that the condition reads, and what it
+    /// reads of each.
+    read: Vec<(usize, Operand)>,
 }
 
 impl ChangedCondition {
     fn read(
         current: &str,
         baseline: &str,
+        index: Option<&RustIndex>,
         constant: &dyn Fn(&str) -> Option<String>,
     ) -> Option<Self> {
         let parse = parse_clean_source_file_memoized(current)?;
@@ -115,7 +244,7 @@ impl ChangedCondition {
             .syntax()
             .descendants()
             .find_map(ast::Fn::cast)?;
-        if function.generic_param_list().is_some() {
+        if function.generic_param_list().is_some() || current.contains(FIELD_PREFIX) {
             return None;
         }
         let (new, old) = sole_changed_condition(current, baseline)?;
@@ -129,11 +258,8 @@ impl ChangedCondition {
             let bound_here = bindings.iter().any(|bound| bound == name);
             (!bound_here).then(|| constant(name)).flatten()
         };
-        let new = with_constants_read(new, &constant)?;
-        let old = with_constants_read(old, &constant)?;
-        let (new, old) = (new.as_str(), old.as_str());
-        let names = condition_names(new)?;
-        let old_names = condition_names(old)?;
+        let mut new = with_constants_read(new, &constant)?;
+        let mut old = with_constants_read(old, &constant)?;
         let mut declared = Vec::new();
         let mut read = Vec::new();
         let list = function.param_list()?;
@@ -142,24 +268,46 @@ impl ChangedCondition {
                 continue;
             };
             let name = pattern.name()?.text().to_string();
-            if !names.contains(&name) && !old_names.contains(&name) {
+            if code_name_tokens(&new, &name) + code_name_tokens(&old, &name) == 0 {
                 continue;
             }
-            let ty = param.ty()?.syntax().text().to_string();
-            if pattern.mut_token().is_some()
-                || pattern.ref_token().is_some()
-                || !(ty == "char" || INTEGER_SUFFIXES.contains(&ty.as_str()))
-            {
+            if pattern.mut_token().is_some() || pattern.ref_token().is_some() {
                 return None;
             }
-            declared.push((name, ty));
-            read.push(position);
+            // Every read of the name is of the parameter.
+            if bindings.iter().filter(|bound| **bound == name).count() != 1 {
+                return None;
+            }
+            let ty = param.ty()?.syntax().text().to_string();
+            if ty == "char" || INTEGER_SUFFIXES.contains(&ty.as_str()) {
+                declared.push((name, ty));
+                read.push((position, Operand::AsWritten));
+                continue;
+            }
+            let by_hand = index.is_some_and(|index| compares_by_hand(&ty, index));
+            let ReadOperands {
+                conditions,
+                operands,
+            } = read_operands(&name, &ty, (&new, &old))?;
+            (new, old) = conditions;
+            for (integer, ty, operand) in operands {
+                // A comparison that the author wrote may join variants.
+                if matches!(operand, Operand::Variant(_)) && by_hand {
+                    return None;
+                }
+                declared.push((integer, ty.to_string()));
+                read.push((position, operand));
+            }
         }
-        // Every name is one of those parameters, and is bound only there.
-        if !names.iter().chain(&old_names).all(|name| {
-            declared.iter().any(|(declared, _)| declared == name)
-                && bindings.iter().filter(|bound| *bound == name).count() == 1
-        }) {
+        let (new, old) = (new.as_str(), old.as_str());
+        let names = condition_names(new)?;
+        let old_names = condition_names(old)?;
+        // Every name is one of those parameters.
+        if !names
+            .iter()
+            .chain(&old_names)
+            .all(|name| declared.iter().any(|(declared, _)| declared == name))
+        {
             return None;
         }
         let signature = declared
@@ -187,6 +335,17 @@ impl ChangedCondition {
         })
     }
 
+    /// Whether some input separates the versions. The type of a record's field
+    /// is not read here, so an input below zero does not count for one.
+    fn differs_somewhere(&self) -> bool {
+        let reads_a_field = self
+            .read
+            .iter()
+            .any(|(_, operand)| matches!(operand, Operand::Field { .. }));
+        let least = if reads_a_field { 0 } else { i128::MIN };
+        versions_differ_from(&self.current, &self.baseline, least)
+    }
+
     /// Whether both versions give one answer for `arguments`, in every row
     /// when they are the columns of a table.
     fn agrees_at(&self, test: &TestSummary, arguments: &[String]) -> Option<bool> {
@@ -196,7 +355,7 @@ impl ChangedCondition {
         let arguments = self
             .read
             .iter()
-            .map(|position| arguments.get(*position).cloned())
+            .map(|(position, _)| arguments.get(*position).cloned())
             .collect::<Option<Vec<_>>>()?;
         let arguments = let_bound_argument::with_let_bound_literals(test.body.as_str(), arguments);
         let runs = table_runs(test, &arguments)?;
@@ -204,8 +363,12 @@ impl ChangedCondition {
         for run in runs {
             let run = run
                 .into_iter()
-                .map(|argument| char_literal::read_chars(&argument).unwrap_or(argument))
-                .collect::<Vec<_>>();
+                .zip(&self.read)
+                .map(|(argument, (_, operand))| {
+                    let argument = char_literal::read_chars(&argument).unwrap_or(argument);
+                    operand.of(&argument)
+                })
+                .collect::<Option<Vec<_>>>()?;
             let at = |fold: &OwnerFold| match fold.at(None, &fold.call_values(&run)?)? {
                 Folded::Scalar(Value::Bool(answer)) => Some(answer),
                 _ => None,

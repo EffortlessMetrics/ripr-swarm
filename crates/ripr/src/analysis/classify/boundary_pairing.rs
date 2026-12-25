@@ -1374,6 +1374,12 @@ fn assertion_observes_boundary_owner_call(
     } else {
         owner_call_sites(&subject, owner)
     };
+    if lists
+        .iter()
+        .any(|arguments| call_separates_the_edit(probe, owner, test, arguments, scope))
+    {
+        return true;
+    }
     // #13037: a comparison guarded by `&& flag` pairs only with a call that
     // sits on the boundary and holds every guard. A guarded shape the rule
     // declines pairs with nothing: the readings below see the comparison
@@ -2447,6 +2453,32 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
     ))
 }
 
+/// Whether the old and the new condition of `probe` answer differently for
+/// `arguments`. A condition with several parts, or on a field or method of a
+/// parameter, is read this way whichever part the edit touched. The operands
+/// of its first comparison alone may belong to an unchanged part.
+fn call_separates_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    arguments: &[String],
+    scope: super::argument_fold::FoldScope<'_>,
+) -> bool {
+    probe.before.as_deref().is_some_and(|before| {
+        ["&&", "||", "."]
+            .iter()
+            .any(|part| probe.expression.contains(part))
+            && crate::analysis::test_grip_evidence::condition_edit_separates_at(
+                owner,
+                (before.trim(), probe.expression.trim()),
+                test,
+                arguments,
+                scope.index,
+                &|name| scope.owner_constant(owner, name),
+            )
+    })
+}
+
 fn argument_list_activates_boundary(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -2454,20 +2486,7 @@ fn argument_list_activates_boundary(
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
 ) -> bool {
-    // One part of a condition with several changed: the operands below are
-    // read from the first comparison, whichever one the edit touched.
-    if let Some(before) = probe.before.as_deref()
-        && ["&&", "||"]
-            .iter()
-            .any(|connective| probe.expression.contains(connective))
-        && crate::analysis::test_grip_evidence::condition_edit_separates_at(
-            owner,
-            (before.trim(), probe.expression.trim()),
-            test,
-            arguments,
-            &|name| scope.owner_constant(owner, name),
-        )
-    {
+    if call_separates_the_edit(probe, owner, test, arguments, scope) {
         return true;
     }
     let arg_values: Vec<Vec<String>> = arguments
