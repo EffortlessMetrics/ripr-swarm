@@ -808,6 +808,11 @@ fn in_progress_checkpoint_persists_the_open_phase_and_step() -> Result<(), Strin
             }
         }
     }
+    if let Some(rows) = written["phase_evidence"].as_array_mut() {
+        for row in rows {
+            row["duration_ms"] = 0.into();
+        }
+    }
     let committed: Value = serde_json::from_str(IN_PROGRESS_CHECKPOINT)
         .map_err(|err| format!("parse committed checkpoint: {err}"))?;
     assert_eq!(

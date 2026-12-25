@@ -156,7 +156,7 @@ fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
 
 /// The largest ordinal `static_limit_kind_ordinal` assigns. Keep it equal to
 /// the last arm; the test below checks the array reaches it.
-const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 40;
+const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 41;
 
 #[test]
 fn static_limit_kind_list_is_complete_and_ordered() {

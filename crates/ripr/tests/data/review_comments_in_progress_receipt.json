@@ -1,6 +1,7 @@
 {
   "active_phase": "language_facts",
   "active_step": "owner_attribution",
+  "analysis_identity": null,
   "atomic_write_status": "committed",
   "base_sha": "<base>",
   "completed_artifacts": [],
@@ -14,6 +15,16 @@
   "non_claims": [
     "static review guidance is advisory evidence only",
     "no complete route inventory is claimed until status is complete"
+  ],
+  "phase_evidence": [
+    {
+      "duration_ms": 0,
+      "input_identity_digest": null,
+      "phase": "input_validation",
+      "reused": false,
+      "stop_reason": "complete",
+      "subject_count": null
+    }
   ],
   "phase_timings": [
     {
@@ -41,8 +52,10 @@
     }
   ],
   "phase_timings_measured_through_unix_ms": 0,
+  "primary_failure": null,
+  "requested_mode": "fast",
   "reusable_cache_identity": "<cache>",
   "root_identity": "<root>",
-  "schema_version": "0.1",
+  "schema_version": "0.2",
   "status": "in_progress"
 }

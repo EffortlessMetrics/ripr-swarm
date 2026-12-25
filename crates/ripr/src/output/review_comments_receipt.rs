@@ -173,7 +173,12 @@ pub(crate) fn is_completed_receipt(value: &Value) -> bool {
     let Ok(Value::Object(written)) = serde_json::to_value(&receipt) else {
         return false;
     };
-    if !written.keys().all(|key| object.contains_key(key)) {
+    // The guidance packet leaves out `phase_timings`, whose elapsed times are
+    // not reproducible, so its absence is the one that is accepted.
+    if !written
+        .keys()
+        .all(|key| key == "phase_timings" || object.contains_key(key))
+    {
         return false;
     }
     let mut violations = Vec::new();
