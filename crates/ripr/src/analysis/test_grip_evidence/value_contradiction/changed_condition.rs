@@ -25,7 +25,7 @@
 mod list_elements;
 mod operands;
 
-pub(in crate::analysis) use self::list_elements::loop_result_of_condition;
+pub(in crate::analysis) use self::list_elements::list_result_of_condition;
 use self::operands::{FIELD_PREFIX, Operand, ReadOperands, read_operands};
 use super::module_const_inline::{replace_words, screaming_identifiers};
 use super::owner_fold::{Folded, OwnerFold};
@@ -114,6 +114,9 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     if after.is_empty() || current.matches(after).count() != 1 {
         return false;
     }
+    let Some(before) = old_condition(current, before, after) else {
+        return false;
+    };
     let baseline = current.replacen(after, before, 1);
     if result_agrees(current, &baseline, test, arguments, constant) == Some(true) {
         return false;
@@ -135,6 +138,24 @@ pub(in crate::analysis) fn condition_edit_separates_at(
             list_elements::separates_at((current, &baseline), test, arguments, index, constant)
         })
         .unwrap_or(false)
+}
+
+/// The old condition that `before` holds. When an edit adds or drops an operand
+/// (`if a > 0 {` to `if a > 0 && n > 5 {`), `before` is the whole old line. It
+/// is read when nothing else on that line changed.
+fn old_condition<'a>(current: &str, before: &'a str, after: &str) -> Option<&'a str> {
+    let Some(at) = ["if ", "} else if ", "while "]
+        .iter()
+        .find(|head| before.starts_with(**head))
+        .map(|head| head.len())
+    else {
+        return Some(before);
+    };
+    let masked = mask_comments_and_strings(before);
+    let end = at + masked.get(at..)?.find('{')?;
+    let condition = before.get(at..end)?.trim();
+    let line = current.lines().find(|line| line.contains(after))?;
+    (line.trim().replacen(after, condition, 1) == before).then_some(condition)
 }
 
 /// What must hold for `function` to evaluate the `if` condition at `start`:

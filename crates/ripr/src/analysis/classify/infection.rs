@@ -1206,7 +1206,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     Confidence::Medium,
                     format!(
                         "`{}` and `{}` give different answers at `{call}`, which a related test calls",
-                        probe.before.as_deref().unwrap_or_default().trim(),
+                        condition_of_line(probe.before.as_deref().unwrap_or_default()),
                         probe.expression.trim()
                     ),
                 )
@@ -1636,15 +1636,30 @@ fn call_that_reaches_the_edit(
     related_tests: &[&TestSummary],
     index: &RustIndex,
 ) -> Option<String> {
+    let before = probe.before.as_deref()?.trim();
     let after = probe.expression.trim();
-    super::boundary_pairing::is_read_as_a_whole(owner, after).then_some(())?;
+    [before, after]
+        .iter()
+        .any(|condition| super::boundary_pairing::is_read_as_a_whole(owner, condition))
+        .then_some(())?;
     crate::analysis::test_grip_evidence::call_that_separates_the_edit(
         owner,
-        (probe.before.as_deref()?.trim(), after),
+        (before, after),
         related_tests,
         Some(index),
         &|name| super::argument_fold::constant_of_owner(index, owner, name),
     )
+}
+
+/// The condition in `line`, which is the whole old line when the edit adds or
+/// drops an operand: `a > 0` of `if a > 0 {`. For display only.
+fn condition_of_line(line: &str) -> &str {
+    let line = line.trim();
+    ["if ", "} else if ", "while "]
+        .iter()
+        .find_map(|head| line.strip_prefix(head))
+        .and_then(|rest| rest.split_once(" {"))
+        .map_or(line, |(condition, _)| condition)
 }
 
 /// #14815: infection for a prefix `-`/`!` added to or removed from the

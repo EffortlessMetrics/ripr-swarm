@@ -209,6 +209,22 @@ fn only_one_changed_condition_and_nothing_else_is_compared() {
         sole_changed_condition(&guard("n > 5"), &guard("n >= 5")),
         Some(("n > 5", "n >= 5"))
     );
+    // What a function returns is a condition only when it is a `bool`.
+    let returned = |ty: &str, tail: &str| format!("fn f(v: &[i32]) -> {ty} {{ {tail} }}");
+    assert_eq!(
+        sole_changed_condition(
+            &returned("bool", "v.len() > 3"),
+            &returned("bool", "v.len() >= 3")
+        ),
+        Some(("v.len() > 3", "v.len() >= 3"))
+    );
+    assert_eq!(
+        sole_changed_condition(
+            &returned("usize", "v.len() + 3"),
+            &returned("usize", "v.len() + 4")
+        ),
+        None
+    );
 }
 
 #[test]

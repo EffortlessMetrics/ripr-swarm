@@ -2507,7 +2507,7 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
 /// Whether `condition` of `owner` is evaluated at a call's arguments. A
 /// comparison of two plain operands is read by its boundary instead. One with
 /// several parts, on a field or method, that computes, or on the element of a
-/// loop is not:
+/// loop or a chain is not:
 /// the operands of its first comparison may belong to an unchanged part, or
 /// be no parameter.
 pub(super) fn is_read_as_a_whole(owner: &FunctionSummary, condition: &str) -> bool {
@@ -2515,6 +2515,7 @@ pub(super) fn is_read_as_a_whole(owner: &FunctionSummary, condition: &str) -> bo
         .iter()
         .any(|part| condition.contains(part))
         || owner.body.contains("for ")
+        || owner.body.contains("iter()")
 }
 
 /// Whether the old and the new condition of `probe` answer differently for
@@ -2527,7 +2528,9 @@ fn call_separates_the_edit(
     scope: super::argument_fold::FoldScope<'_>,
 ) -> bool {
     probe.before.as_deref().is_some_and(|before| {
-        is_read_as_a_whole(owner, &probe.expression)
+        [before, &probe.expression]
+            .iter()
+            .any(|condition| is_read_as_a_whole(owner, condition))
             && crate::analysis::test_grip_evidence::condition_edit_separates_at(
                 owner,
                 (before.trim(), probe.expression.trim()),

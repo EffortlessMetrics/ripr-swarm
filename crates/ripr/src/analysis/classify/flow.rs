@@ -364,10 +364,10 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
-    // #21446: the condition that alone decides which elements a loop counts or
-    // collects reaches the count or the list, which the owner returns.
+    // #21446: the condition that alone decides which elements a loop or a chain
+    // counts or collects reaches the count or the list that the owner returns.
     if let Some(owner_fn) = owner_fn
-        && let Some(result) = crate::analysis::test_grip_evidence::loop_result_of_condition(
+        && let Some(result) = crate::analysis::test_grip_evidence::list_result_of_condition(
             &owner_fn.body,
             probe.expression.trim(),
         )

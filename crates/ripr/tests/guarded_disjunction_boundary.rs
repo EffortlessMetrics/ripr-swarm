@@ -57,6 +57,21 @@ fn predicate_class_beside(
     test_body: &str,
     beside: &[(&str, &str)],
 ) -> Result<String, String> {
+    let findings = classes_beside(owner, old, new, test_body, beside)?;
+    let predicate = findings.iter().find(|(family, _)| family == "predicate");
+    predicate
+        .map(|(_, class)| class.clone())
+        .ok_or_else(|| format!("no predicate finding: {findings:?}"))
+}
+
+/// The family and the class of every finding of the change.
+fn classes_beside(
+    owner: &str,
+    old: &str,
+    new: &str,
+    test_body: &str,
+    beside: &[(&str, &str)],
+) -> Result<Vec<(String, String)>, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
@@ -99,14 +114,18 @@ fn predicate_class_beside(
     })?;
     let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
         .map_err(|error| error.to_string())?;
-    json["findings"]
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    Ok(json["findings"]
         .as_array()
         .ok_or("missing findings")?
         .iter()
-        .find(|finding| finding["probe"]["family"] == "predicate")
-        .and_then(|finding| finding["classification"].as_str())
-        .map(str::to_string)
-        .ok_or_else(|| format!("no predicate finding: {json}"))
+        .map(|finding| {
+            (
+                text(&finding["probe"]["family"]),
+                text(&finding["classification"]),
+            )
+        })
+        .collect())
 }
 
 const IF_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
@@ -837,6 +856,165 @@ fn a_comparison_of_a_computed_value_is_judged_at_the_call() -> Result<(), String
     ] {
         let class = predicate_class(owner, old, new, body)?;
         assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21440: a question about a string is answered for the string that the call
+/// spells.
+#[test]
+fn a_string_that_separates_the_versions_is_credited() -> Result<(), String> {
+    let owner =
+        "pub fn f(s: &str) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+    for (old, new, body, exposed) in [
+        (
+            "s.starts_with(\"test_\")",
+            "s.starts_with(\"test\")",
+            "assert_eq!(app::f(\"tests\"), 1);",
+            true,
+        ),
+        (
+            "s.starts_with(\"test_\")",
+            "s.starts_with(\"test\")",
+            "assert_eq!(app::f(\"test_x\"), 1);",
+            false,
+        ),
+        (
+            "s.ends_with('/') && s.is_empty()",
+            "s.ends_with('/') || s.is_empty()",
+            "assert_eq!(app::f(\"\"), 1);",
+            true,
+        ),
+        (
+            "s.ends_with('/') && s.is_empty()",
+            "s.ends_with('/') || s.is_empty()",
+            "assert_eq!(app::f(\"a\"), 2);",
+            false,
+        ),
+        (
+            "s.contains(\"a\") && s != \"ab\"",
+            "s.contains(\"a\") && s != \"abc\"",
+            "assert_eq!(app::f(\"ab\"), 1);",
+            true,
+        ),
+        (
+            "s.contains(\"a\") && s != \"ab\"",
+            "s.contains(\"a\") && s != \"abc\"",
+            "assert_eq!(app::f(\"ac\"), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21440: a condition that the function returns is judged as one in an `if`.
+#[test]
+fn a_returned_condition_is_judged_at_the_call() -> Result<(), String> {
+    for (owner, old, new, body, exposed) in [
+        (
+            "pub fn f(v: &[i32]) -> bool {\n    COND\n}\n",
+            "v.len() > 3",
+            "v.len() >= 3",
+            "assert!(app::f(&[1, 2, 3]));",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> bool {\n    COND\n}\n",
+            "v.len() > 3",
+            "v.len() >= 3",
+            "assert!(app::f(&[1, 2, 3, 4]));",
+            false,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().copied().filter(|&x| COND).collect()\n}\n",
+            "x >= 10",
+            "x > 10",
+            "assert_eq!(app::f(&[10, 20]), vec![20]);",
+            true,
+        ),
+        (
+            "pub fn f(v: &[i32]) -> Vec<i32> {\n    v.iter().copied().filter(|&x| COND).collect()\n}\n",
+            "x >= 10",
+            "x > 10",
+            "assert_eq!(app::f(&[5, 20]), vec![20]);",
+            false,
+        ),
+    ] {
+        let classes = classes_beside(owner, old, new, body, &[])?;
+        assert_eq!(
+            classes.iter().any(|(_, class)| class == "exposed"),
+            exposed,
+            "{new}, {body}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #21440: an operand that the edit added or dropped is judged at the call.
+#[test]
+fn an_added_or_dropped_operand_is_judged_at_the_call() -> Result<(), String> {
+    let owner = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+    let one_line = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND { 1 } else { 2 }\n}\n";
+    for (owner, old, new, body, exposed) in [
+        (
+            owner,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 5), 2);",
+            true,
+        ),
+        (
+            owner,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(0, 5), 2);",
+            false,
+        ),
+        (
+            owner,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 6), 1);",
+            false,
+        ),
+        (
+            owner,
+            "a > 0 || n > 5",
+            "a > 0",
+            "assert_eq!(app::f(0, 6), 2);",
+            true,
+        ),
+        (
+            owner,
+            "a > 0 || n > 5",
+            "a > 0",
+            "assert_eq!(app::f(1, 6), 1);",
+            false,
+        ),
+        (
+            one_line,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 5), 2);",
+            true,
+        ),
+        (
+            one_line,
+            "a > 0",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 6), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(
+            class == "exposed",
+            exposed,
+            "{old} to {new}, {body}: {class}"
+        );
     }
     Ok(())
 }

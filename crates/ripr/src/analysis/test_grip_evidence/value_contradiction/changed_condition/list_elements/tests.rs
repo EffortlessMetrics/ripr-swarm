@@ -1,5 +1,5 @@
 use super::{
-    Outcome, elements_of, loop_result_of_condition, read, with_element_parameter, without_derefs,
+    Outcome, elements_of, list_result_of_condition, read, with_element_parameter, without_derefs,
 };
 
 #[test]
@@ -32,6 +32,7 @@ fn reading(function: &str) -> Option<(String, String, String)> {
 fn a_chain_or_a_loop_over_a_list_is_read() {
     for function in [
         "fn f(v: &[i32]) -> usize { v.iter().filter(|x| **x > 5).count() }",
+        "fn f(v: &[i32]) -> Vec<i32> { v.iter().filter(|x| **x > 5).map(|x| x + 1).collect() }",
         "fn f(v: Vec<i32>) -> bool { v.into_iter().any(|x| **x > 5) }",
         "fn f(v: &[i32]) -> bool { v.iter().all(|&x| **x > 5) }",
         "fn f(v: &[i32]) -> Option<usize> { v.iter().position(|x| **x > 5) }",
@@ -52,6 +53,8 @@ fn another_shape_over_a_list_is_refused() {
     for function in [
         "fn f(v: &[i32]) -> usize { v.iter().skip(1).filter(|x| **x > 5).count() }",
         "fn f(v: &[i32]) -> i32 { v.iter().filter(|x| **x > 5).sum() }",
+        "fn f(v: &[i32]) -> Set<i32> { v.iter().filter(|x| **x > 5).copied().collect() }",
+        "fn f(v: &[i32]) -> Vec<i32> { v.iter().filter(|x| **x > 5).take(1).collect() }",
         "fn f(v: &[i32]) -> usize { v.iter().map(|x| **x > 5).count() }",
         "fn f(v: &[i32]) -> bool { log(); v.iter().any(|x| **x > 5) }",
         "fn f(v: &[i32]) -> u32 { let mut n = 0; for x in v { if **x > 5 { n += 1; } else { n += 2; } } n }",
@@ -127,15 +130,18 @@ fn a_list_argument_gives_its_elements() {
 fn a_counting_or_collecting_loop_names_its_result() {
     let count = "fn f(v: &[i32]) -> u32 { let mut n = 0; for x in v { if *x > 5 { n += 1; } } n }";
     assert_eq!(
-        loop_result_of_condition(count, "*x > 5").as_deref(),
+        list_result_of_condition(count, "*x > 5").as_deref(),
         Some("n")
     );
-    // Another condition, and functions that return the answer itself.
-    assert_eq!(loop_result_of_condition(count, "*x > 6"), None);
-    for function in [
-        "fn f(v: &[i32]) -> bool { for x in v { if *x > 5 { return true; } } false }",
-        "fn f(v: &[i32]) -> usize { v.iter().filter(|x| *x > 5).count() }",
-    ] {
-        assert_eq!(loop_result_of_condition(function, "*x > 5"), None);
-    }
+    assert_eq!(list_result_of_condition(count, "*x > 6"), None);
+    let early = "fn f(v: &[i32]) -> bool { for x in v { if *x > 5 { return true; } } false }";
+    assert_eq!(list_result_of_condition(early, "*x > 5"), None);
+    assert_eq!(
+        list_result_of_condition(
+            "fn f(v: &[i32]) -> usize { v.iter().filter(|x| *x > 5).count() }",
+            "*x > 5"
+        )
+        .as_deref(),
+        Some("v.iter().filter(|x| *x > 5).count()")
+    );
 }

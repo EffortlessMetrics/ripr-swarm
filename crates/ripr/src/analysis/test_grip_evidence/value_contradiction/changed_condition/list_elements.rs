@@ -93,21 +93,22 @@ pub(super) fn separates_at(
     Some(separates)
 }
 
-/// The local that `function` returns when it is one loop that counts or
-/// collects the elements for which `condition` holds.
-pub(in crate::analysis) fn loop_result_of_condition(
+/// What `function` returns when it is one loop that counts or collects the
+/// elements for which `condition` holds, or one chain over them.
+pub(in crate::analysis) fn list_result_of_condition(
     function: &str,
     condition: &str,
 ) -> Option<String> {
     let found = read(function)?;
     let own = usize::from(found.condition.start())..usize::from(found.condition.end());
-    if found.outcome != Outcome::Number || function.get(own)? != condition {
+    if function.get(own)? != condition {
         return None;
     }
-    let ast::Expr::PathExpr(result) = owner_of(function)?.body()?.tail_expr()? else {
-        return None;
-    };
-    Some(result.syntax().text().to_string())
+    let body = owner_of(function)?.body()?;
+    let tail = body.tail_expr()?;
+    // A loop that returns early has its own exit to name.
+    let whole = body.stmt_list()?.statements().next().is_none();
+    (whole || found.outcome == Outcome::Number).then(|| tail.syntax().text().to_string())
 }
 
 fn owner_of(function: &str) -> Option<ast::Fn> {

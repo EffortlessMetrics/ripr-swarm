@@ -119,9 +119,9 @@ fn a_length_reads_as_the_bytes_or_elements_that_the_argument_spells() {
             ],
         ),
         Some((
-            "s > 3 && !(s == 0)".to_string(),
-            "s >= 3".to_string(),
-            vec![integer("s", "usize")],
+            "ripr_operand_s_len > 3 && !(ripr_operand_s_len == 0)".to_string(),
+            "ripr_operand_s_len >= 3".to_string(),
+            vec![integer("ripr_operand_s_len", "usize")],
             vec![numbers(&[
                 Some("3"),
                 Some("0"),
@@ -138,8 +138,9 @@ fn a_length_reads_as_the_bytes_or_elements_that_the_argument_spells() {
     );
     for conditions in [
         ("s.len() > 3", "s.chars().count() > 3"),
-        ("s.starts_with(\"a\")", "s.len() > 3"),
-        ("s == \"abc\"", "s.len() > 3"),
+        ("s.starts_with(prefix)", "s.len() > 3"),
+        ("s.trim() == \"abc\"", "s.len() > 3"),
+        ("s < \"abc\"", "s.len() > 3"),
     ] {
         assert_eq!(
             reading("s", "&str", conditions, &[]),
@@ -282,4 +283,33 @@ fn a_float_reads_as_its_millionths() {
     }
     // Two literals may be one `f32`.
     assert_eq!(reading("x", "f32", ("x > 5.0", "x >= 5.0"), &[]), None);
+}
+
+#[test]
+fn a_question_about_a_string_reads_as_its_answer() {
+    assert_eq!(
+        reading(
+            "s",
+            "&str",
+            (
+                "s.starts_with(\"ab\") && !s.ends_with('/')",
+                "s.contains(\"b\") || s != \"ab\" || s.starts_with(\"ab\")"
+            ),
+            &["\"ab/\"", "\"b\".to_string()", "name"],
+        ),
+        Some((
+            "(ripr_operand_s_0 == 1) && !(ripr_operand_s_1 == 1)".to_string(),
+            "(ripr_operand_s_2 == 1) || (ripr_operand_s_3 == 0) || (ripr_operand_s_0 == 1)"
+                .to_string(),
+            (0..4)
+                .map(|at| integer(&format!("ripr_operand_s_{at}"), "u8"))
+                .collect(),
+            vec![
+                numbers(&[Some("1"), Some("0"), None]),
+                numbers(&[Some("1"), Some("0"), None]),
+                numbers(&[Some("1"), Some("1"), None]),
+                numbers(&[Some("0"), Some("0"), None]),
+            ],
+        ))
+    );
 }
