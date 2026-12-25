@@ -22,6 +22,10 @@ fn git(root: &Path, args: &[&str]) -> Result<(), String> {
         .env("GIT_AUTHOR_EMAIL", "ripr@example.invalid")
         .env("GIT_COMMITTER_NAME", "ripr")
         .env("GIT_COMMITTER_EMAIL", "ripr@example.invalid")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
         .current_dir(root)
         .output()
         .map_err(|error| format!("run git {args:?}: {error}"))?;
@@ -38,6 +42,10 @@ fn git(root: &Path, args: &[&str]) -> Result<(), String> {
 fn ripr(root: &Path, args: &[&str]) -> Result<(Option<i32>, String, String), String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
         .current_dir(root)
         .output()
         .map_err(|error| format!("run ripr {args:?}: {error}"))?;
@@ -196,6 +204,74 @@ fn the_closest_branch_beats_a_merged_leftover() -> Result<(), String> {
     let (doctor, _) = recommended_runs(&root, "ripr check --base zzz")?;
     if !doctor.contains("`zzz` lacks 1 commit of HEAD") {
         return Err(format!("the closest branch is not named: {doctor}"));
+    }
+    cleanup(&root)
+}
+
+/// Six merged branches that sort first must not hide a closer one: the
+/// recommendation reads every probed branch, not the refusal's short list.
+#[test]
+fn a_closer_branch_past_the_refusal_list_is_chosen() -> Result<(), String> {
+    let root = repository("many-stale", "trunk")?;
+    for n in 1..=6 {
+        git(&root, &["branch", &format!("aa-stale-{n}")])?;
+    }
+    second_commit(&root)?;
+    git(&root, &["update-ref", "refs/remotes/origin/trunk", "HEAD"])?;
+    empty_commit(&root)?;
+    let (doctor, _) = recommended_runs(&root, "ripr check --base origin/trunk")?;
+    if !doctor.contains("`origin/trunk` lacks 1 commit of HEAD") {
+        return Err(format!("the closer branch is not named: {doctor}"));
+    }
+    cleanup(&root)
+}
+
+/// The other branch need not be an ancestor: the count is of `HEAD`'s own
+/// commits since the two diverged.
+#[test]
+fn a_diverged_branch_counts_the_commits_of_head() -> Result<(), String> {
+    let root = repository("diverged", "trunk")?;
+    git(&root, &["checkout", "-qb", "other"])?;
+    write(&root, "src/other.rs", "// only on the other branch\n")?;
+    commit(&root)?;
+    git(&root, &["checkout", "-q", "trunk"])?;
+    second_commit(&root)?;
+    empty_commit(&root)?;
+    let (doctor, _) = recommended_runs(&root, "ripr check --base other")?;
+    if !doctor.contains("`other` lacks 2 commits of HEAD") {
+        return Err(format!("the diverged count is wrong: {doctor}"));
+    }
+    cleanup(&root)
+}
+
+/// A default base that resolves but shares no history with `HEAD` is not
+/// usable: the command still runs, and the note does not deny the branch.
+#[test]
+fn an_unrelated_default_base_is_called_unusable() -> Result<(), String> {
+    let root = repository("orphan-main", "trunk")?;
+    second_commit(&root)?;
+    git(&root, &["checkout", "-q", "--orphan", "main"])?;
+    git(&root, &["commit", "-qm", "orphan"])?;
+    git(&root, &["checkout", "-q", "trunk"])?;
+    let (doctor, _) = recommended_runs(&root, "ripr check --base HEAD~1")?;
+    if !doctor.contains("has no merge base with HEAD")
+        || !doctor.contains("there is no usable default base here")
+    {
+        return Err(format!("the unrelated base is not described: {doctor}"));
+    }
+    write(&root, "ripr.toml", "[analysis]\nbase_ref = \"main\"\n")?;
+    let (code, doctor, stderr) = ripr(&root, &["doctor"])?;
+    if code != Some(0) {
+        return Err(format!("doctor exited {code:?}: {doctor}{stderr}"));
+    }
+    let line = doctor
+        .lines()
+        .find_map(|line| line.strip_prefix(FIRST_COMMAND))
+        .ok_or_else(|| format!("doctor recommended nothing: {doctor}"))?;
+    if !line.starts_with("correct `analysis.base_ref` in ripr.toml")
+        || !line.contains("or pass `--base`")
+    {
+        return Err(format!("unexpected recommendation: {doctor}"));
     }
     cleanup(&root)
 }

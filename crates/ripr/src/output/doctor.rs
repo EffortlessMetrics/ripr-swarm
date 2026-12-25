@@ -405,12 +405,13 @@ impl DoctorFirstCommand {
         let note = match step {
             NoDefaultBaseStep::OtherBranch { name, commits } => {
                 let plural = if *commits == 1 { "" } else { "s" };
+                let name = crate::terminal_text::terminal_safe_inline(name.clone());
                 format!(
-                    "- Base note: no default base here; `{name}` lacks {commits} commit{plural} of HEAD, which this compares. Pass another `--base` if the work started elsewhere."
+                    "- Base note: no usable default base here; `{name}` lacks {commits} commit{plural} of HEAD, which this compares. Pass another `--base` if the work started elsewhere."
                 )
             }
             NoDefaultBaseStep::LastCommit => {
-                "- Base note: there is no default base here; this compares the last commit, plus any uncommitted tracked edits. Pass an older commit to `--base` if this work has more than one.".to_string()
+                "- Base note: there is no usable default base here; this compares the last commit, plus any uncommitted tracked edits. Pass an older commit to `--base` if this work has more than one.".to_string()
             }
             NoDefaultBaseStep::FirstCommit => format!(
                 "- Base note: this branch has one commit, so there is no earlier commit to compare. Edit a tracked file (or `git add` a new one) and this command reads the uncommitted change{}.",
@@ -424,7 +425,7 @@ impl DoctorFirstCommand {
             }
             NoDefaultBaseStep::ConfiguredBase => {
                 return vec![
-                    "- Recommended first command: correct `analysis.base_ref` in ripr.toml as the Git check above says, then rerun `ripr doctor`"
+                    "- Recommended first command: correct `analysis.base_ref` in ripr.toml and rerun `ripr doctor`, or pass `--base`; see the Git check above"
                         .to_string(),
                 ];
             }

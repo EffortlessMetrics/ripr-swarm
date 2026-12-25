@@ -748,7 +748,8 @@ keeps exit 0 when the other checks pass, and recommends a check with an
 explicit base, bound to the diagnosed root, instead of a bare `ripr check`.
 The command never carries a placeholder (#17363): it names a branch that shares
 history with `HEAD` and lacks commits on it, from the same branch search as the
-message above; else `--base HEAD~1` when `HEAD` has a parent; else, on the
+message above (the current branch's upstream first, else the branch lacking the
+fewest commits of `HEAD` among all probed branches); else `--base HEAD~1` when `HEAD` has a parent; else, on the
 first commit, `--base HEAD --worktree`, with a note that only uncommitted
 tracked edits can be compared. A shallow clone, a set `analysis.base_ref`, or
 an unanswered Git probe names no command and points to the repair in the check

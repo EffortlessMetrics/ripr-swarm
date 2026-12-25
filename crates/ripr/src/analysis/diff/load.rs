@@ -1817,20 +1817,53 @@ fn unborn_route(root: &Path) -> String {
 struct BaseBranches {
     /// The checked-out branch, empty on a detached `HEAD`.
     current: Vec<String>,
-    /// Up to five other branches sharing history with `HEAD`, likeliest first.
+    /// Other branches sharing history with `HEAD`, likeliest first, up to
+    /// the caller's cap.
     related: Vec<String>,
     /// Probed branches with no merge base with `HEAD`.
     unrelated: Vec<String>,
     /// False when more branches exist than the bounded probe covers.
     all_checked: bool,
+    /// False when any probe of the search got no answer from Git, so the
+    /// lists may be missing branches. The refusal text does not read it.
+    answered: bool,
+}
+
+/// Branches offered by `ripr check`'s refusal.
+const REFUSAL_BRANCH_CAP: usize = 5;
+
+/// Branches whose merge base with `HEAD` is probed.
+const MERGE_BASE_PROBE_CAP: usize = 64;
+
+/// Git gave no answer: a spawn or wait failure, a deadline, cancellation or
+/// a signal. A non-zero exit is an answer.
+#[derive(Debug)]
+struct Unanswered;
+
+fn probe_git(
+    root: &Path,
+    args: &[&str],
+    git_timeout: Option<Duration>,
+) -> Result<std::process::Output, Unanswered> {
+    match crate::git::run_git_output_with_deadline(root, args, git_timeout) {
+        Ok(output) if output.status.code().is_some() => Ok(output),
+        Ok(_) | Err(_) => Err(Unanswered),
+    }
 }
 
 /// The one branch search behind both the check-time refusal and doctor's
 /// recommended first command.
-fn base_branches(root: &Path, git_timeout: Option<Duration>) -> BaseBranches {
+fn base_branches(root: &Path, git_timeout: Option<Duration>, related_cap: usize) -> BaseBranches {
+    let answered = std::cell::Cell::new(true);
+    let probe = |args: &[&str]| {
+        let output = probe_git(root, args, git_timeout);
+        if output.is_err() {
+            answered.set(false);
+        }
+        output.ok()
+    };
     let git_lines = |args: &[&str]| -> Vec<String> {
-        crate::git::run_git_output_with_deadline(root, args, git_timeout)
-            .ok()
+        probe(args)
             .filter(|output| output.status.success())
             .map(|output| {
                 String::from_utf8_lossy(&output.stdout)
@@ -1901,20 +1934,15 @@ fn base_branches(root: &Path, git_timeout: Option<Duration>) -> BaseBranches {
     // with HEAD is offered as a working `--base`. The probe is bounded; past
     // the cap, "no branch shares history" would be unproven, so it stays
     // unsaid.
-    const MERGE_BASE_PROBE_CAP: usize = 64;
     let all_checked = others.len() <= MERGE_BASE_PROBE_CAP;
     let mut related = Vec::new();
     let mut unrelated = Vec::new();
     for name in others.into_iter().take(MERGE_BASE_PROBE_CAP) {
-        let shares_history = crate::git::run_git_output_with_deadline(
-            root,
-            &["merge-base", name.as_str(), "HEAD"],
-            git_timeout,
-        )
-        .is_ok_and(|output| output.status.success());
+        let shares_history = probe(&["merge-base", name.as_str(), "HEAD"])
+            .is_some_and(|output| output.status.success());
         if shares_history {
             related.push(name);
-            if related.len() == 5 {
+            if related.len() == related_cap {
                 break;
             }
         } else {
@@ -1926,6 +1954,7 @@ fn base_branches(root: &Path, git_timeout: Option<Duration>) -> BaseBranches {
         related,
         unrelated,
         all_checked,
+        answered: answered.get(),
     }
 }
 
@@ -1957,33 +1986,48 @@ pub(crate) enum NoDefaultBaseStep {
 /// a long-merged leftover branch loses to any closer one. When the closest
 /// branch is several commits back it is still the answer, since comparing with
 /// a branch is what `ripr check` does with a default base; doctor says how
-/// many commits that covers.
-fn base_branch_for_head(root: &Path, git_timeout: Option<Duration>) -> Option<(String, u64)> {
-    let git_line = |args: &[&str]| -> Option<String> {
-        let output = crate::git::run_git_output_with_deadline(root, args, git_timeout).ok()?;
-        output
+/// many commits that covers. An unanswered probe is an error, never a missing
+/// candidate.
+fn base_branch_for_head(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<Option<(String, u64)>, Unanswered> {
+    let git_line = |args: &[&str]| -> Result<Option<String>, Unanswered> {
+        let output = probe_git(root, args, git_timeout)?;
+        Ok(output
             .status
             .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
     };
-    let commits_lacking = |name: &str| -> Option<u64> {
-        git_line(&["rev-list", "--count", &format!("{name}..HEAD")])?
-            .parse()
-            .ok()
-            .filter(|commits| *commits > 0)
+    let commits_lacking = |name: &str| -> Result<Option<u64>, Unanswered> {
+        Ok(
+            git_line(&["rev-list", "--count", &format!("{name}..HEAD")])?
+                .and_then(|count| count.parse().ok())
+                .filter(|commits| *commits > 0),
+        )
     };
     // Exits non-zero with no upstream or a detached `HEAD`.
-    if let Some(upstream) = git_line(&["rev-parse", "--abbrev-ref", "@{upstream}"])
-        && git_line(&["merge-base", &upstream, "HEAD"]).is_some()
-        && let Some(commits) = commits_lacking(&upstream)
+    if let Some(upstream) = git_line(&["rev-parse", "--abbrev-ref", "@{upstream}"])?
+        && git_line(&["merge-base", &upstream, "HEAD"])?.is_some()
+        && let Some(commits) = commits_lacking(&upstream)?
     {
-        return Some((upstream, commits));
+        return Ok(Some((upstream, commits)));
     }
-    base_branches(root, git_timeout)
-        .related
-        .into_iter()
-        .filter_map(|name| commits_lacking(&name).map(|commits| (name, commits)))
-        .min_by_key(|(_, commits)| *commits)
+    // Every probed branch is a candidate: the refusal's short list is in ref
+    // order, which would hide a closer branch behind older ones.
+    let branches = base_branches(root, git_timeout, MERGE_BASE_PROBE_CAP);
+    if !branches.answered {
+        return Err(Unanswered);
+    }
+    let mut closest: Option<(String, u64)> = None;
+    for name in branches.related {
+        if let Some(commits) = commits_lacking(&name)?
+            && closest.as_ref().is_none_or(|(_, best)| commits < *best)
+        {
+            closest = Some((name, commits));
+        }
+    }
+    Ok(closest)
 }
 
 /// Classify the next step from the same facts `ripr check`'s refusal reports.
@@ -2000,11 +2044,15 @@ pub(crate) fn no_default_base_step(
     if !matches!(crate::config::configured_base_ref(root), Ok(None)) {
         return NoDefaultBaseStep::ConfiguredBase;
     }
-    if is_shallow_repository(root, git_timeout) {
-        return NoDefaultBaseStep::ShallowClone;
+    match shallow_probe(root, git_timeout) {
+        Ok(true) => return NoDefaultBaseStep::ShallowClone,
+        Ok(false) => {}
+        Err(Unanswered) => return NoDefaultBaseStep::Unknown,
     }
-    if let Some((name, commits)) = base_branch_for_head(root, git_timeout) {
-        return NoDefaultBaseStep::OtherBranch { name, commits };
+    match base_branch_for_head(root, git_timeout) {
+        Ok(Some((name, commits))) => return NoDefaultBaseStep::OtherBranch { name, commits },
+        Ok(None) => {}
+        Err(Unanswered) => return NoDefaultBaseStep::Unknown,
     }
     // `--verify --quiet` exits 1 for a parent that does not exist; only that
     // answer establishes a first commit.
@@ -2067,7 +2115,8 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
         related,
         unrelated,
         all_checked,
-    } = base_branches(root, git_timeout);
+        answered: _,
+    } = base_branches(root, git_timeout, REFUSAL_BRANCH_CAP);
     let listed = |names: &[String]| {
         names
             .iter()
@@ -4037,14 +4086,13 @@ pub(crate) fn names_shallow_no_merge_base(error_text: &str) -> bool {
 /// Whether `root` is a shallow clone. `false` when Git cannot answer, so a
 /// failed probe never invents a shallow-clone diagnosis.
 pub(crate) fn is_shallow_repository(root: &Path, git_timeout: Option<Duration>) -> bool {
-    crate::git::run_git_output_with_deadline(
-        root,
-        &["rev-parse", "--is-shallow-repository"],
-        git_timeout,
-    )
-    .is_ok_and(|output| {
-        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true"
-    })
+    matches!(shallow_probe(root, git_timeout), Ok(true))
+}
+
+/// [`is_shallow_repository`] with an unanswered probe kept apart from "no".
+fn shallow_probe(root: &Path, git_timeout: Option<Duration>) -> Result<bool, Unanswered> {
+    let output = probe_git(root, &["rev-parse", "--is-shallow-repository"], git_timeout)?;
+    Ok(output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true")
 }
 
 #[cfg(test)]
