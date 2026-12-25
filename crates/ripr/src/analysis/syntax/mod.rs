@@ -1,5 +1,6 @@
 mod adapter;
 mod bolero;
+mod closed_local_macros;
 pub(crate) mod constant_items;
 mod constant_return;
 pub(crate) mod external_docs;
@@ -84,6 +85,7 @@ pub(crate) mod ra;
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
 };
+pub(crate) use closed_local_macros::closed_local_macros;
 pub(crate) use generated_owner_macros::{
     ExpandedOwnerMacro, changed_owner_tail, expand_owner_macro_at,
     expand_owner_macro_with_invocation, generated_owner_invocation_start,

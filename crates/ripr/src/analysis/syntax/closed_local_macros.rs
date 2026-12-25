@@ -1,0 +1,189 @@
+//! Same-file macros whose expansion cannot call an unnamed function (#17339).
+//!
+//! A test that invokes a macro ripr does not know may run code its text does
+//! not show, so a function no test names stays "maybe reached" while such a
+//! test sits beside it. A `macro_rules!` in the test's own file hides
+//! nothing: rustc builds a call from tokens, and those tokens are all in the
+//! file, in the definition or in the invocation. A function named nowhere
+//! outside its own definition is therefore not called by it either.
+//!
+//! That argument needs the whole expansion in view, so this names a macro
+//! only when:
+//!
+//! - it is the only macro of its name in the file, sits at item position with
+//!   no attribute and no gate but an enclosing `#[cfg(test)]` module, and no
+//!   `use` in the file imports its name;
+//! - every invocation in the file follows the definition inside its scope;
+//! - its definition carries no attribute (a proc macro can invent a name) and
+//!   invokes only transparent macros and other macros named here, each by its
+//!   bare name (`paste!`, `$callback!(..)` and `helper::check!(..)` refuse);
+//! - nothing in the file can bring in or redefine a macro unseen: no
+//!   `include!`, no `macro_use`, no raw identifier, no out-of-line `mod`.
+
+use ra_ap_syntax::ast::{self, HasAttrs, HasName};
+use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, SyntaxNode, SyntaxToken};
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::local_test_macros::{code_tokens, is_item_position, local_macro_names};
+use super::nesting::parse_clean_source_file;
+use super::owner_pin::supported_item_context;
+use super::run_memo::{Product, memoize};
+use super::tolerance_macro::has_raw_identifier;
+
+/// The names of the closed macros `source` defines. `transparent` is the
+/// caller's list of macros whose expansion calls no user function.
+pub(crate) fn closed_local_macros(source: &str, transparent: &[&str]) -> BTreeSet<String> {
+    // A cheap refusal: no `macro_rules` keyword, no local macro.
+    if !source.contains("macro_rules") || source.contains("macro_use") || has_raw_identifier(source)
+    {
+        return BTreeSet::new();
+    }
+    memoize(Product::ClosedLocalMacros, 0, source, || {
+        parse_clean_source_file(source)
+            .map(|parse| closed_macros_in(parse.tree().syntax(), transparent))
+            .unwrap_or_default()
+    })
+}
+
+fn closed_macros_in(root: &SyntaxNode, transparent: &[&str]) -> BTreeSet<String> {
+    let includes = root
+        .descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == "include");
+    let out_of_line_module = root
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .any(|module| module.item_list().is_none());
+    let (counts, imported) = local_macro_names(root);
+    if includes
+        || out_of_line_module
+        || transparent
+            .iter()
+            .any(|name| counts.contains_key(*name) || imported.contains(*name))
+    {
+        return BTreeSet::new();
+    }
+    // Each candidate with the local macros its definition invokes.
+    let mut closed = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut definitions = BTreeMap::new();
+    for rule in root.descendants().filter_map(ast::MacroRules::cast) {
+        let Some(name) = rule.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        if counts.get(&name) != Some(&1)
+            || imported.contains(&name)
+            || rule.attrs().next().is_some()
+            || !is_item_position(rule.syntax())
+            || !supported_item_context(rule.syntax())
+        {
+            continue;
+        }
+        if let Some(invoked) = rule
+            .token_tree()
+            .and_then(|tree| bare_invocations(tree.syntax()))
+        {
+            closed.insert(
+                name.clone(),
+                invoked
+                    .into_iter()
+                    .filter(|inner| !transparent.contains(&inner.as_str()))
+                    .collect(),
+            );
+            definitions.insert(name, rule);
+        }
+    }
+    // An invocation outside the definition's scope, or through a path, runs
+    // some other macro of that name. Tokens are read, not call nodes, so one
+    // nested in another macro's arguments counts too.
+    let tokens = code_tokens(root);
+    for (at, name) in tokens.iter().enumerate() {
+        let Some(definition) = definitions.get(name.text()) else {
+            continue;
+        };
+        if tokens.get(at + 1).map(|next| next.kind()) != Some(SyntaxKind::BANG)
+            || definition
+                .syntax()
+                .text_range()
+                .contains_range(name.text_range())
+        {
+            continue;
+        }
+        let in_scope = definition.syntax().text_range().end() <= name.text_range().start()
+            && definition
+                .syntax()
+                .parent()
+                .is_some_and(|scope| name.parent_ancestors().any(|ancestor| ancestor == scope));
+        if !in_scope || qualified(&tokens, at) {
+            closed.remove(name.text());
+        }
+    }
+    // A macro is closed only while everything it invokes is.
+    loop {
+        let open: Vec<String> = closed
+            .iter()
+            .filter(|(_, invoked)| invoked.iter().any(|inner| !closed.contains_key(inner)))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if open.is_empty() {
+            return closed.into_keys().collect();
+        }
+        for name in open {
+            closed.remove(&name);
+        }
+    }
+}
+
+/// Keywords an expression, so also a negation, can follow directly.
+const EXPRESSION_KEYWORDS: &[&str] = &["if", "while", "return", "match", "in", "break", "else"];
+
+/// Whether the token at `at` is a path's later segment or a metavariable.
+fn qualified(tokens: &[SyntaxToken], at: usize) -> bool {
+    at.checked_sub(1)
+        .and_then(|before| tokens.get(before))
+        .is_some_and(|before| matches!(before.text(), "$" | ":" | "::"))
+}
+
+/// The macros a definition's tokens invoke by bare name, or `None` when one
+/// is invoked through a path or a metavariable, or the tokens carry an
+/// attribute.
+fn bare_invocations(tree: &SyntaxNode) -> Option<BTreeSet<String>> {
+    let tokens = code_tokens(tree);
+    let mut invoked = BTreeSet::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let next = tokens.get(at + 1).map(|next| next.kind());
+        let opens = |kind: Option<SyntaxKind>| {
+            matches!(
+                kind,
+                Some(SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY)
+            )
+        };
+        match token.kind() {
+            SyntaxKind::POUND if matches!(next, Some(SyntaxKind::L_BRACK | SyntaxKind::BANG)) => {
+                return None;
+            }
+            SyntaxKind::BANG if opens(next) => {
+                // `!(a && b)` after an operator, an opener or an expression
+                // keyword is a negation.
+                let Some(name) = at.checked_sub(1).and_then(|before| tokens.get(before)) else {
+                    continue;
+                };
+                if name.kind() != SyntaxKind::IDENT {
+                    let word = name.text().starts_with(|first: char| first.is_alphabetic());
+                    if word && !EXPRESSION_KEYWORDS.contains(&name.text()) {
+                        return None;
+                    }
+                    continue;
+                }
+                if qualified(&tokens, at - 1) {
+                    return None;
+                }
+                invoked.insert(name.text().to_string());
+            }
+            _ => {}
+        }
+    }
+    Some(invoked)
+}
+
+#[cfg(test)]
+mod tests;

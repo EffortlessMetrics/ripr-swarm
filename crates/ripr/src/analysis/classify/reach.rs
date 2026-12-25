@@ -2,6 +2,7 @@ use super::super::facts::FunctionContainer;
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use super::related_tests::{is_established_free_function, package_prefix};
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::syntax::closed_local_macros;
 use crate::analysis::syntax::external_docs::may_include_external_docs;
 use crate::domain::{
     CALLEE_ONLY_REACH_PREFIX, Confidence, PROXIMITY_ONLY_REACH_MARKER, RelationReason,
@@ -12,21 +13,33 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// [`reach_evidence_with_diff`] with neither a diff nor an index.
+#[cfg(test)]
 pub(in crate::analysis) fn reach_evidence(
     related_tests: &[(&TestSummary, RelationReason)],
     owner_fn: Option<&FunctionSummary>,
     owner_may_be_reached_unseen: impl FnOnce() -> bool,
 ) -> StageEvidence {
-    reach_evidence_with_diff(related_tests, owner_fn, None, owner_may_be_reached_unseen)
+    reach_evidence_with_diff(
+        related_tests,
+        owner_fn,
+        None,
+        None,
+        owner_may_be_reached_unseen,
+    )
 }
 
 /// [`reach_evidence`] for a diff run: a test the diff adds or changes is
 /// named first in the proximity look-text even when only a name token links
 /// it (#8387). Naming only; the reach state and confidence are unchanged.
+///
+/// With an `index`, a test that invokes only macros its own file defines in
+/// full is read like any other test (#17339): see [`closed_local_macros`].
 pub(in crate::analysis) fn reach_evidence_with_diff(
     related_tests: &[(&TestSummary, RelationReason)],
     owner_fn: Option<&FunctionSummary>,
     diff_touched: Option<&super::DiffTouchedTests>,
+    index: Option<&RustIndex>,
     owner_may_be_reached_unseen: impl FnOnce() -> bool,
 ) -> StageEvidence {
     if related_tests.is_empty() {
@@ -63,7 +76,7 @@ pub(in crate::analysis) fn reach_evidence_with_diff(
     // only when nothing could be calling the owner unseen: no source text
     // outside its own definition names it (see
     // `owner_may_be_reached_unseen`) and no proximity test invokes a
-    // non-assertion macro (whose expansion may call it).
+    // non-assertion macro whose expansion ripr cannot see (it may call it).
     let owner_is_function = owner_fn.is_some();
     let proximity_only = !owner_anchored.is_empty()
         && related_tests
@@ -74,7 +87,7 @@ pub(in crate::analysis) fn reach_evidence_with_diff(
         let summary = proximity_look_summary(target, related_tests, diff_touched);
         if owner_anchored
             .iter()
-            .any(|test| invokes_opaque_macro(&test.body))
+            .any(|test| may_call_through_a_macro(test, index))
             || owner_may_be_reached_unseen()
         {
             return StageEvidence::new(StageState::Weak, Confidence::Low, summary);
@@ -1435,16 +1448,33 @@ const TRANSPARENT_TEST_MACROS: &[&str] = &[
 /// [`TRANSPARENT_TEST_MACROS`]. Text inside string literals counts too, which
 /// only keeps reach uncertain.
 pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
+    opaque_macro_names(body).next().is_some()
+}
+
+/// Whether `test` invokes a macro that may hide a call: one that is neither
+/// transparent nor defined in full by the test's own file.
+fn may_call_through_a_macro(test: &TestSummary, index: Option<&RustIndex>) -> bool {
+    if !invokes_opaque_macro(&test.body) {
+        return false;
+    }
+    let Some(file) = index.and_then(|index| index.files().get(&test.file)) else {
+        return true;
+    };
+    let closed = closed_local_macros(&file.data().source, TRANSPARENT_TEST_MACROS);
+    opaque_macro_names(&test.body).any(|name| !closed.contains(name))
+}
+
+fn opaque_macro_names(body: &str) -> impl Iterator<Item = &str> {
     let bytes = body.as_bytes();
-    bytes.iter().enumerate().any(|(bang, byte)| {
+    bytes.iter().enumerate().filter_map(move |(bang, byte)| {
         if *byte != b'!' {
-            return false;
+            return None;
         }
         let opener = bytes[bang + 1..]
             .iter()
             .find(|next| !next.is_ascii_whitespace());
         if !matches!(opener, Some(b'(' | b'[' | b'{')) {
-            return false;
+            return None;
         }
         // Step past the whole separator: `→assert!(` must not slice inside
         // the arrow.
@@ -1454,7 +1484,7 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
-        !name.is_empty() && !TRANSPARENT_TEST_MACROS.contains(&name)
+        (!name.is_empty() && !TRANSPARENT_TEST_MACROS.contains(&name)).then_some(name)
     })
 }
 

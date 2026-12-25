@@ -229,7 +229,7 @@ pub(super) fn tolerance_calls_in(
 
 /// Whether `source` spells `r#` before an identifier character anywhere
 /// (a raw string opens with `r#"` or `r##`, which this does not match).
-fn has_raw_identifier(source: &str) -> bool {
+pub(super) fn has_raw_identifier(source: &str) -> bool {
     source.match_indices("r#").any(|(at, _)| {
         source
             .get(at + 2..)

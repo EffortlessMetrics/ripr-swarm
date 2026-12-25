@@ -330,6 +330,59 @@ fn given_proximity_test_invoking_a_custom_macro_when_building_reach_evidence_the
     );
 }
 
+/// #17339: a same-file macro whose definition ripr reads in full hides no
+/// call, so it no longer keeps an unnamed owner "maybe reached". A macro from
+/// elsewhere still does.
+#[test]
+fn a_neighbour_test_using_only_a_macro_its_file_defines_leaves_reach_at_no() -> Result<(), String> {
+    let source = |definition: &str| {
+        format!(
+            "pub fn bounded_len(len: usize) -> usize {{ len }}\n\n#[cfg(test)]\nmod tests {{\n    {definition}\n\n    #[test]\n    fn ratio() {{\n        assert_delta!(1.0, 1.0);\n    }}\n}}\n"
+        )
+    };
+    let seen = "macro_rules! assert_delta { ($x:expr, $y:expr) => { assert!($x == $y) }; }";
+    let hidden = "macro_rules! assert_delta { ($x:expr, $y:expr) => { helpers::check!($x, $y) }; }";
+    for (definition, with_index, expected) in [
+        (seen, true, StageState::No),
+        (seen, false, StageState::Weak),
+        (hidden, true, StageState::Weak),
+        ("use helpers::assert_delta;", true, StageState::Weak),
+    ] {
+        let index = parsed_index(&[("src/lib.rs", &source(definition))])?;
+        let owner = owner_named(&index, "bounded_len")?;
+        let neighbour = index
+            .tests()
+            .first()
+            .ok_or("the neighbour test is indexed")?;
+        let related = vec![(neighbour, RelationReason::SameTestFile)];
+        let evidence = reach_evidence_with_diff(
+            &related,
+            Some(owner),
+            None,
+            with_index.then_some(&index),
+            || owner_may_be_reached_unseen(owner, &index),
+        );
+        assert_eq!(evidence.state, expected, "{definition} {with_index}");
+    }
+    // A macro body that names the owner may call it.
+    let named = "macro_rules! assert_delta { ($x:expr, $y:expr) => { bounded_len(1) }; }";
+    let index = parsed_index(&[("src/lib.rs", &source(named))])?;
+    let owner = owner_named(&index, "bounded_len")?;
+    let neighbour = index
+        .tests()
+        .first()
+        .ok_or("the neighbour test is indexed")?;
+    let evidence = reach_evidence_with_diff(
+        &[(neighbour, RelationReason::SameTestFile)],
+        Some(owner),
+        None,
+        Some(&index),
+        || owner_may_be_reached_unseen(owner, &index),
+    );
+    assert_eq!(evidence.state, StageState::Weak);
+    Ok(())
+}
+
 #[test]
 fn given_owner_named_and_token_relations_when_building_reach_evidence_then_omits_token_name() {
     let owner = function("parse_summary");
