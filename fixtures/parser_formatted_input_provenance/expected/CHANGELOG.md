@@ -448,3 +448,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — parser_formatted_input_provenance (36)
+
+Reason:
+RIPR-SPEC-0227: a result-side is_some()/is_none() check of a direct parse_note call now observes the changed predicate at smoke strength instead of assertion_not_observing (#21130); no classification changes
+
+Command:
+`cargo xtask goldens bless parser_formatted_input_provenance --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
