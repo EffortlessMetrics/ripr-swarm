@@ -5939,6 +5939,8 @@ The reading only downgrades, and it is off when:
 - a related test is `#[should_panic]`;
 - no test is seen calling the owner, so a call of that name may be another
   type's (`Some(x).is_some()` beside a changed `is_some` method);
+- the new line is a constant too (`42` changed to `40 + 2` or to `43`): the
+  value is the same, or every test that reaches the line notices;
 - the replaced line is no constant, or sits in a closure, a nested function,
   or an `async`, `const` or `unsafe` block.
 

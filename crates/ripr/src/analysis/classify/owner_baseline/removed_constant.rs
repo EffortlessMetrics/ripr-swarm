@@ -32,6 +32,11 @@ pub(super) fn removed_constant(line: &SoleReplacedLine) -> Option<Constant> {
     if old.is_empty() || old.len() > 80 {
         return None;
     }
+    // A constant that replaces a constant is either the same value, which
+    // needs no test, or one that every test reaching the line notices.
+    if spells_a_constant(&line.current) {
+        return None;
+    }
     let parse = parse_clean_source_file(&line.baseline)?;
     let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
     let returned_type = function.ret_type()?.ty()?.syntax().text().to_string();
@@ -67,6 +72,37 @@ pub(super) fn removed_constant(line: &SoleReplacedLine) -> Option<Constant> {
             .expr()
     };
     constant(&tail.or_else(returned)?, &returned_type)
+}
+
+/// Whether `line` returns an expression that reads no name: a literal, literal
+/// arithmetic, a `concat!`, or another constant [`constant`] reads.
+fn spells_a_constant(line: &str) -> bool {
+    let Some(expression) = parse_expression(line.trim().trim_end_matches(';').trim_end()) else {
+        return false;
+    };
+    let value = match expression {
+        ast::Expr::ReturnExpr(exit) => exit.expr(),
+        value => Some(value),
+    };
+    value.is_some_and(|value| {
+        constant(&value, "").is_some()
+            || value
+                .syntax()
+                .descendants()
+                .filter_map(ast::Expr::cast)
+                .all(|part| match part {
+                    ast::Expr::Literal(_)
+                    | ast::Expr::BinExpr(_)
+                    | ast::Expr::PrefixExpr(_)
+                    | ast::Expr::ParenExpr(_)
+                    | ast::Expr::CastExpr(_) => true,
+                    ast::Expr::MacroExpr(call) => call
+                        .macro_call()
+                        .and_then(|call| call.path())
+                        .is_some_and(|path| path.syntax().text() == "concat"),
+                    _ => false,
+                })
+    })
 }
 
 /// An example pin when each use of `owner` in `tests` is an assertion that
@@ -218,10 +254,7 @@ fn constant(expression: &ast::Expr, returned_type: &str) -> Option<Constant> {
         ast::Expr::PathExpr(path) => (path.syntax().text() == "None").then_some(Constant::None),
         ast::Expr::MethodCallExpr(call) => {
             let plain = call.arg_list()?.args().next().is_none()
-                && matches!(
-                    call.name_ref()?.text(),
-                    "to_string" | "to_owned" | "into"
-                );
+                && matches!(call.name_ref()?.text(), "to_string" | "to_owned" | "into");
             match call.receiver()? {
                 text @ ast::Expr::Literal(_) if plain => match constant(&text, "")? {
                     text @ Constant::Text(_) => Some(text),

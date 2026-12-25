@@ -57,6 +57,25 @@ fn a_removed_line_that_is_no_returned_constant_is_not_read() {
     }
 }
 
+#[test]
+fn a_constant_in_the_removed_ones_place_is_not_read() {
+    for (current, read) in [
+        ("0usize", false),
+        ("return 1;", false),
+        ("40 + 2", false),
+        ("-(1 << 3)", false),
+        ("concat!(\"ri\", \"pr\")", false),
+        ("Some(1)", false),
+        ("out", true),
+        ("1 + out", true),
+        ("helper()", true),
+        ("format!(\"{out}\")", true),
+        ("return out;", true),
+    ] {
+        assert_eq!(spells_a_constant(current), !read, "{current}");
+    }
+}
+
 fn example(tests: &str, expected: &Constant, owner_has_other_callers: bool) -> Option<String> {
     let facts = summarize_file(PathBuf::from("tests/t.rs"), tests.to_string());
     let tests: Vec<_> = facts.tests.iter().collect();
