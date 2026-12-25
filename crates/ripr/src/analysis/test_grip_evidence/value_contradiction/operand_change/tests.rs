@@ -12,6 +12,16 @@ use std::path::PathBuf;
 
 const LIBRARY: &str = "pub fn discount(price: u32) -> u32 {\n    if price >= 100 { price - 10 } else { price }\n}\npub fn inner(price: u32) -> u32 {\n    discount(price)\n}\npub fn checkout(price: u32) -> u32 {\n    inner(price * 2)\n}\npub fn local(price: u32) -> u32 {\n    let paid = price;\n    discount(paid)\n}\n";
 
+/// One of the two questions asked of an operand.
+type Reading = fn(
+    &FunctionSummary,
+    &[&FunctionSummary],
+    Option<(&str, &str)>,
+    &TestSummary,
+    &str,
+    OperandFiles<'_>,
+) -> bool;
+
 /// Whether the last assertion of `test_body` hides the change, read through
 /// `forwarders`. `konst` stands for a helper that ignores its argument.
 fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
@@ -46,14 +56,7 @@ fn read(forwarders: &[&str], test_body: &str) -> Result<(bool, bool), String> {
     let assertion = test.assertions.last().ok_or("the assertion is indexed")?;
     let owner = function("discount")?;
     let rebinds = || rebinds_a_read_name(&source);
-    let ask = |reading: fn(
-        &FunctionSummary,
-        &[&FunctionSummary],
-        Option<(&str, &str)>,
-        &TestSummary,
-        &str,
-        OperandFiles<'_>,
-    ) -> bool| {
+    let ask = |reading: Reading| {
         reading(
             owner,
             &forwarders,
