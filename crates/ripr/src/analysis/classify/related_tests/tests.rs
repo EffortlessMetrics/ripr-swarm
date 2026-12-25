@@ -4027,6 +4027,80 @@ fn functions_named_matches_a_scan_of_the_index() {
     assert_eq!(context.functions_named("score").len(), 2);
 }
 
+/// #10127: the dependent-package witness is memoized by owner id, not name.
+/// `crate_a` and `crate_b` both define `score`, and only `crate_c`, which
+/// depends on `crate_a`, holds a test that reaches it through a wrapper.
+#[test]
+fn a_dependent_package_witness_is_searched_once_per_owner_not_per_name() {
+    let calling = |file: &str, name: &str, callee: &str| {
+        let mut caller = function(file, name);
+        caller.calls = vec![CallFact {
+            line: 2,
+            name: callee.to_string(),
+            text: format!("{callee}()").into(),
+        }]
+        .into();
+        caller
+    };
+    let mut reaching_test = test("crates/crate_c/tests/it.rs", "wraps", "wrap()");
+    reaching_test.calls = vec![CallFact {
+        line: 1,
+        name: "wrap".to_string(),
+        text: "wrap()".into(),
+    }]
+    .into();
+    let owner_a = function("crates/crate_a/src/lib.rs", "score");
+    let owner_b = function("crates/crate_b/src/lib.rs", "score");
+    let index_of = |entry_file: &str| {
+        let functions = vec![
+            owner_a.clone(),
+            owner_b.clone(),
+            calling(entry_file, "wrap", "score"),
+        ];
+        let lib = FileFacts {
+            path: owner_a.file.clone(),
+            functions: functions.clone(),
+            ..Default::default()
+        };
+        RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            files: BTreeMap::from([(owner_a.file.clone(), lib)]),
+            tests: vec![reaching_test.clone()],
+            functions,
+            ..Default::default()
+        })
+    };
+    let (adjacency, prefixes) = crate_a_dependency_context();
+
+    let index = index_of("crates/crate_c/src/lib.rs");
+    let context = edge_context(&adjacency, &prefixes, &index);
+    let reach = super::super::transitive_reach::TransitiveReachIndex::new(&index);
+    let witness = |owner: &FunctionSummary| {
+        let admission = DependentPackageAdmission::new(&context, owner);
+        reach
+            .witness_from_dependents("score", &admission, false)
+            .map(|witness| (witness.test_name, witness.entry_symbol))
+    };
+    let named = Some(("wraps".to_string(), "wrap".to_string()));
+    for round in 0..2 {
+        assert_eq!(witness(&owner_a), named, "round {round}");
+        assert_eq!(witness(&owner_b), None, "round {round}");
+    }
+    assert_eq!(reach.witness_searches(), 2, "one search per owner");
+
+    // The entry half of the rule: a wrapper in the owner's own package is
+    // refused even though the test's package is admitted.
+    let index = index_of("crates/crate_a/src/wrap.rs");
+    let context = edge_context(&adjacency, &prefixes, &index);
+    let admission = DependentPackageAdmission::new(&context, &owner_a);
+    let reach = super::super::transitive_reach::TransitiveReachIndex::new(&index);
+    assert!(admission.admits_package_of(&reaching_test.file));
+    assert!(!admission.admits(&reaching_test.file, "wrap"));
+    assert_eq!(
+        reach.witness_from_dependents("score", &admission, false),
+        None
+    );
+}
+
 #[test]
 fn scip_consumer_refuses_bom_normalized_coordinate_authority() -> Result<(), String> {
     use crate::analysis::scip::{

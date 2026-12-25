@@ -183,6 +183,46 @@ fn context_tests_fan_out() -> bool {
     fan_out
 }
 
+/// Maps `read` over `items` in order, on the rayon pool when `fan_out`. For
+/// the context's index-wide tables: each read is a pure function of one file
+/// or function, so the collected order, and every table folded from it, is
+/// that of the in-line walk (#13738). `fan_out` is decided once by the
+/// context build, off the pool, because its tables are built inside
+/// `rayon::join`, whose branches already run on a worker.
+fn read_in_order<T: Sync, R: Send>(
+    items: &[T],
+    fan_out: bool,
+    read: impl Fn(&T) -> R + Sync + Send,
+) -> Vec<R> {
+    if fan_out {
+        items.par_iter().map(read).collect()
+    } else {
+        items.iter().map(read).collect()
+    }
+}
+
+/// The non-empty `read` of every indexed file, keyed by its path.
+fn read_files<R: Send>(
+    index: &RustIndex,
+    fan_out: bool,
+    read: impl Fn(&str) -> BTreeMap<String, R> + Sync + Send,
+) -> BTreeMap<PathBuf, BTreeMap<String, R>> {
+    let files: Vec<_> = index
+        .files()
+        .iter()
+        .map(|(file, facts)| (file, facts.data().source.as_ref()))
+        .collect();
+    let read = read_in_order(&files, fan_out, |(_, source): &(&PathBuf, &str)| {
+        read(source)
+    });
+    files
+        .into_iter()
+        .zip(read)
+        .filter(|(_, found)| !found.is_empty())
+        .map(|((file, _), found)| (file.clone(), found))
+        .collect()
+}
+
 /// One alias-spelled call of a directly imported owner (#14508).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::analysis::test_grip_evidence) struct DirectOwnerAliasEntry {
@@ -715,13 +755,16 @@ impl<'a> CompactGripContext<'a> {
         let mut tests_by_file_stem: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut tests_by_crate_root_file: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut tests_by_import_token: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        let shared = context_build_phase("shared_index_tables", || SharedIndexTables::build(index));
+        let fan_out = context_tests_fan_out();
+        let shared = context_build_phase("shared_index_tables", || {
+            SharedIndexTables::build(index, fan_out)
+        });
         checkpoint()?;
         let (same_file_helper_owner_call_pairs, helper_owner_call_pairs) =
             context_build_phase("helper_owner_calls_by_file", || {
                 rayon::join(
-                    || helper_owner_calls_by_file_with_fanout(index, &shared, true),
-                    || helper_owner_calls_by_file_with_fanout(index, &shared, false),
+                    || helper_owner_calls_by_file_with_fanout(index, &shared, true, fan_out),
+                    || helper_owner_calls_by_file_with_fanout(index, &shared, false, fan_out),
                 )
             });
         let (same_file_helper_owner_calls_by_file, same_file_free_helper_owner_calls_by_file) = (
@@ -755,11 +798,15 @@ impl<'a> CompactGripContext<'a> {
         checkpoint()?;
         let direct_helper_import_aliases_by_file =
             context_build_phase("direct_helper_import_aliases_by_file", || {
-                direct_helper_import_aliases_by_file(index, &helper_owner_calls_by_module_path)
+                direct_helper_import_aliases_by_file(
+                    index,
+                    &helper_owner_calls_by_module_path,
+                    fan_out,
+                )
             });
         let direct_owner_import_aliases_by_file =
             context_build_phase("direct_owner_import_aliases_by_file", || {
-                direct_owner_import_aliases_by_file(index)
+                direct_owner_import_aliases_by_file(index, fan_out)
             });
         checkpoint()?;
         let production_helper_owner_calls_by_package =
@@ -781,7 +828,7 @@ impl<'a> CompactGripContext<'a> {
             free_by_package: free_target_affinity_production_owner_calls_by_package,
             free_by_module_path: free_target_affinity_production_owner_calls_by_module_path,
         } = context_build_phase("target_affinity_owner_calls", || {
-            TargetAffinityOwnerCalls::build(index, &shared)
+            TargetAffinityOwnerCalls::build(index, &shared, fan_out)
         });
         checkpoint()?;
         let SharedIndexTables {
@@ -943,7 +990,6 @@ impl<'a> CompactGripContext<'a> {
                 code_lines,
             }
         };
-        let fan_out = context_tests_fan_out();
         let indexed_tests: Vec<&'a TestSummary> = index.tests().iter().collect();
         let mut tests: Vec<CompactTest<'a>> = Vec::with_capacity(indexed_tests.len());
         let tests_started = Instant::now();
@@ -1730,13 +1776,13 @@ pub(in crate::analysis::test_grip_evidence) struct SharedIndexTables {
 }
 
 impl SharedIndexTables {
-    pub(in crate::analysis::test_grip_evidence) fn build(index: &RustIndex) -> Self {
+    pub(in crate::analysis::test_grip_evidence) fn build(index: &RustIndex, fan_out: bool) -> Self {
         let ((module_import_aliases_by_file, direct_function_import_aliases_by_file), rest) =
             rayon::join(
                 || {
                     rayon::join(
-                        || module_import_aliases_by_file(index),
-                        || direct_function_import_aliases_by_file(index),
+                        || module_import_aliases_by_file(index, fan_out),
+                        || direct_function_import_aliases_by_file(index, fan_out),
                     )
                 },
                 || {
@@ -1787,6 +1833,7 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
     index: &RustIndex,
     shared: &SharedIndexTables,
     allow_fanout_wrappers: bool,
+    fan_out: bool,
 ) -> HelperOwnerCallsByFilePair {
     let mut helpers: HelperOwnerCallsByFile = BTreeMap::new();
     let mut free_helpers: HelperOwnerCallsByFile = BTreeMap::new();
@@ -1799,13 +1846,18 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
         ..
     } = shared;
     let actual_tests = actual_test_keys(index);
-    for function in index.functions().iter().filter(|function| {
-        !actual_tests.contains(&ActualTestKey {
-            file: &function.file,
-            name: &function.name,
-            start_line: function.start_line,
+    let candidates: Vec<&FunctionSummary> = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            !actual_tests.contains(&ActualTestKey {
+                file: &function.file,
+                name: &function.name,
+                start_line: function.start_line,
+            })
         })
-    }) {
+        .collect();
+    let owner_calls_of = |function: &FunctionSummary| {
         let helper_name_lower = function.name.to_ascii_lowercase();
         let local_function_names = function_names_by_file.get(&function.file);
         let external_owner_names =
@@ -1862,6 +1914,10 @@ pub(in crate::analysis::test_grip_evidence) fn helper_owner_calls_by_file_with_f
             // evidence the call text itself cannot show (#6713 review).
             free_owner_calls.extend(imported_owner_calls);
         }
+        (owner_calls, free_owner_calls)
+    };
+    let owner_calls = read_in_order(&candidates, fan_out, |function| owner_calls_of(function));
+    for (function, (owner_calls, free_owner_calls)) in candidates.into_iter().zip(owner_calls) {
         if owner_calls.is_empty() {
             continue;
         }
@@ -2187,6 +2243,7 @@ impl TargetAffinityOwnerCalls {
     pub(in crate::analysis::test_grip_evidence) fn build(
         index: &RustIndex,
         shared: &SharedIndexTables,
+        fan_out: bool,
     ) -> Self {
         let mut sets_by_package: BTreeMap<String, BTreeMap<String, Vec<BTreeSet<String>>>> =
             BTreeMap::new();
@@ -2194,16 +2251,17 @@ impl TargetAffinityOwnerCalls {
         let mut free_sets_by_package: BTreeMap<String, BTreeMap<String, Vec<BTreeSet<String>>>> =
             BTreeMap::new();
         let mut free_by_module_path: HelperOwnerCallsByModulePath = BTreeMap::new();
-        for function in index.functions().iter().filter(|function| {
-            !function.source_role.is_evidence_role() && !rust_index::is_test_file(&function.file)
-        }) {
-            let Some(package) = package_scope(&function.file) else {
-                continue;
-            };
-            let Some(local_function_names) = shared.function_names_by_file.get(&function.file)
-            else {
-                continue;
-            };
+        let candidates: Vec<&FunctionSummary> = index
+            .functions()
+            .iter()
+            .filter(|function| {
+                !function.source_role.is_evidence_role()
+                    && !rust_index::is_test_file(&function.file)
+            })
+            .collect();
+        let owner_calls_of = |function: &FunctionSummary| {
+            let package = package_scope(&function.file)?;
+            let local_function_names = shared.function_names_by_file.get(&function.file)?;
             let owner_calls = target_affinity_direct_owner_calls_for_function(
                 function,
                 local_function_names,
@@ -2218,7 +2276,7 @@ impl TargetAffinityOwnerCalls {
                 shared.owner_names_by_package_and_module_path.get(&package),
             );
             if owner_calls.is_empty() {
-                continue;
+                return None;
             }
             let free_spelled_names: BTreeSet<String> = function
                 .calls
@@ -2244,6 +2302,13 @@ impl TargetAffinityOwnerCalls {
                     &shared.owner_names_by_module_path,
                 ))
                 .collect();
+            Some((package, owner_calls, free_owner_calls))
+        };
+        let owner_calls = read_in_order(&candidates, fan_out, |function| owner_calls_of(function));
+        for (function, found) in candidates.into_iter().zip(owner_calls) {
+            let Some((package, owner_calls, free_owner_calls)) = found else {
+                continue;
+            };
             if let Some(module_path) = module_path_for_index(index, &function.file) {
                 let module_path = module_path.replace('/', "::");
                 by_module_path
@@ -2528,43 +2593,27 @@ pub(in crate::analysis::test_grip_evidence) fn production_owner_names_by_package
 
 pub(in crate::analysis::test_grip_evidence) fn module_import_aliases_by_file(
     index: &RustIndex,
+    fan_out: bool,
 ) -> ModuleImportAliasesByFile {
-    index
-        .files()
-        .iter()
-        .filter_map(|(file, facts)| {
-            let aliases = module_import_aliases(&facts.source);
-            (!aliases.is_empty()).then_some((file.clone(), aliases))
-        })
-        .collect()
+    read_files(index, fan_out, module_import_aliases)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn direct_function_import_aliases_by_file(
     index: &RustIndex,
+    fan_out: bool,
 ) -> ScopedDirectFunctionImportAliasesByFile {
-    index
-        .files()
-        .iter()
-        .filter_map(|(file, facts)| {
-            let aliases = direct_function_import_aliases(&facts.source);
-            (!aliases.is_empty()).then_some((file.clone(), aliases))
-        })
-        .collect()
+    read_files(index, fan_out, direct_function_import_aliases)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn direct_helper_import_aliases_by_file(
     index: &RustIndex,
     qualified_helpers: &HelperOwnerCallsByModulePath,
+    fan_out: bool,
 ) -> DirectFunctionImportAliasesByFile {
     let allowed_module_paths = qualified_helpers.keys().cloned().collect::<BTreeSet<_>>();
-    index
-        .files()
-        .iter()
-        .filter_map(|(file, facts)| {
-            let aliases = direct_helper_import_aliases(&facts.source, &allowed_module_paths);
-            (!aliases.is_empty()).then_some((file.clone(), aliases))
-        })
-        .collect()
+    read_files(index, fan_out, |source| {
+        direct_helper_import_aliases(source, &allowed_module_paths)
+    })
 }
 
 pub(in crate::analysis::test_grip_evidence) fn module_import_aliases(
@@ -3454,15 +3503,9 @@ fn use_statement_alias_names(import: &str) -> Vec<String> {
 
 pub(in crate::analysis::test_grip_evidence) fn direct_owner_import_aliases_by_file(
     index: &RustIndex,
+    fan_out: bool,
 ) -> ScopedDirectFunctionImportAliasesByFile {
-    index
-        .files()
-        .iter()
-        .filter_map(|(file, facts)| {
-            let aliases = direct_owner_import_aliases(&facts.source);
-            (!aliases.is_empty()).then_some((file.clone(), aliases))
-        })
-        .collect()
+    read_files(index, fan_out, direct_owner_import_aliases)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn unambiguous_production_owner_names_by_package(
