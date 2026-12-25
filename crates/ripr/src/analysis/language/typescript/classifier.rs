@@ -12052,6 +12052,16 @@ fn classify_resolved_owner_once(
     } else {
         ""
     };
+    // #20482: a boundary on a local no call argument can equal.
+    let boundary_on_local = probe_shape
+        .specific
+        .then(|| typescript_boundary_discriminator(boundary_text))
+        .flatten()
+        .and_then(|boundary| {
+            let local =
+                super::local_boundary_operand::boundary_local(&boundary, owner)?.to_string();
+            Some((boundary, local))
+        });
     // #18978: when the edit changes only a comparison's constant, the old
     // and new code agree at the new constant; the discriminating input
     // comes from both constants, or the boundary is withheld.
@@ -12662,8 +12672,12 @@ fn classify_resolved_owner_once(
         } else if let Some(limitation) = &spread_limitation {
             limitation.clone()
         } else {
-            let limitation =
-                ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name);
+            let limitation = match &boundary_on_local {
+                Some((boundary, local)) => {
+                    super::local_boundary_operand::limitation(&owner.name, boundary, local)
+                }
+                None => ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name),
+            };
             // Only the two readings that name no comparable boundary; one
             // that names the boundary input a test lacks is a concrete gap.
             if !probe_shape.specific || typescript_boundary_discriminator(boundary_text).is_none() {
@@ -13723,6 +13737,13 @@ fn classify_resolved_owner_once(
                 ),
                 &discriminator.value,
             )
+        }
+        ExposureClass::WeaklyExposed
+            if strongest_strength >= OracleStrength::Strong.rank()
+                && !boundary_witnessed
+                && let Some((boundary, local)) = &boundary_on_local =>
+        {
+            super::local_boundary_operand::next_step(&owner.name, boundary, local)
         }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(

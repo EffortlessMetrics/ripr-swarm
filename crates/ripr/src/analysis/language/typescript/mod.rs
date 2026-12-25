@@ -192,6 +192,7 @@ mod literal_eval;
 mod literal_mask;
 mod literal_matcher_guard;
 mod loaded_module_prototype_writes;
+mod local_boundary_operand;
 mod local_constant;
 #[cfg(test)]
 mod local_constant_tests;

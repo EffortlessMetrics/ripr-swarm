@@ -778,6 +778,14 @@ boundary without changing the guards (#4104 E):
   in the owner, the changed line compares them as whole sides, and it runs on
   every call. No value is claimed; the call's own arguments at `<i>` and
   `<j>` decide whether it hits the boundary.
+- **Boundary on a computed local** (#20482): when the discriminator's operand
+  starts with a name the owner declares with `const`, `let` or `var` and
+  computes itself (`word.length == 1` after a loop fills `word`), no call
+  argument can equal the boundary. The class stays `weakly_exposed`; the
+  missing line names the local, and the next step asks for an input that
+  leads to that value and says the finding may stay after a good test. A
+  `const` that renames a parameter or holds a number, an owner whose
+  parameters were not recorded and a `typeof` test keep the boundary text.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two

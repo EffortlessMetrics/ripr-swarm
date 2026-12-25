@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: when the changed comparison reads a local the function computes itself (scule `buff.length > 1`, a loop's `word.length === 0`), `ripr check` no longer asks for a test that passes the boundary as a call argument, which no test could do. It names the local, says ripr can't tell which input reaches the boundary, and says the finding may stay after a good test. The class is unchanged (#20482).
