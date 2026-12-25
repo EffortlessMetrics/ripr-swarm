@@ -1,0 +1,17 @@
+{
+  "id": "python_caught_message_local_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_caught_message_local_control",
+  "vector": "caught_message_in_a_local_is_read",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

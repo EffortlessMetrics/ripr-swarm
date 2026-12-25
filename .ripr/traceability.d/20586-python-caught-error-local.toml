@@ -1,0 +1,17 @@
+# RIPR-SPEC-0238 rule 14: the raised error kept in a local (#20586).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_raised_error_kept_in_a_local_and_compared_pins_the_error",
+]
+fixtures = [
+  "fixtures/python_caught_message_local_control",
+  "fixtures/python_caught_message_local_coarse_read",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_caught_message_local_control",
+  "fixtures/python_caught_message_local_coarse_read",
+]

@@ -616,7 +616,8 @@ fn bound_almost_receiver(call: &ast::ExprCall, instance: Option<&str>) -> bool {
 /// RIPR-SPEC-0238 rule 14: the text of the first statement after a
 /// `raises(...) as N` / `assertRaises(...) as N` item that compares a
 /// value-preserving read of the raised error with `==`, when nothing in
-/// between rebinds or mutates `N`.
+/// between rebinds or mutates `N`. The read may be kept in a local first
+/// (`message = str(N.value)` then `assert message == "text"`, #20586).
 fn bound_exception_comparison(
     item: &ast::WithItem,
     after: &[Stmt],
@@ -639,39 +640,157 @@ fn bound_exception_comparison(
     } else {
         return None;
     };
+    let mut locals: Vec<ErrorLocal<'_>> = Vec::new();
+    // A local is read only while nothing else has run since the `with`.
+    let mut only_reads = true;
     for stmt in after {
+        let local = error_local(stmt, bound, field, source);
+        only_reads &= local.is_some() || only_compares(stmt);
         // In an `and` chain an earlier operand runs before the equality, so a
         // chain that rebinds or mutates the error credits nothing
         // (`assert setattr(N.value, "args", ...) is None and str(N.value) ==
         // "..."`). A lone equality has nothing before it in its statement.
+        let touches = std::iter::once(bound)
+            .chain(locals.iter().map(|local| local.name))
+            .any(|name| statement_touches_name(stmt, name, source));
         let chain_touches = matches!(stmt, Stmt::Assert(assert_stmt)
             if matches!(assert_stmt.test.as_ref(), Expr::BoolOp(_)))
-            && statement_touches_name(stmt, bound, source);
+            && touches;
         if !chain_touches {
             for (left, right) in required_equalities(stmt) {
                 // One operand reads the error; the other must not, or the
                 // comparison can hold for any message (`str(e.value) ==
                 // str(e.value.args[0])`), as a tautology does (rule 1).
                 let pinned = |read: &Expr, other: &Expr| {
-                    reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
+                    if reads_raised_error(read, bound, field) {
+                        let independent = !mentions_name(source, other, bound)
+                            && !locals
+                                .iter()
+                                .any(|local| mentions_name(source, other, local.name));
+                        return independent
+                            .then(|| text_for_range(source, read.range()).trim().to_string());
+                    }
+                    (only_reads && is_literal_value(other))
+                        .then(|| locals.iter().find_map(|local| local.read_by(read, source)))
+                        .flatten()
                 };
-                if !pins_no_value(source, left, right)
-                    && (pinned(left, right) || pinned(right, left))
-                {
-                    // The failure message observes nothing (rule 4).
-                    return Some(format!(
-                        "assert {} == {}",
-                        text_for_range(source, left.range()).trim(),
-                        text_for_range(source, right.range()).trim()
-                    ));
+                if pins_no_value(source, left, right) {
+                    continue;
+                }
+                // The failure message observes nothing (rule 4).
+                let plain = |expr: &Expr| text_for_range(source, expr.range()).trim().to_string();
+                if let Some(read) = pinned(left, right) {
+                    return Some(format!("assert {read} == {}", plain(right)));
+                }
+                if let Some(read) = pinned(right, left) {
+                    return Some(format!("assert {} == {read}", plain(left)));
                 }
             }
         }
-        if statement_touches_name(stmt, bound, source) {
+        if let Some(local) = local {
+            locals.retain(|known| known.name != local.name);
+            locals.push(local);
+        } else if touches {
             return None;
         }
     }
     None
+}
+
+/// A local that holds a value-preserving read of the raised error.
+struct ErrorLocal<'a> {
+    name: &'a str,
+    /// The read it holds: `str(N.value)`.
+    read: String,
+    /// Whether it holds the error itself, so `str(name)` reads it too.
+    is_error: bool,
+}
+
+/// `name = str(N.value)`, or another read [`reads_raised_error`] accepts.
+fn error_local<'a>(
+    stmt: &'a Stmt,
+    bound: &str,
+    field: &str,
+    source: &SourceText<'_>,
+) -> Option<ErrorLocal<'a>> {
+    let Stmt::Assign(assign) = stmt else {
+        return None;
+    };
+    let [Expr::Name(target)] = assign.targets.as_slice() else {
+        return None;
+    };
+    let name = target.id.as_str();
+    (name != bound && reads_raised_error(&assign.value, bound, field)).then(|| ErrorLocal {
+        name,
+        read: text_for_range(source, assign.value.range())
+            .trim()
+            .to_string(),
+        is_error: matches!(assign.value.as_ref(), Expr::Attribute(attribute)
+            if attribute.attr.as_str() == field),
+    })
+}
+
+impl ErrorLocal<'_> {
+    /// The text of `expr` as a read of the raised error, with the local
+    /// replaced by the read it holds.
+    fn read_by(&self, expr: &Expr, source: &SourceText<'_>) -> Option<String> {
+        let is_local =
+            |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == self.name);
+        if is_local(expr) {
+            return Some(self.read.clone());
+        }
+        if !self.is_error || !reads_error(expr, &is_local) {
+            return None;
+        }
+        // `str(name)`, `name.args` or `name.args[0]`.
+        match expr {
+            Expr::Call(call) => {
+                let function = expr_full_name(call.func.as_ref())?;
+                Some(format!("{function}({})", self.read))
+            }
+            _ => {
+                let text = text_for_range(source, expr.range());
+                let rest = text.trim().strip_prefix(self.name)?;
+                Some(format!("{}{rest}", self.read))
+            }
+        }
+    }
+}
+
+/// An `assert` or `self.assertX(...)` that calls nothing but pure builtins, so
+/// it can only pass or fail the test.
+fn only_compares(stmt: &Stmt) -> bool {
+    let pure = |expr: &Expr| {
+        let mut pure = true;
+        super::module_constants::walk_expr(expr, &mut |expr| {
+            pure &= match expr {
+                Expr::Call(call) => matches!(call.func.as_ref(), Expr::Name(callee)
+                    if matches!(callee.id.as_str(), "str" | "repr" | "len" | "type" | "isinstance")),
+                Expr::NamedExpr(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
+                _ => true,
+            };
+        });
+        pure
+    };
+    match stmt {
+        Stmt::Assert(assert_stmt) => pure(assert_stmt.test.as_ref()),
+        Stmt::Expr(expr_stmt) => matches!(expr_stmt.value.as_ref(), Expr::Call(call)
+            if expr_full_name(call.func.as_ref())
+                .is_some_and(|name| name.starts_with("self.assert"))
+                && call.args.iter().all(pure)
+                && call.keywords.iter().all(|keyword| pure(&keyword.value))),
+        _ => false,
+    }
+}
+
+/// A constant, or a tuple or list of constants.
+fn is_literal_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_) => true,
+        Expr::Tuple(tuple) => tuple.elts.iter().all(is_literal_value),
+        Expr::List(list) => list.elts.iter().all(is_literal_value),
+        _ => false,
+    }
 }
 
 /// Every equality a passing `stmt` requires: the one `assert A == B` or
@@ -733,11 +852,15 @@ fn equality_operands(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
 /// `N.value` (or `N.exception`) alone, as `str(...)` or `repr(...)` of it, or
 /// its `.args` or a literal index of `.args`.
 fn reads_raised_error(expr: &Expr, bound: &str, field: &str) -> bool {
-    let is_error = |expr: &Expr| {
+    reads_error(expr, &|expr| {
         matches!(expr, Expr::Attribute(attribute)
             if attribute.attr.as_str() == field
                 && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == bound))
-    };
+    })
+}
+
+/// One of those reads of the expression `is_error` accepts.
+fn reads_error(expr: &Expr, is_error: &dyn Fn(&Expr) -> bool) -> bool {
     let is_args = |expr: &Expr| {
         matches!(expr, Expr::Attribute(attribute)
             if attribute.attr.as_str() == "args" && is_error(attribute.value.as_ref()))

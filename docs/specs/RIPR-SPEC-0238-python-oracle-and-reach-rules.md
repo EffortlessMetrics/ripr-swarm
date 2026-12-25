@@ -1849,8 +1849,14 @@ the rule; ripr still reports only what the static shape shows.
     list or starred target or by a walrus, or call a method on `N` or on
     such an attribute, or pass either to a call other than `str`, `repr`, `len`, `type` or
     `isinstance` (`setattr(N.value, ...)`), or assign a value that reads
-    `N` (`msg = str(N.value)` would alias it); a compound statement in
-    between also ends the search. The joined comparison text omits its failure message. A comparison inside the `with` body
+    `N`; a compound statement in between also ends the search. One such
+    assignment is read (#20586): `name = <read>`, with a plain local name and
+    one of the reads above. The comparison may then use `name` for the read,
+    or, when `name` holds the error itself, `str(name)`, `repr(name)`,
+    `name.args` or a literal index of it. The bounds on `N` apply to `name`
+    too, the other operand is a literal, and only such assignments and
+    assertions that call nothing but pure builtins stand between the `with`
+    and the comparison. The joined comparison text omits its failure message. A comparison inside the `with` body
     does not count: it runs only when nothing is raised. Rule 1 applies
     to that comparison first: a tautology does not promote. The value
     assertion keeps its own table row. The promoted item, its `with`
