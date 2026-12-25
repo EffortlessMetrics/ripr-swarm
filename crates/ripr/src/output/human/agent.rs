@@ -66,7 +66,7 @@ const UNTRACED_LIMIT_STOP: &str = "stop=ripr cannot tell from reading the code w
 /// #20302: the same limits before this diff adds a test that calls the
 /// changed function. Non-terminal, so the documented loop writes that one
 /// test instead of stopping with none.
-const AWAITING_TEST_OPEN: &str = "open=ripr cannot tell from reading the code whether a test notices this change, and this diff adds no test that calls the changed function; not a confirmed gap. Add one test that calls it on the changed line and asserts the exact result (for a changed condition, one input on each side), then run this check again: the rows may stay limits and the loop can still finish; static advisory, not runtime proof\n";
+const AWAITING_TEST_OPEN: &str = "open=ripr cannot tell from reading the code whether a test notices this change, and it sees no test added by this diff that calls the changed function directly; not a confirmed gap. Add one test that calls it directly, not through a helper or macro, on the changed line and asserts the exact result (for a changed condition, one input on each side), then run this check again: the rows may stay limits and the loop can still finish; static advisory, not runtime proof\n";
 /// #20302: the same limits once the completion verdict accepts them. The
 /// route the untraced-limit stop names has been taken, so it is not repeated.
 const ACCEPTED_LIMIT_STOP: &str = "stop=a test calls the changed function and asserts exact values, and ripr still cannot tell from reading the code whether it notices the change; these rows are analyzer limits, so finish and report them; static advisory, not runtime proof\n";

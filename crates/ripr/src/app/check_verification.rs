@@ -200,13 +200,6 @@ fn is_test_unclosable_limit(
         })
 }
 
-/// (owner, test file, test name, test start line) for each test that is a
-/// contributing, reaching `strong` / `medium` row on a non-withheld,
-/// candidate-current, non-preview finding of that owner in the run. Keyed by
-/// owner so a test that pins one function exactly never vouches for an
-/// unasserted call to another, and by the producer's full test identity
-/// (name, file, start line) so same-named tests in different inline modules
-/// stay distinct (#14821 review).
 /// Whether `finding` is a limit the added-test rule governs (#20302): a
 /// current finding on a function, with no named static limit, on a line no
 /// other finding reads `exposed` on. A named limit says tests cannot settle
@@ -231,6 +224,13 @@ fn has_exposed_sibling(finding: &Finding, exposed: &ReplacedLines<'_>) -> bool {
     })
 }
 
+/// (owner, test file, test name, test start line) for each test that is a
+/// contributing, reaching `strong` / `medium` row on a non-withheld,
+/// candidate-current, non-preview finding of that owner in the run. Keyed by
+/// owner so a test that pins one function exactly never vouches for an
+/// unasserted call to another, and by the producer's full test identity
+/// (name, file, start line) so same-named tests in different inline modules
+/// stay distinct (#14821 review).
 type ExactTests<'a> = std::collections::BTreeSet<(&'a str, &'a std::path::Path, &'a str, usize)>;
 
 /// (owner, file, line) of each non-withheld, candidate-current, non-preview
@@ -365,14 +365,6 @@ impl CheckOutput {
         Some(limits)
     }
 
-    /// Whether an untracked routed path belongs to a language this run
-    /// enabled. An agent's new file stays untracked until `git add -N`, so it
-    /// is exactly the edit a working-tree diff would silently miss; a stray
-    /// untracked file in a disabled language would not be analyzed even if
-    /// staged, so it does not block completion. The enabled set is the one
-    /// the producer recorded for this run
-    /// (`AnalysisOutcome::check_findings_inputs.languages`); when it is
-    /// unknown, every untracked routed path refuses (fail closed).
     /// Owner, file and line of every counted, current, non-preview finding
     /// that reads `exposed`.
     fn exposed_lines<'a>(
@@ -450,6 +442,14 @@ impl CheckOutput {
             .collect()
     }
 
+    /// Whether an untracked routed path belongs to a language this run
+    /// enabled. An agent's new file stays untracked until `git add -N`, so it
+    /// is exactly the edit a working-tree diff would silently miss; a stray
+    /// untracked file in a disabled language would not be analyzed even if
+    /// staged, so it does not block completion. The enabled set is the one
+    /// the producer recorded for this run
+    /// (`AnalysisOutcome::check_findings_inputs.languages`); when it is
+    /// unknown, every untracked routed path refuses (fail closed).
     fn untracked_enabled_language_source_present(&self) -> bool {
         let enabled = self
             .analysis_outcome

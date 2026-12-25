@@ -1,6 +1,7 @@
 <!-- section: Changed -->
 - `ripr check --format agent` gives an unknown-class finding one bounded round
-  of work. While the diff adds no test that calls the changed function, a
+  of work. While ripr sees no test added by the diff that calls the changed
+  function directly, a
   `static_unknown`, `infection_unknown` or `propagation_unknown` finding with
   no named static limit is listed as an `unconfirmed_gaps=` row under an
   `open=` line asking for one exact test of the changed line, where it used

@@ -1377,12 +1377,14 @@ verify=complete|outcome=O|findings=N|exposed=N
   also carries (#14713). The field row is kept, and
   `next=` names the first printed row.
 - `open=ripr cannot tell from reading the code whether a test notices this
-  change, and this diff adds no test that calls the changed function; ...`
-  (#20302) replaces the untraced-limit `stop=` while a candidate-current,
-  non-preview `static_unknown`, `infection_unknown` or `propagation_unknown`
-  finding with no named static limit sits on a function no test added by
-  the diff reaches. Each such finding is listed first and counted in
-  `unconfirmed_gaps=`; its class, stages and `limits=` count are unchanged.
+  change, and it sees no test added by this diff that calls the changed
+  function directly; ...` (#20302) replaces the untraced-limit `stop=` while a
+  candidate-current, non-preview `static_unknown`, `infection_unknown` or
+  `propagation_unknown`
+  finding with no named static limit sits on a function that ripr sees no
+  added test reach. An added test that goes through a local helper or a
+  `macro_rules!` macro may not be seen; a direct call is. Each such finding is
+  listed first and counted in `unconfirmed_gaps=`; its class, stages and `limits=` count are unchanged.
   Once an added test reaches the function the line is gone, whatever that
   test asserts, and `verify=` alone says whether the loop may finish. When
   `verify=complete_with_limits` accepts the limits, the terminal reads

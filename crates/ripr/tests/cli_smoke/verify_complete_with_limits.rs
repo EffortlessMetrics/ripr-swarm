@@ -261,7 +261,7 @@ fn exact_tests_that_predate_the_change_leave_the_limit_awaiting_a_test() -> Test
         "{report}"
     );
     assert!(
-        report.contains("\nopen=ripr cannot tell from reading the code whether a test notices this change, and this diff adds no test that calls the changed function;")
+        report.contains("\nopen=ripr cannot tell from reading the code whether a test notices this change, and it sees no test added by this diff that calls the changed function directly;")
             && !report.contains("\nstop="),
         "{report}"
     );
