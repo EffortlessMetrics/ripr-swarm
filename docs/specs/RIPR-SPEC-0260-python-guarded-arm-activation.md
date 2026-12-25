@@ -178,6 +178,15 @@ an `and` chain (split outside quotes and brackets) may be:
 - `not` over any one of the forms here (`not flag`, `not x is None`);
 - `NAME in <literal display>` / `NAME not in <literal display>`, where the
   display is a list, set or multi-element tuple of scalar literals;
+- an `and` guard that holds a call or a walrus (#17965): Python evaluates
+  the operands in order and stops at the first false one, so an operand ahead
+  of the first call or walrus is read with the call's own values. One that is
+  false for a row excludes the row: `display_name(None, "guest")` never
+  enters `if name is not None and name.strip():`. An operand at or after the
+  first call or walrus never excludes a row, because the call may change what
+  it reads (#14273); a true or unread leading operand leaves the row its
+  credit; and a condition with a top-level `or` beside the call is refused
+  whole;
 - `NAME in CONSTANT` / `NAME not in CONSTANT`, where `CONSTANT` is a
   module-level tuple of scalar literals that the module binds once, at top
   level, and never rebinds (`membership_constant.rs`, #17965). It is read as
@@ -201,6 +210,14 @@ an `and` chain (split outside quotes and brackets) may be:
   constants (bound once, no `global` writer, no attribute write, no dynamic
   namespace write). Arithmetic over another name (`MB = KB * 1024`) is not
   read;
+- `NAME.startswith(ARG)` / `NAME.endswith(ARG)` (`str_affix_guard.rs`,
+  #17965), where `ARG` is one plain string literal or a tuple of them and the
+  call row binds `NAME` to a plain string literal. A `str` instance's methods
+  cannot be replaced, so the call is the builtin one and changes nothing
+  another conjunct reads. A start or end index, a keyword, a name or call in
+  the argument, a prefixed, escaped, triple-quoted or concatenated literal, a
+  receiver that is not a bare name, and a binding that is not a plain string
+  are not read: the conjunct keeps its call, and the row keeps its credit;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the
@@ -350,8 +367,8 @@ among the literal elements it binds the sequence to.
 The loop is read only when it is a `for` over an owner parameter, bare or
 through `enumerate(<parameter>)`, whose body is exactly that one `if` and
 its `return`, with neither the sequence nor the key parameter rebound
-before the loop and the sequence not used through a method or subscript
-there, which could change it in place. The comparison may read `<element> == <key>` or
+before the loop and the sequence not named there in a way that could
+change it (below). The comparison may read `<element> == <key>` or
 `<key> == <element>`, and literal equality follows the same Python
 semantics as the guard rule.
 
@@ -362,6 +379,42 @@ binding, an element comparison the literal reader does not decide, and an
 `if` inside a loop body whose fall-through is not such a `return`. Only a
 proof that every observed input returns from inside the loop withholds
 credit; an input the loop does not return for keeps `exposed`.
+
+The sequence could change in place wherever its name appears: a method or
+subscript, an alias (`ys = xs`), a helper call (`add(xs)`),
+`list.append(xs, 1)`. Any mention refuses the reading except as the only
+argument of a builtin that cannot change it (`len`, `print`, `sum`, `min`,
+`max`, `any`, `all`, `bool`, `repr`, `str`, `sorted`). A module that binds
+one of those names, or `enumerate` in the loop header, refuses it too.
+
+## Unentered `if` arms inside a loop body (#17965)
+
+The same all-rows-excluded rule covers a changed line inside an `if` arm
+in a loop body, also in `loop_entry.rs`. When the loop's first statement
+is `if <element> <op> <literal>:`, the arm runs only for an element that
+satisfies the comparison, so a row is excluded when every element of the
+literal display it binds the sequence to provably fails the comparison
+(`count([1, 2]) == 2` against `if x < 0: c += 10` inside
+`for x in xs:`).
+
+The shape is read only when the changed line sits directly in the arm
+(not in its `else`, and not in a nested block), the loop is a `for` over
+an owner parameter, bare or through `enumerate(<parameter>)`, whose
+first statement is that `if`, the sequence is not rebound before the
+loop, neither the sequence nor the element is rebound in the loop body,
+the sequence is not named in the preamble or the loop body in a way that
+could change it (as above; inside another loop, the rest of the owner is
+read too), and the condition is one comparison (`==`, `!=`, `<`, `<=`, `>` or `>=`) between the element and
+one literal, in either order. Literal comparison follows the same
+Python semantics as the guard rule.
+
+Everything else fails open and keeps the existing verdict: a `while`
+loop, a statement before the `if`, a changed line in the arm's `else`, a
+boolean or call condition, a comparison against a parameter or a
+computed operand, a non-literal row, and an element comparison the
+literal reader does not decide (a string element against a numeric
+bound). Only a proof that no observed element satisfies the condition
+withholds credit; an element that satisfies it keeps `exposed`.
 
 ## Callers outside the row set (#19203)
 
@@ -649,6 +702,17 @@ text is display only and never feeds a decision:
   `python_try_handler_unentered_weakly_exposed` and
   `python_try_handler_entered_control` and their honesty corpus rows pin the
   pair end to end.
+
+- `analysis::language::python::loop_entry_tests` (#17965) covers the
+  fall-through return an observed input does and does not reach, and the
+  `if` arm inside a loop body no observed element satisfies, its
+  entering-element controls, the enumerated, reversed and equality
+  spellings, and the fail-open shapes (a statement before the `if`, an
+  in-place sequence change, a call/`or`/parameter-bound condition, an
+  undecided element kind, the arm's `else`, a non-literal row). Fixtures
+  `python_in_loop_if_unentered_weakly_exposed` and
+  `python_in_loop_if_entered_control` and their honesty corpus rows pin
+  the in-loop pair end to end.
 
 - `analysis::language::python::guard_atoms_tests` covers each understood guard
   form, its positive control, and the fail-open shapes.
