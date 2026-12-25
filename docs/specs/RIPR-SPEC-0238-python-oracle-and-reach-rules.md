@@ -3352,7 +3352,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     divisor, a constant name) places no input, so every altered member reads
     as missing and the change reads `weakly_exposed` naming the first one
     (`value%100 == 13`). The parameter must be unrebound before the
-    comparison: a normalization or any other rebinding places no input.
+    comparison, or rebound only by one-target assignments of integer
+    arithmetic of itself (`number = abs(int(number))`, the forms above plus
+    `int(p)`; #20617) that stand directly in the owner's body outside any
+    loop. The input is then evaluated through each assignment in order, for a
+    bare parameter subject too. A normalization or any other rebinding places
+    no input. When no input can be placed for either reason, the advice says
+    ripr will keep reporting the change after the test is added and names the
+    test run on the old and the new code as the check.
 
 35. **A changed literal argument of a short-circuiting local closure needs a
     call that reads it** (#18096). The rule only withholds `exposed`; it never
@@ -3395,6 +3402,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     blocks nothing, so a module that writes only its own instance
     attributes and never imports the class keeps the card. The finding
     stays `weakly_exposed`; only the repair placement is withheld.
+37. **A changed `except` clause names the types the edit changed.** When both
+    lines are `except` clauses of plain or dotted names and name different
+    types, the missing line of a `weakly_exposed` finding names the types only
+    one side has and asks for a test whose input raises one (#20890). Which
+    exception an input raises is not modeled, so it also says the finding may
+    stay after that test. The class does not change.
 
 35. **A literal environment fallback depends on a known key state** (#13723).
     For a single changed string default returned by `os.environ.get`, a test
@@ -4348,6 +4361,8 @@ strong assertions is retained.
 - `crates/ripr/src/analysis/language/python/membership_activation.rs`:
   rule 34, read by `classify.rs` ahead of the boundary rule and pinned by
   `membership_activation_tests.rs`.
+- `crates/ripr/src/analysis/language/python/except_clause.rs`: rule 37,
+  pinned by `except_clause/tests.rs`.
 - `crates/ripr/src/analysis/language/python/param_fixtures.rs` (literal
   `params=` rows and the unpack rewrite) with `fixtures.rs` (isolation) and
   `static_limits.rs` (direct parametrize argnames): L8, example 42.
