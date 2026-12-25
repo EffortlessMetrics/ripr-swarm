@@ -237,8 +237,6 @@ fn an_exact_message_assertion_still_observes_it() -> Result<(), String> {
 
 #[test]
 fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result<(), String> {
-    // `ready` keeps it open whether a test input gets past the early return;
-    // behind a plain `if size:` no test call would run the changed line.
     for (name, source) in [
         (
             "read by a return",
@@ -262,15 +260,15 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         ),
         (
             "a value that calls something",
-            "def limit(size):\n    if ready(size):\n        return 1\n    msg = record(\"OLD\")\n    raise ValueError(msg)\n",
+            "def limit(size):\n    if size:\n        return 1\n    msg = record(\"OLD\")\n    raise ValueError(msg)\n",
         ),
         (
             "stored in a module name before the raise",
-            "LAST = None\n\n\ndef limit(size):\n    global LAST\n    if ready(size):\n        return 1\n    msg = \"OLD\"\n    LAST = msg\n    raise ValueError(msg)\n",
+            "LAST = None\n\n\ndef limit(size):\n    global LAST\n    if size:\n        return 1\n    msg = \"OLD\"\n    LAST = msg\n    raise ValueError(msg)\n",
         ),
         (
             "stored by the raise itself",
-            "SEEN = []\n\n\ndef limit(size):\n    if ready(size):\n        return 1\n    msg = \"OLD\"\n    raise ValueError(SEEN.append(msg))\n",
+            "SEEN = []\n\n\ndef limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise ValueError(SEEN.append(msg))\n",
         ),
         (
             "a manager that may swallow the raise",
@@ -278,7 +276,7 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         ),
         (
             "added to later",
-            "def limit(size):\n    if ready(size):\n        return 1\n    msg = \"OLD\"\n    msg += \" more\"\n    raise ValueError(msg)\n",
+            "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    msg += \" more\"\n    raise ValueError(msg)\n",
         ),
         (
             "read after a brace inside a string of an f-string",
@@ -298,11 +296,11 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         ),
         (
             "raised through a helper that may store it",
-            "def limit(size):\n    if ready(size):\n        return 1\n    msg = \"OLD\"\n    raise limit.error(msg)\n",
+            "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise limit.error(msg)\n",
         ),
         (
             "a module name",
-            "def limit(size):\n    global msg\n    if ready(size):\n        return 1\n    msg = \"OLD\"\n    raise ValueError(msg)\n",
+            "def limit(size):\n    global msg\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise ValueError(msg)\n",
         ),
     ] {
         assert_eq!(class_of(source, RETURNS)?, "exposed", "{name}");
