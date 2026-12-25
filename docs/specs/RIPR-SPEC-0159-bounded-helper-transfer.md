@@ -478,8 +478,11 @@ can only hint that a caller "may lead here" without changing anything.
   return when the body is simple single-line `let` statements plus a
   bare-binding tail expression evaluated through the #3295 families.
   Anything else fails closed.
-- The test-to-entry edge is a direct free-function call. One qualified
-  spelling also counts (#8999): an integration test under `tests/` of the
+- The test-to-entry edge is a direct free-function call. A test in the entry's
+  own file may also spell it `super::entry(..)` or `crate::entry(..)` (the
+  latter with the entry's inline modules, in a crate root file) when the
+  same-file call resolver settles that path on the entry (#21087). One more
+  qualified spelling also counts (#8999): an integration test under `tests/` of the
   root package calling a crate-root item of that package's `src/lib.rs`
   as `<lib>::entry(..)` with no `use`, where `<lib>` is the root manifest's
   `[lib] name`, else its package name with hyphens folded to underscores
@@ -785,7 +788,10 @@ close that gap, both reach-only and both fail-closed:
   module in another member neither satisfies nor ambiguates the path), the caller mentions the name exactly
   once, and the qualifier (`crate::`, `self::`, `super::` or a child module of
   the caller's module; no import, crate alias, type alias, generic parameter,
-  local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. Anything else keeps the
+  local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. An import or
+  declaration inside an inline module that does not hold the caller binds names
+  only there, so `mod tests { use super::*; }` does not refuse the hop.
+  Anything else keeps the
   "not statically splittable" stop. The bound hop carries the same positional
   arguments as a direct call.
 - **Inherent method entry.** A test relates to the helper as
@@ -1398,12 +1404,16 @@ public-wrapper and unrelated-import positives, the below-`exposed` bound, and
 the other-crate, wrong-path, rebound-name, second-mention, opaque-macro and
 `[lib] name` refusals);
 `crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs` (the qualifier
-resolution and each decline);
+resolution, each decline and the imports of another inline module);
 `crates/ripr/tests/module_qualified_hop_forwarding.rs` (#5330 qualified tail
 forwarding: the bare baseline, the `eval::`, `crate::eval::` and
-`self::eval::` positives, the reshaped and wrapped tail refusals and the
+`self::eval::` positives, the #21087 unit-test spellings and their
+same-named wrapper and wrapper-side glob refusals, the reshaped and wrapped tail refusals and the
 non-unique callee refusal); fixtures
-`rust_module_qualified_hop_forwards_result` and
+`rust_module_qualified_hop_forwards_result`,
+`rust_module_qualified_hop_test_module_glob`,
+`rust_same_file_super_path_entry`,
+`rust_module_qualified_hop_same_named_helper_control` and
 `rust_module_qualified_hop_reshaped_result_not_credited` with their
 honesty-corpus rows; corpus cases `spec-b-0159-path-qualified-call-site` (accept shape of
 example 5) and `spec-b-0159-path-qualified-imported-module` (reject shape).

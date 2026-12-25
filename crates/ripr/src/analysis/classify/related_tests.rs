@@ -3490,6 +3490,9 @@ pub(super) fn own_crate_qualified_entry_path(
     caller: &FunctionSummary,
     call_line: usize,
 ) -> Option<String> {
+    if test.file == caller.file {
+        return same_file_qualified_entry_path(index, test, caller, call_line);
+    }
     if !super::call_identity::under_tests_dir(&test.file)
         || path_is_absolute_form(&test.file)
         || path_is_absolute_form(&caller.file)
@@ -3541,6 +3544,46 @@ pub(super) fn own_crate_qualified_entry_path(
     (is_qualified_owner_call(code_line, &spelled_path)
         && own_crate_name_unshadowed_in_test(index, test, crate_name))
     .then_some(spelled_path)
+}
+
+/// The path a test in the entry's own file calls it by with no `use`:
+/// `super::entry(..)` from `mod tests`, or `crate::entry(..)` in a crate root
+/// file (with the entry's inline modules between). The same-file call resolver
+/// decides that the path names the entry; it settles no `crate::` path in any
+/// other file, whose own module path a same-file reading cannot establish.
+fn same_file_qualified_entry_path(
+    index: &RustIndex,
+    test: &TestSummary,
+    entry: &FunctionSummary,
+    call_line: usize,
+) -> Option<String> {
+    if entry.item.container != FunctionContainer::Free {
+        return None;
+    }
+    let facts = index.files().get(&test.file)?;
+    let masked = mask_comments_and_strings(&facts.source);
+    let code_line = call_line
+        .checked_sub(1)
+        .and_then(|line| masked.lines().nth(line))?;
+    let module = super::call_identity::definition_module_path(entry).unwrap_or_default();
+    let crate_path = std::iter::once("crate")
+        .chain(module.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("::");
+    ["super", crate_path.as_str()]
+        .into_iter()
+        .find_map(|qualifier| {
+            let path = format!("{qualifier}::{}", entry.name);
+            (is_qualified_owner_call(code_line, &path)
+                && super::owner_pin::same_file_free_helper_call_reaches_owner(
+                    test,
+                    entry,
+                    Some(qualifier),
+                    index,
+                    &index.call_identity_memos.receiver_pin_syntax,
+                ))
+            .then_some(path)
+        })
 }
 
 /// The path an integration test spells `owner` through when it calls it by
