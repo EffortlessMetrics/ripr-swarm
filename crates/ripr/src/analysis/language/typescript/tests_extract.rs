@@ -2725,16 +2725,49 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
 
 /// The member `local.name` reads as a whole value: an argument, element,
 /// property value or statement end follows it (`,` `)` `]` `}` `;`), so
-/// nothing writes, indexes or calls through it.
+/// nothing writes, indexes or calls through it. An element or property of a
+/// destructuring target (`[u.merge] = [fake]`, `({ a: u.merge } = ..)`) is a
+/// write and reads as none.
 fn member_value_read(after: Option<&str>, name: Option<&str>) -> Option<String> {
     let (after, name) = after.zip(name)?;
     if name.is_empty() {
         return None;
     }
-    after[name.len()..]
-        .trim_start()
-        .starts_with([',', ')', ']', '}', ';'])
-        .then(|| name.to_string())
+    let tail = after[name.len()..].trim_start();
+    if !tail.starts_with([',', ')', ']', '}', ';']) {
+        return None;
+    }
+    let written = !tail.starts_with([')', ';']) && destructured_target(tail);
+    (!written).then(|| name.to_string())
+}
+
+/// Whether a `]` or `}` that closes a group around this point, before an
+/// unmatched `)` or a `;`, is followed by `=` (not `==` or `=>`), `of` or
+/// `in`: the group is then an assignment or loop target.
+fn destructured_target(tail: &str) -> bool {
+    let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let mut depth = 0_usize;
+    for (at, ch) in tail.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ']' | '}' => {
+                let next = tail[at + ch.len_utf8()..].trim_start();
+                let assigned =
+                    next.starts_with('=') && !next.starts_with("==") && !next.starts_with("=>");
+                let looped = ["of", "in"].iter().any(|keyword| {
+                    next.strip_prefix(keyword)
+                        .is_some_and(|rest| !rest.starts_with(ident))
+                });
+                if assigned || looped {
+                    return true;
+                }
+            }
+            ')' | ';' => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `(local, member)` for each member the file directly calls

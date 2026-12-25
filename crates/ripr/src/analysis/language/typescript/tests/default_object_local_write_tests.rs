@@ -79,17 +79,45 @@ fn a_write_outside_the_scope_that_declares_the_name_still_withholds() -> Result<
 fn a_called_member_passed_as_a_value_keeps_its_credit() -> Result<(), String> {
     // axios `[...].map(utils.toJSONObject)` beside direct calls.
     let siblings = "function other(): number {\n  return 1;\n}\n\nexport default { merge, other };";
-    let passed = format!("{CALL}\n  expect([{{}}].map(utils.merge)).toHaveLength(1);");
-    assert_eq!(
-        merge_finding("default-object-value-read", siblings, &passed)?.class,
-        ExposureClass::Exposed
-    );
+    for (label, extra) in [
+        (
+            "default-object-value-read",
+            "  expect([{}].map(utils.merge)).toHaveLength(1);",
+        ),
+        (
+            "default-object-element-read",
+            "  expect([utils.merge].length).toBe(1);",
+        ),
+    ] {
+        let body = format!("{CALL}\n{extra}");
+        let finding = merge_finding(label, siblings, &body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
     // A member the file only reads is a use the calls do not cover, and a
-    // read that is then called or written through is no plain value.
+    // read that is then called or written through, or that sits in an
+    // assignment target, is no plain value.
     for (label, extra) in [
         ("default-object-uncalled-read", "  const f = utils.other;"),
         ("default-object-read-then-call", "  utils.other.call(null);"),
         ("default-object-member-write", "  utils.other = () => 0;"),
+        // A destructuring target writes the member it names (review of
+        // #21310): the test may call a replacement.
+        (
+            "default-object-array-target",
+            "  [utils.merge] = [() => ({})];",
+        ),
+        (
+            "default-object-array-target-pair",
+            "  let q;\n  [utils.merge, q] = [() => ({}), 1];",
+        ),
+        (
+            "default-object-object-target",
+            "  ({ a: utils.merge } = { a: () => ({}) });",
+        ),
+        (
+            "default-object-loop-target",
+            "  for ([utils.merge] of [[() => ({})]]) {}",
+        ),
     ] {
         let body = format!("{CALL}\n{extra}");
         let finding = merge_finding(label, siblings, &body)?;
