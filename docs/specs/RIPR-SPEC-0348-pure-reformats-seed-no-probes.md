@@ -274,6 +274,9 @@ when all of these hold:
 - neither line is inside a multi-line string literal or opens one, where
   indentation is content, and neither holds a position macro (`column!`), a
   token macro (`stringify!`) or a workspace macro invocation;
+- the line's findings on the two sides share a family, when both sides have one.
+  Equal text can be different code: a struct literal's field `T: Clone,` and a
+  `where` bound `T: Clone,` both keep their findings;
 - both files can be read, and the old file can be rebuilt from the diff.
 
 A line that moved into a block ripr reports nothing about, such as a bare `{`

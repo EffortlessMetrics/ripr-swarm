@@ -16,11 +16,14 @@
 //! not change at all. A line inside a multi-line string literal (whose
 //! indentation is content) or on the line that opens one, on a line with a position macro (`column!`), a
 //! token macro (`stringify!`) or a workspace macro invocation keeps its
-//! probe, and so does every line when either side cannot be read.
+//! probe, and so does every line when either side cannot be read. Two equal
+//! lines whose probes share no family are different code (a struct field
+//! `T: Clone,` and a `where` bound `T: Clone,`), so both keep their probes.
 
 use super::SeededProbe;
 use crate::analysis::diff::ChangedFile;
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::domain::ProbeFamily;
 use std::collections::{BTreeSet, HashMap};
 
 /// Largest replaced block, in old lines times new lines, that is aligned.
@@ -95,8 +98,30 @@ pub(super) fn drop_reindented_line_probes(
                 .map(|(_, removed)| removed.line),
         )
         .collect();
+    // Equal text that ripr reads as different code on the two sides.
+    let mut new_families: HashMap<usize, Vec<&ProbeFamily>> = HashMap::new();
+    let mut old_families: HashMap<usize, Vec<&ProbeFamily>> = HashMap::new();
+    for (side, seeded) in sides.iter().zip(probes.iter()) {
+        match side {
+            ProbeSide::New(line) => new_families.entry(*line).or_default(),
+            ProbeSide::Old(line) => old_families.entry(*line).or_default(),
+            ProbeSide::Unknown => continue,
+        }
+        .push(&seeded.probe.family);
+    }
+    let read_differently: BTreeSet<usize> = new_families
+        .iter()
+        .filter(|(line, here)| {
+            old_line_of
+                .get(line)
+                .and_then(|old_line| old_families.get(old_line))
+                .is_some_and(|there| !there.iter().any(|family| here.contains(family)))
+        })
+        .map(|(line, _)| *line)
+        .collect();
     let guarded = |new_line: usize, old_line: usize| {
-        guards.new.iter().any(|set| set.contains(&new_line))
+        read_differently.contains(&new_line)
+            || guards.new.iter().any(|set| set.contains(&new_line))
             || guards.old.iter().any(|set| set.contains(&old_line))
             || in_or_opens_string(guards.new_strings, new_line)
             || in_or_opens_string(guards.old_strings, old_line)
