@@ -2421,6 +2421,10 @@ fn classify_change_for_owner_inner<'a>(
             })
         })
         .flatten();
+    // An undecided loop or `match` exit names no input, so it gives way to a
+    // message-pin reading, which names the missing check (#20142).
+    let guarded_arm_gap =
+        guarded_arm_gap.filter(|gap| message_pin_gap.is_none() || !gap.passage_not_established());
     // Class-attribute text gate (#15294): a changed class-body string constant
     // is exposed only when a related assertion carries a literal that the old
     // text accepts and the new text rejects. A non-string value (#16009) is
@@ -3141,7 +3145,12 @@ fn classify_change_for_owner_inner<'a>(
         // changed line never executes under an observed input and the oracle
         // cannot discriminate a line it never runs (#7392).
         guarded_arm_downgraded = true;
-        let message = if gap.chained_receiver {
+        let message = if gap.passage_not_established() {
+            format!(
+                "A strong Python oracle reaches `{}`, but {}; whether any observed input runs the changed line is not established (observation_unverified).",
+                owner.name, gap.reason,
+            )
+        } else if gap.chained_receiver {
             format!(
                 "A strong Python oracle reaches `{}`, but every strong assertion reads its result only through a further method call, and that method does not return the edited state directly, so the edited value is not observed (observation_unverified). {}.",
                 owner.name, gap.reason,
@@ -3609,9 +3618,21 @@ fn classify_change_for_owner_inner<'a>(
         } else if guarded_arm_downgraded
             && guarded_arm_gap
                 .as_ref()
+                .is_some_and(|gap| gap.no_input_runs && gap.discriminator.is_empty())
+        {
+            "Related tests reach the changed owner, but it is left before the changed line on every input.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap
+                .as_ref()
                 .is_some_and(|gap| gap.no_input_runs)
         {
             "Related tests reach the changed owner, but the changed line sits in a clause that runs under no input.".to_string()
+        } else if guarded_arm_downgraded
+            && guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| gap.passage_not_established())
+        {
+            "Related tests reach the changed owner, but no strong related test input is shown to get past an earlier exit.".to_string()
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {
@@ -3770,6 +3791,8 @@ fn classify_change_for_owner_inner<'a>(
             // the strong related calls actually bind.
             guarded_arm_gap
                 .as_ref()
+                // No input is invented where none can be named (#20142).
+                .filter(|gap| !gap.discriminator.is_empty())
                 .map(|gap| {
                     MissingDiscriminatorFact::equality_spelled(
                         gap.discriminator.clone(),

@@ -21,6 +21,10 @@
 //! signal. The `None` answer lives here, not in the shared [`literals_equal`],
 //! whose mixed-kind inequality stays unknown for the boundary rule's credit.
 
+#[cfg(test)]
+mod earlier_exit_tests;
+mod earlier_exits;
+
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
@@ -31,6 +35,7 @@ use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
+use earlier_exits::{EarlierExit, earlier_exits};
 use std::collections::HashMap;
 
 /// Why a guarded changed line never executes under any observed input.
@@ -49,6 +54,14 @@ pub(super) struct GuardedArmGap {
     /// The changed line sits in a clause no input can run (an `else` behind
     /// a `try` body that always returns), so no test input is missing.
     pub(super) no_input_runs: bool,
+}
+
+impl GuardedArmGap {
+    /// No input is shown to get past an earlier exit, and no concrete input
+    /// can be named that would (#20142).
+    pub(super) fn passage_not_established(&self) -> bool {
+        self.discriminator.is_empty() && !self.no_input_runs
+    }
 }
 
 /// Evidence that a changed line sits inside guarding arm(s) no strong
@@ -259,8 +272,27 @@ fn guarded_arm_gap(
         conditions,
         else_chains,
     } = walk_guards(owner, owner_source, changed_line).unwrap_or_default();
-    let early_exits = early_exit_conditions(owner, owner_source, changed_line);
-    if conditions.is_empty() && early_exits.is_empty() && else_chains.is_empty() {
+    let exits = earlier_exits(owner, owner_source, changed_line);
+    if let Some((keyword, line)) = exits.always {
+        // Nothing the tests pass can matter: the line is never reached.
+        return Some(GuardedArmGap {
+            discriminator: String::new(),
+            observed_values: Vec::new(),
+            reason: format!(
+                "the `{keyword}` statement on line {line} leaves the owner on every input before the changed line"
+            ),
+            chained_receiver: false,
+            no_input_runs: true,
+        });
+    }
+    let mut exits: Vec<EarlierExit> = exits
+        .conditional
+        .into_iter()
+        .filter(|exit| {
+            old_side_parameters.is_none_or(|parameters| exit.reads_only_parameters(parameters))
+        })
+        .collect();
+    if conditions.is_empty() && exits.is_empty() && else_chains.is_empty() {
         return None;
     }
     // What each kind of condition may be evaluated as. The reported
@@ -301,7 +333,17 @@ fn guarded_arm_gap(
             .collect()
     };
     let readable_guards = spelled(readable_guards);
-    let readable_exits = spelled(readable_whole(&early_exits));
+    for exit in &mut exits {
+        exit.map_condition(|condition, line| {
+            super::membership_constant::spell_module_tuples(
+                condition,
+                line,
+                owner,
+                owner_source,
+                related_candidates,
+            )
+        });
+    }
     let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
@@ -335,6 +377,8 @@ fn guarded_arm_gap(
             owner_source,
         )
     };
+    let leaves =
+        |exit: &EarlierExit, row: &CallRow| exit.leaves(owner, row, &constants, owner_source);
     let fails_a_guard = |row: &CallRow| {
         readable_guards
             .iter()
@@ -342,11 +386,7 @@ fn guarded_arm_gap(
     };
     // A row that satisfies an earlier `if X: return ...` leaves the owner
     // before the changed line, so the line never runs for it.
-    let exits_early = |row: &CallRow| {
-        readable_exits
-            .iter()
-            .any(|exit| holds(exit, row) == Some(true))
-    };
+    let exits_early = |row: &CallRow| exits.iter().any(|exit| leaves(exit, row) == Some(true));
     // A row that satisfies any condition of the `if`/`elif` chain owning an
     // `else` arm takes an earlier arm, so the `else` arm holding the changed
     // line never runs for it (#9184).
@@ -355,9 +395,19 @@ fn guarded_arm_gap(
             .iter()
             .any(|chain| holds(chain, row) == Some(true))
     };
-    let every_row_excluded = rows
-        .iter()
-        .all(|row| fails_a_guard(row) || exits_early(row) || takes_chain_arm(row));
+    // Whether every excluded row is shown to leave; otherwise some row is
+    // only not shown to get past a loop or `match` exit (#20142).
+    let mut every_exit_shown = true;
+    let every_row_excluded = rows.iter().all(|row| {
+        if fails_a_guard(row) || exits_early(row) || takes_chain_arm(row) {
+            return true;
+        }
+        let unproven = exits
+            .iter()
+            .any(|exit| exit.needs_proof_of_passage() && leaves(exit, row).is_none());
+        every_exit_shown &= !unproven;
+        unproven
+    });
     if !every_row_excluded {
         return None;
     }
@@ -379,6 +429,28 @@ fn guarded_arm_gap(
         .collect();
     crate::analysis::classify::sort_value_facts(&mut observed_values);
 
+    if !every_exit_shown {
+        let names = exits
+            .iter()
+            .filter(|exit| exit.needs_proof_of_passage())
+            .map(|exit| format!("`{}`", exit.header()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(GuardedArmGap {
+            discriminator: String::new(),
+            observed_values,
+            reason: format!(
+                "no strong related test input is shown to get past the preceding early exit ({names}), which leaves the owner before the changed line"
+            ),
+            chained_receiver: false,
+            no_input_runs: false,
+        });
+    }
+
+    let early_exits: Vec<(usize, String)> = exits
+        .iter()
+        .filter_map(|exit| Some((exit.line, exit.condition()?)))
+        .collect();
     // Each sentence below must be true of the rows (#17848): `grade(95)` exits
     // at `score >= 90` but satisfies `score >= 70`, `grade(10)` the reverse.
     let quoted = |list: &[(usize, String)]| {
@@ -419,7 +491,16 @@ fn guarded_arm_gap(
             .cloned()
             .collect::<Vec<_>>()
     };
-    let taken_exits = settled(&early_exits, &readable_exits, true);
+    let taken_exits: Vec<(usize, String)> = early_exits
+        .iter()
+        .filter(|(line, _)| {
+            exits
+                .iter()
+                .filter(|exit| exit.line == *line)
+                .any(|exit| rows.iter().any(|row| leaves(exit, row) == Some(true)))
+        })
+        .cloned()
+        .collect();
     let failed_guards = settled(&conditions, &readable_guards, false);
     let exiting_rows = rows.iter().filter(|row| exits_early(row)).count();
     let every_row_exits = exiting_rows == rows.len();
@@ -1009,117 +1090,6 @@ pub(super) fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
         mask.push((inside, starts_in_code));
     }
     mask
-}
-
-/// Conditions of simple `if X:` statements that precede the changed line in
-/// its own block, or precede the header of a block that encloses it, and
-/// always leave the owner (`return`/`raise` as the last
-/// body statement, no `elif`/`else` chain). The changed line runs only for
-/// inputs that fail every such condition. Anything the reader cannot place
-/// honestly yields no entry, which keeps the existing verdict.
-fn early_exit_conditions(
-    owner: &PythonOwner,
-    owner_source: &str,
-    changed_line: usize,
-) -> Vec<(usize, String)> {
-    let lines = super::line_index::line_index(owner_source);
-    let in_string = |index: usize| lines.triple(index).map(|(masked, _)| masked);
-    let Some(changed_index) = changed_line.checked_sub(1) else {
-        return Vec::new();
-    };
-    let (Some(changed), Some(mut block_indent)) =
-        (lines.line(changed_index), lines.indent(changed_index))
-    else {
-        return Vec::new();
-    };
-    if owner.start_line == 0 || changed.trim().is_empty() {
-        return Vec::new();
-    }
-    if in_string(changed_index).unwrap_or(true) {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    for index in (owner_body_start(owner_source, owner)..changed_index).rev() {
-        let (Some(masked), Some(raw), Some(indent)) =
-            (in_string(index), lines.line(index), lines.indent(index))
-        else {
-            continue;
-        };
-        if masked {
-            // Docstring or multi-line string text is not code.
-            continue;
-        }
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if indent < block_indent {
-            // The header of the enclosing block (#17965). An exit that
-            // precedes it in its own block leaves the owner before the
-            // header runs, so the walk continues one level out. A line that
-            // is not a block header (a wrapped statement's first line) cannot
-            // be placed, and the read stops there.
-            if !super::arm_activation::strip_comment(trimmed)
-                .trim_end()
-                .ends_with(':')
-            {
-                break;
-            }
-            block_indent = indent;
-            continue;
-        }
-        if indent > block_indent {
-            continue;
-        }
-        // A trailing comment on the header (`if n >= 90:  # top grade`) is
-        // not part of the condition.
-        let Some(condition) = super::arm_activation::strip_comment(trimmed)
-            .strip_prefix("if ")
-            .and_then(|rest| rest.trim_end().strip_suffix(':'))
-        else {
-            continue;
-        };
-        let mut body: Vec<(&str, usize)> = Vec::new();
-        let mut chain_continues = false;
-        for next in index + 1..lines.len() {
-            let (Some(line), Some(line_indent)) = (lines.line(next), lines.indent(next)) else {
-                break;
-            };
-            if in_string(next).unwrap_or(false) {
-                // String text is not a statement: a closing line that reads
-                // `return ..."""` neither ends the body nor exits it.
-                continue;
-            }
-            let t = line.trim();
-            if t.is_empty() || t.starts_with('#') {
-                continue;
-            }
-            if line_indent > block_indent {
-                body.push((line, line_indent));
-                continue;
-            }
-            chain_continues = t.starts_with("elif ") || t.starts_with("else");
-            break;
-        }
-        // The last body statement must sit at the body's own top level; a
-        // nested `return` under an inner `if` does not always exit.
-        let terminates = match (body.first(), body.last()) {
-            (Some((_, first_indent)), Some((last, last_indent))) => {
-                let t = last.trim();
-                first_indent == last_indent
-                    && (t == "return"
-                        || t.starts_with("return ")
-                        || t == "raise"
-                        || t.starts_with("raise "))
-            }
-            _ => false,
-        };
-        if terminates && !chain_continues {
-            found.push((index, condition.trim().to_string()));
-        }
-    }
-    found.reverse();
-    found
 }
 
 pub(super) fn leading_whitespace(text: &str) -> usize {
