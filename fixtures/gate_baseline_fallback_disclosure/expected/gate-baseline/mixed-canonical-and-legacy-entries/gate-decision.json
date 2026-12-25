@@ -4,6 +4,7 @@
     {
       "baseline_match_kind": "legacy_path_line_class",
       "canonical_gap_id": "gap:delta000000000008",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::apply_surcharge:predicate_boundary:predicate:amount==surcharge_floor",
       "decision": "advisory",
       "evidence": {
         "assertion_shape": "assert_eq!(apply_surcharge(/* boundary input for amount == surcharge_floor */), /* expected */)",
@@ -68,6 +69,7 @@
     },
     {
       "canonical_gap_id": "gap:gamma000000000007",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::discounted_total:predicate_boundary:predicate:amount==discount_threshold",
       "decision": "advisory",
       "evidence": {
         "assertion_shape": "assert_eq!(discounted_total(/* boundary input for amount == discount_threshold */), /* expected */)",

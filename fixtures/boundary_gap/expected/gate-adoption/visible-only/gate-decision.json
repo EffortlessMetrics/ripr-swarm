@@ -27,6 +27,7 @@
   "decisions": [
     {
       "canonical_gap_id": "gap:dedf923a13a00573",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::discounted_total:predicate_boundary:predicate:amount==discount_threshold",
       "decision": "advisory",
       "evidence": {
         "assertion_shape": "assert_eq!(discounted_total(/* boundary input where amount == discount_threshold */), /* expected */)",
