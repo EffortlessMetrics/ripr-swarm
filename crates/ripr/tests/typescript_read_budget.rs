@@ -325,3 +325,27 @@ fn a_refused_changed_source_does_not_invent_a_finding() -> Result<(), String> {
     assert_eq!(report["analysis_outcome"]["analysis_complete"], false);
     Ok(())
 }
+
+#[test]
+fn a_spent_budget_still_reads_the_changed_file_and_its_test() -> Result<(), String> {
+    // #21307: `aaa/` sorts first, so path order would spend the budget there,
+    // refuse `src/discount.ts` and report nothing about the change.
+    let workspace = Workspace::new()?;
+    workspace.write("tests/discount.test.ts", TEST)?;
+    let padding = format!("// {}\n", "padding".repeat(60));
+    assert!((padding.len() as u64) < SMALL_CAP);
+    assert!((padding.len() + SOURCE.len()) as u64 > SMALL_CAP);
+    workspace.write("aaa/padding.ts", &padding)?;
+    let complete = workspace.check_json(LARGE_CAP, LARGE_CAP)?;
+    let observed = only_finding(&complete)?;
+    assert_eq!(observed["classification"], "exposed", "{observed}");
+    let partial = workspace.check_json(LARGE_CAP, SMALL_CAP)?;
+    named_refusal(
+        &partial,
+        "aaa/padding.ts",
+        "workspace_read_budget_exhausted:",
+    )?;
+    assert_eq!(only_finding(&partial)?, observed);
+    assert_eq!(partial["analysis_outcome"]["analysis_complete"], false);
+    Ok(())
+}

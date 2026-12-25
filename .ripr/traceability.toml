@@ -21681,6 +21681,8 @@ tests = [
   "crates/ripr/tests/typescript_read_budget.rs::a_finished_read_without_tests_keeps_no_static_path",
   "crates/ripr/tests/typescript_read_budget.rs::an_observed_test_keeps_its_finding_beside_unread_sources",
   "crates/ripr/tests/typescript_read_budget.rs::a_refused_changed_source_does_not_invent_a_finding",
+  "crates/ripr/tests/typescript_read_budget.rs::a_spent_budget_still_reads_the_changed_file_and_its_test",
+  "crates/ripr/tests/python_read_budget.rs::a_spent_budget_still_reads_the_changed_file_and_its_test",
   "crates/ripr/src/analysis/classify/gap_admission/tests.rs::a_read_limit_withholds_only_untyped_no_path_findings",
   "crates/ripr/src/lsp/gap_artifacts/tests.rs::validation_accepts_typescript_workspace_read_limit",
   "crates/ripr/tests/framework_oracle_limit.rs::fixture_receiver_literal_pin_reads_helper_data",

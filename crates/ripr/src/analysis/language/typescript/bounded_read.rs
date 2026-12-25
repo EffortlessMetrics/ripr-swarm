@@ -21,6 +21,8 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::Path;
 
+use super::super::read_order::nearest_to_change_first;
+
 pub(super) const MAX_WITNESS_SOURCE_BYTES: u64 = 65_536;
 
 /// Read from the analyzed snapshot, under the adapter's bounded-read policy.
@@ -224,6 +226,29 @@ pub(crate) fn read_workspace_sources_capped(
         limits,
         io_failures,
     }
+}
+
+/// Read a diff's workspace, spending a budget that cannot cover it on the files
+/// nearest the change (#21307).
+pub(crate) fn read_diff_sources_capped(
+    root: &Path,
+    files: &[std::path::PathBuf],
+    changed: &[&Path],
+    file_limit: u64,
+    workspace_budget: u64,
+) -> CappedWorkspaceSources {
+    let read = read_workspace_sources_capped(root, files, file_limit, workspace_budget);
+    let over_budget = read
+        .limits
+        .iter()
+        .any(|(_, error)| matches!(error, CappedReadError::OverWorkspaceBudget { .. }));
+    if !over_budget {
+        return read;
+    }
+    // Release the first read before the second one fills the same budget.
+    drop(read);
+    let nearest_first = nearest_to_change_first(files, changed);
+    read_workspace_sources_capped(root, &nearest_first, file_limit, workspace_budget)
 }
 
 /// Fold CRLF line endings to LF so every line-oriented reader sees one
