@@ -1958,6 +1958,15 @@ Candidates come from the first non-empty tier:
    moves 296 caught mutants and 49 missed ones from `no_static_path` to
    `static_unknown` against main with #13719, and changes no other verdict.
    File-fact schema 13 carries the `closure` flag.
+   **React class components (2026-12-25, #20703).** A method of an exported
+   top-level class that extends `Component` or `PureComponent` imported from
+   `react`, `preact` or `preact/compat` has the class itself as an entry: a
+   test that renders `<Greeting />` relates to it. React runs the
+   constructor, `getDerivedStateFromProps`, `render` and
+   `componentDidMount` on every mount; any other method is a closure entry,
+   because whether it runs is not modeled. Neither is ever `exposed`. A
+   method is never matched to an import of its own bare name, so a `render`
+   imported from a testing library names no missing path alias.
 3. **Heuristic relations** when tiers 1 and 2 are empty, package-filtered,
    for function, arrow and component owners, when the test body
    references the owner name and does not import that name from an

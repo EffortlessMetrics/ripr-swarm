@@ -106,6 +106,7 @@ mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
+mod component_class_entries;
 mod computed_module_loads;
 mod constructor_message;
 mod custom_matcher_guard;

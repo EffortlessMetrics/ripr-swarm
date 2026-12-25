@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test that renders a React or Preact class component (`<Greeting />`) now relates to the class's methods. A change inside `render`, a lifecycle method or a helper reads `static_unknown` with the rendering tests listed, instead of `no_static_path` with no related test. A `render(...)` imported from a testing library is no longer taken for the class's own `render`, so the finding no longer blames `compilerOptions.paths` (#20703).

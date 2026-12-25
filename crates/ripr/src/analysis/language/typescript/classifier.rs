@@ -11780,6 +11780,19 @@ fn classify_resolved_owner_once(
                     workspace_root,
                 )
             });
+    // #20703: the class itself is the only entry, so the tests render it.
+    let reach_only_by_rendering = reach_only_through_module_entry
+        && owner.class_name.is_some()
+        && entries_are_all_the_owner_class(
+            &called_module_entries(
+                owner,
+                related_candidates,
+                reexport_index,
+                alias_map,
+                workspace_root,
+            ),
+            owner,
+        );
     // Mixed entry reach: some related test reaches the owner through another
     // module's export, but not every one does, so neither "same-module" nor
     // "cross-module" alone describes it.
@@ -13491,6 +13504,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: every exposing test file mocks a module the changed line calls; discriminate unknown (RIPR-SPEC-0243 rule 8).".to_string()
     } else if loop_count_unknown {
         "TypeScript preview adapter: the changed counted-loop header is observed only through a mock call count; the iteration count is not modeled, so discriminate unknown (RIPR-SPEC-0246 rule 8).".to_string()
+    } else if ladder_entry_unknown && reach_only_by_rendering {
+        "TypeScript preview adapter: the related tests reach the changed method only by rendering its component; when React calls it is not modeled, so discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown && reach_through_closure_entry {
         // #13592: the path to the owner passes a function or constant used
         // as a value (a callback, a reviver, a combinator-built rule).
@@ -13636,6 +13651,11 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::ReachableUnrevealed if infection.is_some() => {
             "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown
+            if ladder_entry_unknown && reach_only_by_rendering =>
+        {
+            "TypeScript preview advisory: the related test renders the component and does not call the changed method itself, so that evidence cannot show whether a new assertion is needed; check by hand that the render reaches the changed line and an assertion reads what it changes. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if ladder_entry_unknown && reach_through_closure_entry => {
             "TypeScript preview advisory: the related test reaches the changed owner only through a callback or a value passed between functions, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted.".to_string()
@@ -18779,6 +18799,50 @@ fn ts_entry_result_is_asserted(candidates: &[TypeScriptRelatedCandidate<'_>]) ->
         })
 }
 
+/// `entry` is the owner's own class, the entry of a component a test renders
+/// (#20703).
+fn entry_is_the_owner_class(entry: &TypeScriptModuleEntry, owner: &TypeScriptOwner) -> bool {
+    entry.class_member.is_none()
+        && entry.exported_class.is_none()
+        && entry.decorated.is_none()
+        && entry.cross_module.is_none()
+        && Some(&entry.name) == owner.class_name.as_ref()
+}
+
+/// The entries the related tests of an entry-only relation call, sorted and
+/// deduplicated. Each candidate's reached entries were recorded when it was
+/// related (#13592), so naming them costs no further relation scan.
+fn called_module_entries<'e>(
+    owner: &'e TypeScriptOwner,
+    candidates: &'e [TypeScriptRelatedCandidate<'_>],
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<&'e TypeScriptModuleEntry> {
+    let mut called: Vec<&TypeScriptModuleEntry> = candidates
+        .iter()
+        .filter(|candidate| candidate.relation == TypeScriptRelationKind::ModuleEntryCall)
+        .flat_map(|candidate| {
+            candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
+        })
+        .filter(|entry| !entry.instance_factory)
+        .collect();
+    called.sort();
+    called.dedup();
+    called
+}
+
+/// The tests call nothing but the owner's own component class: they render it.
+fn entries_are_all_the_owner_class(
+    called: &[&TypeScriptModuleEntry],
+    owner: &TypeScriptOwner,
+) -> bool {
+    !called.is_empty()
+        && called
+            .iter()
+            .all(|entry| entry_is_the_owner_class(entry, owner))
+}
+
 /// Missing-evidence line for an owner reached only through same-module
 /// entries: names the entries the related tests call.
 /// An entry is named when a related test passes the same relation gate for
@@ -18792,18 +18856,8 @@ fn module_entry_reach_summary(
     discriminator_unknown: bool,
     unmentioned_members: &[String],
 ) -> String {
-    // Each candidate's reached entries were recorded when it was related
-    // (#13592), so naming them costs no further relation scan.
-    let mut called_entries: Vec<&TypeScriptModuleEntry> = candidates
-        .iter()
-        .filter(|candidate| candidate.relation == TypeScriptRelationKind::ModuleEntryCall)
-        .flat_map(|candidate| {
-            candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
-        })
-        .filter(|entry| !entry.instance_factory)
-        .collect();
-    called_entries.sort();
-    called_entries.dedup();
+    let called_entries =
+        called_module_entries(owner, candidates, reexport_index, alias_map, workspace_root);
     let called: Vec<String> = called_entries
         .iter()
         .map(|entry| format!("`{}`", entry.display_name()))
@@ -18821,7 +18875,11 @@ fn module_entry_reach_summary(
     let opaque_only = called_entries
         .iter()
         .all(|entry| entry.closure || entry.cross_module.is_some());
-    let scope = if owner.class_name.is_some() {
+    // #20703: the class itself is the entry, so the tests render it.
+    let rendered = entries_are_all_the_owner_class(&called_entries, owner);
+    let scope = if rendered {
+        "a rendered"
+    } else if owner.class_name.is_some() {
         "same-class"
     } else if closure_called && opaque_only {
         // #13592: every path passes the owner, or a function on the way to
@@ -18849,7 +18907,9 @@ fn module_entry_reach_summary(
         .filter(|entry| entry.beyond_call_bound())
         .count();
     let max_hops = super::module_entries::MODULE_ENTRY_MAX_HOPS;
-    let (callers, entries) = if deep_called > 0 && deep_called == called_entries.len() {
+    let (callers, entries) = if rendered {
+        ("component".to_string(), entries)
+    } else if deep_called > 0 && deep_called == called_entries.len() {
         (format!("callers more than {max_hops} calls away"), entries)
     } else if deep_called > 0 {
         (
