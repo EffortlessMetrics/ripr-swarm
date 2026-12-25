@@ -210,6 +210,23 @@ pub(super) fn assignments(statements: &[Statement<'_>], name: &str) -> usize {
     assignments.found
 }
 
+/// Whether a statement of `program` takes up exactly `span`.
+pub(super) fn is_statement(program: &Program<'_>, span: oxc_span::Span) -> bool {
+    struct Statements {
+        span: oxc_span::Span,
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Statements {
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            self.found |= statement.span() == self.span;
+            walk::walk_statement(self, statement);
+        }
+    }
+    let mut statements = Statements { span, found: false };
+    statements.visit_program(program);
+    statements.found
+}
+
 /// Whether `expression` ends a chain that starts with `expect(..)`.
 pub(super) fn is_matcher(mut expression: &Expression<'_>) -> bool {
     loop {

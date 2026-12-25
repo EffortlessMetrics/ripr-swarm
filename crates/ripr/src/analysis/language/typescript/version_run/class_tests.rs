@@ -144,6 +144,49 @@ fn a_line_of_the_constructor_shows_in_what_the_object_gives() {
     assert!(!read("new C(1)"));
 }
 
+/// `let c; beforeEach(() => { c = new C(0); });`
+#[test]
+fn an_object_a_setup_hook_makes_is_read() {
+    let source =
+        "export class C {\n  constructor(public n: number) {}\n  fee() {\n    return @@;\n  }\n}\n";
+    let read = |setup: &str| {
+        let test =
+            format!("let c: C;\n{setup}\nit(\"c\", () => {{\n  expect(c.fee()).toBe(0);\n}});");
+        unseen(
+            (source, "this.n * 2", "this.n * 3"),
+            "fee",
+            &test,
+            "c.fee()",
+        )
+        .is_some()
+    };
+    assert!(read("beforeEach(() => { c = new C(0); });"));
+    assert!(read("beforeAll(async () => { log(1); c = new C(0); });"));
+    for setup in [
+        "beforeEach(() => { c = new C(1); });",
+        "beforeEach(() => { c = new C(0); c.n = 1; });",
+        "beforeEach(() => { c = new C(0); });\nbeforeEach(() => { c = new C(1); });",
+        "beforeEach(() => { const n = 1; c = new C(n); });",
+        "beforeEach(() => { if (slow) { c = new C(0); } });",
+        "afterEach(() => { c = new C(0); });",
+    ] {
+        assert!(!read(setup), "{setup}");
+    }
+}
+
+/// No input near an empty list is known, and none is needed.
+#[test]
+fn a_line_the_tested_calls_skip_needs_no_example() {
+    let source = "export class C {\n  constructor(private readonly xs: { n: number }[]) {}\n  fee() {\n    let sum = 0;\n    for (const x of this.xs) {\n      sum += @@;\n    }\n    return sum;\n  }\n}\n";
+    let read = |new: &str, observed: &str| {
+        unseen((source, "x.n * 2", new), "fee", &inline(observed), observed)
+    };
+    assert_eq!(read("x.n * 3", "new C([]).fee()"), Some(None));
+    assert_eq!(read("x.n * 3", "new C([{ n: 1 }]).fee()"), None);
+    // Nothing tells these two apart, and the test does run the line.
+    assert_eq!(read("2 * x.n", "new C([{ n: 1 }]).fee()"), None);
+}
+
 #[test]
 fn an_object_something_may_change_is_not_read() {
     let method = "  fee() {\n    return @@;\n  }\n}\n";

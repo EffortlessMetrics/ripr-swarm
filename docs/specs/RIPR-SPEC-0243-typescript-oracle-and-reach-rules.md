@@ -4268,6 +4268,26 @@ the old line decides, so a test that tells the old line from the new one keeps
 its credit. The fixtures are `typescript_returned_helper_not_needed` and
 `typescript_returned_helper_needed_control`.
 
+**Members of a class (#21435).** The same question is asked of a method, a
+getter, a static method and a constructor. Each version makes the test's own
+object (`new Order(0)`) and runs the member on it, so `new Order(0).fee()` reads
+`weakly_exposed` when `this.qty * 2` becomes `this.qty * 3`, and the finding
+names an object that tells the two apart (`new Order(2).fee()`). A `let` that one
+`beforeEach` or `beforeAll` beside it fills in has that value. The credit stays
+when:
+
+- the class changes its objects after the constructor, extends another class,
+  has a decorator, a setter or a static block, or uses `this` other than to
+  read a member of it;
+- the test writes to the object, hands it to another function, or calls one of
+  its methods as a statement of its own;
+- code outside the test files names the member a second time.
+
+When the changed line is a whole statement that no tested call runs, the finding
+needs no separating input. The fixtures are
+`typescript_class_method_same_result` and
+`typescript_class_method_other_result_control`.
+
 **A line no exact test reaches earns no exact credit (#21282).** Asked at the
 same place, when the question above has no answer. `menu.add(false)` returns at
 `if (typeof item !== "object")`, before the added `this.label(item);`, so an

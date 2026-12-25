@@ -207,8 +207,9 @@ impl<'a> TestFile<'a> {
             if self.facts.mutated.contains(*name) || self.facts.hoisted.contains(*name) {
                 *binding = Binding::Unread;
             } else if self.facts.written.contains(*name) && !is_const(statements, name) {
-                *binding =
-                    last_value(statements, name, at).map_or(Binding::Unread, Binding::Pending);
+                *binding = last_value(statements, name, at)
+                    .or_else(|| value_of_a_hook(statements, name))
+                    .map_or(Binding::Unread, Binding::Pending);
             }
         }
         names
@@ -549,22 +550,64 @@ fn last_value<'a>(
                     }
                 }
             }
-            Statement::ExpressionStatement(only) => {
-                if let Expression::AssignmentExpression(assignment) = &only.expression
-                    && assignment.operator == AssignmentOperator::Assign
-                    && let AssignmentTarget::AssignmentTargetIdentifier(known) = &assignment.left
-                    && known.name == name
-                {
+            statement => {
+                if let Some(given) = assigned(statement, name) {
                     read += 1;
                     if index < place {
-                        value = Some(&assignment.right);
+                        value = Some(given);
                     }
                 }
             }
-            _ => {}
         }
     }
     (read == facts::assignments(statements, name)).then_some(value?)
+}
+
+/// What a setup hook beside the declaration of `name` gives it:
+/// `beforeEach(() => { order = new Order(0); })`. `None` when anything else
+/// writes to it, or when the hook has names of its own.
+fn value_of_a_hook<'a>(statements: &'a [Statement<'a>], name: &str) -> Option<&'a Expression<'a>> {
+    if facts::assignments(statements, name) != 1 {
+        return None;
+    }
+    statements.iter().find_map(|statement| {
+        let Statement::ExpressionStatement(only) = statement else {
+            return None;
+        };
+        let Expression::CallExpression(call) = &only.expression else {
+            return None;
+        };
+        let hook = matches!(&call.callee, Expression::Identifier(hook)
+            if matches!(hook.name.as_str(), "beforeEach" | "beforeAll" | "before"));
+        let (true, Some(Argument::ArrowFunctionExpression(run))) = (hook, call.arguments.first())
+        else {
+            return None;
+        };
+        if !run.params.items.is_empty() || !declared_names(&run.body.statements).is_empty() {
+            return None;
+        }
+        run.body
+            .statements
+            .iter()
+            .find_map(|statement| assigned(statement, name))
+    })
+}
+
+/// The right side of the statement `name = value;`.
+fn assigned<'a>(statement: &'a Statement<'a>, name: &str) -> Option<&'a Expression<'a>> {
+    let Statement::ExpressionStatement(only) = statement else {
+        return None;
+    };
+    match &only.expression {
+        Expression::AssignmentExpression(assignment)
+            if assignment.operator == AssignmentOperator::Assign
+                && matches!(&assignment.left, AssignmentTarget::AssignmentTargetIdentifier(known)
+                    if known.name == name) =>
+        {
+            Some(&assignment.right)
+        }
+        _ => None,
+    }
 }
 
 fn holds(span: oxc_span::Span, at: u32) -> bool {

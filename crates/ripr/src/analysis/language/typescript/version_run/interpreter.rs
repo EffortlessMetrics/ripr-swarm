@@ -11,6 +11,7 @@ use super::collections;
 use super::pattern::Pattern;
 use super::values::{BARE, Func, Role, TEXT_LIMIT, Value, builtin, prototype_of, text};
 use oxc_ast::ast::*;
+use oxc_span::GetSpan;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -80,6 +81,9 @@ pub(super) struct Run<'a> {
     /// What a `throw` on the way out carries, from the statement to the
     /// handler or to the end of the call.
     thrown: Option<Value<'a>>,
+    /// The changed statement, and whether it ran.
+    pub(super) changed: Option<oxc_span::Span>,
+    pub(super) changed_ran: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
@@ -102,6 +106,8 @@ impl<'a> Run<'a> {
             owner_calls: Vec::new(),
             owner_receivers: Vec::new(),
             thrown: None,
+            changed: None,
+            changed_ran: false,
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
             instances: BTreeSet::new(),
@@ -492,6 +498,7 @@ impl<'a> Run<'a> {
 
     fn statement(&mut self, statement: &'a Statement<'a>, frame: usize) -> Option<Flow<'a>> {
         budget::spend(1)?;
+        self.changed_ran |= self.changed == Some(statement.span());
         match statement {
             Statement::ExpressionStatement(expression) => {
                 self.value(&expression.expression, frame)?;

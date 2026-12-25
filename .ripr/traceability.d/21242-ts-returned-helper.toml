@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
-  "crates/ripr/src/analysis/language/typescript/classifier/unseen_change.rs::a_returned_call_is_left_out_only_when_it_is_the_whole_value",
+  "crates/ripr/src/analysis/language/typescript/classifier/unseen_change/tests.rs::a_returned_call_is_left_out_only_when_it_is_the_whole_value",
 ]
 fixtures = [
   "fixtures/typescript_returned_helper_not_needed",

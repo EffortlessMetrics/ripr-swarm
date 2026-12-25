@@ -212,7 +212,14 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         if new.run.owner_calls.is_empty() || !new.keeps_shared() || !old.keeps_shared() {
             return None;
         }
-        let example = separating_call(&mut old, &mut new)?;
+        // No nearby call that runs the line is needed to know that the tested
+        // ones do not.
+        let skipped = new.skips_the_line() && (old.skips_the_line() || old.line_is_empty);
+        let example = match separating_call(&mut old, &mut new) {
+            Some(example) => example,
+            None if skipped => None,
+            None => return None,
+        };
         if !budget::is_left() {
             return None;
         }
@@ -243,6 +250,7 @@ struct Version<'a> {
     test_imports: Vec<(&'a str, Binding<'a>)>,
     /// Literals on the changed line, for the probe inputs.
     literals: facts::LineLiterals,
+    line_is_empty: bool,
 }
 
 impl<'a> Version<'a> {
@@ -279,6 +287,9 @@ impl<'a> Version<'a> {
         let mut run = Run::new();
         let module = run.frame(None, true, names);
         let imported = modules::link(&mut run, module, path, program, load, allocator)?;
+        run.changed = statement_of(source, line)
+            .map(|(start, end)| oxc_span::Span::new(start, end))
+            .filter(|span| facts::is_statement(program, *span));
         let owner = run.follow_owner(name, member, module)?;
         Some(Self {
             run,
@@ -286,6 +297,7 @@ impl<'a> Version<'a> {
             name,
             member,
             literals: facts::LineLiterals::read(program, line, span),
+            line_is_empty: statement_of(source, line).is_none(),
             facts,
             path: path.to_path_buf(),
             module,
@@ -293,6 +305,11 @@ impl<'a> Version<'a> {
             imported,
             test_imports: Vec::new(),
         })
+    }
+
+    /// Whether the changed line is a whole statement that no call ran.
+    fn skips_the_line(&self) -> bool {
+        self.run.changed.is_some() && !self.run.changed_ran
     }
 
     /// What the owner gives for `input`, or throws.
@@ -348,6 +365,15 @@ impl<'a> Version<'a> {
                         .all(|name| !facts.written.contains(*name))
             })
     }
+}
+
+/// The place of the text on `line`, without the space around it.
+fn statement_of(source: &str, line: &Range<u32>) -> Option<(u32, u32)> {
+    let text = source.get(usize::try_from(line.start).ok()?..usize::try_from(line.end).ok()?)?;
+    let start = text.len() - text.trim_start().len();
+    let end = text.trim_end().len();
+    let place = |at: usize| Some(line.start + u32::try_from(at).ok()?);
+    (start < end).then(|| Some((place(start)?, place(end)?)))?
 }
 
 fn parsed<'a>(path: &Path, source: &str, allocator: &'a Allocator) -> Option<&'a Program<'a>> {
