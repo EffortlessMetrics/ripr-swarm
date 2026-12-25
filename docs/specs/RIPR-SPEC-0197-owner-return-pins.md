@@ -6244,8 +6244,9 @@ not read: the proof is about the owner alone.
 1. The guard is a direct statement of the body, has no `else`, holds only
    `return Err(X);`, and the diff removes no line of the owner.
 2. The condition is `p == "lit"` (either side) or `p.is_empty()`, where `p` is
-   the owner's only parameter, a `&str` or `String` that no binding in the body
-   rebinds. The literal has no escape and no prefix.
+   the owner's only parameter, a `&str` that no binding in the body rebinds.
+   The literal has no escape and no prefix. A `String` is not read, since a
+   trait method named `parse` on it would win over `str::parse`.
 3. `X` is a declared variant of a workspace enum, bare or over literals.
    Equal tokens then spell equal values, with whitespace inside a literal
    counted. An associated function or constant (`String::from(..)`,
@@ -6254,15 +6255,20 @@ not read: the proof is about the owner alone.
    and the body ends in one tail. The body holds no attribute.
 5. The tail is `text.parse()` followed by `.map_err(|_| X)`, `.map_err(f)` or
    `.or_else(|_| Err(X))`; a `match` on `text.parse()` whose every arm that is
-   not `Ok(..)` alternatives only gives `Err(X)`; or a call `h(text)` of a
-   helper of this shape. `f` holds only `X`.
+   not `Ok(..)` alternatives only gives `Err(X)` and has no arm guard; or a
+   call `h(text)` of a helper of this shape. `f` holds only `X`.
 6. `f` or `h` is read only when the owner is a top-level item of its file and
    the name has exactly one `fn` definition anywhere in that file, a plain
    top-level one that no binding or `use` takes. There is no second helper
    level.
-7. The parsed type is an integer read from a turbofish, or from the
-   `Result<T, _>` return when the value reaches it unconverted, and the file
-   rebinds no primitive type name. The literal certainly fails to parse as it:
+7. The owner is a top-level item of its file, the file has no top-level glob
+   `use`, item macro call or `macro_rules!`, and nothing in it defines, binds
+   or imports `Ok`, `Err`, `Result`, `str` or an integer type name (a `fn`,
+   `struct`, `enum`, `type`, generic parameter or `use` of that name counts).
+   Those names then mean what they usually mean.
+8. The parsed type is an integer read from a turbofish, or from the
+   `Result<T, _>` return when the value reaches it unconverted. The literal
+   certainly fails to parse as it:
    empty, `-` for an unsigned type, or a character that is no digit or sign. A
    literal with whitespace or `+`, or an overflowing number, is not judged.
 

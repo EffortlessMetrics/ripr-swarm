@@ -147,6 +147,7 @@ fn parse_already_gives(guard: &Guard, owner: &FunctionSummary, index: &RustIndex
         .body()
         .is_none_or(|body| has_attribute(body.syntax()))
         || crate::analysis::classifier::file_may_rebind_primitive_type(&file.source)
+        || !scope_is_plain(owner, &file.source)
     {
         return false;
     }
@@ -160,6 +161,64 @@ fn parse_already_gives(guard: &Guard, owner: &FunctionSummary, index: &RustIndex
 fn has_attribute(node: &SyntaxNode) -> bool {
     node.descendants_with_tokens()
         .any(|element| element.kind() == SyntaxKind::POUND)
+}
+
+/// Names the proof reads by their usual meaning.
+const RELIED_ON: [&str; 16] = [
+    "Err", "Ok", "Result", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32",
+    "i64", "i128", "isize",
+];
+
+/// Whether every relied-on name means in the owner what it usually means:
+/// the owner is a top-level item, no top-level glob import or item macro can
+/// bring a name in, and nothing in the file defines, binds or imports one.
+fn scope_is_plain(owner: &FunctionSummary, source: &str) -> bool {
+    let Some(file) = parse_clean_source_file(source).map(|parsed| parsed.tree()) else {
+        return false;
+    };
+    if !owner_is_top_level(owner, &file, source) {
+        return false;
+    }
+    let relied_on = |text: &str| RELIED_ON.contains(&text.trim_start_matches("r#"));
+    let opened = file.items().any(|item| match item {
+        ast::Item::MacroCall(_) => true,
+        ast::Item::Use(import) => import
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .any(|tree| tree.star_token().is_some()),
+        _ => false,
+    });
+    let taken = file.syntax().descendants().any(|node| {
+        if let Some(name) = ast::Name::cast(node.clone()) {
+            relied_on(&name.text())
+        } else if let Some(import) = ast::UseTree::cast(node) {
+            import
+                .path()
+                .and_then(|path| path.segment())
+                .is_some_and(|segment| relied_on(&compact(segment.syntax())))
+        } else {
+            false
+        }
+    });
+    !opened && !taken
+}
+
+/// Whether the owner is a plain top-level `fn` item of its file.
+fn owner_is_top_level(owner: &FunctionSummary, file: &ast::SourceFile, source: &str) -> bool {
+    let line_at = |offset: usize| {
+        let before = source.as_bytes().iter().take(offset);
+        1 + before.filter(|byte| **byte == b'\n').count()
+    };
+    file.items().any(|item| {
+        let ast::Item::Fn(function) = item else {
+            return false;
+        };
+        let range = function.syntax().text_range();
+        function.name().is_some_and(|n| n.text() == owner.name)
+            && (line_at(range.start().into())..=line_at(range.end().into()))
+                .contains(&owner.start_line)
+    })
 }
 
 /// The one string the condition `name == "lit"` or `name.is_empty()` takes,
@@ -336,6 +395,11 @@ fn tail_target(
             for arm in matched.match_arm_list()?.arms() {
                 let pattern = arm.pat()?;
                 let value = arm.expr()?;
+                // A guard on an arm the failed parse may reach runs code of
+                // its own.
+                if !ok_only(&pattern) && arm.guard().is_some() {
+                    return None;
+                }
                 if ok_only(&pattern) {
                     let binding = compact(pattern.syntax())
                         .strip_prefix("Ok(")
@@ -374,13 +438,15 @@ fn ok_only(pattern: &ast::Pat) -> bool {
     }
 }
 
-/// `String` or a reference to `str`, by the whole type name.
+/// A reference to `str`, by the whole type name. Its inherent `parse`,
+/// `trim` and `is_empty` win over any trait method; on a `String` a trait
+/// method of the same name would win, so a `String` is not read.
 fn is_text(ty: &ast::Type) -> bool {
     match ty {
         ast::Type::RefType(reference) => reference
             .ty()
             .is_some_and(|inner| compact(inner.syntax()) == "str"),
-        other => compact(other.syntax()) == "String",
+        _ => false,
     }
 }
 
@@ -402,15 +468,7 @@ fn file_function(name: &str, owner: &FunctionSummary, index: &RustIndex) -> Opti
             .collect();
         named.into_iter()
     };
-    let line_at = |offset: usize| {
-        let before = source.as_bytes().iter().take(offset);
-        1 + before.filter(|byte| **byte == b'\n').count()
-    };
-    let owner_is_top_level = top_level(&owner.name).any(|function| {
-        let range = function.syntax().text_range();
-        (line_at(range.start().into())..=line_at(range.end().into())).contains(&owner.start_line)
-    });
-    if !owner_is_top_level {
+    if !owner_is_top_level(owner, &file, source) {
         return None;
     }
     let taken = file.syntax().descendants().any(|node| {
