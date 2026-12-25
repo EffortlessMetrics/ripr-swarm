@@ -2815,7 +2815,7 @@ configure the workflow, so changing a mode never means editing the file:
   result without opening the Actions run; `false` turns it off. Each row names
   where the change is, the changed code with its function's short name, and
   what the tests may miss: the missing check when RIPR has one, otherwise the
-  row's reason (#17807). A pull request with nothing to look at on its changed
+  row's reason (#17807). A Python or TypeScript repair card quotes the changed line and its missing check as code (#20338). A pull request with nothing to look at on its changed
   lines gets no comment, and a comment left by an earlier push is updated to
   say the findings are gone. Spots in unchanged code near the change never
   post a comment on their own; when the comment is shown they are one line
@@ -2848,7 +2848,10 @@ configure the workflow, so changing a mode never means editing the file:
   `ripr_omitted_exposed_findings`, so a code-scanning comment always names a
   gap and a well-tested changed line gets none (#18963). `ripr check --format
   sarif` run directly, for example through the `ripr-check` action, still
-  lists both kinds.
+  lists both kinds. On Python, TypeScript and JavaScript files the job summary,
+  summary comment and annotations likewise do not count an `exposed` finding for
+  manual review; a counted row names the class, the changed line and what the
+  tests may miss (#20330, #20331).
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a
