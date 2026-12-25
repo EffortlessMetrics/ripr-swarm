@@ -46,3 +46,16 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_method_result_local_other_key_weak (5)
+
+Reason:
+RIPR-SPEC-0238: the missing check names the key the assertion does not read (#17865)
+
+Command:
+`cargo xtask goldens bless python_method_result_local_other_key_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+- `expected/human.txt`
