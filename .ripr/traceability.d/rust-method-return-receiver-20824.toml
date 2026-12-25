@@ -1,9 +1,0 @@
-[[extend]]
-id = "RIPR-SPEC-0197"
-tests = [
-  "crates/ripr/tests/method_return_receiver_reach.rs::a_receiver_another_method_returns_reaches_its_method_without_credit",
-  "crates/ripr/tests/method_return_receiver_reach.rs::a_returned_value_that_may_be_another_type_does_not_reach",
-]
-code = [
-  "crates/ripr/src/analysis/classify/related_tests/method_return.rs",
-]
