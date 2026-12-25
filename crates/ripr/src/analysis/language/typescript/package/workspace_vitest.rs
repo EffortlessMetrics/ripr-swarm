@@ -17,7 +17,7 @@ impl WorkspaceVitest {
         if !root.join("package-lock.json").is_file() {
             return None;
         }
-        let manifest = manifest_at(root)?;
+        let manifest = manifest_at(root, root)?;
         let entries = manifest.get("workspaces")?.as_array()?;
         let members = entries
             .iter()
@@ -85,7 +85,7 @@ impl WorkspaceVitest {
             return None;
         }
         let dir = root.join(member);
-        let manifest = manifest_at(&dir)?;
+        let manifest = manifest_at(root, &dir)?;
         if manifest.get("scripts").is_some_and(|scripts| {
             scripts.as_object().is_none_or(|scripts| {
                 scripts
@@ -104,8 +104,8 @@ impl WorkspaceVitest {
     }
 }
 
-fn manifest_at(dir: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let text = read_config_capped(&dir.join("package.json")).ok()?;
+fn manifest_at(root: &Path, dir: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let text = read_config_capped(root, &dir.join("package.json")).ok()?;
     serde_json::from_str(&text).ok()
 }
 
@@ -197,8 +197,8 @@ pub(crate) fn direct_vitest_lines(source: &str, tests: &[TypeScriptTest]) -> BTr
         .collect()
 }
 
-pub(crate) fn file_has_direct_vitest(path: &Path) -> bool {
-    let Ok(source) = read_config_capped(path) else {
+pub(crate) fn file_has_direct_vitest(workspace_root: &Path, path: &Path) -> bool {
+    let Ok(source) = read_config_capped(workspace_root, path) else {
         return false;
     };
     source.contains("vitest")

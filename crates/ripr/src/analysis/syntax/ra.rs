@@ -12,11 +12,12 @@ mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
 pub(crate) use closure_callbacks::{
-    ForwardedCallbackParam, InvokedCallbackParam, call_making_closure_positions,
+    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, call_making_closure_positions,
     closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, macro_call_columns,
-    param_never_mentioned, passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions,
+    invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
+    opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
+    passes_call_making_closure_many, unconditionally_invoked_param_positions,
+    visible_module_static_names,
 };
 pub(crate) use owner_scopes::{EnclosingScopeKind, enclosing_scopes};
 use probe_shapes::extract_parser_probe_shapes;
@@ -26,6 +27,8 @@ mod probe_shape_walk_tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use super::module_tree::{block_inline_modules, enclosing_inline_modules};
 
 use super::super::extract::ShadowAuthority;
 use super::super::extract::arrow_row_oracles_for_fn;
@@ -764,6 +767,12 @@ pub(crate) fn module_item_scopes_in(
 /// macro invocation's token tree are not parsed patterns and are not
 /// counted here; callers keep a lexical scan for those.
 pub(crate) fn fn_name_binding_count(fn_text: &str, name: &str) -> Option<usize> {
+    fn_name_binding_count_before(fn_text, name, fn_text.len())
+}
+
+/// As above, except a pattern after `at` cannot bind the name at that site.
+/// Item bindings remain visible throughout their block.
+pub(crate) fn fn_name_binding_count_before(fn_text: &str, name: &str, at: usize) -> Option<usize> {
     let parse = parse_clean_source_file(fn_text)?;
     let function = parse
         .tree()
@@ -775,6 +784,9 @@ pub(crate) fn fn_name_binding_count(fn_text: &str, name: &str) -> Option<usize> 
             .syntax()
             .descendants()
             .filter(|node| node != function.syntax())
+            .filter(|node| {
+                !ast::IdentPat::can_cast(node.kind()) || usize::from(node.text_range().start()) < at
+            })
             .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
             .filter(|bound| bound.text() == name)
             .count(),
@@ -1132,9 +1144,14 @@ fn summarize_file_with_collectors(
 /// role is granted from them):
 /// - inline `mod name { ... }` bodies — their members are classified by the
 ///   same-file cfg-test membership walk;
-/// - out-of-line declarations nested inside an inline module — cross-file
-///   resolution through inline nesting has no producer yet;
-/// - block modules (`fn f() { mod inner; }`) — not top-level items.
+/// - out-of-line declarations that are items of an inline module — cross-file
+///   resolution through inline nesting has no producer yet.
+///
+/// A literal `#[path] mod` in a block (`fn f() { #[path = "..."] mod inner;
+/// }`) is recorded with [`ModuleDeclarationFact::block_level`], and with the
+/// inline modules around the block, so downstream readers refuse libtest
+/// credit for the file it names (#19920, #19984). It is dropped again when
+/// the item tree of the same source file loads that file too (#19985).
 ///
 /// The lexical fallback producer emits no module declarations at all: without
 /// a parse, the facts layer cannot see declarations, and guessing from line
@@ -1144,7 +1161,8 @@ fn module_declaration_facts(
     line_index: &LineIndex,
 ) -> Vec<ModuleDeclarationFact> {
     let mut declarations = Vec::new();
-    for module in source.syntax().children().filter_map(ast::Module::cast) {
+    let mut item_level_nested_targets = BTreeSet::new();
+    for module in source.syntax().descendants().filter_map(ast::Module::cast) {
         // Out-of-line only: `mod name;` carries no item list.
         if module.item_list().is_some() {
             continue;
@@ -1160,19 +1178,218 @@ fn module_declaration_facts(
             .attrs()
             .map(|attr| attr.syntax().text().to_string())
             .collect::<Vec<_>>();
+        let path_target = path_target_from_attributes(&attributes);
+        let (block_level, block_inline) = match enclosing_inline_modules(&module) {
+            // A top-level item: the one shape composition grants a role from.
+            Some(inline) if inline.is_empty() => (false, Vec::new()),
+            // An item of an inline module. Not recorded; a literal `#[path]`
+            // there still names a file the item tree loads, which a
+            // block-level declaration of the same file must not hide.
+            Some(_) => {
+                // Counted only when the load is certain: no enclosing inline
+                // module moves the directory, and neither the declaration
+                // nor a module around it carries a `cfg` other than a plain
+                // `#[cfg(test)]`, which every libtest build satisfies.
+                if !declared_under_a_cfg(&module)
+                    && let Some(inline) = block_inline_modules(&module)
+                {
+                    match &path_target {
+                        ModulePathTarget::Literal(literal) => {
+                            item_level_nested_targets
+                                .extend(module_relative_target(&inline, literal));
+                        }
+                        // `mod s;` loads `s.rs` or `s/mod.rs` there; rustc
+                        // refuses a module with both.
+                        ModulePathTarget::Default => {
+                            let stem = name.text().trim_start_matches("r#").to_string();
+                            item_level_nested_targets
+                                .extend(module_relative_target(&inline, &format!("{stem}.rs")));
+                            item_level_nested_targets
+                                .extend(module_relative_target(&inline, &format!("{stem}/mod.rs")));
+                        }
+                        ModulePathTarget::Unknown => {}
+                    }
+                }
+                continue;
+            }
+            // In a block. Only a literal `#[path]` loads a file from there,
+            // and only when no enclosing inline module moves the directory.
+            None => {
+                if !matches!(path_target, ModulePathTarget::Literal(_)) {
+                    continue;
+                }
+                let Some(inline) = block_inline_modules(&module) else {
+                    continue;
+                };
+                (true, inline)
+            }
+        };
         declarations.push(ModuleDeclarationFact {
             name: name.text().to_string(),
             line,
-            path_target: path_target_from_attributes(&attributes),
+            path_target,
             requires_test: cfg_predicates::attributes_require_test(
                 attributes.iter().map(String::as_str),
             ),
             cfg_guard: simple_cfg_guard(&attributes),
+            block_level,
+            block_inline,
         });
     }
+    // A block-level declaration adds no loader to a file the item tree of
+    // this same source file also loads (#19985): the file then reads as it
+    // does without the block. The two are compared by the file they name,
+    // not by their spelling, because the same literal names different files
+    // at the top level and inside an inline module (#19984). A top-level
+    // literal that climbs out with `..` is compared by spelling alone.
+    let item_level_targets = declarations
+        .iter()
+        .filter(|declaration| !declaration.block_level)
+        .filter_map(|declaration| match &declaration.path_target {
+            ModulePathTarget::Literal(literal) => Some(literal.clone()),
+            ModulePathTarget::Default | ModulePathTarget::Unknown => None,
+        })
+        .collect::<Vec<_>>();
+    let top_level_targets = item_level_targets
+        .iter()
+        .filter_map(|literal| module_relative_target(&[], literal))
+        .collect::<BTreeSet<_>>();
+    let top_level_spellings = item_level_targets
+        .iter()
+        .map(|literal| normalized_path_literal(literal))
+        .collect::<BTreeSet<_>>();
+    declarations.retain(|declaration| {
+        if !declaration.block_level {
+            return true;
+        }
+        let ModulePathTarget::Literal(literal) = &declaration.path_target else {
+            return true;
+        };
+        match module_relative_target(&declaration.block_inline, literal) {
+            // Below the module directory: every item-level target there is
+            // comparable. A top-level one is beside the file, which is the
+            // module directory only for a crate root, a `mod.rs` or a file
+            // loaded through `#[path]`; elsewhere the two differ and the
+            // block-level declaration is kept by the composition pass.
+            Some(target) if !declaration.block_inline.is_empty() => {
+                !item_level_nested_targets.contains(&target)
+            }
+            Some(target) => !top_level_targets.contains(&target),
+            None => {
+                !(declaration.block_inline.is_empty()
+                    && top_level_spellings.contains(&normalized_path_literal(literal)))
+            }
+        }
+    });
     declarations.sort_by(|left, right| left.line.cmp(&right.line).then(left.name.cmp(&right.name)));
     declarations.dedup();
     declarations
+}
+
+/// Whether the declaration, or an inline module around it, carries a `cfg`
+/// other than exactly `#[cfg(test)]`, or a `cfg_attr` that can add a `cfg`
+/// or a `path`. Read from the attribute's own name, so a `#[path]` whose
+/// file is called `cfg_helpers.rs` is not one.
+fn declared_under_a_cfg(module: &ast::Module) -> bool {
+    module
+        .syntax()
+        .ancestors()
+        .filter_map(ast::Module::cast)
+        .any(|enclosing| {
+            // Inner attributes (`#![cfg(..)]`) sit on the item list.
+            let inner = enclosing
+                .item_list()
+                .into_iter()
+                .flat_map(|items| items.attrs().collect::<Vec<_>>());
+            enclosing.attrs().chain(inner).any(|attr| {
+                let text = attr
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<String>()
+                    .replacen("#![", "#[", 1);
+                // The attribute's name is the identifier after `#[`.
+                let Some(body) = text.strip_prefix("#[") else {
+                    return true;
+                };
+                let name = body
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#'))
+                    .next()
+                    .unwrap_or_default();
+                match cfg_predicates::rust_ident_name(name) {
+                    "cfg" => text != "#[cfg(test)]",
+                    "cfg_attr" => {
+                        let rest = &body[name.len()..];
+                        rest.contains("cfg") || rest.contains("path")
+                    }
+                    // A name this cannot read may be either.
+                    "" => true,
+                    _ => false,
+                }
+            })
+        })
+}
+
+/// Lexically resolves `.` and `..` segments of a `/`-separated path literal,
+/// so two spellings of one target compare equal. A leading `..` that cannot
+/// be resolved lexically is kept, and a leading slash is kept so an absolute
+/// literal never compares equal to a relative one (#20040).
+fn normalized_path_literal(literal: &str) -> String {
+    let leading_slash = literal.starts_with(['/', '\\']);
+    let mut parts: Vec<&str> = Vec::new();
+    for part in literal.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else {
+                    parts.push(part);
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    if leading_slash {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
+}
+
+/// The file a literal `#[path]` names, relative to the directory the
+/// enclosing inline modules start from: the inline module names, then the
+/// literal, with `.` and `..` folded. `None` when the literal is absolute,
+/// spells a backslash or climbs above that directory.
+fn module_relative_target(inline: &[String], literal: &str) -> Option<PathBuf> {
+    if literal.contains('\\') {
+        return None;
+    }
+    let mut target = PathBuf::new();
+    let mut depth = 0usize;
+    for segment in inline {
+        target.push(segment);
+        depth += 1;
+    }
+    for component in Path::new(literal).components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                target.push(part);
+                depth += 1;
+            }
+            std::path::Component::ParentDir => {
+                if depth == 0 {
+                    return None;
+                }
+                target.pop();
+                depth -= 1;
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    (depth > 0).then_some(target)
 }
 
 /// Returns `(X, negated)` when the attributes contain exactly one cfg-like
@@ -1248,6 +1465,91 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
 /// decisions equal the lexical scanners' decisions on the same masked body
 /// for realistic Rust — the equivalence battery in this module pins it.
 ///
+fn unraw_identifier(text: &str) -> &str {
+    text.strip_prefix("r#").unwrap_or(text)
+}
+
+pub(super) fn push_pattern_binding_names(pat: &ast::Pat, names: &mut Vec<String>) {
+    match pat {
+        ast::Pat::IdentPat(ident) => {
+            if let Some(name) = ident.name() {
+                names.push(unraw_identifier(name.text()).to_string());
+            }
+            if let Some(sub) = ident.pat() {
+                push_pattern_binding_names(&sub, names);
+            }
+        }
+        ast::Pat::TuplePat(tuple) => {
+            for field in tuple.fields() {
+                push_pattern_binding_names(&field, names);
+            }
+        }
+        ast::Pat::TupleStructPat(tuple) => {
+            for field in tuple.fields() {
+                push_pattern_binding_names(&field, names);
+            }
+        }
+        ast::Pat::RecordPat(record) => {
+            if let Some(field_list) = record.record_pat_field_list() {
+                for field in field_list.fields() {
+                    if let Some(pat) = field.pat() {
+                        push_pattern_binding_names(&pat, names);
+                    }
+                }
+            }
+        }
+        ast::Pat::RefPat(reference) => {
+            if let Some(pat) = reference.pat() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::BoxPat(boxed) => {
+            if let Some(pat) = boxed.pat() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::OrPat(or_pat) => {
+            for pat in or_pat.pats() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::SlicePat(slice) => {
+            for pat in slice.pats() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::ParenPat(paren) => {
+            if let Some(pat) = paren.pat() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The identifiers a `let` pattern text actually binds (not struct field
+/// labels). Falls back to whole-word extraction when the text does not parse.
+pub(crate) fn let_pattern_binding_names(pattern: &str) -> Vec<String> {
+    let wrapped = format!("fn __ripr_let_pat_names__() {{ let {pattern} = (); }}");
+    let Some(parse) = parse_clean_source_file(&wrapped) else {
+        return extract_pattern_words(pattern);
+    };
+    let Some(function) = parse.tree().syntax().descendants().find_map(ast::Fn::cast) else {
+        return extract_pattern_words(pattern);
+    };
+    let Some(let_stmt) = function.syntax().descendants().find_map(ast::LetStmt::cast) else {
+        return extract_pattern_words(pattern);
+    };
+    let Some(pat) = let_stmt.pat() else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    push_pattern_binding_names(&pat, &mut names);
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// `line_of` maps a tree offset to a 1-based line, and `fn_line` is the
 /// 1-based line of the function's `fn` keyword — the two inputs that make
 /// this helper reusable over the file text (the summarizer) and over a
@@ -1270,9 +1572,194 @@ fn collect_body_shadow_facts(
             nested_fn_names.push(name.text().to_string());
         }
     }
+    // #20180: a macro argument is an opaque token tree, so an item written
+    // inside it (`assert_eq!({ fn owner() -> i32 { 777 } owner() }, 777)`) is
+    // no `Fn` or `Use` node. Read the tokens: `fn <name>` declares a local
+    // function there, as a nested `fn` statement does. Over-reading only
+    // withholds credit (fail closed). `stringify!` declares nothing.
+    let in_token_tree = |token: &ra_ap_syntax::SyntaxToken| {
+        let mut inside = false;
+        for node in token.parent_ancestors() {
+            if node.kind() != ra_ap_syntax::SyntaxKind::TOKEN_TREE {
+                continue;
+            }
+            inside = true;
+            // `stringify ! ( .. )`, as a call of its own or nested in
+            // another macro's argument, where it is tokens too.
+            let mut before = node.first_token().and_then(|first| first.prev_token());
+            let mut words = Vec::new();
+            while let Some(current) = before {
+                if !current.kind().is_trivia() {
+                    words.push(current.text().to_string());
+                    if words.len() == 2 {
+                        break;
+                    }
+                }
+                before = current.prev_token();
+            }
+            if words == ["!", "stringify"] {
+                return false;
+            }
+        }
+        inside
+    };
+    let next_word = |token: &ra_ap_syntax::SyntaxToken| {
+        let mut next = token.next_token();
+        while let Some(current) = next {
+            if !current.kind().is_trivia() {
+                return (current.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                    .then(|| current.text().trim_start_matches("r#").to_string());
+            }
+            next = current.next_token();
+        }
+        None
+    };
+    let previous_word = |token: &ra_ap_syntax::SyntaxToken| {
+        let mut previous = token.prev_token();
+        while let Some(current) = previous {
+            if !current.kind().is_trivia() {
+                return (current.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                    .then(|| current.text().trim_start_matches("r#").to_string());
+            }
+            previous = current.prev_token();
+        }
+        None
+    };
+    // `use <path> as <name>;` in a macro argument binds the name to another
+    // item throughout the block that holds it, before the `use` as well as
+    // after. It is recorded like a `let` of that name on the block's first
+    // line, which only a call of that same name consults: an unrelated
+    // rename must not count as a nested function for the consumers that
+    // refuse on any. It is recorded only when that block calls the name and
+    // nothing outside the block does: the entry has no end line, so a call
+    // after the block would read as shadowed too. A rename
+    // to the path's own last segment (`use demo::owner as owner;`) changes
+    // nothing and is left out, like a `use` that does not rename.
+    let mut renamed_in_macro: Vec<(TextSize, String)> = Vec::new();
+    let mut bare_calls = None;
+    for token in function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            matches!(
+                token.kind(),
+                ra_ap_syntax::SyntaxKind::FN_KW | ra_ap_syntax::SyntaxKind::USE_KW
+            )
+        })
+        .filter(in_token_tree)
+    {
+        match token.kind() {
+            ra_ap_syntax::SyntaxKind::FN_KW => nested_fn_names.extend(next_word(&token)),
+            ra_ap_syntax::SyntaxKind::USE_KW => {
+                // The block: the nearest braced token tree, or the macro's
+                // own argument when the `use` sits in no braces.
+                let trees = || {
+                    token
+                        .parent_ancestors()
+                        .filter(|node| node.kind() == ra_ap_syntax::SyntaxKind::TOKEN_TREE)
+                };
+                let Some(block) = trees()
+                    .find(|node| {
+                        node.first_token()
+                            .is_some_and(|first| first.kind() == ra_ap_syntax::SyntaxKind::L_CURLY)
+                    })
+                    .or_else(|| trees().next())
+                else {
+                    continue;
+                };
+                let range = block.text_range();
+                // One `use` statement, which ends at its `;` or with the block.
+                let mut aliases: Vec<String> = Vec::new();
+                let mut next = token.next_token();
+                while let Some(current) = next {
+                    if current.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON
+                        || !range.contains_range(current.text_range())
+                    {
+                        break;
+                    }
+                    if current.kind() == ra_ap_syntax::SyntaxKind::AS_KW
+                        && let Some(alias) = next_word(&current)
+                        && previous_word(&current).as_deref() != Some(alias.as_str())
+                    {
+                        aliases.push(alias);
+                    }
+                    next = current.next_token();
+                }
+                if aliases.is_empty() {
+                    continue;
+                }
+                let calls = bare_calls.get_or_insert_with(|| {
+                    function
+                        .syntax()
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .filter(|inner| inner.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                        // A call of the bare name: not a method or a path's
+                        // last segment.
+                        .filter(|inner| {
+                            let mut before = inner.prev_token();
+                            while let Some(current) = before {
+                                if !current.kind().is_trivia() {
+                                    return !matches!(
+                                        current.kind(),
+                                        ra_ap_syntax::SyntaxKind::DOT
+                                            | ra_ap_syntax::SyntaxKind::COLON2
+                                    );
+                                }
+                                before = current.prev_token();
+                            }
+                            true
+                        })
+                        .filter(|inner| {
+                            let mut after = inner.next_token();
+                            while let Some(current) = after {
+                                if !current.kind().is_trivia() {
+                                    return current.kind() == ra_ap_syntax::SyntaxKind::L_PAREN;
+                                }
+                                after = current.next_token();
+                            }
+                            false
+                        })
+                        .map(|inner| {
+                            (
+                                inner.text().trim_start_matches("r#").to_string(),
+                                inner.text_range(),
+                                in_token_tree(&inner),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                });
+                for alias in aliases {
+                    // Every call of the name sits in this block, and one of
+                    // them is code (not text under `stringify!`).
+                    let mut inside = false;
+                    let mut outside = false;
+                    for (name, at, code) in calls.iter() {
+                        if *name != alias {
+                            continue;
+                        }
+                        if !range.contains_range(*at) {
+                            outside = true;
+                        } else if *code {
+                            inside = true;
+                        }
+                    }
+                    if inside && !outside {
+                        renamed_in_macro.push((range.start(), alias));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     nested_fn_names.sort();
     nested_fn_names.dedup();
 
+    let body_anchor = function
+        .fn_token()
+        .map(|token| token.text_range().start())
+        .unwrap_or_else(|| function.syntax().text_range().start());
     let mut let_bindings: Vec<LetBindingFact> = Vec::new();
     for let_stmt in function
         .syntax()
@@ -1287,17 +1774,21 @@ fn collect_body_shadow_facts(
         let Some(pattern) = let_stmt.pat() else {
             continue;
         };
-        let let_line = let_stmt
-            .let_token()
-            .map(|token| line_of(token.text_range().start()))
-            .unwrap_or_else(|| line_of(let_stmt.syntax().text_range().start()));
-        let Some(body_relative_line) = let_line.checked_sub(fn_line) else {
+        let stmt_end = let_stmt.syntax().text_range().end();
+        let Some(body_relative_line) = line_of(stmt_end).checked_sub(fn_line) else {
             continue;
         };
-        for name in extract_pattern_words(&pattern.syntax().text().to_string()) {
+        let shadow_after_offset = usize::from(stmt_end - body_anchor);
+        let shadow_after_offset = u32::try_from(shadow_after_offset).unwrap_or(u32::MAX);
+        let mut names = Vec::new();
+        push_pattern_binding_names(&pattern, &mut names);
+        names.sort();
+        names.dedup();
+        for name in names {
             let_bindings.push(LetBindingFact {
                 line: body_relative_line,
                 name,
+                shadow_after_offset,
             });
         }
     }
@@ -1316,10 +1807,7 @@ fn collect_body_shadow_facts(
                 .any(|node| node.kind() == ra_ap_syntax::SyntaxKind::TOKEN_TREE)
         })
     {
-        let Some(body_relative_line) = line_of(token.text_range().start()).checked_sub(fn_line)
-        else {
-            continue;
-        };
+        let _let_kw_line = line_of(token.text_range().start());
         let mut pattern = String::new();
         let mut in_type = false;
         let mut initialized = false;
@@ -1356,10 +1844,49 @@ fn collect_body_shadow_facts(
             next = current.next_token();
         }
         if initialized {
-            for name in extract_pattern_words(&pattern) {
+            let mut cursor = token.clone();
+            let mut stmt_end = token.text_range().end();
+            while let Some(next) = cursor.next_token() {
+                if next.kind() == ra_ap_syntax::SyntaxKind::SEMICOLON {
+                    stmt_end = next.text_range().end();
+                    break;
+                }
+                cursor = next;
+            }
+            let Some(body_relative_line) = line_of(stmt_end).checked_sub(fn_line) else {
+                continue;
+            };
+            let shadow_after_offset =
+                u32::try_from(usize::from(stmt_end - body_anchor)).unwrap_or(u32::MAX);
+            for name in let_pattern_binding_names(pattern.trim()) {
                 let_bindings.push(LetBindingFact {
                     line: body_relative_line,
                     name,
+                    shadow_after_offset,
+                });
+            }
+        }
+    }
+    // The rename is recorded only for a name no `let` in the function binds:
+    // a rename to the name of a local the assertions read is not a second
+    // binding of that local, and must not unsettle the readers that count a
+    // local's bindings.
+    if !renamed_in_macro.is_empty() {
+        let bound: BTreeSet<String> = let_bindings
+            .iter()
+            .map(|binding| binding.name.clone())
+            .collect();
+        for (offset, name) in renamed_in_macro {
+            if bound.contains(&name) {
+                continue;
+            }
+            if let Some(line) = line_of(offset).checked_sub(fn_line) {
+                // No offset: the rename holds from the block's first line on,
+                // before its own `;` too, which is the line-only rule.
+                let_bindings.push(LetBindingFact {
+                    line,
+                    name,
+                    shadow_after_offset: 0,
                 });
             }
         }
@@ -1407,6 +1934,21 @@ pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>>
         module_declaration_facts(&parse.tree(), &line_index)
             .into_iter()
             .map(|declaration| declaration.path_target)
+            .collect(),
+    )
+}
+
+/// The block-level out-of-line `mod name;` declarations of `source`, through
+/// the producer the index uses: an `include!`d fragment that is not an indexed
+/// Rust file still pastes them into its including unit (#20044). `None` when
+/// the source is not parser-valid.
+pub(crate) fn block_module_declarations(source: &str) -> Option<Vec<ModuleDeclarationFact>> {
+    let parse = parse_clean_source_file(source)?;
+    let line_index = LineIndex::new(source);
+    Some(
+        module_declaration_facts(&parse.tree(), &line_index)
+            .into_iter()
+            .filter(|declaration| declaration.block_level)
             .collect(),
     )
 }
@@ -1529,6 +2071,9 @@ fn function_item_fact(function: &ast::Fn) -> FunctionItemFact {
                     (Some(trait_ty), Some(self_ty)) => FunctionContainer::TraitImpl {
                         trait_path: compact_syntax_text(trait_ty.syntax().text().to_string()),
                         self_ty,
+                        impl_generics: impl_block
+                            .generic_param_list()
+                            .map(|list| compact_syntax_text(list.syntax().text().to_string())),
                     },
                 });
             }
@@ -1617,20 +2162,25 @@ fn compact_syntax_text(text: String) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Same-named owners in one file (cfg-gated twins) get a 1-based `#<n>`
+/// suffix in source order. The ordinal, unlike a line number, does not move
+/// when an edit lands above the twins, so their seams and canonical gap ids
+/// stay put (#18075). Readers treat a suffixed owner as one that cannot
+/// establish identity on its own (`duplicate_owner_base` in the outcome output).
 fn disambiguate_duplicate_symbol_ids(functions: &mut [FunctionFact]) {
-    let mut totals = BTreeMap::new();
-    for function in functions.iter() {
-        let entry = totals.entry(function.id.0.clone()).or_insert(0usize);
-        *entry += 1;
+    let mut by_id = BTreeMap::<String, Vec<(usize, usize)>>::new();
+    for (index, function) in functions.iter().enumerate() {
+        by_id
+            .entry(function.id.0.clone())
+            .or_default()
+            .push((function.start_line, index));
     }
-
-    for function in functions.iter_mut() {
-        let total = match totals.get(&function.id.0) {
-            Some(total) => *total,
-            None => 0,
-        };
-        if total > 1 {
-            function.id.0 = format!("{}#L{}", function.id.0, function.start_line);
+    for mut twins in by_id.into_values().filter(|twins| twins.len() > 1) {
+        twins.sort_unstable();
+        for (ordinal, (_, index)) in twins.into_iter().enumerate() {
+            if let Some(function) = functions.get_mut(index) {
+                function.id.0 = format!("{}#{}", function.id.0, ordinal + 1);
+            }
         }
     }
 }

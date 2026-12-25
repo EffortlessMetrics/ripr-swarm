@@ -1,0 +1,10 @@
+# Registers the #19903 Python generic no-card gap-id refusal proof under RIPR-SPEC-0311.
+[[extend]]
+id = "RIPR-SPEC-0311"
+tests = [
+  "crates/ripr/tests/python_preview_refusal_circle.rs::python_generic_no_card_gap_id_refusal_carries_the_shared_explanation",
+]
+code = [
+  "crates/ripr/src/app/gap_bound_repair.rs",
+  "crates/ripr/src/output/human/triage.rs",
+]
