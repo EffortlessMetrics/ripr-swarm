@@ -2233,6 +2233,7 @@ fn classify_change_for_owner_inner<'a>(
             line,
             &related_candidates,
             &focus,
+            all_tests,
         )
     });
     // #19169: a test of an enclosing function can miss the nested call or

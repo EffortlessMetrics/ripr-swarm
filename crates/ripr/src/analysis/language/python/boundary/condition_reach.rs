@@ -11,21 +11,27 @@
 //!   than `staticmethod` / `classmethod`, no run beyond the test calls);
 //! - the conditions on the way are the enclosing `if` / `elif` tests, the
 //!   earlier arms of their chains and earlier `if`s whose taken arm ends in
-//!   `return` / `raise`; each is evaluated by the guard reader, and one it
-//!   cannot evaluate excludes nothing. Loops, `try`, `match` and `with`
-//!   blocks are not followed;
-//! - a call the test expects to raise (`pytest.raises`, `assertRaises`,
-//!   `suppress`, a `try` with handlers) is excluded when it does not fit the
-//!   signature, or when a step before the changed line may raise and no
-//!   `raise` at or after that line names the expected exception.
+//!   `return` / `raise`; one the reader cannot evaluate excludes nothing.
+//!   Loops, `try`, `match` and `with` blocks are not followed;
+//! - a raise before the changed line counts only when this call is shown to
+//!   raise there: its arguments do not fit the signature, or a reached step
+//!   does arithmetic no value of the argument's type supports (`k += 1` with
+//!   `k` a string or `None`). What a test expects to raise is not read.
+//!
+//! This is a second earlier-exit reader beside the one #20995 adds in
+//! `guard_activation/earlier_exits.rs`. Once that lands, the earlier-`if`
+//! exits here (`Step::ExitChain`) should delegate to it.
 
 use super::CallRow;
 use super::setup_side::setup_side_owner_channel;
+use crate::analysis::language::python::arm_activation::{ScalarKind, scalar_kind};
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
-use crate::analysis::language::python::guard_activation::GuardedArmGap;
+use crate::analysis::language::python::guard_activation::{
+    GuardedArmGap, compare_literal_values,
+};
 use crate::analysis::language::python::guard_atoms::guard_condition_holds;
 use crate::analysis::language::python::module_constants::{
-    PythonModuleConstant, visit_exprs_in_statements, visit_statements,
+    PythonModuleConstant, body_bound_names, visit_exprs_in_statements, visit_statements,
 };
 use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::owner_result_field::dedent;
@@ -33,20 +39,32 @@ use crate::analysis::language::python::range_activation::receiver_skip;
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
-use crate::analysis::language::python::{PythonOwner, expr_full_name};
+use crate::analysis::language::python::{PythonOwner, PythonTest, expr_full_name};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 
-/// One condition on the way to the changed line and the result that keeps a
-/// call from getting there.
+/// Conditions the guard reader is asked about per call. Each such read scans
+/// the owner, so a longer path is left unread (and excludes nothing).
+const GUARD_READS_PER_CALL: usize = 64;
+
+/// One side of a comparison this module evaluates itself.
+#[derive(Clone, Debug)]
+enum Side {
+    /// A parameter no statement of the owner binds again.
+    Parameter(String),
+    Literal(String),
+}
+
+/// One condition on the way to the changed line.
 #[derive(Clone, Debug)]
 struct Atom {
     text: String,
     /// 0-based line of the condition's header.
     line: usize,
-    blocks_when: bool,
+    /// Set for `side <op> side`, which needs no scan of the owner.
+    plain: Option<(Side, &'static str, Side)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,11 +74,21 @@ enum Kind {
     Guard,
 }
 
-/// A call is kept off the line when every atom has its blocking result.
-#[derive(Clone, Debug)]
-struct Blocker {
-    kind: Kind,
-    atoms: Vec<Atom>,
+/// What a call must get past, in source order.
+#[derive(Debug)]
+enum Step {
+    /// The call is kept off when `atom` is `blocks_when`.
+    Require {
+        kind: Kind,
+        atom: Atom,
+        blocks_when: bool,
+    },
+    /// An earlier `if` chain: the call leaves when the arm it takes ends in
+    /// `return` / `raise`. Each arm is (condition, whether it leaves).
+    ExitChain {
+        arms: Vec<(Atom, bool)>,
+        else_leaves: bool,
+    },
 }
 
 /// Why a call does not get to the changed line.
@@ -70,7 +98,7 @@ pub(in crate::analysis::language::python) enum Unreached {
     EarlierExit(String),
     Guard(String),
     Signature,
-    MayRaiseFirst,
+    RaisesFirst(String),
 }
 
 impl Unreached {
@@ -84,10 +112,10 @@ impl Unreached {
                 format!("the condition `{condition}` around the changed line keeps it out")
             }
             Self::Signature => format!(
-                "it does not fit the signature of `{owner}` and the test expects it to raise"
+                "it does not fit the signature of `{owner}`, so it raises before the body runs"
             ),
-            Self::MayRaiseFirst => format!(
-                "the test expects it to raise and a step before the changed line in `{owner}` may raise first"
+            Self::RaisesFirst(step) => format!(
+                "`{step}` raises a `TypeError` for its argument before the changed line in `{owner}`"
             ),
         }
     }
@@ -96,21 +124,22 @@ impl Unreached {
 pub(in crate::analysis::language::python) struct ConditionReach<'a> {
     owner: &'a PythonOwner,
     source: &'a str,
+    text: SourceText<'a>,
     constants: &'a [PythonModuleConstant],
     function: ast::StmtFunctionDef,
     line: usize,
-    blockers: Vec<Blocker>,
-    /// Calls the tests expect to raise.
-    raising: Vec<RaisingCall>,
+    /// Parameters no statement of the owner binds again.
+    stable: Vec<&'a str>,
+    steps: Vec<Step>,
+    /// Test lines whose every owner call Python rejects before the body.
+    misfits: Vec<(std::path::PathBuf, usize)>,
 }
 
-/// A region of a related test in which the test expects an exception.
-struct RaisingCall {
-    file: std::path::PathBuf,
-    lines: std::ops::RangeInclusive<usize>,
-    expected: Vec<String>,
-    /// Owner calls of the region that do not fit the signature, by line.
-    misfits: Vec<usize>,
+/// How a walk of the statements before the changed line ended.
+enum Walk {
+    Raises(String),
+    Stop,
+    Past,
 }
 
 impl<'a> ConditionReach<'a> {
@@ -135,21 +164,57 @@ impl<'a> ConditionReach<'a> {
         }
         let function = owner_function(owner, source)?;
         let text = SourceText::new(source);
-        let mut blockers = Vec::new();
-        collect_blockers(&function.body, line, source, &text, &mut blockers);
-        let raising = raising_calls(owner, &function, candidates);
+        let bound = body_bound_names(&function.body);
+        let stable: Vec<&'a str> = owner
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name.as_str())
+            .filter(|name| {
+                bound
+                    .as_ref()
+                    .is_some_and(|bound| !bound.iter().any(|other| other == name))
+            })
+            .collect();
+        let reader = Conditions {
+            source,
+            text: &text,
+            stable: &stable,
+        };
+        let mut steps = Vec::new();
+        reader.collect(&function.body, line, &mut steps);
+        let misfits = misfit_calls(owner, &function, candidates);
         Some(Self {
             owner,
             source,
+            text,
             constants,
             function,
             line,
-            blockers,
-            raising,
+            stable,
+            steps,
+            misfits,
         })
     }
 
-    fn holds(&self, atom: &Atom, row: &CallRow) -> Option<bool> {
+    fn holds(&self, atom: &Atom, row: &CallRow, reads: &mut usize) -> Option<bool> {
+        #[cfg(test)]
+        work::ATOM_READS.with(|count| count.set(count.get() + 1));
+        if let Some((left, op, right)) = &atom.plain {
+            let value = |side: &Side| match side {
+                Side::Parameter(name) => row
+                    .bindings
+                    .get(name.as_str())
+                    .map(|binding| binding.value.clone()),
+                Side::Literal(literal) => Some(literal.clone()),
+            };
+            return compare_literal_values(&value(left)?, op, &value(right)?);
+        }
+        *reads += 1;
+        if *reads > GUARD_READS_PER_CALL {
+            return None;
+        }
+        #[cfg(test)]
+        work::GUARD_READS.with(|count| count.set(count.get() + 1));
         guard_condition_holds(
             self.owner,
             &atom.text,
@@ -160,13 +225,43 @@ impl<'a> ConditionReach<'a> {
         )
     }
 
-    fn path_blocker(&self, row: &CallRow) -> Option<&Blocker> {
-        self.blockers.iter().find(|blocker| {
-            blocker
-                .atoms
-                .iter()
-                .all(|atom| self.holds(atom, row) == Some(atom.blocks_when))
-        })
+    fn path_blocker(&self, row: &CallRow) -> Option<(Kind, &str)> {
+        let mut reads = 0;
+        for step in &self.steps {
+            match step {
+                Step::Require {
+                    kind,
+                    atom,
+                    blocks_when,
+                } => {
+                    if self.holds(atom, row, &mut reads) == Some(*blocks_when) {
+                        return Some((*kind, &atom.text));
+                    }
+                }
+                Step::ExitChain { arms, else_leaves } => {
+                    let mut all_false = true;
+                    for (atom, leaves) in arms {
+                        match self.holds(atom, row, &mut reads) {
+                            Some(false) => continue,
+                            Some(true) if *leaves => {
+                                return Some((Kind::EarlierExit, &atom.text));
+                            }
+                            _ => {
+                                all_false = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_false
+                        && *else_leaves
+                        && let Some((atom, _)) = arms.last()
+                    {
+                        return Some((Kind::EarlierExit, &atom.text));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Why `row`'s call is kept off the changed line, when the reading establishes it.
@@ -174,25 +269,25 @@ impl<'a> ConditionReach<'a> {
         &self,
         row: &CallRow,
     ) -> Option<Unreached> {
-        if let Some(blocker) = self.path_blocker(row) {
-            let atom = blocker.atoms.last()?;
-            let condition = atom.text.clone();
-            return Some(match blocker.kind {
+        if let Some((kind, condition)) = self.path_blocker(row) {
+            let condition = condition.to_string();
+            return Some(match kind {
                 Kind::EarlierArm => Unreached::EarlierArm(condition),
                 Kind::EarlierExit => Unreached::EarlierExit(condition),
                 Kind::Guard => Unreached::Guard(condition),
             });
         }
-        let raising = self
-            .raising
+        if self
+            .misfits
             .iter()
-            .find(|call| call.file == row.file && call.lines.contains(&row.line))?;
-        if raising.misfits.contains(&row.line) {
+            .any(|(file, line)| *line == row.line && *file == row.file)
+        {
             return Some(Unreached::Signature);
         }
-        (!self.plain_up_to_line(&self.function.body, row)
-            && !self.raises_from_line(&raising.expected))
-        .then_some(Unreached::MayRaiseFirst)
+        match self.raises_first(&self.function.body, row, &mut Vec::new(), &mut 0) {
+            Walk::Raises(step) => Some(Unreached::RaisesFirst(step)),
+            Walk::Stop | Walk::Past => None,
+        }
     }
 
     /// Whether a call binding only `name` to `value` is already kept off the
@@ -225,118 +320,296 @@ impl<'a> ConditionReach<'a> {
     /// True when the changed line sits in or under an `elif` arm, where an
     /// earlier arm can take a call first.
     pub(in crate::analysis::language::python) fn follows_an_earlier_arm(&self) -> bool {
-        self.blockers
-            .iter()
-            .any(|blocker| blocker.kind == Kind::EarlierArm)
+        self.steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::Require {
+                    kind: Kind::EarlierArm,
+                    ..
+                }
+            )
+        })
     }
 
-    /// Whether no step the call runs before the changed line can raise.
-    fn plain_up_to_line(&self, body: &[Stmt], row: &CallRow) -> bool {
-        let text = SourceText::new(self.source);
+    /// Follows the statements `row`'s call runs before the changed line until
+    /// one is shown to raise. A statement that may leave or that hides what it
+    /// binds ends the walk.
+    fn raises_first(
+        &self,
+        body: &[Stmt],
+        row: &CallRow,
+        rebound: &mut Vec<String>,
+        reads: &mut usize,
+    ) -> Walk {
         for stmt in body {
-            let (start, end) = line_span(stmt, &text);
+            let (start, end) = line_span(stmt, &self.text);
             if start > self.line {
-                break;
+                return Walk::Stop;
             }
-            if end < self.line {
-                if !self.plain_step(stmt, row) {
-                    return false;
+            if end >= self.line {
+                let Stmt::If(found) = stmt else {
+                    return Walk::Stop;
+                };
+                if self.line <= self.text.line_for_offset(usize::from(found.test.range().end())) {
+                    return Walk::Stop;
                 }
-                continue;
+                return match self.test_result(&found.test, row, reads) {
+                    Some(true) => self.raises_first(&found.body, row, rebound, reads),
+                    Some(false) => self.raises_first(&found.orelse, row, rebound, reads),
+                    None => Walk::Stop,
+                };
             }
-            let Stmt::If(found) = stmt else {
-                return matches!(
-                    stmt,
-                    Stmt::Return(_) | Stmt::Assign(_) | Stmt::Expr(_) | Stmt::Raise(_)
-                );
+            let step = match stmt {
+                Stmt::Return(_) | Stmt::Raise(_) => return Walk::Stop,
+                Stmt::AugAssign(assign) => match assign.target.as_ref() {
+                    Expr::Name(name) => self.unsupported(
+                        name.id.as_str(),
+                        &assign.op,
+                        &assign.value,
+                        row,
+                        rebound,
+                    ),
+                    _ => false,
+                },
+                Stmt::Assign(assign) => self.unsupported_value(&assign.value, row, rebound),
+                Stmt::AnnAssign(assign) => assign
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| self.unsupported_value(value, row, rebound)),
+                Stmt::Expr(expr) => self.unsupported_value(&expr.value, row, rebound),
+                Stmt::If(found) => match self.test_result(&found.test, row, reads) {
+                    Some(taken) => {
+                        let arm = if taken { &found.body } else { &found.orelse };
+                        match self.raises_first(arm, row, rebound, reads) {
+                            Walk::Past => continue,
+                            other => return other,
+                        }
+                    }
+                    None if returns(std::slice::from_ref(stmt)) => return Walk::Stop,
+                    None => false,
+                },
+                _ if returns(std::slice::from_ref(stmt)) => return Walk::Stop,
+                _ => false,
             };
-            if self.line <= text.line_for_offset(usize::from(found.test.range().end())) {
-                return true;
+            if step {
+                let range = stmt.range();
+                return self
+                    .source
+                    .get(usize::from(range.start())..usize::from(range.end()))
+                    .map_or(Walk::Stop, |text| Walk::Raises(text.to_string()));
             }
-            return match self.test_result(&found.test, row, &text) {
-                Some(true) => self.plain_up_to_line(&found.body, row),
-                Some(false) => self.plain_up_to_line(&found.orelse, row),
-                None => false,
+            let Some(names) = body_bound_names(std::slice::from_ref(stmt)) else {
+                return Walk::Stop;
             };
+            rebound.extend(names);
         }
-        true
+        Walk::Past
     }
 
-    fn plain_step(&self, stmt: &Stmt, row: &CallRow) -> bool {
-        match stmt {
-            Stmt::Pass(_) => true,
-            Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Constant(_)),
-            Stmt::Assign(assign) => {
-                assign
-                    .targets
-                    .iter()
-                    .all(|target| matches!(target, Expr::Name(_)))
-                    && match assign.value.as_ref() {
-                        Expr::Constant(_) => true,
-                        Expr::Name(name) => self
-                            .owner
-                            .parameters
-                            .iter()
-                            .any(|parameter| parameter.name == name.id.as_str()),
-                        _ => false,
-                    }
+    fn unsupported_value(&self, value: &Expr, row: &CallRow, rebound: &[String]) -> bool {
+        let Expr::BinOp(found) = value else {
+            return false;
+        };
+        match (found.left.as_ref(), found.right.as_ref()) {
+            (Expr::Name(name), other) => {
+                self.unsupported(name.id.as_str(), &found.op, other, row, rebound)
             }
-            Stmt::If(found) => {
-                let text = SourceText::new(self.source);
-                match self.test_result(&found.test, row, &text) {
-                    Some(true) => found.body.iter().all(|inner| self.plain_step(inner, row)),
-                    Some(false) => found.orelse.iter().all(|inner| self.plain_step(inner, row)),
-                    None => false,
-                }
+            // `1 % "a"` and `1 * "a"` read the same as the forms above; only
+            // the operators that reject both orders are asked here.
+            (other, Expr::Name(name)) if !matches!(found.op, ast::Operator::Mod) => {
+                self.unsupported(name.id.as_str(), &found.op, other, row, rebound)
             }
             _ => false,
         }
     }
 
-    fn test_result(&self, test: &Expr, row: &CallRow, text: &SourceText<'_>) -> Option<bool> {
+    /// Whether `name <op> number` raises for what the call binds to the
+    /// parameter `name`: `None` supports no arithmetic, and a string only
+    /// repetition and formatting.
+    fn unsupported(
+        &self,
+        name: &str,
+        op: &ast::Operator,
+        number: &Expr,
+        row: &CallRow,
+        rebound: &[String],
+    ) -> bool {
+        use ast::Operator;
+        let numeric = matches!(
+            number,
+            Expr::Constant(constant)
+                if matches!(constant.value, ast::Constant::Int(_) | ast::Constant::Float(_))
+        );
+        if !numeric
+            || rebound.iter().any(|other| other == name)
+            || !self
+                .owner
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == name)
+        {
+            return false;
+        }
+        match row
+            .bindings
+            .get(name)
+            .and_then(|binding| scalar_kind(&binding.value))
+        {
+            Some(ScalarKind::None) => true,
+            Some(ScalarKind::Str) => !matches!(op, Operator::Mult | Operator::Mod),
+            _ => false,
+        }
+    }
+
+    fn test_result(&self, test: &Expr, row: &CallRow, reads: &mut usize) -> Option<bool> {
+        let conditions = Conditions {
+            source: self.source,
+            text: &self.text,
+            stable: &self.stable,
+        };
+        self.holds(&conditions.atom(test)?, row, reads)
+    }
+}
+
+fn returns(body: &[Stmt]) -> bool {
+    let mut found = false;
+    visit_statements(body, &mut |stmt| found |= matches!(stmt, Stmt::Return(_)));
+    found
+}
+
+struct Conditions<'a, 't> {
+    source: &'a str,
+    text: &'t SourceText<'a>,
+    stable: &'t [&'t str],
+}
+
+impl Conditions<'_, '_> {
+    fn atom(&self, test: &Expr) -> Option<Atom> {
         let range = test.range();
-        let atom = Atom {
+        let plain = match test {
+            Expr::Compare(compare) => match (compare.ops.as_slice(), compare.comparators.as_slice())
+            {
+                ([op], [right]) => operator(op)
+                    .and_then(|op| Some((self.side(&compare.left)?, op, self.side(right)?))),
+                _ => None,
+            },
+            _ => None,
+        };
+        Some(Atom {
             text: self
                 .source
                 .get(usize::from(range.start())..usize::from(range.end()))?
                 .to_string(),
-            line: line_for_range_start(text, range).checked_sub(1)?,
-            blocks_when: true,
-        };
-        self.holds(&atom, row)
+            line: line_for_range_start(self.text, range).checked_sub(1)?,
+            plain,
+        })
     }
 
-    /// Whether a `raise` at or after the changed line names one of `expected`.
-    fn raises_from_line(&self, expected: &[String]) -> bool {
-        let text = SourceText::new(self.source);
-        let mut found = false;
-        visit_statements(&self.function.body, &mut |stmt| {
-            if let Stmt::Raise(raise) = stmt
-                && line_span(stmt, &text).0 >= self.line
-                && let Some(exc) = raise.exc.as_deref()
-            {
-                let class = match exc {
-                    Expr::Call(call) => call.func.as_ref(),
-                    other => other,
-                };
-                found |= last_name(class)
-                    .is_some_and(|name| expected.iter().any(|expected| expected == &name));
+    fn side(&self, expr: &Expr) -> Option<Side> {
+        if let Expr::Name(name) = expr {
+            return self
+                .stable
+                .contains(&name.id.as_str())
+                .then(|| Side::Parameter(name.id.to_string()));
+        }
+        let range = expr.range();
+        super::literal_value(
+            self.source
+                .get(usize::from(range.start())..usize::from(range.end()))?,
+        )
+        .map(Side::Literal)
+    }
+
+    /// The steps along the `if` statements that lead to `line`.
+    fn collect(&self, body: &[Stmt], line: usize, steps: &mut Vec<Step>) {
+        for stmt in body {
+            let (start, end) = line_span(stmt, self.text);
+            if start > line {
+                return;
             }
-        });
-        found
+            let Stmt::If(found) = stmt else {
+                continue;
+            };
+            if end < line {
+                steps.extend(self.exit_chain(found));
+                continue;
+            }
+            // The changed line is in this condition, on any line of it.
+            if line <= self.text.line_for_offset(usize::from(found.test.range().end())) {
+                return;
+            }
+            let in_body = found
+                .body
+                .first()
+                .zip(found.body.last())
+                .is_some_and(|(first, last)| {
+                    line_span(first, self.text).0 <= line && line <= line_span(last, self.text).1
+                });
+            // An `elif` header starts its own nested `if`; a plain `else:`
+            // holds ordinary statements.
+            let elif = matches!(found.orelse.as_slice(), [Stmt::If(next)]
+                if self
+                    .source
+                    .get(usize::from(next.range.start())..)
+                    .is_some_and(|rest| rest.starts_with("elif")));
+            if let Some(atom) = self.atom(&found.test) {
+                steps.push(Step::Require {
+                    kind: if !in_body && elif {
+                        Kind::EarlierArm
+                    } else {
+                        Kind::Guard
+                    },
+                    atom,
+                    blocks_when: !in_body,
+                });
+            }
+            let inner = if in_body { &found.body } else { &found.orelse };
+            self.collect(inner, line, steps);
+            return;
+        }
+    }
+
+    fn exit_chain(&self, mut found: &ast::StmtIf) -> Option<Step> {
+        let mut arms = Vec::new();
+        let else_leaves = loop {
+            let Some(atom) = self.atom(&found.test) else {
+                break false;
+            };
+            arms.push((atom, always_exits(&found.body)));
+            match found.orelse.as_slice() {
+                [Stmt::If(next)] => found = next,
+                other => break always_exits(other),
+            }
+        };
+        (else_leaves || arms.iter().any(|(_, leaves)| *leaves))
+            .then_some(Step::ExitChain { arms, else_leaves })
+    }
+}
+
+fn operator(op: &ast::CmpOp) -> Option<&'static str> {
+    match op {
+        ast::CmpOp::Eq => Some("=="),
+        ast::CmpOp::NotEq => Some("!="),
+        ast::CmpOp::Lt => Some("<"),
+        ast::CmpOp::LtE => Some("<="),
+        ast::CmpOp::Gt => Some(">"),
+        ast::CmpOp::GtE => Some(">="),
+        _ => None,
     }
 }
 
 /// A changed line in or under an `elif` arm that every strong call is kept
 /// off, at least one of them by an earlier arm. The guard reader reads an
 /// `elif` condition alone, so a call an earlier arm takes looked like one that
-/// enters (#20271).
+/// enters (#20271). `tests` is every test read, so a use of the owner that no
+/// row covers leaves the verdict alone.
 pub(in crate::analysis::language::python) fn earlier_arm_gap(
     owner: &PythonOwner,
     source: &str,
     line: usize,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    tests: &[PythonTest],
 ) -> Option<GuardedArmGap> {
     // Only an `elif` chain has an earlier arm; most owners hold none.
     if !source
@@ -360,10 +633,9 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
     let mut taken = Vec::new();
     let mut conditions = Vec::new();
     for row in &rows {
-        let blocker = reach.path_blocker(row)?;
-        let condition = blocker.atoms.last()?.text.clone();
-        if blocker.kind == Kind::EarlierArm {
-            taken.push(condition.clone());
+        let (kind, condition) = reach.path_blocker(row)?;
+        if kind == Kind::EarlierArm {
+            taken.push(condition.to_string());
         }
         conditions.push(format!("not ({condition})"));
     }
@@ -371,7 +643,7 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
     taken.dedup();
     conditions.sort();
     conditions.dedup();
-    if taken.is_empty() {
+    if taken.is_empty() || !every_use_is_a_row(owner, candidates, tests, &rows) {
         return None;
     }
     let mut observed_values: Vec<ValueFact> = rows
@@ -399,6 +671,72 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
         ),
         chained_receiver: false,
         no_input_runs: false,
+    })
+}
+
+/// Whether the tests can invoke the owner only through the calls `rows` read.
+/// A related test without a row, a row-less call, and any other mention of the
+/// owner (passed as a value, aliased, stored, `partial`, `getattr`) may run the
+/// line with an input no row holds.
+fn every_use_is_a_row(
+    owner: &PythonOwner,
+    candidates: &[PythonRelatedCandidate<'_>],
+    tests: &[PythonTest],
+    rows: &[CallRow],
+) -> bool {
+    if !candidates.iter().all(|candidate| {
+        let test = candidate.test;
+        let end = test.line + test.body_text.lines().count();
+        rows.iter()
+            .any(|row| row.file == test.file && (test.line..end).contains(&row.line))
+    }) {
+        return false;
+    }
+    tests.iter().all(|test| {
+        let mut spellings = vec![owner.name.as_str()];
+        spellings.extend(
+            test.imports
+                .iter()
+                .filter(|import| import.imported == owner.name)
+                .map(|import| import.alias.as_str()),
+        );
+        if !spellings.iter().any(|name| test.body_text.contains(name)) {
+            return true;
+        }
+        let body_text = dedent(&test.body_text);
+        let Ok(Mod::Module(module)) = parse_module_result(&test.file, &body_text) else {
+            return false;
+        };
+        let text = SourceText::new(&body_text);
+        let names = |expr: &Expr| match expr {
+            Expr::Name(name) => spellings.contains(&name.id.as_str()),
+            Expr::Attribute(attribute) => attribute.attr.as_str() == owner.name,
+            _ => false,
+        };
+        let mut mentions = 0usize;
+        let mut calls = Vec::new();
+        let mut spelled_as_text = false;
+        visit_exprs_in_statements(&module.body, &mut |expr| {
+            mentions += usize::from(names(expr));
+            spelled_as_text |= matches!(expr, Expr::Constant(constant)
+                if matches!(&constant.value, ast::Constant::Str(value) if *value == owner.name));
+            if let Expr::Call(call) = expr
+                && names(&call.func)
+            {
+                calls.push(test.line + line_for_range_start(&text, call.range) - 1);
+            }
+        });
+        // As many rows as calls on each line, so no second call hides
+        // behind a read one.
+        !spelled_as_text
+            && mentions == calls.len()
+            && calls.iter().all(|line| {
+                calls.iter().filter(|other| *other == line).count()
+                    <= rows
+                        .iter()
+                        .filter(|row| row.file == test.file && row.line == *line)
+                        .count()
+            })
     })
 }
 
@@ -455,111 +793,6 @@ fn always_exits(body: &[Stmt]) -> bool {
     }
 }
 
-fn atom_for(test: &Expr, source: &str, text: &SourceText<'_>, blocks_when: bool) -> Option<Atom> {
-    let range = test.range();
-    Some(Atom {
-        text: source
-            .get(usize::from(range.start())..usize::from(range.end()))?
-            .to_string(),
-        line: line_for_range_start(text, range).checked_sub(1)?,
-        blocks_when,
-    })
-}
-
-/// The conditions that can keep a call off `line`, read along the `if`
-/// statements that lead to it.
-fn collect_blockers(
-    body: &[Stmt],
-    line: usize,
-    source: &str,
-    text: &SourceText<'_>,
-    blockers: &mut Vec<Blocker>,
-) {
-    for stmt in body {
-        let (start, end) = line_span(stmt, text);
-        if start > line {
-            return;
-        }
-        let Stmt::If(found) = stmt else {
-            continue;
-        };
-        if end < line {
-            exit_blockers(found, source, text, &mut Vec::new(), blockers);
-            continue;
-        }
-        // The changed line is in this condition, on any line of it.
-        if line <= text.line_for_offset(usize::from(found.test.range().end())) {
-            return;
-        }
-        let in_body = found
-            .body
-            .first()
-            .zip(found.body.last())
-            .is_some_and(|(first, last)| {
-                line_span(first, text).0 <= line && line <= line_span(last, text).1
-            });
-        if in_body {
-            if let Some(atom) = atom_for(&found.test, source, text, false) {
-                blockers.push(Blocker {
-                    kind: Kind::Guard,
-                    atoms: vec![atom],
-                });
-            }
-            collect_blockers(&found.body, line, source, text, blockers);
-        } else {
-            // An `elif` header starts its own nested `if`; a plain `else:`
-            // holds ordinary statements.
-            let elif = matches!(found.orelse.as_slice(), [Stmt::If(next)]
-            if source
-                .get(usize::from(next.range.start())..)
-                .is_some_and(|rest| rest.starts_with("elif")));
-            if let Some(atom) = atom_for(&found.test, source, text, true) {
-                blockers.push(Blocker {
-                    kind: if elif { Kind::EarlierArm } else { Kind::Guard },
-                    atoms: vec![atom],
-                });
-            }
-            collect_blockers(&found.orelse, line, source, text, blockers);
-        }
-        return;
-    }
-}
-
-/// Each arm of an earlier `if` chain that always leaves the owner blocks the
-/// calls that take it.
-fn exit_blockers(
-    found: &ast::StmtIf,
-    source: &str,
-    text: &SourceText<'_>,
-    before: &mut Vec<Atom>,
-    blockers: &mut Vec<Blocker>,
-) {
-    let Some(taken) = atom_for(&found.test, source, text, true) else {
-        return;
-    };
-    let skipped = Atom {
-        blocks_when: false,
-        ..taken.clone()
-    };
-    if always_exits(&found.body) {
-        let mut atoms = before.clone();
-        atoms.push(taken);
-        blockers.push(Blocker {
-            kind: Kind::EarlierExit,
-            atoms,
-        });
-    }
-    before.push(skipped);
-    match found.orelse.as_slice() {
-        [Stmt::If(next)] => exit_blockers(next, source, text, before, blockers),
-        other if always_exits(other) => blockers.push(Blocker {
-            kind: Kind::EarlierExit,
-            atoms: before.clone(),
-        }),
-        _ => {}
-    }
-}
-
 fn last_name(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Name(name) => Some(name.id.to_string()),
@@ -568,46 +801,17 @@ fn last_name(expr: &Expr) -> Option<String> {
     }
 }
 
-fn expected_names(expr: &Expr) -> Vec<String> {
-    match expr {
-        Expr::Tuple(tuple) => tuple.elts.iter().filter_map(last_name).collect(),
-        other => last_name(other).into_iter().collect(),
-    }
-}
-
-/// The expected exceptions of a call that says an exception is expected. The
-/// callable form (`raises(E, f, x)`) needs no read: its result is discarded.
-fn raises_call(expr: &Expr) -> Option<Vec<String>> {
-    let Expr::Call(call) = expr else {
-        return None;
-    };
-    let name = last_name(&call.func)?;
-    if !matches!(
-        name.as_str(),
-        "raises" | "assertRaises" | "assertRaisesRegex" | "assertRaisesRegexp" | "suppress"
-    ) {
-        return None;
-    }
-    let expected = if name == "suppress" {
-        call.args.iter().flat_map(expected_names).collect()
-    } else {
-        call.args.first().map(expected_names).unwrap_or_default()
-    };
-    Some(expected)
-}
-
-fn raising_calls(
+/// Test lines on which every call of the owner is one Python rejects before
+/// the body runs.
+fn misfit_calls(
     owner: &PythonOwner,
     function: &ast::StmtFunctionDef,
     candidates: &[PythonRelatedCandidate<'_>],
-) -> Vec<RaisingCall> {
+) -> Vec<(std::path::PathBuf, usize)> {
     let mut found = Vec::new();
     for candidate in candidates {
         let test = candidate.test;
-        if !["raises", "Raises", "suppress", "except"]
-            .iter()
-            .any(|word| test.body_text.contains(word))
-        {
+        if !test.body_text.contains(owner.name.as_str()) {
             continue;
         }
         let body_text = dedent(&test.body_text);
@@ -615,60 +819,22 @@ fn raising_calls(
             continue;
         };
         let text = SourceText::new(&body_text);
-        let file_line = |line: usize| test.line + line - 1;
-        let mut regions: Vec<(&[Stmt], Vec<String>)> = Vec::new();
-        let mut statements = Vec::new();
-        visit_statements(&module.body, &mut |stmt| statements.push(stmt.clone()));
-        for stmt in &statements {
-            match stmt {
-                Stmt::With(with) => {
-                    if let Some(expected) = with
-                        .items
-                        .iter()
-                        .find_map(|item| raises_call(&item.context_expr))
-                    {
-                        regions.push((&with.body, expected));
-                    }
-                }
-                Stmt::Try(found_try) if !found_try.handlers.is_empty() => {
-                    let expected = found_try
-                        .handlers
-                        .iter()
-                        .flat_map(|handler| {
-                            let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                            handler
-                                .type_
-                                .as_deref()
-                                .map(expected_names)
-                                .unwrap_or_default()
-                        })
-                        .collect();
-                    regions.push((&found_try.body, expected));
-                }
-                _ => {}
+        let mut calls = std::collections::BTreeMap::new();
+        visit_exprs_in_statements(&module.body, &mut |expr| {
+            if let Expr::Call(call) = expr
+                && calls_owner(owner, &call.func)
+            {
+                let line = test.line + line_for_range_start(&text, call.range) - 1;
+                *calls.entry(line).or_insert(true) &=
+                    !fits_signature(owner, function, &call.args, &call.keywords);
             }
-        }
-        for (body, expected) in regions {
-            let (Some(first), Some(last)) = (body.first(), body.last()) else {
-                continue;
-            };
-            let lines = file_line(line_span(first, &text).0)..=file_line(line_span(last, &text).1);
-            let mut misfits = Vec::new();
-            visit_exprs_in_statements(body, &mut |expr| {
-                if let Expr::Call(call) = expr
-                    && calls_owner(owner, &call.func)
-                    && !fits_signature(owner, function, &call.args, &call.keywords)
-                {
-                    misfits.push(file_line(line_for_range_start(&text, call.range)));
-                }
-            });
-            found.push(RaisingCall {
-                file: test.file.clone(),
-                lines,
-                expected,
-                misfits,
-            });
-        }
+        });
+        found.extend(
+            calls
+                .into_iter()
+                .filter(|(_, misfit)| *misfit)
+                .map(|(line, _)| (test.file.clone(), line)),
+        );
     }
     found
 }
@@ -743,3 +909,15 @@ fn fits_signature(
             parameter.default.is_some() || by_keyword.contains(&parameter.def.arg.as_str())
         })
 }
+
+/// Reads made on this thread, for the test that pins them as linear.
+#[cfg(test)]
+mod work {
+    thread_local! {
+        pub(super) static ATOM_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static GUARD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+}
+
+#[cfg(test)]
+mod tests;

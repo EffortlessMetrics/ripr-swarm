@@ -2146,24 +2146,43 @@ inputs that give the predicates different results. A distinguishing call, an
 unresolved call path or a rebinding that could execute leaves the existing
 verdict in place (#18203).
 
-A strong call is a boundary witness only when it is not established to stay away
+A strong call is a boundary witness only when it is not shown to stay away
 from the changed condition (#20271). The reader follows the `if` statements to
 the changed line of a function or method that has no decorator other than
 `staticmethod` or `classmethod` and does not run beyond the test calls. A call
 is excluded when an enclosing condition keeps it out, an earlier arm of the
 same chain takes it, or an earlier `if` arm that ends in `return` or `raise`
-takes it, each evaluated by the guarded-arm condition reader; a condition that
-reader cannot evaluate excludes nothing, and loops, `try`, `match` and `with`
-blocks are not followed. A call a test expects to raise (`pytest.raises`,
-`assertRaises`, `suppress`, or a `try` with handlers) is also excluded when its
-arguments do not fit the signature, or when a step before the changed line may
-raise and no `raise` at or after that line names the expected exception. With
-no other witness the finding is `weakly_exposed`, the reason names the
-excluded call and why, and the boundary value is not offered as a repair
-target when the path to the line already excludes it. A changed line under an
-`elif` arm that every strong call is kept off, at least one by an earlier arm,
-reads as an unreached arm (RIPR-SPEC-0260). A call that reaches the condition
-and tells the versions apart keeps its credit.
+takes it. A comparison between parameters the owner never binds again and
+literals is evaluated directly; any other condition goes to the guarded-arm
+condition reader, at most 64 times for one call. A condition neither can
+evaluate excludes nothing.
+
+A raise before the changed line excludes a call only when that call is shown to
+raise there, in one of two ways. Its arguments do not fit the signature. Or a
+step the call reaches, an assignment, augmented assignment or expression whose
+value is a binary operation between a parameter not yet bound again and a
+number literal, does arithmetic the argument's type rejects: any arithmetic on
+`None`, or on a string any operator other than `*` and `%` (`k += 1` with
+`f(5, 'a')`). What a test expects to raise, a `raise` elsewhere in the owner and
+a `try` in the test are not read, so a later `raise` of the same class does not
+restore such a call.
+
+With no other witness the finding is `weakly_exposed`, the reason names the
+excluded call and why, and the boundary value is not offered as a repair target
+when the path to the line already excludes it. A changed line under an `elif`
+arm that every strong call is kept off, at least one by an earlier arm, reads as
+an unreached arm (RIPR-SPEC-0260), only when every related test has such a call
+and every other use of the owner read in the tests is a direct call with one.
+An owner passed as a value, aliased, stored, partially applied, named by a
+string, or called under an assertion that is not counted leaves the previous
+verdict.
+
+Not covered, so the previous verdict stands: a `return` inside `for`, `while`,
+`try`, `match` or `with` (the walk to a later raise stops there); nested
+`if a: if b: return`; a raise from a called helper, an explicit `raise`,
+division by zero or any other error type; decorated or recursive owners; the
+compound-atom and uncredited-boolean readers, which do not ask this question;
+and lines outside an `elif` chain for the unreached-arm reading.
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the

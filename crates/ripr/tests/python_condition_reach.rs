@@ -226,7 +226,7 @@ const RAISES: &str =
     "def f(n, k=1):\n    k += 1\n    if n > 5:\n        return 'big'\n    return 'small'\n";
 
 #[test]
-fn a_call_that_may_raise_before_the_condition_is_no_boundary_witness() -> Result<(), String> {
+fn a_call_shown_to_raise_before_the_condition_is_no_boundary_witness() -> Result<(), String> {
     let new = RAISES.replace("n > 5", "n >= 5");
     let message = "'can only concatenate str (not \"int\") to str'";
     let pinned = format!("assert str(e.value) == {message}");
@@ -239,7 +239,7 @@ fn a_call_that_may_raise_before_the_condition_is_no_boundary_witness() -> Result
             "    f(5, 'a')",
             &pinned,
         ],
-        "a step before the changed line in `f` may raise first",
+        "`k += 1` raises a `TypeError` for its argument before the changed line in `f`",
     )?;
     let elsewhere = "assert f(9) == 'big'";
     refused(
@@ -247,7 +247,7 @@ fn a_call_that_may_raise_before_the_condition_is_no_boundary_witness() -> Result
         &new,
         "n >=",
         &[elsewhere, "with pytest.raises(TypeError):", "    f(5, 'a')"],
-        "may raise first",
+        "`k += 1` raises a `TypeError`",
     )?;
     for call in ["    f(5, 1, 2)", "    f(5, depth=1)", "    f(5, n=5)"] {
         refused(
@@ -308,6 +308,119 @@ fn a_method_owner_is_read_the_same_way() -> Result<(), String> {
     let reached = run("Box.f(5) == 'big'")?;
     if !witness(&reached) {
         return Err(format!("the call reaches the line: {reached}"));
+    }
+    Ok(())
+}
+
+const STEP: &str =
+    "def f(n, k=1):\n    k += 1\n    if n > 5:\n        return 'big'\n    return 'small'\n";
+
+/// A call is dropped only when it is shown to raise first. What the test
+/// expects to raise, and a `try` around an assertion, say nothing about that.
+#[test]
+fn a_call_not_shown_to_raise_keeps_the_witness() -> Result<(), String> {
+    let arm = |source: &str, body: &str| source.replace("return 'big'", body);
+    let new = STEP.replace("n > 5", "n >= 5");
+    for (body, expected) in [
+        ("raise ValueError('big')", "Exception"),
+        ("err = ValueError('big'); raise err", "ValueError"),
+        ("raise KeyError('big')", "LookupError"),
+        ("return 1 // 0", "ZeroDivisionError"),
+        ("raise Error.of('big')", "Error"),
+    ] {
+        let raises = format!("with pytest.raises({expected}):");
+        let finding = finding(
+            &arm(STEP, body),
+            &arm(&new, body),
+            "n >=",
+            &test_of(&[&raises, "    f(5)"]),
+        )?;
+        if finding.to_string().contains("raises a `TypeError`")
+            || finding["missing"].to_string().contains("observed n values")
+        {
+            return Err(format!("`{body}` keeps the witness: {finding}"));
+        }
+    }
+    credited(
+        STEP,
+        &new,
+        "n >=",
+        &[
+            "try:",
+            "    assert f(5) == 'big'",
+            "except OSError:",
+            "    raise",
+        ],
+    )?;
+    // `%` and `*` accept a string, so neither is shown to raise.
+    let formats = |source: &str| source.replace("k += 1", "k %= 1");
+    credited(
+        &formats(STEP),
+        &formats(&new),
+        "n >=",
+        &["assert f(5, '%d') == 'big'"],
+    )
+}
+
+/// The `TypeError` comes from the step above, not from the later `raise` of
+/// the same class.
+#[test]
+fn an_earlier_type_error_is_no_witness_for_a_later_raise() -> Result<(), String> {
+    let old =
+        "def f(n, k=1):\n    k += 1\n    if n > 5:\n        raise TypeError('big')\n    return 'small'\n";
+    let new = old.replace("n > 5", "n >= 5");
+    refused(
+        old,
+        &new,
+        "n >=",
+        &[
+            "assert f(9, 1) == 'small'",
+            "with pytest.raises(TypeError, match='str'):",
+            "    f(5, 'a')",
+        ],
+        "`k += 1` raises a `TypeError`",
+    )
+}
+
+const ROUTED: &str =
+    "def f(n):\n    if n > 9:\n        return 'huge'\n    elif n > 3:\n        return 'big'\n    return 's'\n";
+
+/// The gap says no input reaches the arm, so it needs every use of the owner
+/// to be a call it read.
+#[test]
+fn an_owner_used_other_than_by_a_read_call_keeps_the_verdict() -> Result<(), String> {
+    let new = ROUTED.replace("'big'", "'bigger'");
+    let verdict = |module: &str, other: &str| -> Result<bool, String> {
+        let test = format!(
+            "import functools\nfrom size import f\n{module}\n\ndef test_huge():\n    assert f(10) == 'huge'\n\n\ndef test_other():\n    {other}\n"
+        );
+        let finding = finding(ROUTED, &new, "'bigger'", &test)?;
+        Ok(finding["missing"]
+            .to_string()
+            .contains("leaves the changed line unexecuted"))
+    };
+    for other in [
+        "assert list(map(f, [5])) == ['bigger']",
+        "g = f; assert g(5) == 'bigger'",
+        "assert functools.partial(f, 5)() == 'bigger'",
+        "table = {'a': f}; assert table['a'](5) == 'bigger'",
+        "assert f(5) in {'bigger'}",
+        "assert f(5)",
+        "assert globals()['f'](5) == 'bigger'",
+    ] {
+        if verdict("", other)? {
+            return Err(format!("`{other}` may reach the arm"));
+        }
+    }
+    for module in ["g = f\n", "\ndef run(n):\n    return f(n)\n"] {
+        let call = if module.contains("def") { "run" } else { "g" };
+        if verdict(module, &format!("assert {call}(5) == 'bigger'"))? {
+            return Err(format!("`{module}` may reach the arm"));
+        }
+    }
+    // Control: only direct calls, all read.
+    if !verdict("", "assert f(11) == 'huge'")? {
+        return Err("direct calls alone never reach the arm".to_string());
     }
     Ok(())
 }

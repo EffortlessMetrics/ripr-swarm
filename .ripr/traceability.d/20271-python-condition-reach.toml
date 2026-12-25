@@ -5,10 +5,14 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/tests/python_condition_reach.rs::a_call_an_earlier_arm_takes_is_no_boundary_witness",
   "crates/ripr/tests/python_condition_reach.rs::a_call_an_earlier_return_takes_is_no_boundary_witness",
-  "crates/ripr/tests/python_condition_reach.rs::a_call_that_may_raise_before_the_condition_is_no_boundary_witness",
+  "crates/ripr/tests/python_condition_reach.rs::a_call_shown_to_raise_before_the_condition_is_no_boundary_witness",
   "crates/ripr/tests/python_condition_reach.rs::a_raise_from_the_changed_arm_keeps_the_witness",
   "crates/ripr/tests/python_condition_reach.rs::a_method_owner_is_read_the_same_way",
   "crates/ripr/tests/python_condition_reach.rs::a_wrapped_condition_is_not_an_earlier_arm_of_itself",
+  "crates/ripr/tests/python_condition_reach.rs::a_call_not_shown_to_raise_keeps_the_witness",
+  "crates/ripr/tests/python_condition_reach.rs::an_earlier_type_error_is_no_witness_for_a_later_raise",
+  "crates/ripr/tests/python_condition_reach.rs::an_owner_used_other_than_by_a_read_call_keeps_the_verdict",
+  "crates/ripr/src/analysis/language/python/boundary/condition_reach/tests.rs::earlier_conditions_are_read_once_each_without_rescanning_the_owner",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/boundary/condition_reach.rs",
