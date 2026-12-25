@@ -11,7 +11,7 @@ fn client_app_name(body: &str, receiver: &str) -> Option<String> {
 }
 
 fn receivers(body: &str) -> Vec<String> {
-    client_receivers(body, &[])
+    client_receivers(body, &[], &[])
 }
 
 #[test]

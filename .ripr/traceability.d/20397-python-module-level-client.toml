@@ -1,0 +1,21 @@
+# RIPR-SPEC-0238: a client built once at module level is read like a fixture's client (#20397).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/route_client/module_client_tests.rs::a_client_built_once_at_module_level_is_identified",
+  "crates/ripr/src/analysis/language/python/route_client/module_client_tests.rs::a_client_over_another_application_is_not_identified",
+  "crates/ripr/src/analysis/language/python/route_client/module_client_tests.rs::a_client_that_can_be_rebound_is_not_identified",
+  "crates/ripr/src/analysis/language/python/route_client/module_client_tests.rs::a_name_the_test_shadows_is_not_the_modules_client",
+  "crates/ripr/src/analysis/language/python/route_client/module_client_tests.rs::a_fixture_or_conftest_that_may_change_the_client_leaves_it_unidentified",
+]
+fixtures = [
+  "fixtures/python_route_module_client_control",
+  "fixtures/python_route_module_client_rebound",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_route_module_client_control",
+  "fixtures/python_route_module_client_rebound",
+]

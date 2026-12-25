@@ -671,6 +671,33 @@ fn application_argument(arguments: &str) -> Option<&str> {
         .filter(|part| keyword_argument(part).is_none())
 }
 
+/// HTTP calls a client makes without changing which application serves them.
+pub(super) const REQUEST_METHODS: &[&str] = &[
+    "get", "post", "put", "patch", "delete", "head", "options", "request",
+];
+
+/// The module's own client that `name` means in this test's body (#20397):
+/// neither a parameter nor a local of the test shadows it, and no other file
+/// assigns it or its application on the test's module.
+pub(super) fn module_client<'a>(test: &'a PythonTest, name: &str) -> Option<&'a PythonFixtureDef> {
+    let rebinding = &test.constant_rebinding;
+    let def = rebinding
+        .module_clients
+        .iter()
+        .find(|def| def.name == name)?;
+    let app = fixture_client_app_name(&def.body_text)?;
+    let bound_in_test = [name, app.spelled_name()].iter().any(|bound| {
+        logical_lines(&test.body_text)
+            .iter()
+            .any(|line| line_binds(line, bound))
+    });
+    let assigned_elsewhere = rebinding
+        .foreign_attributes
+        .iter()
+        .any(|written| written == "*" || written == name || written == app.spelled_name());
+    (!bound_in_test && !assigned_elsewhere && !def.client_patch_possible).then_some(def)
+}
+
 /// Resolve injected receivers from the fixture definitions attached to this test.
 pub(super) fn test_client_receivers(test: &PythonTest) -> Vec<String> {
     // Class-level fixture overrides are not recorded by the module fixture lookup.
@@ -679,19 +706,32 @@ pub(super) fn test_client_receivers(test: &PythonTest) -> Vec<String> {
     } else {
         &[]
     };
-    client_receivers(&test.body_text, defs)
+    let module: Vec<&str> = test
+        .constant_rebinding
+        .module_clients
+        .iter()
+        .filter(|def| module_client(test, &def.name).is_some())
+        .map(|def| def.name.as_str())
+        .collect();
+    client_receivers(&test.body_text, defs, &module)
 }
 
 /// A request client's receiver names in a test body: the conventional
 /// `client` plus each name bound exactly once, from that client, from another
-/// receiver, or from a client construction.
-fn client_receivers(body_text: &str, defs: &[PythonFixtureDef]) -> Vec<String> {
+/// receiver, or from a client construction, and the module's own clients.
+fn client_receivers(body_text: &str, defs: &[PythonFixtureDef], module: &[&str]) -> Vec<String> {
     let lines = logical_lines(body_text);
     let bindings: Vec<(&str, &str)> = lines
         .iter()
         .filter_map(|line| simple_binding(line))
         .collect();
     let mut receivers = vec!["client".to_string()];
+    receivers.extend(
+        module
+            .iter()
+            .filter(|name| **name != "client")
+            .map(|name| name.to_string()),
+    );
     // A comprehension or lambda can shadow a parameter inside the request
     // expression without rebinding it in the enclosing function.
     let nested_expression = !defs.is_empty()
@@ -889,6 +929,11 @@ fn client_application(application: &str) -> Option<ClientApplication> {
     is_plain_name(factory).then(|| ClientApplication::FactoryCall(factory.to_string()))
 }
 
+/// The application the client construction `value` passes.
+pub(super) fn constructed_client_app(value: &str) -> Option<ClientApplication> {
+    client_application(application_argument(client_construction(value)?)?)
+}
+
 /// The application a receiver's client construction passes, following
 /// aliases of the client back to the construction. `None` when the chain does
 /// not end in a construction over a plain name or a no-argument factory call
@@ -1032,5 +1077,7 @@ fn exit_statement(line: &str) -> &str {
         .map_or(line, |at| &line[at..])
 }
 
+#[cfg(test)]
+mod module_client_tests;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,10 @@
+diff --git a/src/main.py b/src/main.py
+index e8257b8..53063ae 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -5,4 +5,4 @@ app = FastAPI()
+ 
+ @app.get("/ping")
+ def ping():
+-    return {"status": "ok"}
++    return {"status": "ready"}

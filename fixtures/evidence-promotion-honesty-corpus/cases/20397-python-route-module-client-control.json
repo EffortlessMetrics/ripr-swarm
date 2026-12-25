@@ -1,0 +1,20 @@
+{
+  "id": "python_route_module_client_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_route_module_client_control",
+  "vector": "module_level_client_over_the_routes_application_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -750,9 +750,7 @@ struct ClientPatchSubject {
 
 /// HTTP calls a fixture may make through the client without changing which
 /// application serves the test's request.
-const CLIENT_REQUEST_METHODS: &[&str] = &[
-    "get", "post", "put", "patch", "delete", "head", "options", "request",
-];
+const CLIENT_REQUEST_METHODS: &[&str] = super::route_client::REQUEST_METHODS;
 
 impl ClientPatchSubject {
     fn of(def: &PythonFixtureDef) -> Self {
@@ -913,6 +911,37 @@ fn autouse_may_patch_client(
     false
 }
 
+/// The route clients `test`'s module builds at its top level and the test's
+/// body names, each as the fixture that would return it (#20397). The import
+/// of the application is the module's: one the test repeats in its own body
+/// makes [`super::route_client::module_client`] refuse the name.
+fn module_clients(test: &PythonTest) -> Vec<PythonFixtureDef> {
+    test.constant_rebinding
+        .module_instances
+        .iter()
+        .filter(|instance| mentions_identifier(&test.body_text, &instance.name))
+        .filter_map(|instance| {
+            let call = instance.client_call.as_ref()?;
+            Some(PythonFixtureDef {
+                name: instance.name.clone(),
+                binding: instance.name.clone(),
+                file: test.file.clone(),
+                body_text: format!("def {}():\n    return {call}\n", instance.name),
+                imports: test.imports.clone(),
+                literal_construction: None,
+                inert_tool: None,
+                literal_params: None,
+                isolated: false,
+                scope_imports: Vec::new(),
+                client_fixture_chain: Vec::new(),
+                extra_decorators: false,
+                autouse: false,
+                client_patch_possible: true,
+            })
+        })
+        .collect()
+}
+
 /// Mark each attached literal-construction fixture that nothing else visible
 /// to the test can reach (#9619), and record the `from` imports of its scope
 /// (the test's module and every `conftest.py` up its chain) for the owner
@@ -938,9 +967,11 @@ pub(super) fn mark_isolated_fixture_defs(
         // A requested fixture runs before the test body, so one that may
         // patch a route-client fixture or its app changes the client the test
         // gets; so may an autouse fixture in scope.
+        test.constant_rebinding.module_clients = module_clients(test);
         let client_patch: Vec<Option<bool>> = test
             .fixture_defs
             .iter()
+            .chain(&test.constant_rebinding.module_clients)
             .map(|def| {
                 super::route_client::fixture_client_app_name(&def.body_text)?;
                 let subject = ClientPatchSubject::of(def);
@@ -964,6 +995,15 @@ pub(super) fn mark_isolated_fixture_defs(
                 )
             })
             .collect();
+        let attached = test.fixture_defs.len();
+        for (def, patch) in test
+            .constant_rebinding
+            .module_clients
+            .iter_mut()
+            .zip(&client_patch[attached..])
+        {
+            def.client_patch_possible = patch.unwrap_or(true);
+        }
         for (def, patch) in test.fixture_defs.iter_mut().zip(client_patch) {
             if let Some(patch) = patch {
                 def.client_patch_possible = patch;

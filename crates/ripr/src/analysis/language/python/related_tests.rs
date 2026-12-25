@@ -5054,6 +5054,13 @@ fn client_app_source(
     // body rebinds it, and a class-level fixture override (which is not
     // recorded) cannot apply because the test is a module-level function.
     let root = super::route_client::client_root(&test.body_text, receiver);
+    if let Some(def) = super::route_client::module_client(test, &root) {
+        return Some((
+            super::route_client::fixture_client_app_name(&def.body_text)?,
+            def.imports.clone(),
+            def.file.clone(),
+        ));
+    }
     if test.qualified_name != test.name
         || !super::fixtures::injected_parameter(test, &root)
         || !super::route_client::is_unrebound_parameter(&test.body_text, &root)

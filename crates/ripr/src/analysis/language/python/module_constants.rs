@@ -34,7 +34,7 @@
 use super::boundary::literal_value;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
-use super::{PythonImport, PythonTest, expr_full_name};
+use super::{PythonFixtureDef, PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
@@ -109,6 +109,10 @@ pub(super) struct PythonModuleInstance {
     pub(super) name: String,
     /// Dotted callee text, `Target` or `rules.Target.make`.
     pub(super) callee: String,
+    /// The whole call, for a route client over an application whose name the
+    /// module also binds once (`client = TestClient(app)`, #20397).
+    #[serde(default)]
+    pub(super) client_call: Option<String>,
 }
 
 /// A module-scope `class Sub(Base):` nothing in the module rebinds, with
@@ -156,6 +160,7 @@ pub(super) fn module_instance_facts(
                 {
                     instances.push(PythonModuleInstance {
                         name: name.id.to_string(),
+                        client_call: route_client_call(source, call, &callee, &stable),
                         callee,
                     });
                 }
@@ -169,6 +174,7 @@ pub(super) fn module_instance_facts(
                 {
                     instances.push(PythonModuleInstance {
                         name: name.id.to_string(),
+                        client_call: route_client_call(source, call, &callee, &stable),
                         callee,
                     });
                 }
@@ -184,6 +190,30 @@ pub(super) fn module_instance_facts(
         }
     }
     (instances, subclasses)
+}
+
+/// The text of a client construction no other code of the module can
+/// redirect: the application's name is bound once, and nothing assigns the
+/// client's `app` or one of its request methods.
+fn route_client_call(
+    source: &SourceText<'_>,
+    call: &ast::ExprCall,
+    callee: &str,
+    stable: &StableNames,
+) -> Option<String> {
+    if !matches!(
+        callee.rsplit('.').next(),
+        Some("TestClient" | "AsyncClient")
+    ) {
+        return None;
+    }
+    let text = text_for_range(source, call.range());
+    let application = super::route_client::constructed_client_app(&text)?;
+    let redirected = |name: &String| {
+        name == "app" || super::route_client::REQUEST_METHODS.contains(&name.as_str())
+    };
+    (stable.holds(application.spelled_name()) && !stable.attributes.iter().any(redirected))
+        .then_some(text)
 }
 
 /// The class when it has one plain dotted base, no decorator or keyword and a
@@ -842,6 +872,11 @@ pub(super) struct PythonTestRebinding {
     /// and never rebound (#18811). Shared by every test of the module.
     #[serde(default)]
     pub(super) module_instances: Arc<Vec<PythonModuleInstance>>,
+    /// The module's own route clients that this test uses, each written as
+    /// the fixture that would return it, so both forms are read by the same
+    /// rules (#20397). Filled by the workspace pass.
+    #[serde(default)]
+    pub(super) module_clients: Vec<PythonFixtureDef>,
     /// The module's own plain single-base classes, bound once (#18811).
     /// Shared by every test of the module.
     #[serde(default)]
@@ -951,6 +986,7 @@ pub(super) fn python_test_rebinding(
         foreign_attributes: Arc::default(),
         outside_test_names: None,
         module_instances: Arc::default(),
+        module_clients: Vec::new(),
         module_subclasses: Arc::default(),
         helper_names: Arc::default(),
         helpers_wired: false,

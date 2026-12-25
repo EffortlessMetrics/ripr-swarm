@@ -924,7 +924,13 @@ Relations, first match wins (rank, oracle-eligible):
   another symbol of the owner's module. A client's application comes from the
   test body or, for a fixture parameter, from the nearest `@pytest.fixture` of
   that name (the test's module, then `conftest.py` up the directory chain)
-  whose every `return` or `yield` builds a client over one imported name. Only
+  whose every `return` or `yield` builds a client over one imported name. A
+  client the test's module builds in one top-level assignment
+  (`client = TestClient(app)`) is read like the client such a fixture returns
+  (#20397), when the module binds both names once, nothing in the module
+  declares them `global` or assigns the client's `app` or a request method,
+  the test binds neither name, and no other file assigns them on the module.
+  The checks for a fixture that may patch the client apply to it too. Only
   a client built over the owner's own application is `api_client_route_call`.
   A client whose application is not resolved (a fixture it cannot read or that
   builds on another fixture, an unresolved, dotted or called application name
