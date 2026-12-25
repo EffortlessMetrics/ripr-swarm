@@ -252,8 +252,10 @@ fn the_running_test_program_is_measured_from_its_own_headers() -> Result<(), Str
     } else {
         assert!(closure.minimum_os.is_some(), "{closure:#?}");
     }
-    assert!(measure(&bytes[..bytes.len().min(256)]).is_err());
-    Ok(())
+    match measure(&bytes[..256]) {
+        Ok(closure) => Err(format!("a cut-off header was measured: {closure:#?}")),
+        Err(_) => Ok(()),
+    }
 }
 
 fn put(bytes: &mut [u8], offset: usize, value: &[u8]) {
