@@ -517,12 +517,21 @@ the pre-edit comparison of the same two operands:
   one. The receiver may be borrowed with `&`, not with `&mut`.
 
 The stored value and the boundary are the ones the new code has. So a row (the
-tuple-field ones above included) is read only when the comparison is the only
-thing the diff changes in the owner, and the diff changes neither the struct's
-declaration, nor the constructor the test names, nor a constant the owner or
-that constructor names, in the owner's file. Otherwise the old answer is
-unknown. Blank lines and `//` lines count as no change, and a derive on the
-struct or another associated function changes none of these.
+tuple-field ones above included) is read only when the old text of the owner's
+file, rebuilt from the diff, gives the test the same receiver and the same
+constants. The two syntax trees must agree on:
+
+- the owner's signature and the blocks and modules around it, with one
+  comparison as the whole body on both sides;
+- every declaration, in the old file or the new one, of a name that the owner,
+  the struct, the test or a constructor the test names uses: constants, types
+  and the type's own functions, each with the items around it;
+- every import and macro call that reaches those declarations and could give one
+  of the names another meaning, and the file's own attributes.
+
+Otherwise the old answer is unknown. Comments, blank lines, the order of the
+items, attributes such as `derive` and `doc`, and any other item the diff adds
+or removes do not count.
 
 Imports of the struct's name in other files do not decline the named-field
 read: the struct sits beside the owner, and the owner-pin receiver reader has

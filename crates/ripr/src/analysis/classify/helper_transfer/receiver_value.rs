@@ -43,10 +43,10 @@ use crate::analysis::classify::activation::{
 use crate::analysis::classify::value_transfer::{ExactInputs, evaluate_integer_product};
 use crate::analysis::facts::{FunctionContainer, RustIndex};
 
+mod old_side;
 mod record;
-pub(in crate::analysis::classify) use record::{
-    ReceiverOrigins, RecordType, integer_literal, is_integer_type,
-};
+pub(in crate::analysis::classify) use old_side::ReceiverSides;
+pub(in crate::analysis::classify) use record::{RecordType, integer_literal, is_integer_type};
 
 /// Whether a row cell value is a constructed receiver string rather than a
 /// scalar literal.

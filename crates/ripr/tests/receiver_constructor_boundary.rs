@@ -952,3 +952,57 @@ fn a_struct_that_may_not_be_the_plain_one_is_not_read() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn an_item_added_or_removed_below_the_owner_keeps_the_receiver() -> Result<(), String> {
+    // Hunks as `git diff` writes them: the owner's own closing brace is part of
+    // the change.
+    let test = "assert!(Quota::new(10).over());";
+    let head = "pub struct Quota(pub u64);\nimpl Quota {\n    pub const fn new(limit: u64) -> Self {\n        Quota(limit)\n    }\n    pub fn over(&self) -> bool {\n        self.0 >= 10\n    }\n";
+    let added = format!(
+        "{head}}}\n\nimpl Default for Quota {{\n    fn default() -> Self {{\n        Quota::new(3)\n    }}\n}}\n"
+    );
+    let added_hunk = "@@ -7,3 +7,9 @@\n-        self.0 > 10\n+        self.0 >= 10\n+    }\n+}\n+\n+impl Default for Quota {\n+    fn default() -> Self {\n+        Quota::new(3)\n     }\n }\n";
+    assert_eq!(rewritten_class(&added, &[added_hunk], test)?, "exposed");
+    let removed = format!("{head}}}\n");
+    let removed_hunk = "@@ -7,6 +7,3 @@\n-        self.0 > 10\n-    }\n-    pub fn zero(&self) -> bool {\n-        self.0 == 0\n+        self.0 >= 10\n     }\n }\n";
+    assert_eq!(rewritten_class(&removed, &[removed_hunk], test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_declaration_the_diff_removes_is_not_overlooked() -> Result<(), String> {
+    // Each old version answers `true` too, so the test sees no difference.
+    let test = "assert!(Quota { limit: 10 }.over());";
+    let source = "pub const CAP: u64 = 10;\npub struct Quota {\n    pub limit: u64,\n}\npub mod inner {\n    use super::*;\n    impl Quota {\n        pub fn over(&self) -> bool {\n            self.limit >= CAP\n        }\n    }\n}\npub mod other {\n    pub const LOW: u64 = 9;\n}\n";
+    let operator = "@@ -10 +9 @@\n-            self.limit > CAP\n+            self.limit >= CAP\n";
+    let unrelated = "@@ -7 +6,0 @@\n-    const LOW: u64 = 9;\n";
+    assert_eq!(
+        rewritten_class(source, &[unrelated, operator], test)?,
+        "exposed"
+    );
+    for removed in [
+        "    const CAP: u64 = 9;",
+        "    use super::other::LOW as CAP;",
+    ] {
+        let hunk = format!("@@ -7 +6,0 @@\n-{removed}\n");
+        assert_ne!(
+            rewritten_class(source, &[&hunk, operator], test)?,
+            "exposed",
+            "{removed}"
+        );
+    }
+
+    // The old build had another constructor, which stored one less.
+    let source = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn new(limit: u64) -> Self {\n        Self { limit }\n    }\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\n";
+    let test = "assert!(Quota::new(10).over());";
+    let hidden = "@@ -4 +3,0 @@\n-#[cfg(any())]\n";
+    let operator = "@@ -12 +11 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
+    let lone_operator = "@@ -11 +11 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
+    assert_eq!(rewritten_class(source, &[lone_operator], test)?, "exposed");
+    assert_ne!(
+        rewritten_class(source, &[hidden, operator], test)?,
+        "exposed"
+    );
+    Ok(())
+}

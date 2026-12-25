@@ -19,14 +19,13 @@
 //!   same file, takes no receiver, and does nothing but build that literal.
 
 use super::{RustIndex, is_identifier};
-use crate::analysis::facts::{FunctionContainer, FunctionSummary};
+use crate::analysis::facts::FunctionContainer;
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
     AstNode,
     ast::{self, HasArgList, HasAttrs, HasGenericParams, HasModuleItem, HasName},
 };
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
 use std::path::Path;
 
 /// One named-field struct whose stored integers can be read.
@@ -227,113 +226,6 @@ impl RecordType {
     }
 }
 
-/// What `owner`'s file declares that decides the value a receiver of its type
-/// stores, and the constant it is compared with (#20375).
-pub(in crate::analysis::classify) struct ReceiverOrigins {
-    structs: Vec<RangeInclusive<usize>>,
-    constructors: Vec<Origin>,
-    constants: Vec<Origin>,
-}
-
-struct Origin {
-    name: String,
-    text: String,
-    lines: RangeInclusive<usize>,
-}
-
-impl ReceiverOrigins {
-    /// `None` when the owner is not an inherent method, or its file cannot be
-    /// read.
-    pub(in crate::analysis::classify) fn read(
-        index: &RustIndex,
-        owner: &FunctionSummary,
-    ) -> Option<Self> {
-        let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
-            return None;
-        };
-        let constructors = index
-            .functions()
-            .iter()
-            .filter(|function| {
-                function.file == owner.file
-                    && !function.item.has_self_param
-                    && matches!(&function.item.container, FunctionContainer::Inherent { self_ty: built } if built == self_ty)
-            })
-            .map(|function| Origin {
-                name: function.name.clone(),
-                text: function.body.to_string(),
-                lines: function.start_line..=function.end_line,
-            })
-            .collect();
-        let files = index.files();
-        let source = &files.get(&owner.file)?.source;
-        let file = parse_clean_source_file(source)?.tree();
-        let line = |at: ra_ap_syntax::TextSize| source[..usize::from(at)].matches('\n').count() + 1;
-        let mut structs = Vec::new();
-        let mut constants = Vec::new();
-        for node in file.syntax().descendants() {
-            let range = node.text_range();
-            if let Some(item) = ast::Struct::cast(node.clone()) {
-                // Doc comments and derives above the keyword store nothing.
-                if let Some(keyword) = item.struct_token()
-                    && item
-                        .name()
-                        .is_some_and(|name| name.text() == self_ty.as_str())
-                {
-                    structs.push(line(keyword.text_range().start())..=line(range.end()));
-                }
-            } else if let Some(name) = ast::Const::cast(node.clone())
-                .and_then(|item| item.name())
-                .or_else(|| ast::Static::cast(node.clone()).and_then(|item| item.name()))
-            {
-                constants.push(Origin {
-                    name: name.text().to_string(),
-                    text: String::new(),
-                    lines: line(name.syntax().text_range().start())..=line(range.end()),
-                });
-            }
-        }
-        Some(Self {
-            structs,
-            constructors,
-            constants,
-        })
-    }
-
-    /// Whether one of the `changed` lines declares the type, a constructor
-    /// `test_body` names, or a constant that `owner_body` or such a constructor
-    /// names.
-    pub(in crate::analysis::classify) fn changed_for(
-        &self,
-        owner_body: &str,
-        test_body: &str,
-        changed: &[usize],
-    ) -> bool {
-        let touched =
-            |lines: &RangeInclusive<usize>| changed.iter().any(|line| lines.contains(line));
-        let used: Vec<&Origin> = self
-            .constructors
-            .iter()
-            .filter(|constructor| names(test_body, &constructor.name))
-            .collect();
-        self.structs.iter().any(touched)
-            || used.iter().any(|constructor| touched(&constructor.lines))
-            || self.constants.iter().any(|constant| {
-                touched(&constant.lines)
-                    && (names(owner_body, &constant.name)
-                        || used
-                            .iter()
-                            .any(|constructor| names(&constructor.text, &constant.name)))
-            })
-    }
-}
-
-/// Whether `text` contains `name` as a whole identifier.
-fn names(text: &str, name: &str) -> bool {
-    text.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-        .any(|word| word == name)
-}
-
 /// Whether the workspace declares exactly one item called `name`, and no macro
 /// declares a struct under a name of its caller's choosing.
 fn declared_once(index: &RustIndex, name: &str) -> bool {
@@ -360,10 +252,13 @@ fn declared_once(index: &RustIndex, name: &str) -> bool {
 /// Attributes that change neither the fields a struct has nor what a function
 /// does. An attribute macro could rewrite the item, and a `cfg` could drop it.
 fn attributes_keep_fields(item: &impl HasAttrs) -> bool {
-    item.attrs().all(|attribute| {
-        let Some(path) = attribute.path() else {
-            return false;
-        };
+    item.attrs()
+        .all(|attribute| attribute_keeps_fields(&attribute))
+}
+
+/// [`attributes_keep_fields`] for one attribute.
+pub(super) fn attribute_keeps_fields(attribute: &ast::Attr) -> bool {
+    attribute.path().is_some_and(|path| {
         matches!(
             path.syntax().text().to_string().as_str(),
             "derive"

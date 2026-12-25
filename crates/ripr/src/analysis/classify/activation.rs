@@ -953,55 +953,30 @@ fn receiver_constructor_boundary_facts(
 ///
 /// Those rows hold the value and the boundary the new code has. The old
 /// comparison ran on the value the old code stored, behind whatever the old
-/// owner did first. So the rows stay only when the comparison is the one line of
-/// code the diff changes in the owner, with the same signature before it, and
-/// no other changed line of code declares the type, the constructor the test
-/// calls or a constant either one reads. A comparison with no old text has no
-/// old side.
+/// owner did first. So the rows stay only when the owner's file, put back to its
+/// old text, builds and compares the receiver the same way
+/// ([`super::helper_transfer::ReceiverSides`]). A comparison with no old text
+/// has no old side.
 pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
-    change: Option<&super::CodeChange>,
+    changed: Option<&crate::analysis::diff::ChangedFile>,
     index: &crate::analysis::rust_index::RustIndex,
     activation: &mut ActivationEvidence,
 ) {
     let built = |fact: &ValueFact| fact.text.contains(RECEIVER_CONSTRUCTOR_MARKER);
-    let (Some(owner), Some(_)) = (owner_fn, &probe.before) else {
+    let (Some(owner), Some(before)) = (owner_fn, &probe.before) else {
         return;
     };
     if !activation.observed_values.iter().any(built) {
         return;
     }
-    // On a one-line owner the replaced line also holds the signature. The
-    // owner's text starts at `fn`, the removed line at its visibility.
-    let before_body = |line: &str| {
-        line.rsplit_once('{').map(|(head, _)| {
-            head.split_once("fn ")
-                .map_or(head, |(_, signature)| signature)
-                .trim()
-                .to_string()
-        })
-    };
-    let only_comparison_changed = |old: &str| {
-        probe
-            .location
-            .line
-            .checked_sub(owner.start_line)
-            .and_then(|offset| owner.body.lines().nth(offset))
-            .is_some_and(|new| before_body(old) == before_body(new))
-    };
-    let known = change
-        .filter(|change| {
-            change
-                .owner_old_line
-                .as_deref()
-                .is_some_and(only_comparison_changed)
-        })
-        .zip(super::helper_transfer::ReceiverOrigins::read(index, owner));
+    let sides = changed
+        .and_then(|changed| super::helper_transfer::ReceiverSides::read(index, owner, changed));
     let tests = index.tests();
     activation.observed_values.retain(|fact| {
         !built(fact)
-            || known.as_ref().is_some_and(|(change, origins)| {
+            || sides.as_ref().is_some_and(|sides| {
                 tests
                     .iter()
                     .find(|test| {
@@ -1009,7 +984,7 @@ pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
                             && (test.start_line..=test.end_line).contains(&fact.line)
                     })
                     .is_some_and(|test| {
-                        !origins.changed_for(&owner.body, &test.body, &change.lines)
+                        sides.differ_only_in_comparison(probe.location.line, before, &test.body)
                     })
             })
     });

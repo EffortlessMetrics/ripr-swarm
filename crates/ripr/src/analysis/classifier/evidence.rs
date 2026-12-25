@@ -604,7 +604,7 @@ impl ClassifiedProbeEvidence {
         crate::analysis::classify::drop_receivers_built_by_changed_code(
             context.boundary_probe(),
             context.owner_fn,
-            context.owner_file_code_change.as_ref(),
+            context.owner_file_diff,
             context.index,
             &mut gathered.activation,
         );
