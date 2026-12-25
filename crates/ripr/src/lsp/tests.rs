@@ -18974,6 +18974,67 @@ fn finding_projection_emits_one_limited_diagnostic_for_mixed_canonical_group() -
     Ok(())
 }
 
+/// #21212: two findings of different classes on one removed line are still
+/// only about removed code, so their row stays out of the Problems list. A
+/// current finding in the group keeps the row in it, whichever comes first.
+#[test]
+fn a_mixed_group_is_a_hint_only_when_every_finding_is_about_removed_code() -> Result<(), String> {
+    let base = crate::domain::SourceCurrentness::BaseDeleted;
+    let current = sample_finding().source_currentness;
+    assert!(base.is_base_side() && !current.is_base_side());
+    for (first_side, second_side, second_class, expected) in [
+        (
+            &base,
+            &base,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::HINT,
+        ),
+        (
+            &base,
+            &current,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::INFORMATION,
+        ),
+        (
+            &current,
+            &base,
+            ExposureClass::StaticUnknown,
+            DiagnosticSeverity::INFORMATION,
+        ),
+        (
+            &base,
+            &base,
+            sample_finding().class,
+            DiagnosticSeverity::HINT,
+        ),
+    ] {
+        let mut first = sample_finding();
+        first.canonical_gap = Some(sample_canonical_gap());
+        first.source_currentness = first_side.clone();
+        let mut second = first.clone();
+        second.id = "probe:pricing:89:predicate".to_string();
+        second.probe.id = ProbeId(second.id.clone());
+        second.probe.location.line = 89;
+        second.class = second_class.clone();
+        second.source_currentness = second_side.clone();
+        let grouped = finding_diagnostics_by_uri(
+            Path::new("/workspace"),
+            &[first, second],
+            LspAnalysisConfig::default().repo_config().severity(),
+            true,
+            None,
+        )?;
+        let rows = grouped.values().flatten().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "the fixture must form one group");
+        assert_eq!(
+            rows[0].severity,
+            Some(expected),
+            "{first_side:?} + {second_side:?} ({second_class:?})"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn sample_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,

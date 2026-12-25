@@ -107,7 +107,9 @@ Base-side evidence is then published as HINT, whatever level is configured
 Problems list by severity and line, so at INFORMATION a removed line stood above
 the live finding next to it. Only the `full` profile publishes these rows.
 `off` still publishes nothing, and the JSON, GitHub and SARIF levels are
-unchanged. A canonical group that mixes classes stays INFORMATION.
+unchanged. A canonical group is a HINT when every finding in it is base-side,
+also when their classes differ. With a current finding in it, a group that
+mixes classes stays INFORMATION, and no such group is published as HINT.
 
 **Gap-record diagnostics** (`gap_record_diagnostic_severity`):
 

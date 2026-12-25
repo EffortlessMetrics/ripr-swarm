@@ -646,6 +646,16 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
                 }
             }
         }
+        // #21212: a row about removed code only is a Hint, also when its
+        // findings disagree; one with any current finding never is.
+        if raw_findings
+            .iter()
+            .all(|finding| finding.source_currentness.is_base_side())
+        {
+            diagnostic.severity = Some(DiagnosticSeverity::HINT);
+        } else if diagnostic.severity == Some(DiagnosticSeverity::HINT) {
+            diagnostic.severity = Some(DiagnosticSeverity::INFORMATION);
+        }
         // Policy: clamp advisory findings to INFORMATION (never WARNING).
         // Also downgrade WARNING to INFORMATION when run is not "full".
         if diagnostic.severity == Some(DiagnosticSeverity::WARNING)
