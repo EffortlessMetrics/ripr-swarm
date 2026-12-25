@@ -3166,6 +3166,40 @@ Tests: `connective_swap_tests.rs::agreeing_operands_do_not_expose_an_and_or_swap
 `connective_swap_tests.rs::an_if_condition_with_a_module_constant_reads_agreeing_calls`,
 `connective_swap_tests.rs::only_a_lone_connective_swap_between_simple_operands_is_read`.
 
+A one-line `return`, `if`, `elif` or `while` condition that is one chain of a
+single top-level connective, where the edit rewrites exactly one operand or
+adds or drops exactly one (#18855, #18856), changes the result only for a call
+that activates that operand. When every strong related call either lets an
+unchanged operand to its left decide the chain (truthy under `or`, falsy under
+`and`), so the edited operand is never evaluated, or gives the old and the new
+chain the same truth value (an added `and not gnu` under `gnu=False`), the
+edit reads `weakly_exposed` and the missing discriminator names the whole input
+that separates the versions: the edited operand differs and every other operand
+is neutral. Operands are read as the connective-swap rule reads
+them, plus `<parameter>.startswith("lit")` and `<parameter>.endswith("lit")`
+on a plain string argument. Under `return`, equal truth counts as an equal
+result only when every operand is a comparison, a `not` or such an affix test.
+The rule only withholds: a mixed chain, a conditional expression, an operand
+it cannot read on the way, or no resolved call at all, leaves the reading to
+the other rules.
+When the edited operand compares receiver state inside a
+compound condition (#18217), that rule's reading stands and no repair card
+names the operand, because no test input binds it.
+The same holds where the boundary rule names no input, such as a condition of
+several comparisons (#13790): its reason stays, and `ripr agent repair` refuses
+on it.
+Where the whole-condition reading above (#18203) finds the same edit unnoticed,
+this rule words the finding, because it names the operand and the input that
+reaches it; the class is the same under both.
+
+Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`,
+`crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_on_receiver_state_offers_no_repair_card`
+and
+`crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal`.
+Fixtures: `python_operand_or_never_evaluated`, `python_operand_and_added_true`
+(both stay `weakly_exposed`) and the credited control
+`python_operand_and_added_false`.
+
 A one-line edit whose only change picks another `strip`, `lstrip` or `rstrip`
 on a parameter with no arguments, or another literal digit count in
 `round(<parameter>, <int>)` (a negative count rounds to tens and coarser; the

@@ -40,19 +40,20 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `label`
-  - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
+  - infection weak: Related tests reach the changed condition, but no strong related test call activates the edited `and`/`or` operand
   - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
-  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: if n == 1 and unit != "K": (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   - related test tests/test_label.py:4 test_label uses strong exact value oracle: assert label(5) == "5B"
   - source function argument value n = 5 at line 5
 
 Weakness
-  - A strong Python oracle reaches `label`, but static evidence does not place a related test input at the changed predicate boundary `(n == 1) != (n == 1 and unit != "K")`. Every strong related call gives `n == 1` and `n == 1 and unit != "K"` the same truth value, so no observed input selects a different branch
+  - A strong Python oracle reaches `label`, but the edit only touches the operand `unit != "K"`, and every strong related call lets an operand before `unit != "K"` decide the `and` chain, so `unit != "K"` is never evaluated; static evidence cannot confirm the edit is discriminated. Add a test: call `label` with inputs where `unit != "K"` is false and every other operand is true
+  - missing discriminator call `label` with inputs where `unit != "K"` is false and every other operand is true: the change at line 2 only touches the operand `unit != "K"`, and every strong related call lets an operand before `unit != "K"` decide the `and` chain, so `unit != "K"` is never evaluated
 
 Next step
-  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `(n == 1) != (n == 1 and unit != "K")`
+  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `call `label` with inputs where `unit != "K"` is false and every other operand is true`
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
@@ -62,13 +63,14 @@ Python repair card (preview/advisory)
   changed owner: label
   changed behavior: predicate_boundary changed at src/fx/core.py:2: `if n == 1 and unit != "K":`
   current test evidence: tests/test_label.py:4 test_label currently has oracle_strength=strong, oracle_kind=exact_value: assert label(5) == "5B"
-  missing discriminator: (n == 1) != (n == 1 and unit != "K")
-  recommended test shape: Strengthen the existing pytest boundary assertion for `(n == 1) != (n == 1 and unit != "K")`.
-  suggested assertion: Assert the owner result or effect at the boundary `(n == 1) != (n == 1 and unit != "K")`.
+  missing discriminator: call `label` with inputs where `unit != "K"` is false and every other operand is true
+  recommended test shape: Strengthen the existing pytest boundary assertion for `call `label` with inputs where `unit != "K"` is false and every other operand is true`.
+  suggested assertion: Assert the owner result or effect at the boundary `call `label` with inputs where `unit != "K"` is false and every other operand is true`.
   suggested file: tests/test_label.py
   suggested test: test_label
   pytest node: tests/test_label.py::test_label
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_added_conjunct_off_boundary/input && python -m pytest tests/test_label.py::test_label) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_added_conjunct_off_boundary/input && python -m pytest tests/test_label.py::test_label)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
