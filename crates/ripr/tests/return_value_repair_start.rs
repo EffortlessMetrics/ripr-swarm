@@ -227,9 +227,12 @@ fn assert_plain_reason(case: &str, old_src: &str, new_src: &str, test: &str) -> 
 
 #[test]
 fn return_value_with_no_test_gives_one_plain_reason_in_both_commands() -> Result<(), String> {
+    // Unchanged code calls `dbl`. A function that nothing calls starts a
+    // repair instead (`uncalled_function_repair_start.rs`).
+    let caller = "\npub fn after_dbl(x: i32) -> i32 {\n    dbl(x) + 1\n}\n";
     let repo = Repo::create(
-        "pub fn dbl(x: i32) -> i32 {\n    x * 2\n}\n",
-        "pub fn dbl(x: i32) -> i32 {\n    x * 3\n}\n",
+        &format!("{DBL_OLD}{caller}"),
+        &format!("{DBL_NEW}{caller}"),
         "// no tests\n",
     )?;
     let check = repo.check_text()?;

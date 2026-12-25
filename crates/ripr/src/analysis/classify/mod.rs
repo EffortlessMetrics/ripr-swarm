@@ -279,6 +279,7 @@ pub(in crate::analysis) use propagation_witness::{
     early_return_literal_witness, fallible_literal_witness, format_tail_witness,
     result_map_witness,
 };
+pub(in crate::analysis) use reach::file_is_a_program_entry;
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
 pub(in crate::analysis) use reach::{
