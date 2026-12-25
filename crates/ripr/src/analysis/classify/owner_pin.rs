@@ -6384,16 +6384,6 @@ impl OwnerReturnPin {
             .is_some_and(|change| change.refuses_call_in_test(call, test_body))
     }
 
-    /// #21004: whether the owner's whole new body is one constant and the old
-    /// body is not another one. A literal the body and an assertion share
-    /// (`"xyzzy"`) then says only that the new version passes, so just the
-    /// pin on the owner's own call can show that the test notices.
-    pub(in crate::analysis) fn constant_body_needs_the_pin(&self) -> bool {
-        self.constant_body
-            .as_ref()
-            .is_some_and(|body| !body.old_is_another_constant())
-    }
-
     /// #19662: a pin admitted only because the comparison reads module
     /// integer consts is kept for a direct, `let`-bound or `assert!` call
     /// just where that comparison evaluates the call and the two versions
@@ -6484,6 +6474,16 @@ impl OwnerReturnPin {
     /// short-circuit and adaptor paths require their own pinned-input gates.
     pub(in crate::analysis) fn is_unconditional_boolean_tail(&self) -> bool {
         self.returns_bool && matches!(self.path, ReturnPathGate::Any)
+    }
+
+    /// #21004: whether the owner's whole new body is one constant and the old
+    /// body is not another one. A literal the body and an assertion share
+    /// (`"xyzzy"`) then says only that the new version passes, so just the
+    /// pin on the owner's own call can show that the test notices.
+    pub(in crate::analysis) fn constant_body_needs_the_pin(&self) -> bool {
+        self.constant_body
+            .as_ref()
+            .is_some_and(|body| !body.old_is_another_constant())
     }
 
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
