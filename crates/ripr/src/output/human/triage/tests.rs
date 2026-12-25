@@ -2012,7 +2012,7 @@ fn start_here_orders_static_limited_findings_by_evidence_not_class() {
     );
 }
 
-/// #21212 (axum #3926): a change ripr could not classify carries a gap
+/// #21212: a change ripr could not classify carries a gap
 /// identity, a weak finding behind a named limit does not. The weak finding
 /// still leads, because it names a possible gap.
 #[test]
