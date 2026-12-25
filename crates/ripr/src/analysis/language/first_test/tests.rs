@@ -14,5 +14,6 @@ fn plain_production_sources_hold_no_tests() {
     assert!(!sources_may_hold_tests([
         "def fee(amount):\n    return 5\n",
         "export const fee = 5;\n",
+        "import { weave } from 'tapestry';\nimport { brew } from \"java\";\n",
     ]));
 }

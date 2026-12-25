@@ -9,7 +9,8 @@
 use crate::domain::{ExposureClass, Finding};
 
 /// Text that shows a source file belongs to a test suite whose layout ripr
-/// does not index. One mention is enough to keep the ordinary wording.
+/// does not index. One mention is enough to keep the ordinary wording. Short
+/// package names carry their quotes, so that `tapestry` is not read as `tape`.
 const TEST_LIBRARY_MARKERS: &[&str] = &[
     "unittest",
     "pytest",
@@ -25,6 +26,17 @@ const TEST_LIBRARY_MARKERS: &[&str] = &[
     "node:test",
     "node:assert",
     "bun:test",
+    "Deno.test",
+    "'tape'",
+    "\"tape\"",
+    "'tap'",
+    "\"tap\"",
+    "'ava'",
+    "\"ava\"",
+    "'uvu'",
+    "\"uvu\"",
+    "qunit",
+    "QUnit",
 ];
 
 /// Whether any of the project's own sources may hold a test ripr did not index.

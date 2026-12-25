@@ -178,6 +178,18 @@ fn a_project_that_may_hold_tests_keeps_the_ordinary_wording() -> Result<(), Stri
             "checks/fee.ts",
             "import assert from 'node:assert';\nassert.ok(true);\n",
         ),
+        (
+            "src/check.ts",
+            "Deno.test('other', () => { if (1 + 1 !== 2) throw new Error('x'); });\n",
+        ),
+        (
+            "check/index.js",
+            "import test from 'tape';\ntest('other', (t) => { t.equal(1 + 1, 2); t.end(); });\n",
+        ),
+        (
+            "check/uvu.js",
+            "import { test } from \"uvu\";\ntest('other', () => {});\ntest.run();\n",
+        ),
     ];
     for extra in typescript {
         let report =
