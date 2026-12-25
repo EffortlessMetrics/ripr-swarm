@@ -20,7 +20,7 @@ The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-PLACEHOLDER -> static_unknown
+probe:templates_filters.py:python_preview:6ce2ce43 -> static_unknown
 ```
 
 ## Must Not

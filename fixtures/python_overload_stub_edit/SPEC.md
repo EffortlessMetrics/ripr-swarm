@@ -15,12 +15,6 @@ follows replaces the stub, so no call runs it.
 
 There is no finding (#21265).
 
-The expected static class per finding (machine-checked against
-`expected/check.json` by `check-fixture-contracts`, #12928):
-
-```expected-classes
-```
-
 ## Must Not
 
 - Drop a finding on the definition that runs.
