@@ -78,6 +78,13 @@ const CASES: &[Case] = &[
         test: "#[test]\nfn t() {\n    assert_eq!(app::flag_rebound(false), 91);\n}\n",
         seams: &[("91", true)],
     },
+    // A method may change the flag through `&mut self`.
+    Case {
+        owner: "flag_flipped",
+        source: "pub trait Flip {\n    fn flip(&mut self);\n}\n\nimpl Flip for bool {\n    fn flip(&mut self) {\n        *self = !*self;\n    }\n}\n\npub fn flag_flipped(mut flag: bool) -> u32 {\n    flag.flip();\n    if flag {\n        101\n    } else {\n        102\n    }\n}\n",
+        test: "#[test]\nfn t() {\n    assert_eq!(app::flag_flipped(false), 101);\n}\n",
+        seams: &[("101", true)],
+    },
 ];
 
 fn write(path: &Path, text: &str) -> Result<(), String> {

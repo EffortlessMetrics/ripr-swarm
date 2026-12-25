@@ -59,6 +59,16 @@ struct Enclosing {
     condition: Option<String>,
 }
 
+/// Whether `block` calls a method on the local `name`.
+fn calls_a_method_on(block: &ast::BlockExpr, name: &str) -> bool {
+    block
+        .syntax()
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter_map(|call| call.receiver())
+        .any(|receiver| receiver.syntax().text() == name)
+}
+
 impl BranchIndex {
     fn read(body: &str) -> Option<Self> {
         #[cfg(test)]
@@ -75,7 +85,13 @@ impl BranchIndex {
             let ast::Pat::IdentPat(ident) = param.pat()? else {
                 return None;
             };
-            names.push(ident.name()?.text().to_string());
+            let name = ident.name()?.text().to_string();
+            // `flag.flip()` may take a `mut` parameter by `&mut self` and leave
+            // it another value than the test passed.
+            if ident.mut_token().is_some() && calls_a_method_on(&block, &name) {
+                return None;
+            }
+            names.push(name);
         }
         // The scoped check only relaxes the unscoped one, so an owner that
         // rebinds nothing anywhere skips the per-`if` walk.
