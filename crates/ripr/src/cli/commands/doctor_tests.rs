@@ -6310,6 +6310,16 @@ fn a_cache_folder_linked_out_of_the_repository_is_reported_unprobed() -> Result<
     std::os::unix::fs::symlink(&outside, &layer).map_err(|e| e.to_string())?;
     let linked = default_cache_link_reason(&root, false);
     let relocated = default_cache_link_reason(&root, true);
+    // One level down: a sharded store writes in every per-key folder.
+    let (sharded, _) = analysis::seam_cache::production_entry_dirs(&cache)
+        .into_iter()
+        .find(|(dir, makes_subdirs)| *makes_subdirs && !dir.starts_with(&layer))
+        .ok_or("a sharded store is expected")?;
+    std::fs::remove_file(&layer).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(sharded.join("real-key")).map_err(|e| e.to_string())?;
+    let real_key = default_cache_link_reason(&root, false);
+    std::os::unix::fs::symlink(&outside, sharded.join("key")).map_err(|e| e.to_string())?;
+    let linked_key = default_cache_link_reason(&root, false);
     std::fs::remove_dir_all(&base).map_err(|e| e.to_string())?;
     assert_eq!(clean, None);
     assert!(
@@ -6319,5 +6329,12 @@ fn a_cache_folder_linked_out_of_the_repository_is_reported_unprobed() -> Result<
         "{linked:?}"
     );
     assert_eq!(relocated, None);
+    assert_eq!(real_key, None);
+    assert!(
+        linked_key
+            .as_deref()
+            .is_some_and(|reason| reason.contains("outside")),
+        "{linked_key:?}"
+    );
     Ok(())
 }
